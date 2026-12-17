@@ -2,6 +2,7 @@ module ycxx.c23.int_return_body;
 
 import std;
 import ycxx.ast;
+import ycxx.c23.builtin_specifiers;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
 import ycxx.c23.int_expression;
@@ -54,7 +55,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   std::vector<ast::LocalRec> locals;
   locals.reserve(params.size());
-  // The body has a single scope. Keep the ordered ABI slots independent of the
+  // Keep the ordered ABI slots independent of the
   // lookup index so reads and redeclarations need no scan of earlier declarations.
   std::unordered_map<ast::NameId, u32> slots;
   slots.reserve(params.size());
@@ -81,55 +82,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (slot == slots.end()) return std::nullopt;
     return slot->second;
   };
-  u32 statement_at = 1;
-  while (kind(statement_at) == kw_int) {
-    const u32 declaration_at = statement_at;
-    const u32 identifier_at = declaration_at + 1;
-    const u32 assignment_at = identifier_at + 1;
-    const u32 initializer_at = assignment_at + 1;
-    const u32 semicolon_at = initializer_at + 1;
-    if (kind(identifier_at) != identifier) return failure(unsupported_local_declarator, identifier_at);
-    if (kind(assignment_at) == semi || kind(assignment_at) == r_brace || kind(assignment_at) == eof)
-      return failure(missing_local_initializer, assignment_at);
-    if (kind(assignment_at) != equal) return failure(unsupported_local_declarator, assignment_at);
-    if (kind(initializer_at) == semi) return failure(missing_local_initializer, initializer_at);
-    const auto initializer_kind = kind(initializer_at);
-    if (initializer_kind != identifier && initializer_kind != int_lit && initializer_kind != char_lit)
-      return failure(unsupported_local_initializer, initializer_at);
-    if (kind(semicolon_at) == r_brace || kind(semicolon_at) == eof)
-      return failure(expected_semicolon, semicolon_at);
-    if (kind(semicolon_at) != semi) return failure(unsupported_local_initializer, semicolon_at);
-
-    const auto name = name_at(identifier_at);
-    const u32 index = u32(locals.size());
-    // The new name is visible during initialization (N3096 and N3220 §6.2.1/7).
-    if (!slots.emplace(name, index).second) return failure(duplicate_local_name, identifier_at);
-    locals.push_back({name, int_type, ast::EntityId::none, ast::NodeId::none, 0});
-    ast::NodeId initializer;
-    if (initializer_kind == identifier) {
-      const auto source = find_local(name_at(initializer_at));
-      if (!source || locals[*source].type != int_type) return failure(unsupported_local_initializer, initializer_at);
-      if (*source == index) return failure(self_initializer, initializer_at);
-      initializer = convert_int_expression(builder, int_local_designator(builder, int_type, *source), int_type);
-    } else {
-      const auto value = analyze_int_expression(in, builder, target, region,
-                                                 begin + initializer_at, begin + semicolon_at);
-      if (!value) return std::unexpected(IntReturnBodyError{value.error().token, value.error().problem});
-      if (value->type != int_type) return failure(unsupported_local_initializer, initializer_at);
-      initializer = value->node;
-    }
-    // This single int value already has the type required for scalar initialization
-    // (N3096 §6.7.10/12, N3220 §6.7.11/12). No admitted initializer can observe
-    // the new object's lifetime before its initialization (both drafts §6.2.4/6).
-    statement_at = semicolon_at + 1;
-    const u32 width = statement_at - declaration_at;
-    const auto declaration = builder.add(ast::LocalVar{index, {initializer, initializer_at - declaration_at},
-                                                        ast::EntityId::none}, width);
-    locals[index].decl = declaration;
-    const auto statement = builder.add(ast::DeclStmt{builder.list({{declaration, 0}})}, width);
-    statements.push_back({statement, declaration_at});
-  }
-
   // N3096 §§6.8.2 and 6.8.6.4 (N3220 §§6.8.3 and 6.8.7.5).
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
@@ -148,11 +100,95 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return index;
   };
   const auto hidden = [&](ast::NameId name) { return find_local(name).has_value(); };
-  const IntCallContext calls{lookup, note_function_use, ResolveIntLocal{resolve_address}, locals, hidden};
+  // A declaration may relocate locals. Borrow the current span only for
+  // the duration of one expression.
+  const auto call_context = [&] {
+    return IntCallContext{lookup, note_function_use, ResolveIntLocal{resolve_address}, locals, hidden};
+  };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call};
     return IntReturnBodyError{error.token, error.problem};
   };
+  // The parameter names share the outer block. Each inner block records only
+  // the bindings it shadows. Slot identities survive scope exit in BodySema.
+  struct Scope {
+    u32 first;
+    bool nested;
+    std::vector<std::pair<ast::NameId, std::optional<u32>>> previous;
+  };
+  const auto starts_declaration = [&](u32 at) {
+    return kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_signed || kind(at) == kw_unsigned;
+  };
+  const auto declaration = [&](u32 at, Scope& scope)
+      -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
+    BuiltinSpecifiers specs;
+    u32 pos = at;
+    while (specs.add(kind(pos), pos)) ++pos;
+    const auto resolved = specs.resolve(in);
+    if (!resolved) return failure(unsupported_local_declarator, resolved.error().token);
+    if (!*resolved || !admitted_call_integer(in, **resolved)) return failure(unsupported_local_declarator, at);
+    const auto type = **resolved;
+    std::vector<ast::Child> vars;
+    while (true) {
+      if (kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
+      const auto name = name_at(pos);
+      const auto prior = find_local(name);
+      if (prior && *prior >= scope.first) return failure(duplicate_local_name, pos);
+      const u32 first = vars.empty() ? at : pos;
+      ++pos;
+      if (kind(pos) == semi || kind(pos) == comma || kind(pos) == eof || kind(pos) == r_brace)
+        return failure(missing_local_initializer, pos);
+      if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
+      const u32 init = ++pos;
+      // Only a top-level comma separates declarators. Argument lists and
+      // parenthesized subexpressions belong to the initializer.
+      u32 depth = 0;
+      while (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace) {
+        if (!depth && kind(pos) == comma) break;
+        if (kind(pos) == l_paren) ++depth;
+        if (kind(pos) == r_paren && depth) --depth;
+        ++pos;
+      }
+      if (pos == init) return failure(missing_local_initializer, init);
+      if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
+
+      // Scope starts after the declarator (N3096 §6.2.1/7). Until the
+      // initializer completes, the new slot cannot be read or addressed.
+      const u32 index = u32(locals.size());
+      if (scope.nested) scope.previous.emplace_back(name, prior);
+      slots.insert_or_assign(name, index);
+      locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
+      bool self = false;
+      const auto read = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
+        if (operand == name) {
+          self = true;
+          return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
+        }
+        return resolve(operand);
+      };
+      const auto calls = call_context();
+      const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
+                                                ResolveIntLocal{read}, &calls);
+      if (!value) {
+        const auto error = value.error();
+        if (self) return failure(self_initializer, error.token - begin);
+        if (!error.call && (error.problem == IntExpressionProblem::unresolved_identifier ||
+                            error.problem == IntExpressionProblem::unsupported_identifier_operand))
+          return failure(unsupported_local_initializer, error.token - begin);
+        return std::unexpected(expression_error(error));
+      }
+      // Each initializer is a full expression, converted as for assignment
+      // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
+      const auto converted = convert_int_expression(builder, *value, type);
+      const auto var = builder.add(ast::LocalVar{index, {converted, init - first}, ast::EntityId::none},
+                                   pos + 1 - first);
+      locals[index].decl = var;
+      vars.push_back({var, first - at});
+      if (kind(pos++) == semi) break;
+    }
+    return std::pair{builder.add(ast::DeclStmt{builder.list(vars)}, pos - at), pos};
+  };
+
   const auto expression_end = [&](u32 semicolon_at) -> std::expected<u32, IntReturnBodyError> {
     while (kind(semicolon_at) != semi && kind(semicolon_at) != r_brace && kind(semicolon_at) != eof) ++semicolon_at;
     if (kind(semicolon_at) != semi) return failure(expected_semicolon, semicolon_at);
@@ -193,6 +229,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto read = builder.add(ast::builtin_conversion(referent, ast::ConversionKind::lvalue_to_rvalue, int_type), 2);
       expression = convert_int_expression(builder, {read, int_type}, ast::without_cv(function.ret));
     } else {
+      const auto calls = call_context();
       const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
                                                 ResolveIntLocal{resolve}, &calls);
       if (!value) return std::unexpected(expression_error(value.error()));
@@ -215,6 +252,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(rhs_at) == semi) return failure(missing_assignment_value, rhs_at);
     const auto rhs_end = expression_end(rhs_at);
     if (!rhs_end) return std::unexpected(rhs_end.error());
+    const auto calls = call_context();
     const auto rhs = analyze_int_expression(in, builder, target, region, begin + rhs_at, begin + *rhs_end,
                                             ResolveIntLocal{resolve}, &calls);
     if (!rhs) return std::unexpected(expression_error(rhs.error()));
@@ -234,7 +272,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return std::pair{statement, *rhs_end + 1};
   };
 
-  while (kind(statement_at) == kw_if || kind(statement_at) == kw_while) {
+  Scope outer{0, false, {}};
+  u32 statement_at = 1;
+  while (kind(statement_at) == kw_if || kind(statement_at) == kw_while || starts_declaration(statement_at)) {
+    if (starts_declaration(statement_at)) {
+      const auto item = declaration(statement_at, outer);
+      if (!item) return std::unexpected(item.error());
+      statements.push_back({item->first, statement_at});
+      statement_at = item->second;
+      continue;
+    }
     const bool looping = kind(statement_at) == kw_while;
     const u32 control_at = statement_at;
     if (kind(control_at + 1) != l_paren)
@@ -252,6 +299,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (token == l_paren) ++depth;
       if (token == r_paren) --depth;
     }
+    const auto calls = call_context();
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls);
     if (!test) return std::unexpected(expression_error(test.error()));
@@ -262,23 +310,28 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const u32 body_at = close_paren + 1;
     if (looping) {
       const bool braced = kind(body_at) == l_brace;
+      Scope inner{u32(locals.size()), true, {}};
       u32 next = body_at + braced;
       std::vector<ast::Child> children;
       ast::NodeId body = ast::NodeId::none;
       do {
         if (braced && (kind(next) == eof || (kind(next) == kw_return && !children.empty())))
           return failure(expected_while_compound_close, next);
-        const auto assignment = build_assignment(next);
-        if (!assignment) return std::unexpected(assignment.error());
-        body = assignment->first;
+        const auto item = braced && starts_declaration(next) ? declaration(next, inner) : build_assignment(next);
+        if (!item) return std::unexpected(item.error());
+        body = item->first;
         if (braced) children.push_back({body, next - body_at});
-        next = assignment->second;
+        next = item->second;
       } while (braced && kind(next) != r_brace);
       if (braced) {
         ++next;
         if (kind(next) == eof) return failure(expected_close_brace, next);
-        // Each assignment is a full expression in written order. This block
-        // has no declarations (N3096 §§6.8/4, 6.8.2–3, N3220 §§6.8.1/4, 6.8.3–4).
+        for (const auto& [name, previous] : inner.previous) {
+          if (previous) slots.at(name) = *previous;
+          else slots.erase(name);
+        }
+        // The shared compound runs declarations and statements in order
+        // and ends the locals on each exit (N3096 §§6.2.4/6, 6.8.2).
         body = builder.add(ast::Compound{builder.list(children)}, next - body_at);
       }
       statement_at = next;

@@ -202,6 +202,10 @@ std::string_view describe(const TranslationUnitFailure& failure) {
   if (const auto* problem = std::get_if<IntReturnBodyProblem>(&body.problem)) {
     using enum IntReturnBodyProblem;
     switch (*problem) {
+      case duplicate_local_name: return "duplicate name in the same C block";
+      case self_initializer: return "reading a C object in its own initializer is unsupported";
+      case missing_local_initializer: return "expected an initializer for this C local";
+      case unsupported_local_initializer: return "unsupported C local initializer";
       case unsupported_statement: return "unsupported C statement";
       case body_too_large: return "C function body exceeds the syntax tree size limit";
       case unsupported_pointer_parameter: return "unsupported C pointer parameter in this function body";
@@ -210,8 +214,8 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case indirection_requires_pointer: return "C indirection requires a pointer operand";
       case expected_while_open_paren: return "expected '(' after C while";
       case expected_while_close_paren: return "expected ')' after C while condition";
-      case expected_while_compound_close: return "expected '}' or another assignment in C while body";
-      case unsupported_while_body: return "C while body requires one or more simple assignments";
+      case expected_while_compound_close: return "expected '}' or another block item in C while body";
+      case unsupported_while_body: return "expected a simple C assignment or a braced loop body";
       case unsupported_while_assignment_target: return "C while assignment needs an initialized integer target";
       case expected_while_assignment: return "C while body needs a simple assignment operator";
       case missing_assignment_value: return "expected a value after C assignment operator";
