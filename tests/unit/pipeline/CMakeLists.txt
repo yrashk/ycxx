@@ -282,7 +282,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_c23_native
     COMMAND ${_c23_python} ${PROJECT_SOURCE_DIR}/tests/daemon/c23_native_activation.py
             $<TARGET_FILE:ycxxc> $<TARGET_FILE:unit_pipeline_c23_address_call>)
-  set_tests_properties(unit.linux_c23_native PROPERTIES
+  add_test(NAME unit.linux_c23_peers
+    COMMAND ${_c23_python} ${PROJECT_SOURCE_DIR}/tests/daemon/c23_native_peers.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_C_COMPILER} ${CMAKE_READELF})
+  set_tests_properties(unit.linux_c23_native unit.linux_c23_peers PROPERTIES
     TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 25)
   # Namespace-scope destruction and guards, hosted and freestanding (#400, #655). unit.aarch64_linux
   # runs its programs through the AArch64 startup; macOS takes both from libSystem and libc++abi.
