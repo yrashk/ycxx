@@ -132,7 +132,7 @@ void assignment_arguments() {
   pl::Session session;
   for (const std::string_view args : {"x, y", "x=1, y", "x, y=1", "sizeof(x=1), y", "x, y"}) {
     const auto text = std::format("int pair(int,int); int f(int x, int y) {{ return pair({}); }}", args);
-    source(session, tu, "/c23-address/assignment-arguments.c", text);
+    source(session, "/c23-address/assignment-arguments.c", text);
     const auto& unit = session.get<pl::TuUnit>(tu);
     check(unit.functions.size() == 1, text);
     if (unit.functions.size() != 1) continue;
