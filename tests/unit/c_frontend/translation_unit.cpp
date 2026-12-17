@@ -1574,9 +1574,55 @@ int main() {
       "int g(int *, int); int f(void) { int n = 3; int m = 4; return g(&n, ++m); }", "++", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(const int selected) { return selected; }", "const", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_parameter_type);
-  });
+  // N3096 §§6.3.2.1, 6.7.6.3, 6.7.8. Top-level const belongs to
+  // the parameter object, not the function type or the value read from it.
+  for (const auto text : {"int f(int); int f(const int selected) { return selected; }",
+                          "typedef const int Alias; int f(int); int f(Alias selected) { return selected; }",
+                          "typedef int Alias; int f(int); int f(Alias const selected) { return selected; }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/const-parameter.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& definition = *tu->back().definition;
+    const auto slots = in.seqs.elements(definition.body.locals);
+    const auto qualified = ast::with_cv(int_type, ast::Cv::const_);
+    const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, definition));
+    const auto ref = in.ast.get<ast::LocalRef>(read.operand.id);
+    check(tu->front().declaration.type == tu->back().declaration.type &&
+          slots.size() == 1 && slots[0].type == qualified && ref.local == 0 &&
+          ref.info.type == qualified && ref.info.category == ast::ValueCategory::lvalue &&
+          read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          read.info.type == int_type && read.info.category == ast::ValueCategory::prvalue, text);
+  }
+  reject.operator()<c23::IntReturnBodyError>("int f(const int x) { x=1; return x; }", "x", {}, [](auto error) {
+    return has_return_problem(error, unsupported_while_assignment_target);
+  }, 8);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef const int Alias; int f(Alias x) { x+=1; return x; }", "x", {}, [](auto error) {
+    return has_return_problem(error, unsupported_while_assignment_target);
+  }, 12);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef const int Alias; int f(Alias x) { ++x; return x; }", "x", {}, [](auto error) {
+    return has_return_problem(error, unsupported_for_step_target);
+  }, 13);
+  reject.operator()<c23::IntReturnBodyError>("int f(const int x) { x--; return x; }", "x", {}, [](auto error) {
+    return has_return_problem(error, unsupported_for_step_target);
+  }, 8);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int *); int f(const int x) { return g(&x); }", "x", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
+  }, 19);
+  reject.operator()<c23::IntReturnBodyError>("int f(volatile int x) { return x; }", "volatile", {}, [](auto error) {
+    return has_return_problem(error, unsupported_parameter_type);
+  }, 3);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef volatile int Alias; int f(Alias x) { return x; }", "Alias", {}, [](auto error) {
+    return has_return_problem(error, unsupported_parameter_type);
+  }, 8);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef const int Alias; int f(volatile Alias x) { return x; }", "volatile", {}, [](auto error) {
+    return has_return_problem(error, unsupported_parameter_type);
+  }, 8);
   reject.operator()<c23::IntReturnBodyError>("int f(int) { return 1; }", ")", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
   });
