@@ -120,7 +120,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     bool nested;
     std::vector<std::pair<ast::NameId, std::optional<u32>>> previous;
   };
+  u32 active_locals = 0;
   const auto leave_scope = [&](const Scope& scope) {
+    active_locals -= u32(scope.previous.size());
     for (const auto& [name, previous] : scope.previous) {
       if (previous) slots.at(name) = *previous;
       else slots.erase(name);
@@ -324,6 +326,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
       const u32 index = u32(locals.size());
+      ++active_locals;
       if (scope.nested) scope.previous.emplace_back(name, prior);
       slots.insert_or_assign(name, index);
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
@@ -564,18 +567,26 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // Bound recursive statement consumers as well as descent. The outer
   // function body is level zero and siblings do not consume depth.
   constexpr u32 max_nesting = 128;
-  struct Loop {
+  struct Selection {
+    ast::QualType type;
+    u32 entry_locals;
+    std::unordered_set<ast::ConstId> values;
+    bool has_default = false;
+  };
+  struct Control {
+    Selection* selection;
+    bool in_loop;
     bool has_break = false;
   };
   std::optional<u32> terminal_for;
-  const auto statement = [&](this auto&& parse, u32 at, u32 nesting, Loop* enclosing) -> ParsedNode {
+  const auto statement = [&](this auto&& parse, u32 at, u32 nesting, Control* enclosing, Scope* block = nullptr) -> ParsedNode {
     const auto token = kind(at);
     if (token == semi) return std::pair{builder.add(ast::ExprStmt{}, 1), at + 1};
     if (token == kw_break || token == kw_continue) {
-      // N3096 §§6.8.6.2–3. Blocks and selections propagate the nearest
-      // loop. Shared lowering supplies its exit and continuation targets.
+      // N3096 §§6.8.6.2–3. A switch intercepts break but inherits the nearest
+      // loop for continue. Shared lowering supplies its exit and continuation targets.
       const bool exits = token == kw_break;
-      if (!enclosing) return failure(exits ? misplaced_break : misplaced_continue, at);
+      if (!enclosing || (!exits && !enclosing->in_loop)) return failure(exits ? misplaced_break : misplaced_continue, at);
       if (kind(at + 1) != semi) return failure(expected_semicolon, at + 1);
       if (exits) enclosing->has_break = true;
       const auto jump = exits ? builder.add(ast::Break{}, 2) : builder.add(ast::Continue{}, 2);
@@ -605,10 +616,52 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!result) return std::unexpected(result.error());
       return std::pair{*result, *semicolon + 1};
     }
-    if (token != l_brace && token != kw_if && token != kw_while && token != kw_for && token != kw_do)
+    if (token != l_brace && token != kw_if && token != kw_while && token != kw_for && token != kw_do &&
+        token != kw_switch && token != kw_case && token != kw_default)
       return failure(unsupported_statement, at);
     if (nesting > max_nesting || stack::deep()) return failure(statement_nesting_too_deep, at);
 
+    // N3096 §§6.8.1, 6.8.4.2. A label belongs to the closest switch,
+    // even within a loop. In a compound it can precede a declaration or }.
+    if (token == kw_case || token == kw_default) {
+      auto* selection = enclosing ? enclosing->selection : nullptr;
+      const bool is_case = token == kw_case;
+      if (!selection) return failure(is_case ? misplaced_case : misplaced_default, at);
+      // Shared switch lowering only begins bypassed vacuous lifetimes.
+      // Count active declarations including shadowed names, excluding closed scopes.
+      if (active_locals != selection->entry_locals) return failure(unsupported_case_entry, at);
+      u32 pos = at + 1;
+      ast::ConstId value = ast::ConstId::none;
+      if (is_case) {
+        const bool negative = kind(pos) == minus;
+        if (negative || kind(pos) == plus) ++pos;
+        if (kind(pos) != int_lit && kind(pos) != char_lit) return failure(unsupported_case_value, at + 1);
+        const auto literal = analyze_int_expression(in, builder, target, region, begin + pos, begin + pos + 1);
+        if (!literal) return std::unexpected(expression_error(literal.error()));
+        value = builder.get<ast::Literal>(literal->node).value;
+        // Apply unary minus at the literal width before converting to the
+        // promoted control type. In particular, -1u widens as UINT_MAX.
+        if (negative) value = ast::int_value(in, target, literal->type, ast::wide::neg(ast::int_bits(in, value)));
+        value = ast::convert_integral(in, target, value, selection->type);
+        if (!selection->values.insert(value).second) return failure(duplicate_case, at);
+        ++pos;
+      } else if (std::exchange(selection->has_default, true)) {
+        return failure(duplicate_default, at);
+      }
+      if (kind(pos) != colon) return failure(expected_case_colon, pos);
+      ++pos;
+      ast::Child child;
+      if (!block || kind(pos) != r_brace) {
+        const auto item = block && starts_declaration(pos) ? declaration(pos, *block)
+                                                            : parse(pos, nesting + 1, enclosing, block);
+        if (!item) return std::unexpected(item.error());
+        child = {item->first, pos - at};
+        pos = item->second;
+      }
+      const auto label = is_case ? builder.add(ast::Case{value, child}, pos - at)
+                                 : builder.add(ast::Default{child}, pos - at);
+      return std::pair{label, pos};
+    }
     if (token == l_brace) {
       const bool outer = nesting == 0;
       Scope scope{outer ? 0u : u32(locals.size()), !outer, {}};
@@ -620,7 +673,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (kind(next) == eof) return failure(expected_close_brace, next);
         if (final_return) return failure(unsupported_statement, next);
         final_return = outer && !returns_void && kind(next) == kw_return;
-        const auto item = starts_declaration(next) ? declaration(next, scope) : parse(next, nesting + 1, enclosing);
+        const auto item = starts_declaration(next) ? declaration(next, scope) : parse(next, nesting + 1, enclosing, &scope);
         if (!item) return std::unexpected(item.error());
         final_unbounded_for = outer && terminal_for == next;
         children.push_back({item->first, next - at});
@@ -635,7 +688,24 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return std::pair{builder.add(ast::Compound{builder.list(children)}, next - at), next};
     }
 
-    Loop loop_context;
+    if (token == kw_switch) {
+      if (kind(at + 1) != l_paren) return failure(expected_switch_open_paren, at + 1);
+      const auto close = clause_end(at + 2);
+      if (kind(close) != r_paren) return failure(expected_switch_close_paren, close);
+      const auto calls = call_context();
+      const auto test = analyze_int_expression(in, builder, target, region, begin + at + 2, begin + close,
+                                               ResolveIntLocal{resolve}, &calls);
+      if (!test) return std::unexpected(expression_error(test.error()));
+      Selection selection{ast::promoted(in, target, test->type), active_locals, {}};
+      const auto promoted = convert_int_expression(builder, *test, selection.type);
+      Control context{&selection, enclosing && enclosing->in_loop};
+      const auto body = parse(close + 1, nesting + 1, &context);
+      if (!body) return std::unexpected(body.error());
+      const ast::Switch dispatch{{}, {promoted, 2}, {body->first, close + 1 - at}};
+      return std::pair{builder.add(dispatch, body->second - at), body->second};
+    }
+
+    Control loop_context{enclosing ? enclosing->selection : nullptr, true};
     if (token == kw_for) {
       // Clause 1 runs once and introduces a scope containing both later
       // clauses and the body (N3096 §6.8.5.3, N3220 §6.8.6.4). The shared
