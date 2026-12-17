@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 197 C23 cases
-(13 preprocessing, 11 acceptance, 85 rejection and 88 execution) and four
+The [standalone runner][#3502] discovers 205 C23 cases
+(13 preprocessing, 13 acceptance, 89 rejection and 90 execution) and four
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 195 distinct fixtures to 95 clause entries. These include
-193 standalone C cases and two multi-source directories,
+The inventory maps 203 distinct fixtures to 95 clause entries. These include
+201 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -211,6 +211,10 @@ Value-producing commas require separate controls.
 The typedef-chain group (#3498) pairs earlier file-scope aliases with
 function declarations and definitions. It checks the ordinary name space,
 prototype scope, inherited qualifiers and a C++ caller.
+
+Pointer typedef cases (#3515) distinguish qualification of a pointer
+from qualification of its target. The run cases include array decay into
+a pointer alias and prototype compatibility with void pointers.
 
 ## Procedural C workloads
 
