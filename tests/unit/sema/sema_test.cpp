@@ -10,6 +10,7 @@ import ycxx.items;
 import ycxx.lex;
 import ycxx.interp;
 import ycxx.sema;
+import ycxx.sema.binary_operator;
 import ycxx.parse;
 import ycxx.unit;
 
@@ -562,6 +563,113 @@ static_assert(__is_same(decltype(signed_bit_value), _BitInt(17)));
   check(diagnostics.size() == 1 && diagnostics.front().id == sema::diag_id(sema::Diag::duplicate_specifier) &&
             duplicate.p->byte_offset(diagnostics.front().at) == 17,
         "diagnose the second const and recover the qualified type");
+}
+
+void common_binary_operator_table() {
+  using lex::Tk;
+  using Precedence = sema::BinaryPrecedence;
+  using CppOp = sema::Sema::BinOp;
+  using ast::BinaryOp;
+  using ast::OrderedOp;
+  struct Operator {
+    Tk token;
+    Precedence precedence;
+    CppOp cpp;
+    std::variant<BinaryOp, OrderedOp, std::monostate> c;
+  };
+  constexpr std::array operators{
+      Operator{Tk::star, Precedence::multiplicative, CppOp::mul, BinaryOp::mul},
+      Operator{Tk::slash, Precedence::multiplicative, CppOp::div, BinaryOp::div},
+      Operator{Tk::percent, Precedence::multiplicative, CppOp::rem, BinaryOp::rem},
+      Operator{Tk::plus, Precedence::additive, CppOp::add, BinaryOp::add},
+      Operator{Tk::minus, Precedence::additive, CppOp::sub, BinaryOp::sub},
+      // The public shared table identifies C shifts before the C AST represents them.
+      Operator{Tk::lessless, Precedence::shift, CppOp::shl, std::monostate{}},
+      Operator{Tk::greatergreater, Precedence::shift, CppOp::shr, std::monostate{}},
+      Operator{Tk::less, Precedence::relational, CppOp::lt, BinaryOp::lt},
+      Operator{Tk::greater, Precedence::relational, CppOp::gt, BinaryOp::gt},
+      Operator{Tk::lessequal, Precedence::relational, CppOp::le, BinaryOp::le},
+      Operator{Tk::greaterequal, Precedence::relational, CppOp::ge, BinaryOp::ge},
+      Operator{Tk::equalequal, Precedence::equality, CppOp::eq, BinaryOp::eq},
+      Operator{Tk::exclaimequal, Precedence::equality, CppOp::ne, BinaryOp::ne},
+      Operator{Tk::amp, Precedence::bitwise_and, CppOp::bit_and, BinaryOp::bit_and},
+      Operator{Tk::caret, Precedence::bitwise_xor, CppOp::bit_xor, BinaryOp::bit_xor},
+      Operator{Tk::pipe, Precedence::bitwise_or, CppOp::bit_or, BinaryOp::bit_or},
+      Operator{Tk::ampamp, Precedence::logical_and, CppOp::logical_and, OrderedOp::logical_and},
+      Operator{Tk::pipepipe, Precedence::logical_or, CppOp::logical_or, OrderedOp::logical_or},
+  };
+  for (const auto& [token, precedence, cpp, c] : operators) {
+    const auto shared = sema::common_binary_operator(token);
+    check(shared && shared->precedence == precedence && shared->cpp_op == cpp && shared->c_op == c,
+          std::format("the common operator '{}' has the standard rank and both identities", lex::spelling(token)));
+    // [expr.shift], [expr.log.and], [expr.log.or] require sequencing in C++.
+    const auto op = sema::Sema::unsequenced_binary_op(cpp);
+    const auto* expected = std::get_if<BinaryOp>(&c);
+    check(expected ? op == *expected : op == std::nullopt,
+          std::format("the unsequenced AST mapping for '{}'", lex::spelling(token)));
+  }
+  for (auto cpp : {CppOp::comma, CppOp::spaceship, CppOp::dot_star, CppOp::arrow_star})
+    check(sema::Sema::unsequenced_binary_op(cpp) == std::nullopt,
+          "comma, three-way comparison and member-pointer access need separate handling");
+
+  constexpr std::array precedence{
+      Precedence::logical_or, Precedence::logical_and, Precedence::bitwise_or, Precedence::bitwise_xor,
+      Precedence::bitwise_and, Precedence::equality, Precedence::relational, Precedence::three_way,
+      Precedence::shift, Precedence::additive, Precedence::multiplicative, Precedence::member_pointer,
+  };
+  check(std::ranges::adjacent_find(precedence, std::greater_equal{}) == precedence.end(),
+        "the binary operator ranks increase from logical or through C++ member pointers");
+
+  for (auto token : {Tk::periodstar, Tk::arrowstar, Tk::spaceship, Tk::comma, Tk::equal, Tk::plusequal,
+                     Tk::r_paren, Tk::identifier})
+    check(!sema::common_binary_operator(token),
+          std::format("'{}' is outside the common binary operator table", lex::spelling(token)));
+}
+
+void binary_operator_precedence() {
+  // [expr.mul] through [expr.log.or]: adjacent precedence levels and left association.
+  Analysed ordinary(R"cpp(
+static_assert(18 / 3 * 2 % 5 == 2);
+static_assert(9 - 3 - 2 + 1 == 5);
+static_assert((2 + 1 << 2) == 12);
+static_assert((32 >> 2 >> 1) == 4);
+static_assert(!(1 << 2 < 4));
+static_assert(2 < 3 == 1);
+static_assert(!(3 < 3) && 3 <= 3 && !(3 > 3) && 3 >= 3);
+static_assert(3 > 2 && 2 != 3);
+static_assert((2 & 3 == 2) == 0);
+static_assert((2 ^ 3 & 1) == 3);
+static_assert((1 | 1 ^ 1) == 1);
+static_assert(!(2 | 0 && 0));
+static_assert(1 || 0 && 0);
+static_assert(__is_same(decltype(1 < 2), bool));
+static_assert(__is_same(decltype(1 && 2), bool));
+)cpp");
+  check(ordinary.pre.diags.empty() && ordinary.diags().empty(), "standard C++ binary operator precedence and types");
+
+  Analysed cxx_only(R"cpp(
+struct Entry { int number; };
+constexpr Entry entry{3};
+constexpr int Entry::*member = &Entry::number;
+static_assert(__is_same(decltype(entry.*member * 2), int));
+static_assert(__is_same(decltype((&entry)->*member + 2), int));
+
+struct Rank { int value; };
+constexpr int operator<=>(Rank left, Rank right) { return left.value - right.value; }
+static_assert(Rank{1} <=> Rank{2} < 0);
+
+template<int N> struct Count {};
+template<class T> struct Wrap {};
+using Nested = Wrap<Wrap<Count<(16 >> 2)>>>;
+static_assert(__is_same(Nested, Wrap<Wrap<Count<4>>>));
+static_assert((2 bitand 3) == 2 and (2 xor 3) == 1 and (0 or 1));
+)cpp");
+  check(cxx_only.pre.diags.empty() && cxx_only.diags().empty(),
+        "member pointers, spaceship, template closers and alternative spellings");
+
+  Analysed nonmember_operand("struct Entry { int number; }; int bad(Entry entry) { return entry .* 1; }");
+  check(nonmember_operand.pre.diags.empty() && nonmember_operand.diags().size() == 1,
+        "a C++ member-pointer operator rejects an integer right operand");
 }
 
 void gnu_pointer_qualifiers() {
@@ -1264,6 +1372,8 @@ int main() {
   invalid_declaration_annotations();
   unsupported_bit_fields();
   builtin_type_specifiers();
+  common_binary_operator_table();
+  binary_operator_precedence();
   gnu_pointer_qualifiers();
   constants();
   assignments();

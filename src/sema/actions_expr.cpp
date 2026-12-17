@@ -2937,6 +2937,9 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
       if (types().is_enum(c.type())) c = promote(c);
     }
   }
+  const auto kind = unsequenced_binary_op(op);
+  if (!kind) return invalid();
+  const auto k = *kind;
   QualType ta = a.type(), tc = c.type();
   if (types().is_complex(ta) || types().is_complex(tc)) {
     if ((op == add || op == sub || op == mul || op == div || op == eq || op == ne) &&
@@ -2951,43 +2954,31 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
         if (!same_unqualified(ta, cty)) a = convert(a, cty, a.begin);
         if (!same_unqualified(tc, cty)) c = convert(c, cty, c.begin);
         if (!a.ok() || !c.ok()) return {NodeId::none, begin, end};
-        const ast::BinaryOp bk = op == add ? ast::BinaryOp::add
-                                 : op == sub ? ast::BinaryOp::sub
-                                 : op == mul ? ast::BinaryOp::mul
-                                 : op == div ? ast::BinaryOp::div
-                                 : op == eq  ? ast::BinaryOp::eq
-                                             : ast::BinaryOp::ne;
-        return bin(bk, a, c, (op == eq || op == ne) ? builtin(Builtin::bool_) : cty);
+        return bin(k, a, c, (op == eq || op == ne) ? builtin(Builtin::bool_) : cty);
       }
     }
     return invalid();
   }
   bool arith = types().is_arithmetic(ta) && types().is_arithmetic(tc);
   bool integral = types().is_integral(ta) && types().is_integral(tc);
-  auto arithmetic_bin = [&](ast::BinaryOp kind) {
+  auto arithmetic_bin = [&] {
     QualType t = arithmetic_conversions(a, c);
-    return bin(kind, a, c, t);
+    return bin(k, a, c, t);
   };
-  static constexpr std::array<ast::BinaryOp, 19> kinds{
-      ast::BinaryOp::mul, ast::BinaryOp::div, ast::BinaryOp::rem, ast::BinaryOp::add, ast::BinaryOp::sub,
-      ast::BinaryOp::mul, ast::BinaryOp::mul, ast::BinaryOp::lt, ast::BinaryOp::gt, ast::BinaryOp::le,
-      ast::BinaryOp::ge, ast::BinaryOp::eq, ast::BinaryOp::ne, ast::BinaryOp::bit_and, ast::BinaryOp::bit_xor,
-      ast::BinaryOp::bit_or, ast::BinaryOp::mul, ast::BinaryOp::mul, ast::BinaryOp::mul};
-  ast::BinaryOp k = kinds[std::to_underlying(op)];
   switch (op) {
   case mul:
   case div:
     if (!arith) return invalid();
-    return arithmetic_bin(k);
+    return arithmetic_bin();
   case rem:
   case bit_and:
   case bit_xor:
   case bit_or:
     if (!integral) return invalid();
-    return arithmetic_bin(k);
+    return arithmetic_bin();
   case add:
   case sub:
-    if (arith) return arithmetic_bin(k);
+    if (arith) return arithmetic_bin();
     // [expr.add]: a pointer to a complete object type and an integer; or, for `-`, two
     // pointers to the same type, giving std::ptrdiff_t (long).
     if (is_object_pointer(ta) && types().is_integral(tc)) {
