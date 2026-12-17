@@ -195,9 +195,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto* object = find_object(name)) return ast::Loc{source_item, object->first_token};
     return std::nullopt;
   };
-  const auto lookup_object = [&](ast::NameId name) {
-    if (const auto* object = find_object(name)) return object->entity;
-    return ast::EntityId::none;
+  const auto lookup_object = [&](ast::NameId name) -> std::optional<ast::DeclRef> {
+    const auto* object = find_object(name);
+    if (!object) return std::nullopt;
+    return ast::DeclRef{{in.canonical(object->type), ast::ValueCategory::lvalue, 0}, object->entity};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
@@ -278,24 +279,25 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const u32 name_token = pos++;
     const auto name = name_at(name_token);
     if (kind(pos) == semi || kind(pos) == equal) {
-      if (!in.same_type(**type, int_type)) {
-        // Every admitted object has unqualified int type. A different scalar
-        // type violates same-scope compatibility (N3096 §6.7/4), even when
-        // that type is not yet supported for a first declaration.
-        if (const auto prior = object_location(name); prior && !ast::is_void(in, **type))
-          return failure(name_token, incompatible_object_type, prior);
-        return failure(pos, unsupported_declarator);
-      }
-      if (storage == ast::Storage::static_) return failure(name_token, unsupported_object_declaration);
+      // For ordinary integer objects compatibility requires the same type,
+      // including qualification, through typedefs (N3096 §§6.2.7, 6.7/4).
+      // Check the prior declaration even for a currently unsupported scalar.
+      if (const auto* prior = find_object(name);
+          prior && !ast::is_void(in, **type) && !in.same_type(prior->type, **type))
+        return failure(name_token, incompatible_object_type, ast::Loc{source_item, prior->first_token});
+      const auto canonical = in.canonical(**type);
+      if (!admitted_integer_value(in, canonical)) return failure(pos, unsupported_declarator);
+      if (storage == ast::Storage::static_ || (kind(pos) == equal && canonical != int_type))
+        return failure(name_token, unsupported_object_declaration);
       if (const auto alias = typedefs.find(name); alias != typedefs.end())
         return failure(name_token, object_name_conflict, alias->second.at);
       if (const auto function = functions.lookup(name))
         return failure(name_token, object_name_conflict, function->first.at);
       const auto [object, fresh] = object_names.emplace(name, result.objects.size());
       if (fresh) {
-        const auto entity = bind_object ? (*bind_object)(name) : in.entities.add<ast::EntityId>(
+        const auto entity = bind_object ? (*bind_object)(name, canonical) : in.entities.add<ast::EntityId>(
             ast::mix(ast::seed("ycxx.c23.ordinary.external_int_object"), in.names.fp(name)));
-        result.objects.push_back({name, entity, name_token, std::nullopt, std::nullopt});
+        result.objects.push_back({name, entity, **type, name_token, std::nullopt, std::nullopt});
       }
       auto& declared = result.objects[object->second];
       // An initializer defines the object, including with extern. A declaration

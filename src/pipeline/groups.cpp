@@ -584,9 +584,8 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
                                   .lang = ast::LangLinkage::c, .linkage = group.linkage,
                                   .first = {item ? item_id(*item) : unit_item, ast::DeclOrd{}}});
   };
-  const auto int_type = ast::builtin(in, ast::Builtin::int_);
-  const auto bind_object = [&](ast::NameId spelling) {
-    return world.entities.entity({.kind = sema::EntityKind::variable, .name = spelling, .type = int_type,
+  const auto bind_object = [&](ast::NameId spelling, ast::QualType type) {
+    return world.entities.entity({.kind = sema::EntityKind::variable, .name = spelling, .type = type,
                                   .lang = ast::LangLinkage::c, .linkage = ast::Linkage::external});
   };
   const auto error = [&](std::uint32_t token, std::string_view text,
@@ -634,15 +633,18 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     const auto first = anchor(object.first_token);
     if (!first) return false;
     const auto entity = object.entity;
+    // The external name identifies the entity across edits. Use this TU's
+    // type for both its declaration and the defining storage.
+    const auto type = in.canonical(object.type);
     out.declared.emplace_back(entity, *first);
-    out.unit.entities.push_back({.id = entity, .name = std::string(spelling), .type = int_type,
+    out.unit.entities.push_back({.id = entity, .name = std::string(spelling), .type = type,
                                  .lang = ast::LangLinkage::c, .linkage = ast::Linkage::external, .at = *first});
     if (definition_token) {
       const auto definition = anchor(*definition_token);
       if (!definition) return false;
       const auto init = object.initializer ? object.initializer->value : ast::ConstId::none;
       object_definitions.emplace_back(*definition_token,
-                                      Variable{.entity = entity, .type = int_type, .init = init, .at = *definition});
+                                      Variable{.entity = entity, .type = type, .init = init, .at = *definition});
     }
     return true;
   };
