@@ -601,6 +601,46 @@ void character_literals() {
   check(has(pp::preprocess("'a\u00e9'"), LexDiag::multichar_not_single_unit), "multichar with é");
 }
 
+// N3096 §§6.4.3, 6.4.4.4, 6.4.5 and [lex.ccon], [lex.string].
+// Decode the same spellings in both languages, including a continued token.
+void string_escape_languages() {
+  using lex::SourceLanguage;
+  using Error = std::tuple<std::size_t, std::uint32_t, LexDiag>;
+  const auto decode = [](std::string_view first, std::string_view second, bool c) {
+    lex::Literal a, b;
+    a.spelling = first;
+    b.spelling = second;
+    std::array run{&a, &b};
+    std::vector<Error> errors;
+    auto report = [&](std::size_t token, std::uint32_t offset, LexDiag kind, auto, auto) {
+      errors.emplace_back(token, offset, kind);
+    };
+    if (c) lex::concatenate_strings(run, report, SourceLanguage::c);
+    else lex::concatenate_strings(run, report);
+    return std::pair{std::move(a), std::move(errors)};
+  };
+  for (const auto& [spelling, kind] : std::array{
+           std::pair{R"("a\x{41}")", LexDiag::empty_escape},
+           std::pair{R"("a\o{101}")", LexDiag::unknown_escape},
+           std::pair{R"("a\u{41}")", LexDiag::ucn_incomplete},
+           std::pair{R"("a\N{LATIN CAPITAL LETTER A}")", LexDiag::ucn_incomplete}}) {
+    for (std::size_t i : {0u, 1u}) {
+      const auto first = i == 0 ? spelling : R"("b")";
+      const auto second = i == 1 ? spelling : R"("b")";
+      const auto [bad, errors] = decode(first, second, true);
+      check(bad.bad && bad.units.empty() && errors == std::vector{Error{i, 2, kind}}, spelling);
+      const auto [good, diagnostics] = decode(first, second, false);
+      check(!good.bad && diagnostics.empty() && good.units == units(i == 0 ? "aAb" : "baA"), spelling);
+    }
+  }
+  const auto [escaped, errors] = decode(R"("\\x{41}\\o{101}")", R"("\\u{41}\\N{LATIN CAPITAL LETTER A}")", true);
+  check(!escaped.bad && errors.empty() && escaped.units == units(R"(\x{41}\o{101}\u{41}\N{LATIN CAPITAL LETTER A})"),
+        "escaped backslashes introduce no additional escape sequence");
+  const auto [fixed, diagnostics] = decode(R"("\u00E9\x41")", R"("B\101\U0001F600")", true);
+  check(!fixed.bad && diagnostics.empty() && fixed.units == units("\u00E9ABA\U0001F600"),
+        "C fixed-width UCNs and numeric escapes stop at the spelling boundary");
+}
+
 void string_literals() {
   auto run = [](std::string_view s) {
     auto p = pp::preprocess(s);
@@ -778,6 +818,7 @@ int main() {
   floating_literals();
   number_classifier_languages();
   character_literals();
+  string_escape_languages();
   string_literals();
   directives();
   locations_and_flags();
