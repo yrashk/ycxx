@@ -19,7 +19,9 @@ NATIVE = [
 ]
 
 
-def page(checkout):
+def page(checkout, current=None):
+    if current is not None and current['revision'] != checkout:
+        current = None
     snapshot = tomllib.loads((Path(__file__).resolve().parents[1] / 'c23.toml').read_text())
     rev = snapshot['revision']
     run = f'{REPO_URL}/actions/runs/{snapshot["run"]}'
@@ -31,7 +33,7 @@ def page(checkout):
     html = [f'<div class="label">Language support · C</div><h1>{title}</h1>',
             '<p class="lede">Build a small C program or call between C and C++ on x86-64 Linux.</p>',
             '<nav class="doc-tools"><a href="../guides/c23/">Compile an example →</a>'
-            '<a href="#corpus">Browse cases</a><a href="../data/c23-coverage.json">JSON</a></nav>',
+            '<a href="#current">Browse cases</a><a href="../data/c23-coverage.json">JSON</a></nav>',
             f'<p class="note">First native build · {date} UTC · compiler '
             f'<a href="{REPO_URL}/commit/{rev}"><code>{rev[:12]}</code></a> · '
             f'site <code>{escape(checkout[:12])}</code></p><div class="prose">']
@@ -47,7 +49,45 @@ def page(checkout):
         html.append(f'<p>{escape(text)}</p>')
         md.append(text)
 
-    heading('Native checks on x86-64 Linux', 'native')
+    heading('Regular corpus at this checkout', 'current')
+    if current is None:
+        paragraph('Complete verified reports are unavailable for this site revision. The first native build below '
+                  'has its own dated results.')
+    else:
+        url = f'{REPO_URL}/actions/runs/{current["run"]}'
+        label = f'CI run {current["run"]} · {current["date"]}'
+        html.append(f'<p><a href="{url}">{escape(label)}</a></p>')
+        md.append(f'[{label}]({url})')
+        results = current['results']
+        names = sorted(results['linux-x86_64'])
+        paragraph(f'Each host reported all {len(names)} standalone C23 cases at {checkout[:12]}. '
+                  'UNSUPPORTED means the driver could not run that check. The reports give no separate '
+                  'measurements by compatibility profile or cold versus resident execution.')
+        stages = [('pp', 'Preprocessing'), ('accept', 'Syntax · valid programs'),
+                  ('reject', 'Syntax · diagnostics'), ('run', 'Execution')]
+        for suffix, stage in stages:
+            tests = [name for name in names if name.endswith(f'.{suffix}.c')]
+            if not tests:
+                continue
+            title_line = f'{stage} · {len(tests)} cases'
+            html.append(f'<details class="case-program"><summary>{title_line}</summary>')
+            md.append('### ' + title_line)
+            for host, host_name in HOSTS.items():
+                totals = Counter(results[host][name] for name in tests)
+                counts = ', '.join(f'{count} {code}' for code, count in sorted(totals.items()))
+                paragraph(f'{host_name} · {counts}')
+            html.append('<table><thead><tr><th>Case</th>' +
+                        ''.join(f'<th>{name}</th>' for name in HOSTS.values()) + '</tr></thead><tbody>')
+            table = ['| Case | ' + ' | '.join(HOSTS.values()) + ' |', '|---|---|---|---|']
+            for name in tests:
+                url = f'{REPO_URL}/blob/{checkout}/tests/{quote(name)}'
+                codes = [results[host][name] for host in HOSTS]
+                html.append(f'<tr><td><a href="{url}"><code>{escape(name)}</code></a></td>' +
+                            ''.join(f'<td>{code}</td>' for code in codes) + '</tr>')
+                table.append(f'| [`{name}`]({url}) | ' + ' | '.join(codes) + ' |')
+            html.append('</tbody></table></details>')
+            md.append('\n'.join(table))
+    heading('First native build on x86-64 Linux', 'native')
     paragraph('Three focused tests passed outside the regular corpus. Native execution on other targets, '
               'the full hosted library and freestanding support remain unmeasured here.')
     html.append('<ul>')
@@ -56,7 +96,7 @@ def page(checkout):
         md.append(f'[`{name}`]({source}{path}) · {note}')
     html.append('</ul>')
 
-    heading('Regular C23 corpus', 'corpus')
+    heading('Regular corpus at the first native build', 'corpus')
     cases = []
     groups = []
     for group in snapshot['group']:
@@ -76,7 +116,7 @@ def page(checkout):
     for label, links, lines in groups:
         html.append(f'<details class="case-program"><summary>{escape(label)}</summary><ul>{"".join(links)}</ul></details>')
         md.extend(['### ' + label, '\n'.join(lines)])
-    heading('CI evidence', 'evidence')
+    heading('First native build logs', 'evidence')
     paragraph('The x86-64 Linux log includes the native checks. Expand each group above for links to the tested sources.')
     for host, urls in hosts.items():
         for i, url in enumerate(urls, 1):
@@ -84,7 +124,7 @@ def page(checkout):
             html.append(f'<p><a href="{url}">{label}</a></p>')
             md.append(f'[{label}]({url})')
     html.append('</div>')
-    data = dict(checkout=checkout, revision=rev, date=date, hosts=hosts, cases=cases,
+    data = dict(checkout=checkout, current=current, revision=rev, date=date, hosts=hosts, cases=cases,
                 native=[dict(name=n, source=source + path, outcome='PASS', host='linux-x86_64', check=note)
                         for n, path, note in NATIVE])
     return Page('c23/', title, description, 'c23', '\n'.join(html), '\n\n'.join(md)), data

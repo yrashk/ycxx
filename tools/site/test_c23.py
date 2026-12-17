@@ -4,10 +4,11 @@
 from collections import Counter
 from contextlib import redirect_stderr
 from hashlib import sha256
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import sys
+import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -153,4 +154,46 @@ for name in ('own/c23/../outside.pp.c', 'own/c23/<img>.pp.c'):
                 row['name'] = name
     invalid(bad, {name: 'preprocess', reject: 'reject', run: 'run'})
 
+# Exercise the network boundary with synthetic GitHub responses. An unrelated
+# run, a swapped archive or a corrupt member leaves the historical page intact.
+def refresh(run_change=None, artifact_change=None, bad_zip=False):
+    repository = dict(id=7, full_name='yrashk/ycxx')
+    run = dict(id=1234, head_branch='main', event='push', path='.github/workflows/ci.yml',
+               head_sha=checkout, repository=repository, head_repository=repository,
+               status='completed', conclusion='success', updated_at=current['date'])
+    run.update(run_change or {})
+    origin = dict(id=1234, head_branch='main', head_sha=checkout, repository_id=7, head_repository_id=7)
+    listing, blobs = [], {}
+    for i, (key, report_data) in enumerate(fixtures().items(), 1):
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, 'w') as z:
+            z.writestr('report.json', json.dumps(report_data))
+        blob = b'invalid' if bad_zip else buf.getvalue()
+        blobs[f'artifacts/{i}/zip'] = blob
+        listing.append(dict(id=i, name=key, size_in_bytes=len(blob), expired=False, workflow_run=origin,
+                            digest='sha256:' + sha256(blob).hexdigest()))
+    listing[0].update(artifact_change or {})
+
+    def response(path, *args):
+        if path.startswith('workflows/ci.yml/runs?'):
+            return json.dumps(dict(workflow_runs=[run]))
+        if path.startswith('runs/1234/artifacts?'):
+            return json.dumps(dict(artifacts=listing, total_count=4))
+        return blobs[path]
+
+    with patch.object(c23_reports, 'api', response), patch.object(c23_reports, 'inventory', return_value=expected), \
+            redirect_stderr(StringIO()):
+        return c23_reports.fetch(Path.cwd(), checkout)
+
+
+assert refresh() == current
+for mutation in ({'event': 'pull_request'}, {'head_branch': 'topic'}, {'head_sha': revision},
+                 {'path': '.github/workflows/pages.yml'}, {'head_repository': {'full_name': 'outside/ycxx'}},
+                 {'conclusion': 'cancelled'}, {'updated_at': unsafe}):
+    assert refresh(run_change=mutation) is None
+for mutation in ({'expired': True}, {'digest': 'sha256:' + '0' * 64}, {'size_in_bytes': 1 << 30}):
+    assert refresh(artifact_change=mutation) is None
+assert refresh(bad_zip=True) is None
+with patch.object(c23_reports, 'MAX_REPORT', 5):
+    assert refresh() is None
 print('site C23 evidence: ok')

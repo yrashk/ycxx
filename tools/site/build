@@ -36,7 +36,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
-from sitegen import c23, features, issues, layout, openmp, pages, playground, proposals  # noqa: E402
+from sitegen import c23, c23_reports, features, issues, layout, openmp, pages, playground, proposals  # noqa: E402
 from sitegen.md import Linker, Renderer  # noqa: E402
 
 HOST = 'darwin-arm64'   # the target measured by main CI's feature-map job
@@ -285,7 +285,8 @@ def main():
     site_pages = [pages.home_page(REPO, renderer, fm, graph, pipes, demo is not None), playground.try_page(REPO, play)]
     site_pages += pages.guide_pages(REPO, renderer, config)
     site_pages += features.pages(fm, nodes, (REPO / 'tools/feature-map/features.toml').read_text())
-    c_page, c_data = c23.page(commit)
+    current = c23_reports.fetch(REPO, commit) if args.fetch and args.repo == c23_reports.REPO else None
+    c_page, c_data = c23.page(commit, current)
     draft, draft_data = pages.draft_page(fm)
     compat, compat_data = pages.compat_page(REPO)
     site_pages += [c_page, openmp.page(omp), draft, compat, proposals.page(REPO, raw), pages.pipeline_page(pipes),
@@ -307,7 +308,7 @@ def main():
     data.mkdir(exist_ok=True)
     data_files = [('features.json', 'the feature map: every feature with rank, status, usage, coverage, clauses, issues and probe program, '
                    'the complete coverage case inventory, and the draft\'s clauses with their examples (tools/feature-map/feature-map json)'),
-                  ('c23-coverage.json', 'experimental C23 activation results by stage and host with named native tests and compiler revision'),
+                  ('c23-coverage.json', 'C23 driver verdicts by host when available, plus the first native build and its named tests'),
                   ('openmp-coverage.json', 'OpenMP feature families with weights, named checks, Linux test outcomes, and issue links'),
                   ('draft-coverage.json', 'every clause of the draft\'s core chapters with the examples ycxx passes, own and in its subtree'),
                   ('compatibility.json', 'docs/compatibility.toml as JSON: each divergence between the draft, GCC and Clang, and what each -fcompat mode does')]
