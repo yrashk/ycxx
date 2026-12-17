@@ -466,6 +466,31 @@ int main() {
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
 
+  // Exercise N3096 §6.5.2.2 calls at the §5.2.4.1 parenthesis nesting scale.
+  // YCXX counts each call in the same 128-level expression depth budget.
+  for (const auto depth : {63u, 129u}) {
+    std::string text = "int id(int); int run(void) { return ";
+    const auto outermost = text.size();
+    for (unsigned i = 0; i < depth; ++i) text += "id(";
+    text += '1';
+    text.append(depth, ')');
+    text += "; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/call-depth.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty(), "preprocess nested one-argument calls");
+    if (depth == 63) {
+      check(tu && tu->size() == 2 && tu->back().definition &&
+            in.ast.width(returned_expression(in, *tu->back().definition)) == 3 * depth + 1,
+            "retain the entire nested call expression at 63 levels");
+    } else {
+      const auto* error = tu ? nullptr : std::get_if<c23::IntReturnBodyError>(&tu.error().failure);
+      check(error && has_return_problem(*error, c23::IntExpressionProblem::nested_too_deeply) &&
+            tu.error().at.item == item && tu.error().at.offset < input.region.locs.size() &&
+            input.region.locs[tu.error().at.offset].offset == outermost,
+            "the 129th enclosing call exceeds the expression budget at the outermost designator");
+    }
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem) {
     const auto input = pp::preprocess(session, text, "/c23-unit/error.c");
