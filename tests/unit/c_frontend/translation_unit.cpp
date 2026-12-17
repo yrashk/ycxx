@@ -36,6 +36,10 @@ public:
   }
 };
 
+auto function_declarations(c23::FileScopeDeclarations&& declarations) {
+  return std::move(declarations.functions);
+}
+
 ast::NodeId returned_expression(const ast::Interners& in, const c23::FunctionDefinition& definition) {
   const auto compound = in.ast.get<ast::Compound>(definition.body.tree);
   const auto stmt = in.ast.children(compound.stmts).back();
@@ -61,7 +65,8 @@ void direct_call_statements() {
   pp::Session session(host, config);
   std::pmr::monotonic_buffer_resource arena;
   const auto analyze = [&](const pp::Region& region) {
-    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena)
+        .transform(function_declarations);
   };
   for (const auto spelling : {std::string_view("int"), std::string_view("void")}) {
     const auto source = std::format("{} record_sample(int); "
@@ -399,7 +404,8 @@ void sizeof_typedef_names() {
   pp::Session session(host, config);
   std::pmr::monotonic_buffer_resource arena;
   const auto analyze = [&](const pp::Region& region) {
-    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena)
+        .transform(function_declarations);
   };
   const auto input = pp::preprocess(session,
       "#include \"sizeof-types.h\"\n"
@@ -481,7 +487,8 @@ int main() {
   const auto other_owner = ast::seed("/c23-unit/other.c");
   std::pmr::monotonic_buffer_resource arena;
   auto analyze = [&](const pp::Region& region, ast::Fp128 tu) {
-    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, tu, item, region, &arena);
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, tu, item, region, &arena)
+        .transform(function_declarations);
   };
 
   HeaderHost host;
@@ -494,7 +501,8 @@ int main() {
   const ast::Loc first_cv{item, 2};
   const ast::Loc second_cv{item, 8};
   for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
-    const auto redeclared = c23::analyze_translation_unit(in, target, mode, owner, item, result_cv.region, &arena);
+    const auto redeclared = c23::analyze_translation_unit(in, target, mode, owner, item, result_cv.region, &arena)
+                                .transform(function_declarations);
     if (mode == ast::Compatibility::clang) {
       const auto* conflict = redeclared ? nullptr : std::get_if<c23::FunctionDeclarationError>(&redeclared.error().failure);
       check(conflict && conflict->problem == c23::FunctionDeclarationProblem::incompatible_type &&
@@ -1990,7 +1998,7 @@ int main() {
   reject.operator()<c23::PrototypeError>("int f(int x, int x);", "x", 10, [](auto error) {
     return error.problem == c23::PrototypeProblem::repeated_parameter_name;
   });
-  reject.operator()<c23::TranslationUnitProblem>("int value;", ";", {}, [](auto problem) {
+  reject.operator()<c23::TranslationUnitProblem>("float value;", ";", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_declarator;
   });
   reject.operator()<c23::TranslationUnitProblem>("inline int f(void) { return 1; }", "inline", {}, [](auto problem) {
