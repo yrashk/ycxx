@@ -647,6 +647,113 @@ class NamedRuntimeChecks(unittest.TestCase):
 
 
 class PeerObjects(unittest.TestCase):
+    def test_c23_companions_link_with_cut_and_select_consumers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            tests = repo / 'tests'
+            suite = tests / 'own/c23/abi'
+            suite.mkdir(parents=True)
+            names = ('sibling.c', 'sibling.cpp', 'other.C')
+            for name in names:
+                (suite / name).touch()
+            path = suite / 'caller.run.c'
+            path.write_text('// FLAGS: -O1\n// PEER-WITH: clang\n' + ''.join(f'// PEER: {n}\n' for n in names))
+            (suite / 'second.run.c').write_text('// PEER: sibling.c\n')
+            (suite / 'unrelated.run.c').touch()
+            tests_found = discover.discover(tests)
+            first, second, _ = tests_found
+            for name in names:
+                with self.subTest(companion=name):
+                    selected, _ = state.affected([f'tests/own/c23/abi/{name}'], tests_found)
+                    self.assertEqual(selected, [first, second] if name == 'sibling.c' else [first])
+            selected, _ = state.affected(['tests/own/c23/abi/sibling.c', 'tests/own/c23/abi/sibling.cpp'], tests_found)
+            self.assertEqual(selected, [first, second])
+
+            target = ['--target=aarch64-linux-gnu', '--sysroot=/example/sysroot']
+            clang = toolchain.Compiler('clang', 'clang-23', {'run'}, target_flags=target, standard='c23')
+            cut = toolchain.Compiler('ycxx', 'ycxx-stub', {'run'}, target_flags=target, standard='c23')
+            ctx = kinds.Ctx(repo, cut, {'clang': clang, 'ycxx': cut}, 'clang', repo / 'work', 60)
+            with mock.patch.object(kinds, 'run', return_value=Run(0, '', '', 0)) as run:
+                code, output, _ = kinds.execute(first, ctx)
+            self.assertEqual(code, 'PASS', output)
+            self.assertEqual(run.call_count, len(names) + 2)
+            commands = [call.args[2] for call in run.call_args_list]
+            objects = [cmd[-1] for cmd in commands[:-2]]
+            self.assertEqual(len(set(objects)), len(names))
+            work = ctx.work / first.id
+            self.assertTrue(all(Path(obj).parent == work for obj in objects))
+            for index, name in enumerate(names):
+                language = ['-x', 'c', '-std=c23'] if name.endswith('.c') else ['-std=c++26']
+                self.assertEqual(run.call_args_list[index].kwargs['cwd'], suite)
+                self.assertEqual(commands[index], [clang.exe, *language, *target, '-fno-exceptions',
+                                                   '-c', name, '-o', objects[index]])
+            executable = work / 'ycxx.out'
+            self.assertEqual(commands[-2], cut.build(path, executable, ['-O1', *objects]))
+            self.assertEqual(commands[-1], [executable])
+
+    def test_invalid_c23_companions_never_invoke_a_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            suite = repo / 'tests/own/c23/abi'
+            suite.mkdir(parents=True)
+            for name in ('valid.c', '-option.c', '@response.cpp', 'other.h', '../outside.c'):
+                (suite / name).touch()
+            (suite / 'directory.c').mkdir()
+            (suite / 'linked.c').symlink_to(suite / 'valid.c')
+            (suite / 'escaped.c').symlink_to(suite.parent / 'outside.c')
+            clang = toolchain.Compiler('clang', 'clang-23', {'run', 'syntax', 'preprocess'}, standard='c23')
+            ctx = kinds.Ctx(repo, clang, {'clang': clang}, 'clang', repo / 'work', 60)
+            invalid = ('../outside.c', str(suite / 'valid.c'), 'linked.c', 'escaped.c',
+                       '-option.c', '@response.cpp', 'missing.cpp', 'other.h', 'bad.run.c', 'directory.c', '')
+            cases = [('run', f'// PEER: valid.c\n// PEER: {name}\n') for name in invalid]
+            cases += [(kind, '// PEER: valid.c\n') for kind in ('accept', 'reject', 'pp')]
+            cases += [('run', '// PEER-WITH: clang\n'),
+                      ('run', '// PEER: valid.c\n// PEER-WITH: clang\n// PEER-WITH: clang\n'),
+                      ('run', '// REQUIRES: unavailable\n// PEER: missing.cpp\n')]
+            for kind, directives in cases:
+                with self.subTest(kind=kind, directives=directives):
+                    path = suite / f'bad.{kind}.c'
+                    path.write_text(directives + 'int main(void) { return 0; }\n')
+                    test, = discover.discover(repo / 'tests')
+                    with mock.patch.object(Transcript, 'run', return_value=Run(0, '', '', 0)) as run:
+                        code, output, steps = kinds.execute(test, ctx)
+                    path.unlink()
+                    run.assert_not_called()
+                    self.assertEqual(code, 'UNRESOLVED', output)
+                    self.assertIn('PEER', output)
+                    self.assertEqual(steps, [])
+
+    def test_c23_main_calls_same_stem_c_and_cpp_peers(self):
+        compilers = toolchain.discover(REPO, standard='c23')
+        if why := compilers['clang'].lacks('run'):
+            self.skipTest(why)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            suite = repo / 'tests/own/c23/abi'
+            suite.mkdir(parents=True)
+            (suite / 'sibling.c').write_text(
+                '#if defined(__cplusplus) || !defined(__STDC_VERSION__) || __STDC_VERSION__ < 202311L\n'
+                '#error expected C23\n#endif\n'
+                'int from_c(int n) { return n + 2; }\n')
+            (suite / 'sibling.cpp').write_text(
+                'static_assert(__cplusplus > 202302L);\n'
+                'extern "C" int from_cpp(int n) { return n * 4; }\n')
+            (suite / 'caller.run.c').write_text(
+                '// PEER: sibling.c\n// PEER: sibling.cpp\n// EXIT: 42\n'
+                '#if defined(__cplusplus) || !defined(__STDC_VERSION__) || __STDC_VERSION__ < 202311L\n'
+                '#error expected C23\n#endif\n'
+                'int from_c(int);\nint from_cpp(int);\n'
+                'int main(void) { return from_c(from_cpp(10)); }\n')
+            test, = discover.discover(repo / 'tests')
+            for name in toolchain.ORACLES:
+                with self.subTest(cut=name):
+                    cut = compilers[name]
+                    if why := cut.lacks('run'):
+                        self.skipTest(why)
+                    ctx = kinds.Ctx(repo, cut, compilers, 'clang', repo / 'work', 120)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, 'PASS', output)
+
     def test_mixed_companions_keep_target_and_link_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
