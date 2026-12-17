@@ -115,8 +115,7 @@ std::expected<ast::NodeId, DirectIntCallError> analyze_direct_int_call(
         using enum ast::ValueCategory;
         value = builder.add(ast::Unary{{int_pointer, prvalue, 0}, ast::UnaryOp::address_of, {object.node, 1}}, 2);
         if (params[arguments.size()] == const_int_pointer)
-          value = builder.add(ast::ImplicitConversion{{const_int_pointer, prvalue, 0},
-              ast::ConversionKind::qualification, ast::EntityId::none, {value, 0}}, 2);
+          value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::qualification, const_int_pointer), 2);
       } else {
         // Reading the object applies lvalue conversion (both drafts §6.3.2.1/2).
         value = convert_int_expression(builder, object, int_type);
@@ -134,8 +133,8 @@ std::expected<ast::NodeId, DirectIntCallError> analyze_direct_int_call(
   // Keep the written name as a declaration reference for source navigation.
   const auto designator = builder.add(ast::DeclRef{{type, ast::ValueCategory::lvalue, 0}, declaration.entity}, 1);
   const auto pointer = ast::pointer_to(in, type);
-  const auto callee = builder.add(ast::ImplicitConversion{{pointer, ast::ValueCategory::prvalue, 0},
-      ast::ConversionKind::function_to_pointer, ast::EntityId::none, {designator, 0}}, 1);
+  const auto callee = builder.add(
+      ast::builtin_conversion(designator, ast::ConversionKind::function_to_pointer, pointer), 1);
 
   // Naming the function, forming a live local's address, evaluating a literal and
   // reading initialized nonvolatile int objects have no side effects and cannot trap.

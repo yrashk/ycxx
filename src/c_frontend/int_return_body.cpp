@@ -163,11 +163,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3220 §6.5.4.2/2,4). The pointed-to int read already has the return type.
     using enum ast::ValueCategory;
     const auto object = builder.add(ast::LocalRef{{pointer_type, lvalue, 0}, *index}, 1);
-    const auto address = builder.add(ast::ImplicitConversion{{ast::without_cv(pointer_type), prvalue, 0},
-        ast::ConversionKind::lvalue_to_rvalue, ast::EntityId::none, {object, 0}}, 1);
+    const auto address = builder.add(
+        ast::builtin_conversion(object, ast::ConversionKind::lvalue_to_rvalue, ast::without_cv(pointer_type)), 1);
     const auto referent = builder.add(ast::Unary{{*pointee, lvalue, 0}, ast::UnaryOp::deref, {address, 1}}, 2);
-    return builder.add(ast::ImplicitConversion{{int_type, prvalue, 0},
-        ast::ConversionKind::lvalue_to_rvalue, ast::EntityId::none, {referent, 0}}, 2);
+    return builder.add(ast::builtin_conversion(referent, ast::ConversionKind::lvalue_to_rvalue, int_type), 2);
   };
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
     const u32 expression_at = at + 1;
@@ -224,8 +223,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // The controlling expression is its own full expression. Convert the admitted integer
     // value by comparing against zero in its own type (N3096 §§6.8, 6.8.4.1, N3220 §§6.8.1, 6.8.5.2).
     const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
-    const auto truth = builder.add(ast::ImplicitConversion{{bool_type, ast::ValueCategory::prvalue, 0},
-        ast::ConversionKind::boolean, ast::EntityId::none, {value, 0}}, close_paren - condition_at);
+    const auto truth = builder.add(
+        ast::builtin_conversion(value, ast::ConversionKind::boolean, bool_type), close_paren - condition_at);
     const u32 then_at = close_paren + 1;
     const auto then_end = return_end(then_at);
     if (!then_end) return std::unexpected(then_end.error());
