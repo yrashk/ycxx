@@ -620,6 +620,68 @@ func @main {
 )");
 }
 
+void update_results() {
+  // N3096 §§6.5.3.1, 6.5.2.4 and [expr.pre.incr], [expr.post.incr].
+  // One address, load and store. C prefix returns the stored value, postfix
+  // returns the original value, and the address of C++ prefix is the object.
+  using enum ast::UnaryOp;
+  struct Step {
+    ast::UnaryOp prefix, postfix;
+    std::string_view arithmetic;
+  };
+  constexpr Step steps[] = {{pre_inc, post_inc, "add"}, {pre_dec, post_dec, "sub"}};
+  for (const auto& [prefix, postfix, arithmetic] : steps) {
+    const auto integer = [&](ast::UnaryOp op, bool address, std::string_view result) {
+      World w;
+      Body b{w};
+      auto counter = b.global(w.f.entity("counter"), w.int_t);
+      auto value = b.un(op, address ? b.lv(w.int_t) : b.pr(w.int_t), counter);
+      auto type = w.int_t;
+      if (address) {
+        type = ast::pointer_to(w.in, type);
+        value = b.un(address_of, b.pr(type), value);
+      }
+      auto body = b.finish(b.block({b.ret(value)}));
+      expect(w, {w.f.entity("update"), w.fn(type, {}), {}}, body, std::format(R"(
+func @update {{
+^0(%0: !state):
+  %1: int* = global [@counter]
+  %2: int = load %0, %1 [int, /]
+  %3: int = const [#1]
+  %4: int = {} nsw %2, %3
+  %5: !state = store %0, %1, %4 [int, /]
+  ret %5, {}
+}}
+)", arithmetic, result));
+    };
+    integer(prefix, false, "%4");
+    integer(postfix, false, "%2");
+    integer(prefix, true, "%1");
+
+    // N3096 §§6.3.1.1–2. Both 2 and -1 convert to true. The stored
+    // value and the prefix result must use the same normalized bool.
+    for (const auto op : {prefix, postfix}) {
+      World w;
+      Body b{w};
+      auto flag = b.global(w.f.entity("flag"), w.bool_t);
+      auto body = b.finish(b.block({b.ret(b.un(op, b.pr(w.bool_t), flag))}));
+      expect(w, {w.f.entity("update"), w.fn(w.bool_t, {}), {}}, body, std::format(R"(
+func @update {{
+^0(%0: !state):
+  %1: bool* = global [@flag]
+  %2: bool = load %0, %1 [bool, /]
+  %3: int = iconv %2
+  %4: int = const [#1]
+  %5: int = {} nsw %3, %4
+  %6: bool = tobool %5
+  %7: !state = store %0, %1, %6 [bool, /]
+  ret %7, {}
+}}
+)", arithmetic, op == prefix ? "%6" : "%2"));
+    }
+  }
+}
+
 void globals_and_pointers() {
   // int counter = 3;  int next() { counter++; return counter; }
   {
@@ -941,6 +1003,7 @@ int main() {
   recursion_and_promotions();
   hello_world();
   ellipsis();
+  update_results();
   globals_and_pointers();
   more_expressions();
   unsequenced();
