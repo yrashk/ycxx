@@ -297,6 +297,8 @@ tests = [
   "object-reads/external-reader.run.c",
   "object-reads/prior-extern.run.c",
   "procedural/mixed",
+  "typed-objects/extern-only.accept.c",
+  "typed-objects/shared-storage.run.c",
   "unary-address/global-identity.run.c",
 ]
 
@@ -343,6 +345,10 @@ tests = [
   "narrow-abi/plain-vs-signed.reject.c",
   "narrow-abi/plain-vs-unsigned.reject.c",
   "static-assertions/unsigned-wrap.accept.c",
+  "typed-objects/bool-byte.reject.c",
+  "typed-objects/distinct-ranks.reject.c",
+  "typed-objects/plain-signed.reject.c",
+  "typed-objects/plain-unsigned.reject.c",
 ]
 
 [[clauses]]
@@ -378,6 +384,11 @@ tests = [
   "external-int/rank-conflict.reject.c",
   "external-int/signedness-conflict.reject.c",
   "external-int/tentative.run.c",
+  "typed-objects/changed-signedness.reject.c",
+  "typed-objects/distinct-ranks.reject.c",
+  "typed-objects/extern-only.accept.c",
+  "typed-objects/plain-signed.reject.c",
+  "typed-objects/plain-unsigned.reject.c",
 ]
 
 [[clauses]]
@@ -1316,6 +1327,11 @@ tests = [
   "pointer-typedef/dropped-pointer-qualifier.reject.c",
   "pointer-typedef/moved-qualifier.reject.c",
   "pointer-typedef/repeated-aliases.accept.c",
+  "typed-objects/bool-byte.reject.c",
+  "typed-objects/changed-signedness.reject.c",
+  "typed-objects/distinct-ranks.reject.c",
+  "typed-objects/plain-signed.reject.c",
+  "typed-objects/plain-unsigned.reject.c",
   "typedef-chain/alias-after-function.reject.c",
   "typedef-chain/changed-qualification.reject.c",
   "typedef-chain/changed-signedness.reject.c",
@@ -1578,6 +1594,7 @@ tests = [
   "string-length/mutable-copies.run.c",
   "string-length/plain-char-byte.run.c",
   "string-length/too-short.reject.c",
+  "typed-objects/zero-reads.run.c",
   "unary-address/discarded-qualifier.reject.c",
 ]
 
@@ -1912,6 +1929,9 @@ tests = [
   "object-reads/condition.run.c",
   "object-reads/initialized-return.run.c",
   "object-reads/prior-extern.run.c",
+  "typed-objects/extern-only.accept.c",
+  "typed-objects/shared-storage.run.c",
+  "typed-objects/zero-reads.run.c",
 ]
 
 [[clauses]]
