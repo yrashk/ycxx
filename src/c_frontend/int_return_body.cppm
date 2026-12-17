@@ -32,6 +32,7 @@ enum class IntReturnBodyProblem {
   missing_indirection_operand,
   unsupported_indirection,
   indirection_requires_pointer,
+  unmodifiable_pointer_increment,
   expected_while_open_paren,
   expected_while_close_paren,
   expected_while_compound_close,

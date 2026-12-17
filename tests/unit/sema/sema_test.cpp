@@ -187,6 +187,57 @@ int report() { return inspect("Q", "", "A\0B", "\x41" "\000" "B", u"A\0B"); }
         "constant identity includes the element type and the full decoded sequence");
 }
 
+void qualified_array_expression_decay() {
+  constexpr std::string_view source = R"cpp(
+using Row = int[3];
+using Matrix = Row[2];
+extern const volatile Matrix grid;
+extern const int unbounded[];
+int inspect(const volatile int (*)[3], const volatile int*, const int*, const char*);
+int probe(int row) { return inspect(grid, grid[row], unbounded, "ok"); }
+)cpp";
+  Analysed a(source);
+  const bool clean = a.pre.diags.empty() && a.diags().empty();
+  check(clean, "qualified arrays and an ordinary string pass to their element pointers");
+  if (!clean) return;
+  const auto stmt = a.children(a.get<ast::Compound>(a.body(a.its.top.back()).tree).stmts).front();
+  const auto returned = a.get<ast::Return>(stmt.id).value;
+  const auto args = a.children(a.get<ast::Call>(returned.id).args);
+  check(args.size() == 4, "all four array arguments are present");
+  if (args.size() != 4) return;
+
+  const auto element = ast::builtin(a.ins, Builtin::int_, ast::Cv::const_volatile);
+  const auto const_int = ast::builtin(a.ins, Builtin::int_, ast::Cv::const_);
+  const auto const_char = ast::builtin(a.ins, Builtin::char_, ast::Cv::const_);
+  const auto bound = ast::int_value(a.ins, a.w.target, Builtin::int_, 3);
+  const auto row = ast::array_of(a.ins, a.w.target, element, bound);
+  const std::array expected{row, element, const_int, const_char};
+  const std::array spellings{"grid,", "grid[row]", "unbounded,", "\"ok\""};
+  const auto brace = std::ranges::find(a.pre.region.tokens, lex::Tk::l_brace, &lex::Tok::kind);
+  const auto call_at = static_cast<ast::u32>(brace - a.pre.region.tokens.begin()) + stmt.at + returned.at;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    check(a.is<ast::ImplicitConversion>(args[i].id), "the argument has an explicit decay");
+    if (!a.is<ast::ImplicitConversion>(args[i].id)) continue;
+    const auto decay = a.get<ast::ImplicitConversion>(args[i].id);
+    check(decay.conversion == ConversionKind::array_to_pointer &&
+          decay.info.category == ast::ValueCategory::prvalue && decay.operand.at == 0 &&
+          a.ins.canonical(decay.info.type) == ast::pointer_to(a.ins, expected[i]) &&
+          a.pre.region.site(call_at + args[i].at).offset == source.find(spellings[i]), spellings[i]);
+    if (i == 1) {
+      check(a.is<ast::Subscript>(decay.operand.id), "the row is selected by the C++ subscript node");
+      if (!a.is<ast::Subscript>(decay.operand.id)) continue;
+      const auto subscript = a.get<ast::Subscript>(decay.operand.id);
+      check(a.ins.canonical(subscript.info.type) == row && subscript.info.category == ast::ValueCategory::lvalue &&
+            subscript.base.at == 0 && subscript.index.at == 2 && a.is<ast::ImplicitConversion>(subscript.base.id),
+            "row selection keeps its qualified array type and located operands");
+      if (!a.is<ast::ImplicitConversion>(subscript.base.id)) continue;
+      const auto outer = a.get<ast::ImplicitConversion>(subscript.base.id);
+      check(outer.conversion == ConversionKind::array_to_pointer &&
+            a.ins.canonical(outer.info.type) == ast::pointer_to(a.ins, row), "the outer array decays to a row pointer");
+    }
+  }
+}
+
 void declaration_annotations() {
   Analysed a(R"cpp(
 enum class Role { linear = 2, consumes = 5 };
@@ -730,6 +781,61 @@ void constants() {
   check(value(5) == sema::ConstId::none, "zero-initialized");
   check(a.decl(0).linkage == ast::Linkage::internal && a.decl(2).linkage == ast::Linkage::external,
         "a const variable has internal linkage");
+}
+
+void assignment_operators() {
+  using lex::Tk;
+  using AsgOp = sema::Sema::AsgOp;
+  using ast::AssignOp;
+  struct Case {
+    Tk token;
+    AsgOp sema;
+    AssignOp ast;
+  };
+  constexpr Case cases[] = {
+      {Tk::equal, AsgOp::assign, AssignOp::assign},
+      {Tk::starequal, AsgOp::mul, AssignOp::mul},
+      {Tk::slashequal, AsgOp::div, AssignOp::div},
+      {Tk::percentequal, AsgOp::rem, AssignOp::rem},
+      {Tk::plusequal, AsgOp::add, AssignOp::add},
+      {Tk::minusequal, AsgOp::sub, AssignOp::sub},
+      {Tk::lesslessequal, AsgOp::shl, AssignOp::shl},
+      {Tk::greatergreaterequal, AsgOp::shr, AssignOp::shr},
+      {Tk::ampequal, AsgOp::bit_and, AssignOp::bit_and},
+      {Tk::caretequal, AsgOp::bit_xor, AssignOp::bit_xor},
+      {Tk::pipeequal, AsgOp::bit_or, AssignOp::bit_or},
+  };
+
+  // [expr.assign] defines the written operators. Their nonassigning forms remain separate.
+  std::string source = "void f(int left, int right) { ";
+  for (const auto& test : cases) {
+    const auto spelling = lex::spelling(test.token);
+    check(sema::assignment_operator(test.token) == test.sema, spelling);
+    check(sema::Sema::assignment_node_operator(test.sema) == test.ast, spelling);
+    source += std::format("left {} right; ", spelling);
+  }
+  source += '}';
+  for (std::size_t i = 0; i < lex::tk_count; ++i) {
+    const auto token = static_cast<Tk>(i);
+    if (!std::ranges::contains(cases, token, &Case::token))
+      check(!sema::assignment_operator(token), lex::name(token));
+  }
+
+  Analysed a(source);
+  const bool valid = a.pre.diags.empty() && a.diags().empty() && a.its.top.size() == 1;
+  check(valid, "C++ accepts every written assignment operator");
+  if (!valid) return;
+  const auto stmts = a.children(a.get<ast::Compound>(a.body(0).tree).stmts);
+  check(stmts.size() == std::size(cases), "one statement per assignment operator");
+  if (stmts.size() != std::size(cases)) return;
+  for (std::size_t i = 0; i < std::size(cases); ++i) {
+    const auto spelling = lex::spelling(cases[i].token);
+    const bool expression_statement = a.is<ast::ExprStmt>(stmts[i].id);
+    check(expression_statement, spelling);
+    if (!expression_statement) continue;
+    const auto expr = a.get<ast::ExprStmt>(stmts[i].id).expr.id;
+    check(a.is<ast::Assign>(expr) && a.get<ast::Assign>(expr).op == cases[i].ast, spelling);
+  }
 }
 
 void assignments() {
@@ -1365,6 +1471,7 @@ int main() {
   redeclarations_and_linkage();
   namespace_concept_linkage();
   string_literal_elements_and_decay();
+  qualified_array_expression_decay();
   destructor_specialization_declarations();
   declaration_annotations();
   qualified_template_annotation();
@@ -1376,6 +1483,7 @@ int main() {
   binary_operator_precedence();
   gnu_pointer_qualifiers();
   constants();
+  assignment_operators();
   assignments();
   diagnostics();
   control_flow();

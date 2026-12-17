@@ -831,6 +831,146 @@ int main() {
           "L1 reads through the loaded address and returns the resulting int");
   }
 
+  // N3096 §§6.5.2.4, 6.5.3.2, 6.5.9 and 6.5.16.2. Only the
+  // pointer changes. The dereference uses its previous value.
+  for (const auto relation : {ast::BinaryOp::ne, ast::BinaryOp::eq}) {
+    const bool unequal = relation == ast::BinaryOp::ne;
+    const auto text = std::format(
+        "int sum({}int *first, {}int *last) {{ int total = 0; while (first {} last) total += *first++; return total; }}",
+        unequal ? "const " : "", unequal ? "" : "const ", unequal ? "!=" : "==");
+    const auto input = pp::preprocess(text, "sum.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, text);
+    if (!parsed) continue;
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(body.has_value(), text);
+    if (!body) continue;
+    const auto locals = in.seqs.elements(body->locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(locals.size() == 3 && stmts.size() == 3 && in.ast.is<ast::While>(stmts[1].id), text);
+    if (locals.size() != 3 || stmts.size() != 3 || !in.ast.is<ast::While>(stmts[1].id)) continue;
+    const auto loop = in.ast.get<ast::While>(stmts[1].id);
+    const auto truth = in.ast.get<ast::ImplicitConversion>(loop.condition.id);
+    const auto result = in.ast.get<ast::ImplicitConversion>(truth.operand.id);
+    const auto comparison = in.ast.get<ast::Binary>(result.operand.id);
+    check(truth.conversion == ast::ConversionKind::boolean && result.conversion == ast::ConversionKind::integral &&
+          result.info.type == int_type && comparison.op == relation &&
+          comparison.info.type == ast::builtin(in, ast::Builtin::bool_),
+          "pointer equality produces C int before the loop tests its truth");
+    const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id).expr;
+    const auto ignored = in.ast.get<ast::ImplicitConversion>(expr.id);
+    const auto add = in.ast.get<ast::Assign>(ignored.operand.id);
+    const auto read = in.ast.get<ast::ImplicitConversion>(add.rhs.id);
+    const auto deref = in.ast.get<ast::Unary>(read.operand.id);
+    const auto increment = in.ast.get<ast::Unary>(deref.operand.id);
+    const auto first = in.ast.get<ast::LocalRef>(increment.operand.id);
+    const auto pointee = unequal ? ast::with_cv(int_type, ast::Cv::const_) : int_type;
+    const auto star = start + stmts[1].at + loop.body.at + expr.at + ignored.operand.at + add.rhs.at;
+    check(ignored.conversion == ast::ConversionKind::to_void && add.op == ast::AssignOp::add &&
+          add.computation == int_type && in.ast.get<ast::LocalRef>(add.lhs.id).local == 2 &&
+          read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == int_type &&
+          deref.op == ast::UnaryOp::deref && deref.info.type == pointee && deref.info.category == ast::ValueCategory::lvalue,
+          "read one unqualified element value for the discarded compound assignment");
+    check(increment.op == ast::UnaryOp::post_inc && increment.info.type == ast::pointer_to(in, pointee) &&
+          increment.info.category == ast::ValueCategory::prvalue && first.local == 0 &&
+          first.info.category == ast::ValueCategory::lvalue && in.ast.width(add.rhs.id) == 3 &&
+          input.region.locs[star].offset == text.find("*first++") &&
+          input.region.locs[star + deref.operand.at].offset == text.find("first++"),
+          "post-increment binds inside indirection and designates the original pointer slot");
+
+    auto declaration = decl;
+    declaration.type = parsed->function_type;
+    const std::array parameters{
+        ast::ParamSema{ast::EntityId::none, locals[0].type, locals[0].name, ast::NodeId::none, 0},
+        ast::ParamSema{ast::EntityId::none, locals[1].type, locals[1].name, ast::NodeId::none, 0},
+    };
+    declaration.params = in.intern_seq(std::span<const ast::ParamSema>(parameters));
+    const auto lowered = irgen::function_ir(in, irgen::FunctionInput{entity, declaration, *body, item, start}, facts);
+    check(lowered && ir::verify(lowered->body).has_value(), "verify L1 for a pointer-walking loop");
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    const auto entry = graph.succs_of(graph.terminator(ir::BlockId{0}));
+    check(entry.size() == 1, "enter through the pointer comparison");
+    if (entry.size() != 1) continue;
+    const auto edges = graph.succs_of(graph.terminator(entry.front().target));
+    check(edges.size() == 2, "the pointer comparison controls the loop body");
+    if (edges.size() != 2) continue;
+    std::vector<ir::NodeId> loads, stores, advances, sums;
+    for (auto node : graph.nodes_of(edges.front().target)) {
+      if (graph.node(node).op == ir::Op::load) loads.push_back(node);
+      if (graph.node(node).op == ir::Op::store) stores.push_back(node);
+      if (graph.node(node).op == ir::Op::ptr_add) advances.push_back(node);
+      if (graph.node(node).op == ir::Op::add) sums.push_back(node);
+    }
+    const bool shape = loads.size() == 3 && stores.size() == 2 && advances.size() == 1 && sums.size() == 1;
+    check(shape, "read pointer, element and accumulator, advance the pointer and accumulate once");
+    if (!shape) continue;
+    // The accumulator and element loads can appear in either order. Follow
+    // their uses and the destinations of both stores instead of node order.
+    const auto stored = [&](ir::ValueId address, ir::ValueId value) {
+      return std::ranges::any_of(stores, [&](ir::NodeId store) {
+        const auto args = graph.operands_of(store);
+        return args[1] == address && args.back() == value;
+      });
+    };
+    const auto old = graph.operands_of(advances.front()).front();
+    const auto advanced = graph.results_of(advances.front()).front();
+    check(graph.value(old).type == ir::Ty::of(locals[0].type) &&
+          std::ranges::any_of(loads, [&](ir::NodeId load) {
+            return graph.results_of(load).back() == old && stored(graph.operands_of(load).back(), advanced);
+          }), "L1 stores the ptr_add of the old pointer back to its slot");
+    const auto operands = graph.operands_of(sums.front());
+    const auto sum = graph.results_of(sums.front()).front();
+    const auto contributes = [&](ir::NodeId load) {
+      return std::ranges::contains(operands, graph.results_of(load).back());
+    };
+    check(std::ranges::any_of(loads, [&](ir::NodeId load) {
+            return graph.operands_of(load).back() == old && contributes(load);
+          }) && std::ranges::any_of(loads, [&](ir::NodeId load) {
+            const auto slot = graph.operands_of(load).back();
+            return slot != old && contributes(load) && stored(slot, sum);
+          }), "L1 adds the element loaded through the old pointer to the accumulator and stores the sum");
+  }
+
+  {
+    const auto input = pp::preprocess("int f(void) { int n=0; while (n) n += 1UL; return n; }", "add.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "integer compound assignment with a wider right operand");
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      const auto loop = in.ast.get<ast::While>(stmts[1].id);
+      const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
+      const auto discarded = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
+      const auto add = in.ast.get<ast::Assign>(discarded.operand.id);
+      check(discarded.conversion == ast::ConversionKind::to_void && add.op == ast::AssignOp::add &&
+            add.info.type == int_type && add.computation == ast::builtin(in, ast::Builtin::unsigned_long),
+            "compute in unsigned long before converting back to int");
+    }
+  }
+
+  for (const auto& [pointer, operand, problem, token] : std::array{
+           std::tuple{"const int *const p", "*p++", IntReturnBodyProblem::unmodifiable_pointer_increment, "++"},
+           std::tuple{"int *p", "*p++ + 1", IntReturnBodyProblem::unsupported_indirection, "+ 1"},
+           std::tuple{"int *p", "*p", IntReturnBodyProblem::unsupported_indirection, "; return"},
+           std::tuple{"int *p", "*p--", IntReturnBodyProblem::unsupported_indirection, "--"},
+           std::tuple{"int *p", "*", IntReturnBodyProblem::missing_indirection_operand, "; return"},
+           std::tuple{"int p", "*p++", IntReturnBodyProblem::indirection_requires_pointer, "*p++"}}) {
+    const auto text = std::format("int f({}) {{ int n = 1; while (n) n += {}; return n; }}", pointer, operand);
+    const auto input = pp::preprocess(text, "bad-increment.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, text);
+    if (!parsed) continue;
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(!body && has_problem(body.error(), problem) && body.error().token < input.region.locs.size() &&
+          input.region.locs[body.error().token].offset == text.find(token, text.find("+=")), text);
+  }
+
   auto expect_failure = [&](std::string_view text, auto problem, ast::u32 relative) {
     const auto input = pp::preprocess(text, "unsupported.c");
     const auto result = analyze(input.region);
@@ -877,7 +1017,9 @@ int main() {
   expect_failure("int f(void) { int n=2; while(n) { n=1; return n; }",
                  IntReturnBodyProblem::expected_while_compound_close, 15);
   expect_failure("int f(void) { while (1) n=0; return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 5);
-  expect_failure("int f(void) { int n=2; while(n) n+=1; return n; }", IntReturnBodyProblem::expected_while_assignment, 11);
+  expect_failure("int f(void) { int n=2; while(n) n+=step(); return n; }",
+                 c23::IntExpressionProblem::unsupported_nested_call, 12);
+  expect_failure("int f(void) { int n=2; while(n) n-=1; return n; }", IntReturnBodyProblem::expected_while_assignment, 11);
   expect_failure("int f(void) { int n=2; while(n) n=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
   expect_failure("int f(void) { int n=2; while(n) n=1 }", IntReturnBodyProblem::expected_semicolon, 13);
   expect_failure("int f(void) { if (1) return 7; if (2) return 11; }", IntReturnBodyProblem::unsupported_statement, 15);

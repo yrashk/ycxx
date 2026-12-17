@@ -8690,6 +8690,7 @@ public:
   InheritedTarget inherited_target_{};
 
   enum class AsgOp : u8 { assign, mul, div, rem, add, sub, shl, shr, bit_and, bit_xor, bit_or };
+  static ast::AssignOp assignment_node_operator(AsgOp op);
 
   // [expr.assign]
   Ex assign(AsgOp op, Ex l, Ex r, u32 op_at);

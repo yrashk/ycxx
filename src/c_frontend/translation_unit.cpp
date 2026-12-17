@@ -211,13 +211,14 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case unsupported_pointer_parameter: return "unsupported C pointer parameter in this function body";
       case missing_indirection_operand: return "expected an operand after C indirection operator";
       case unsupported_indirection: return "unsupported C indirection expression";
+      case unmodifiable_pointer_increment: return "C pointer increment requires a modifiable pointer";
       case indirection_requires_pointer: return "C indirection requires a pointer operand";
       case expected_while_open_paren: return "expected '(' after C while";
       case expected_while_close_paren: return "expected ')' after C while condition";
       case expected_while_compound_close: return "expected '}' or another block item in C while body";
-      case unsupported_while_body: return "expected a simple C assignment or a braced loop body";
+      case unsupported_while_body: return "expected a C assignment or a braced loop body";
       case unsupported_while_assignment_target: return "C while assignment needs an initialized integer target";
-      case expected_while_assignment: return "C while body needs a simple assignment operator";
+      case expected_while_assignment: return "C while body requires '=' or '+='";
       case missing_assignment_value: return "expected a value after C assignment operator";
       default: break;
     }

@@ -432,6 +432,9 @@ title = "Lvalues, arrays, and function designators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-range/const-pointer-parameter.reject.c",
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "atomic/atomic-types.accept.c",
   "atomic/core-operations.run.c",
 ]
@@ -676,6 +679,9 @@ title = "Postfix increment and decrement operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-range/const-pointer-parameter.reject.c",
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
   "procedural/array-sum.run.c",
 ]
@@ -761,6 +767,8 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "first-native/scalar-call.run.c",
   "procedural/array-sum.run.c",
   "procedural/fibonacci.run.c",
@@ -794,6 +802,8 @@ title = "Equality operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "first-native/pointer-roundtrip.run.c",
 ]
 
@@ -875,6 +885,8 @@ title = "Compound assignment"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
   "procedural/array-sum.run.c",
   "procedural/crc32.run.c",
@@ -1086,6 +1098,9 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "array-range/excess-array-element.reject.c",
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
   "first-native/pointer-roundtrip.run.c",
   "initialization/aggregate-designators.run.c",

@@ -4746,10 +4746,8 @@ auto Sema::rvalue(Ex e) -> Ex {
     if (v && ins().values.is<ast::VMemberPtr>(*v))
       return literal(object_unqualified(t), *v, ValueCategory::prvalue, e.begin, e.end);
   }
-  if (types().is_array(t)) {
-    QualType p = types().pointer(types().rec(t).inner);
-    return convert_node(e, ast::ConversionKind::array_to_pointer, p);
-  }
+  // Expression decay and parameter adjustment both point to the array's element type.
+  if (types().is_array(t)) return convert_node(e, ast::ConversionKind::array_to_pointer, ast::adjust_parameter(ins(), t));
   if (types().is_function(t)) return convert_node(e, ast::ConversionKind::function_to_pointer, types().pointer(t));
   if (unevaluated == 0 && !require_supported_virtual_layout(t, e.begin)) return {NodeId::none, e.begin, e.end};
   return convert_node(e, ast::ConversionKind::lvalue_to_rvalue, Types::unqualified(t));

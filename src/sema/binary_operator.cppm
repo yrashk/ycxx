@@ -34,4 +34,7 @@ constexpr std::optional<ast::UnaryOp> arithmetic_prefix_operator(lex::Tk kind) {
 // Common infix tokens, after language-specific lexing. The callers own operator semantics.
 std::optional<CommonBinaryOperator> common_binary_operator(lex::Tk kind);
 
+// Assignment tokens shared by C and C++. Each frontend checks the operands it admits.
+std::optional<Sema::AsgOp> assignment_operator(lex::Tk kind);
+
 }  // namespace ycxx::sema
