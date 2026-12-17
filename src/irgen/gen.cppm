@@ -5733,8 +5733,8 @@ class Gen {
     }
   }
   // `x << y` and `x >> y` in the promoted type of `x` ([expr.shift]); `y` keeps its own type.
-  ValueId shift(bool left, ast::QualType t, ValueId x, ValueId y) {
-    if (left) return pure(ir::Op::shl, t, {x, y});
+  ValueId shift(bool left, ast::QualType t, ValueId x, ValueId y, ir::Flags left_flags = 0) {
+    if (left) return pure(ir::Op::shl, t, {x, y}, {}, left_flags);
     return pure(is_signed(t) ? ir::Op::ashr : ir::Op::lshr, t, {x, y});
   }
 
@@ -5801,6 +5801,12 @@ class Gen {
     if ((bn.op == eq || bn.op == ne) && is_nullptr(ot) && is_nullptr(info(r).type))
       return int_constant(t, bn.op == eq);
     switch (bn.op) {
+      // Ordinary C shifts use these unsequenced operators. Signed left
+      // shift requires a nonnegative left operand and a representable result.
+      case shl: case shr: {
+        const auto strict = ir::bit(ir::Flag::nsw) | ir::bit(ir::Flag::nonnegative_lhs);
+        return shift(bn.op == shl, t, x, y, is_signed(t) ? strict : 0);
+      }
       case lt: case gt: case le: case ge: case eq: case ne: {
         if (cls(ot) == TypeClass::pointer) {
           ir::Pred p = bn.op == lt ? ir::Pred::lt : bn.op == gt ? ir::Pred::gt : bn.op == le ? ir::Pred::le
