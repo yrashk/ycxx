@@ -111,7 +111,6 @@ private:
     };
     const u32 begin = pos_;
     if (!calls_) return failure(IntExpressionProblem::unsupported_nested_call);
-    if (stack::deep()) return failure(IntExpressionProblem::nested_too_deeply);
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
     if (calls_->hidden(name)) return fail(begin, unsupported_designator);
     const auto* decl = calls_->lookup(name);
@@ -221,7 +220,6 @@ private:
         return integer_value(*type, literal.value);
       }
       case Tk::l_paren: {
-        if (stack::deep()) return failure(nested_too_deeply);
         const u32 begin = pos_++;
         auto inner = binary(depth);
         if (!inner) return inner;
@@ -287,8 +285,21 @@ private:
     return operand;
   }
 
-  // Equal precedence groups on the left (N3096 §§6.5.5–6, 6.5.8–14).
   Expression binary(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
+    // Bound descent even on threads without discoverable stack bounds. A
+    // recursive edge enters an argument, parentheses or a right operand.
+    // The post-order checks also count iteratively parsed left and unary chains.
+    if (frames_ == 0) root_ = pos_;
+    if (frames_ > max_depth || stack::deep())
+      return failure_at(root_, IntExpressionProblem::nested_too_deeply);
+    ++frames_;
+    auto result = binary_operands(depth, minimum_precedence);
+    --frames_;
+    return result;
+  }
+
+  // Equal precedence groups on the left (N3096 §§6.5.5–6, 6.5.8–14).
+  Expression binary_operands(u32& depth, unsigned minimum_precedence) {
     const u32 begin = pos_;
     auto left = unary(depth);
     if (!left) return left;
@@ -341,6 +352,8 @@ private:
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
   u32 call_count_ = 0;
+  u32 frames_ = 0;
+  u32 root_ = 0;
 };
 
 }  // namespace
