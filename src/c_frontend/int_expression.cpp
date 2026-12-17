@@ -41,6 +41,14 @@ bool admitted_integer_value(const ast::Interners& in, ast::QualType type) {
           ast::is_standard_signed(*b) || ast::is_standard_unsigned(*b));
 }
 
+// N3096 §§6.3.2.1, 6.5.16. Check the object designated by the
+// expression, independently of how the lvalue was formed.
+bool modifiable_scalar(const ast::Interners& in, const IntExpression& object) {
+  return object.category == ast::ValueCategory::lvalue &&
+         (admitted_integer_value(in, object.type) ||
+          (ast::cv_of(object.type) == ast::Cv::none && admitted_call_pointer(in, object.type)));
+}
+
 namespace {
 
 using ast::u32;
@@ -95,21 +103,29 @@ public:
   Expression run(ExpressionUse use, bool stop_at_comma = false) {
     const auto complete = [&] { return pos_ == end_ || (stop_at_comma && kind() == Tk::comma); };
     u32 depth = 0;
-    if (use == ExpressionUse::discarded_update) {
-      root_ = pos_;
+    if (use == ExpressionUse::discarded_operation) {
+      const auto begin = pos_;
+      root_ = begin;
       auto result = unary(depth);
       if (!result) return result;
+      // Parse a designator once. Only after its complete unary expression
+      // do we know whether the discarded compound restrictions apply.
+      if (stop_at_comma && sema::assignment_operator(kind())) {
+        if (kind() != Tk::equal && effects_.first) return std::unexpected(*effects_.first);
+        return result;
+      }
       if (!complete()) return failure(IntExpressionProblem::unsupported_token);
-      // Only an update may use this statement path. Keep grouping in the AST.
+      // A complete parenthesized assignment or update retains its grouping.
       auto node = result->node;
       while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
         node = builder_.get<ast::Paren>(node).operand.id;
+      if (ast::kind_of(node) == ast::Nodes::index_of<ast::ScalarAssign>()) return result;
       if (ast::kind_of(node) == ast::Nodes::index_of<ast::Unary>()) {
         using enum ast::UnaryOp;
         const auto op = builder_.get<ast::Unary>(node).op;
         if (op == pre_inc || op == pre_dec || op == post_inc || op == post_dec) return result;
       }
-      return failure_at(root_, IntExpressionProblem::invalid_update_target);
+      return failure_at(begin, IntExpressionProblem::invalid_update_target);
     }
     constant_ = use == ExpressionUse::integer_constant;
     if (use == ExpressionUse::integer_call || use == ExpressionUse::discarded_call) {
@@ -250,13 +266,11 @@ private:
   // Name binding, type checks and internal definition obligations still apply.
   struct Effects {
     u32 count = 0;
-    std::optional<IntExpressionError> restricted;
+    std::optional<IntExpressionError> first;
   };
   bool forbidden_effect(u32 at, IntExpressionProblem problem) {
-    if (!calls_ || calls_->allow_evaluated_effects) return false;
-    if (!selecting_) return true;
-    if (!effects_.restricted) effects_.restricted = IntExpressionError{at, problem};
-    return false;
+    if (!effects_.first) effects_.first = IntExpressionError{at, problem};
+    return !selecting_ && calls_ && !calls_->allow_evaluated_effects;
   }
 
   Expression call(u32& depth, ExpressionUse use) {
@@ -310,6 +324,7 @@ private:
           using E = IntExpressionProblem;
           switch (error.problem) {
             case E::nested_too_deeply:
+            case E::invalid_assignment_target:
             case E::invalid_update_target:
             case E::expected_generic_open_paren:
             case E::expected_generic_comma:
@@ -453,7 +468,8 @@ private:
     if (!selected) return failure_at(controller_at, unmatched_generic_type);
     selecting_ = nested;
     effects_ = selected->effects;
-    if (!selecting_ && effects_.restricted) return std::unexpected(*effects_.restricted);
+    if (!selecting_ && calls_ && !calls_->allow_evaluated_effects && effects_.first)
+      return std::unexpected(*effects_.first);
 
     // Only this child reaches the committed AST. Preserve its category,
     // pre-decay type and null-constant provenance across the full span.
@@ -634,9 +650,8 @@ private:
     if (!unevaluated && forbidden_effect(op_at, unsupported_assignment_effect))
       return failure_at(op_at, unsupported_assignment_effect);
     const auto type = object.type;
-    const bool pointer = admitted_call_pointer(in_, type) && ast::cv_of(type) == ast::Cv::none &&
-                         !ast::is_void(in_, ast::pointee_of(in_, type));
-    if (object.category != ast::ValueCategory::lvalue || (!pointer && !admitted_integer_value(in_, type)))
+    if (!modifiable_scalar(in_, object) ||
+        (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return failure_at(op_at, invalid_update_target);
     if (!unevaluated) ++effects_.count;
     using U = ast::UnaryOp;
@@ -883,13 +898,7 @@ private:
     while (value && kind() == Tk::equal) {
       if (!unevaluated_ && forbidden_effect(pos_, unsupported_assignment_effect))
         return failure(unsupported_assignment_effect);
-      auto node = value->node;
-      while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
-        node = builder_.get<ast::Paren>(node).operand.id;
-      const bool pointer = admitted_call_pointer(in_, value->type) && ast::cv_of(value->type) == ast::Cv::none;
-      if (ast::kind_of(node) != ast::Nodes::index_of<ast::LocalRef>() ||
-          value->category != ast::ValueCategory::lvalue || (!pointer && !admitted_integer_value(in_, value->type)))
-        return failure(invalid_assignment_target);
+      if (!modifiable_scalar(in_, *value)) return failure(invalid_assignment_target);
       if (stores.size() == max_depth) return failure_at(stores.front().equal, nested_too_deeply);
       stores.push_back({*value, start, pos_, depth});
       start = ++pos_;
