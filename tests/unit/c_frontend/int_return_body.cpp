@@ -262,6 +262,31 @@ int main() {
   };
   check_many_locals();
 
+  // Exercise the draft-node budget without preprocessing millions of tokens.
+  // A prefix and the EOF token are outside the counted body, both braces inside.
+  {
+    constexpr ast::u32 limit = ast::max_node_index / 8;
+    constexpr ast::u32 start = 3;
+    pp::Region input;
+    input.tokens.resize(start + limit + 2, lex::Tok{lex::Tk::semi});
+    input.tokens[start].kind = lex::Tk::l_brace;
+    input.tokens[start + 1].kind = lex::Tk::kw_return;
+    input.tokens[start + limit].kind = lex::Tk::r_brace;
+    input.tokens.back().kind = lex::Tk::eof;
+    const auto oversized = analyze(input);
+    check(!oversized && has_problem(oversized.error(), IntReturnBodyProblem::body_too_large) &&
+              oversized.error().token == start + limit,
+          "one token over the budget reports the first excess token before parsing statements");
+
+    input.tokens.pop_back();
+    input.tokens.back().kind = lex::Tk::eof;
+    input.tokens[start + limit - 1].kind = lex::Tk::r_brace;
+    const auto at_limit = analyze(input);
+    check(!at_limit && has_problem(at_limit.error(), IntReturnBodyProblem::missing_return_value) &&
+              at_limit.error().token == start + 2,
+          "exactly the token budget reaches the empty return diagnostic");
+  }
+
   auto check_typed_return = [&](std::string_view expression, ast::Builtin common, ir::Op op, bool nsw) {
     const auto input = pp::preprocess(std::format("int answer(void) {{ return {}; }}", expression), "typed.c");
     const auto body = analyze(input.region);
