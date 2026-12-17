@@ -54,4 +54,7 @@ IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type
 // Convert an admitted integer expression to a prvalue of the given type, preserving its span.
 ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, ast::QualType to);
 
+// Test a value in its own width before any conversion to the C result type.
+ast::NodeId int_truth_value(ast::Builder& builder, IntExpression from, ast::QualType bool_type);
+
 }  // namespace ycxx::c23

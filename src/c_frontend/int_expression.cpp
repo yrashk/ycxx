@@ -138,12 +138,8 @@ private:
       case Tk::kw_true:
       case Tk::kw_false:
       case Tk::kw_nullptr: return failure(unsupported_literal_type);
-      case Tk::plus:
-      case Tk::minus:
       case Tk::star:
       case Tk::amp:
-      case Tk::tilde:
-      case Tk::exclaim:
       case Tk::plusplus:
       case Tk::minusminus:
       case Tk::kw_sizeof:
@@ -154,19 +150,48 @@ private:
     }
   }
 
-  // The right operand can take a more tightly binding operator. The loop groups operators
-  // of equal precedence on the left (N3096 §§6.5.5–6, 6.5.8–9, N3220 §§6.5.6–7, 6.5.9–10).
-  Expression binary(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::equality)) {
+  // C predicates yield int, including when used by another operator.
+  // N3096 §§6.5.3.3, 6.5.8–9, 6.5.13–14.
+  IntExpression predicate_result(ast::NodeId node, ast::QualType bool_type) {
+    const auto type = ast::builtin(in_, ast::Builtin::int_);
+    return {convert_int_expression(builder_, {node, bool_type}, type), type};
+  }
+
+  Expression unary(u32& depth) {
     const u32 begin = pos_;
-    auto left = primary(depth);
+    while (sema::arithmetic_prefix_operator(kind())) {
+      if (pos_ - begin == max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
+      ++pos_;
+    }
+    u32 at = pos_;
+    auto operand = primary(depth);
+    if (!operand) return operand;
+    // Fold prefixes from the inside out without recursing per token. A
+    // parenthesized operand has already consumed part of the depth budget.
+    while (at != begin) {
+      --at;
+      if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
+      const auto op = *sema::arithmetic_prefix_operator(region_.tokens[at].kind);
+      const bool logical = op == ast::UnaryOp::not_;
+      const auto type = logical ? ast::builtin(in_, ast::Builtin::bool_)
+                                : ast::promoted(in_, target_, operand->type);
+      const auto value = logical ? int_truth_value(builder_, *operand, type)
+                                 : convert_int_expression(builder_, *operand, type);
+      const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+      const auto node = builder_.add(ast::Unary{info, op, {value, 1}}, pos_ - at);
+      operand = logical ? predicate_result(node, type) : IntExpression{node, type};
+    }
+    return operand;
+  }
+
+  // Equal precedence groups on the left (N3096 §§6.5.5–6, 6.5.8–14).
+  Expression binary(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
+    const u32 begin = pos_;
+    auto left = unary(depth);
     if (!left) return left;
     while (const auto op = sema::common_binary_operator(kind())) {
       const auto precedence = std::to_underlying(op->precedence);
-      if (precedence < minimum_precedence) break;
-      const bool comparison = op->precedence == BinaryPrecedence::equality ||
-                              op->precedence == BinaryPrecedence::relational;
-      // This initial parser admits comparisons, addition, subtraction and multiplication.
-      if (!comparison && op->precedence != BinaryPrecedence::additive && kind() != Tk::star) break;
+      if (precedence < minimum_precedence || std::holds_alternative<std::monostate>(op->c_op)) break;
       const u32 right_at = ++pos_;
       u32 right_depth = 0;
       auto right = binary(right_depth, precedence + 1);
@@ -174,6 +199,20 @@ private:
       depth = 1 + std::max(depth, right_depth);
       if (depth > max_depth)
         return std::unexpected(IntExpressionError{right_at - 1, IntExpressionProblem::nested_too_deeply});
+      if (const auto* ordered = std::get_if<ast::OrderedOp>(&op->c_op)) {
+        // && and || share the C++ short-circuit node. Test each operand
+        // independently, without applying the usual arithmetic conversions.
+        const auto type = ast::builtin(in_, ast::Builtin::bool_);
+        const auto lhs = int_truth_value(builder_, *left, type);
+        const auto rhs = int_truth_value(builder_, *right, type);
+        const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+        const auto node = builder_.add(ast::OrderedBinary{info, *ordered, {lhs, 0}, {rhs, right_at - begin}},
+                                       pos_ - begin);
+        left = predicate_result(node, type);
+        continue;
+      }
+      const bool comparison = op->precedence == BinaryPrecedence::equality ||
+                              op->precedence == BinaryPrecedence::relational;
       // The unqualified int object operands and ordinary integer values always have a
       // common type (N3096 and N3220 §6.3.1.8). Read objects before converting to that type.
       const auto type = *ast::usual_arithmetic(in_, target_, left->type, right->type);
@@ -185,13 +224,7 @@ private:
       // contract (N3096 §6.5/3,5 and N3220 §6.5.1/3,5).
       const auto node = builder_.add(ast::Binary{info, std::get<ast::BinaryOp>(op->c_op), {lhs, 0}, {rhs, right_at - begin}},
                                      pos_ - begin);
-      left = IntExpression{node, result_type};
-      if (comparison) {
-        // The predicate supplies 0 or 1. Give the C expression its int type before another
-        // operation can use it (N3096 §§6.5.8/7, 6.5.9/4, N3220 §§6.5.9/7, 6.5.10/4).
-        const auto int_type = ast::builtin(in_, ast::Builtin::int_);
-        left = IntExpression{convert_int_expression(builder_, *left, int_type), int_type};
-      }
+      left = comparison ? predicate_result(node, result_type) : IntExpression{node, result_type};
     }
     return left;
   }
@@ -231,6 +264,11 @@ ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, as
   }
   if (from.type == to) return value;
   return builder.add(ast::builtin_conversion(value, ast::ConversionKind::integral, to), width);
+}
+
+ast::NodeId int_truth_value(ast::Builder& builder, IntExpression from, ast::QualType bool_type) {
+  const auto value = convert_int_expression(builder, from, from.type);
+  return builder.add(ast::builtin_conversion(value, ast::ConversionKind::boolean, bool_type), builder.width(value));
 }
 
 }  // namespace ycxx::c23

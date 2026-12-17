@@ -19,6 +19,16 @@ int choose(int value) {
 }
 int main(void) { return choose(7); }
 """
+# N3096 §§6.5.3.3, 6.5.5 and 6.5.10–14. With x == 3 both right operands
+# containing x - 3 must be skipped. With x == 9 each yields 2 before logical conversion.
+OPERATORS = """#include "values.h"
+int evaluate(int x, int y) {
+    if (-y / 5 != -2 || -y % 5 != -3 || (((~y & 15) ^ 17) | 2) != 19) return 99;
+    return !0x100000000ULL + 2 * (0x100000000ULL && +y)
+         + 4 * (x != 3 && 12 / (x - 3)) + 8 * (x == 3 || 14 % (x - 3));
+}
+int main(void) { return evaluate(THRESHOLD, 13); }
+"""
 CALLER = """int inspect(const int *);
 int bias(int value) { return value + 9; }
 int main(void) { int stored = STORED; return inspect(&stored); }
@@ -71,6 +81,7 @@ def check_driver(world, pid):
         work = world.scope / profile
         work.mkdir()
         (work / 'main.c').write_text(PURE)
+        (work / 'operators.c').write_text(OPERATORS)
         (work / 'caller.c').write_text('#include "values.h"\n' + CALLER)
         (work / 'provider.cpp').write_text(PROVIDER)
         header = work / 'values.h'
@@ -84,6 +95,7 @@ def check_driver(world, pid):
         # The homogeneous C command uses an explicit standard. The mixed command
         # selects its standard per operand, including in the peer profiles.
         cases = ((['-std=c23', 'main.c'], work / 'pure', 42, 8),
+                 (['-std=c23', 'operators.c'], work / 'operators', 10, 14),
                  (['caller.c', 'provider.cpp'], work / 'mixed', 42, 51))
         edit(3, 33)
         originals = []
