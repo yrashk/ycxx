@@ -1,5 +1,7 @@
 import std;
 import ycxx.ast;
+import ycxx.ir;
+import ycxx.obj;
 import ycxx.lex;
 import ycxx.obj.elf;
 import ycxx.pipeline;
@@ -64,6 +66,103 @@ void resident(const std::optional<std::filesystem::path>& output) {
   }
 }
 
+void discarded_call_results() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-address/discarded-call.c";
+  const auto program = [](std::string_view result) {
+    return std::format("{} note_sample(int); int read_samples(void); "
+                       "int inspect_samples(int n) {{ note_sample(n); return read_samples(); }}", result);
+  };
+  const auto verify_l1 = [](pl::Session& session, bool returns_void) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.functions.size() != 1) return false;
+    const auto& generated = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    std::vector<ir::NodeId> calls;
+    for (std::uint32_t index = 0; index < body.nodes.size(); ++index)
+      if (body.nodes[index].op == ir::Op::call) calls.push_back(ir::NodeId(index));
+    if (calls.size() != 2) return false;
+    const auto note = std::ranges::find(unit.entities, std::string_view("note_sample"), &pl::Entity::name);
+    const auto read = std::ranges::find(unit.entities, std::string_view("read_samples"), &pl::Entity::name);
+    if (note == unit.entities.end() || read == unit.entities.end()) return false;
+    const auto& effect = body.node(calls.front());
+    const auto& observer = body.node(calls.back());
+    return effect.nres == (returns_void ? 1u : 2u) && observer.nres == 2 &&
+           body.values[effect.res0].type == ir::Ty::state() &&
+           body.imms_of(calls.front()).front() == std::to_underlying(note->id) &&
+           body.imms_of(calls.back()).front() == std::to_underlying(read->id) &&
+           body.operands_of(calls.back()).front() == ir::ValueId(effect.res0);
+  };
+  const auto object = [](pl::Session& session) {
+    return session.get<pl::Tu>({tu}).object;
+  };
+
+  pl::Session warm;
+  source(warm, file, program("int"));
+  const auto original = object(warm);
+  check(original && verify_l1(warm, false), "one discarded int call still emits its value ABI and state");
+  source(warm, file, program("void"));
+  const auto changed = object(warm);
+  pl::Session cold;
+  source(cold, file, program("void"));
+  check(changed && changed == object(cold) && verify_l1(warm, true) && verify_l1(cold, true),
+        "one true void call only threads state to the observer in cold and resident C");
+
+  source(warm, file, program("int"));
+  check(original && object(warm) == original && verify_l1(warm, false),
+        "restoring the integer prototype restores the discarded result and object");
+
+  pl::Session cxx;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  config.target = &ast::x86_64_linux;
+  cxx.set_source(tu, "/c23-address/discarded-call.cpp", "extern \"C\" { " + program("void") + " }",
+                 "local-address.o", {}, config);
+  check(object(cxx) && verify_l1(cxx, true), "the equivalent C++ call has the same result and state shape");
+}
+
+// N3096 §§6.8.3 and 6.8.6.4. Both paths end in a state-only return.
+// No result value is manufactured for a discarded void call.
+void void_definitions() {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-address/notify.c";
+  const auto program = [](std::string_view ending) {
+    return std::format("void sink(int); void notify(void) {{ sink(4); sink(5); {} }}", ending);
+  };
+  const auto verify = [](pl::Session& session) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.functions.size() != 1) return false;
+    const auto& result = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!result.body || !ir::verify(*result.body)) return false;
+    const auto& graph = *result.body;
+    const auto block = ir::BlockId{0};
+    const auto end = graph.terminator(block);
+    std::vector<ir::NodeId> calls;
+    for (const auto node : graph.nodes_of(block))
+      if (graph.node(node).op == ir::Op::call) calls.push_back(node);
+    return calls.size() == 2 && graph.results_of(calls[0]).size() == 1 && graph.results_of(calls[1]).size() == 1 &&
+           graph.operands_of(calls[1]).front() == graph.results_of(calls[0]).front() &&
+           graph.node(end).op == ir::Op::ret && graph.operands_of(end).size() == 1 &&
+           graph.operands_of(end).front() == graph.results_of(calls[1]).front();
+  };
+  pl::Session warm;
+  source(warm, file, program(""));
+  check(verify(warm) && warm.get<pl::Tu>({tu}).object, "fallthrough returns the state after both calls");
+  source(warm, file, program("return 1;"));
+  const auto& invalid = warm.get<pl::TuFront>(tu);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().offset == program("return 1;").find('1') && !warm.get<pl::Tu>({tu}).object,
+        "an invalid value return invalidates the prior object at the expression");
+  source(warm, file, program("return;"));
+  pl::Session cold;
+  source(cold, file, program("return;"));
+  const auto& repaired = warm.get<pl::Tu>({tu});
+  check(verify(warm) && verify(cold) && repaired.object && repaired.object == cold.get<pl::Tu>({tu}).object,
+        "a bare return restores the ordered calls and agrees with a cold native build");
+}
+
 void write_fixture_object(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -82,6 +181,10 @@ void write_fixture_object(const char* input, const char* output) {
 
 int main(int argc, char** argv) {
   if (argc == 3) write_fixture_object(argv[1], argv[2]);
-  else resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+  else {
+    resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+    discarded_call_results();
+    void_definitions();
+  }
   return ycxx::unit::result("pipeline.c23_address_call");
 }
