@@ -108,7 +108,7 @@ public:
                           DirectIntCallProblem::unexpected_token_after_call);
       return result;
     }
-    auto expr = expression(depth);
+    auto expr = stop_at_comma ? expression(depth) : comma_expression(depth);
     if (expr && !complete()) return invalid_continuation();
     if (expr && ast::is_pointer(in_, expr->type))
       return failure_at(root_, IntExpressionProblem::unsupported_identifier_operand);
@@ -342,7 +342,7 @@ private:
       }
       case Tk::l_paren: {
         const u32 begin = pos_++;
-        auto inner = expression(depth);
+        auto inner = comma_expression(depth);
         if (!inner) return inner;
         if (kind() == Tk::eof) return failure(expected_close_paren);
         if (kind() != Tk::r_paren) return invalid_continuation();
@@ -437,7 +437,7 @@ private:
       if (kind() == Tk::r_square) return failure(IntExpressionProblem::expected_expression);
       const auto right_at = pos_;
       u32 right_depth = 0;
-      const auto right = expression(right_depth);
+      const auto right = comma_expression(right_depth);
       if (!right) return right;
       if (kind() != Tk::r_square) return invalid_continuation();
       ++pos_;
@@ -598,6 +598,34 @@ private:
     return operand;
   }
 
+  // N3096 §§6.3.2.1, 6.5.17, N3220 §§6.3.2.1, 6.5.18. Only an
+  // expression production consumes comma. Call arguments, assignment
+  // operands and the final arm of ?: stop before their enclosing separator.
+  Expression comma_expression(u32& depth) {
+    const auto begin = pos_;
+    auto left = expression(depth);
+    while (left && kind() == Tk::comma) {
+      const auto comma = pos_++;
+      if (kind() == Tk::comma) return failure(IntExpressionProblem::expected_expression);
+      u32 right_depth = 0;
+      const auto right = expression(right_depth);
+      if (!right) return right;
+      depth = 1 + std::max(depth, right_depth);
+      if (depth > max_depth) return failure_at(comma, IntExpressionProblem::nested_too_deeply);
+      // Both operands undergo value conversion without integer promotion.
+      // C never propagates the RHS lvalue or a pre-decay array through comma.
+      const auto lhs = convert_int_expression(builder_, *left, ast::without_cv(left->type));
+      const auto discarded = builder_.add(ast::builtin_conversion(lhs, ast::ConversionKind::to_void,
+                                          ast::builtin(in_, ast::Builtin::void_)), comma - begin);
+      const auto type = ast::without_cv(right->type);
+      const auto rhs = convert_int_expression(builder_, *right, type);
+      const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+      const ast::OrderedBinary sequence{info, ast::OrderedOp::comma, {discarded, 0}, {rhs, comma + 1 - begin}};
+      left = IntExpression{builder_.add(sequence, pos_ - begin), type};
+    }
+    return left;
+  }
+
   Expression expression(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
     // Bound descent even on threads without discoverable stack bounds. A
     // recursive edge enters an argument, parentheses, a subscript, a conditional arm or a right operand.
@@ -624,7 +652,7 @@ private:
     const u32 question = pos_++;
     const u32 then_at = pos_;
     u32 then_depth = 0, else_depth = 0;
-    auto then_expr = expression(then_depth);
+    auto then_expr = comma_expression(then_depth);
     if (!then_expr) return then_expr;
     if (kind() != Tk::colon) return invalid_continuation(expected_conditional_colon);
     const u32 else_at = ++pos_;
