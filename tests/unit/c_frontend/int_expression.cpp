@@ -40,7 +40,7 @@ int main() {
     return result;
   };
   auto literal = [&](ast::NodeId node, ast::u64 v, ast::Builtin builtin = ast::Builtin::int_) {
-    bool matches = in.ast.is<ast::Literal>(node);
+    bool matches = node != ast::NodeId::none && in.ast.is<ast::Literal>(node);
     if (matches) {
       const auto expr = in.ast.get<ast::Literal>(node);
       const auto type = ast::builtin(in, builtin);
@@ -137,16 +137,32 @@ int main() {
     literal(add->rhs.id, 2, unsigned_int);
   }
 
-  auto comparison = [&](ast::NodeId node, ast::BinaryOp op, ast::u32 width) -> std::optional<ast::Binary> {
-    if (!in.ast.is<ast::ImplicitConversion>(node)) {
+  // N3096 §6.5.5. Multiplicative operators group left and use the common arithmetic type.
+  if (const auto product = binary(normalize("19U / 3 % 2 * 4"), ast::BinaryOp::mul, 7, unsigned_int)) {
+    check(product->rhs.at == 6, "the product follows both division and remainder");
+    conversion(product->rhs.id, int_, unsigned_int, 4);
+    if (const auto rem = binary(product->lhs.id, ast::BinaryOp::rem, 5, unsigned_int)) {
+      check(rem->rhs.at == 4, "the remainder follows division");
+      conversion(rem->rhs.id, int_, unsigned_int, 2);
+      if (const auto div = binary(rem->lhs.id, ast::BinaryOp::div, 3, unsigned_int))
+        conversion(div->rhs.id, int_, unsigned_int, 3);
+    }
+  }
+
+  auto predicate = [&](ast::NodeId node, ast::u32 width) {
+    if (node == ast::NodeId::none || !in.ast.is<ast::ImplicitConversion>(node)) {
       check(false, "the shared predicate must be normalized to the C int result type");
-      return std::nullopt;
+      return ast::NodeId::none;
     }
     const auto normalized = in.ast.get<ast::ImplicitConversion>(node);
     check(normalized.conversion == ast::ConversionKind::integral && normalized.info.type == int_type &&
-          normalized.operand.at == 0 && in.ast.width(node) == width,
-          "the C comparison has an explicit int result and keeps its token range");
-    return binary(normalized.operand.id, op, width, bool_);
+          normalized.info.category == ast::ValueCategory::prvalue && normalized.operand.at == 0 &&
+          in.ast.width(node) == width && in.ast.width(normalized.operand.id) == width,
+          "the C predicate has an explicit int result and keeps its token range");
+    return normalized.operand.id;
+  };
+  auto comparison = [&](ast::NodeId node, ast::BinaryOp op, ast::u32 width) {
+    return binary(predicate(node, width), op, width, bool_);
   };
   if (const auto lt = comparison(normalize("1LL < 2UL"), ast::BinaryOp::lt, 3)) {
     conversion(lt->lhs.id, long_long, unsigned_long_long, 1);
@@ -171,6 +187,100 @@ int main() {
   comparison(normalize("2 <= 3"), ast::BinaryOp::le, 3);
   comparison(normalize("2 > 3"), ast::BinaryOp::gt, 3);
 
+  // N3096 §§6.5.10–12. Equality binds more tightly than AND, then XOR, then OR.
+  if (const auto either = binary(normalize("1 | 2 ^ 3 & 4 == 5"), ast::BinaryOp::bit_or, 9)) {
+    if (const auto exclusive = binary(either->rhs.id, ast::BinaryOp::bit_xor, 7)) {
+      if (const auto both = binary(exclusive->rhs.id, ast::BinaryOp::bit_and, 5)) {
+        check(either->rhs.at == 2 && exclusive->rhs.at == 2 && both->rhs.at == 2,
+              "nested bitwise right operands have parent-relative offsets");
+        comparison(both->rhs.id, ast::BinaryOp::eq, 3);
+      }
+    }
+  }
+  if (const auto mask = binary(normalize("1U & 4294967296ULL"), ast::BinaryOp::bit_and, 3, unsigned_long_long)) {
+    conversion(mask->lhs.id, unsigned_int, unsigned_long_long, 1);
+    literal(mask->rhs.id, 4294967296ULL, unsigned_long_long);
+  }
+
+  auto truth = [&](ast::NodeId node) {
+    if (node == ast::NodeId::none || !in.ast.is<ast::ImplicitConversion>(node)) {
+      check(false, "logical operands undergo boolean conversion");
+      return ast::NodeId::none;
+    }
+    const auto test = in.ast.get<ast::ImplicitConversion>(node);
+    check(test.conversion == ast::ConversionKind::boolean && test.info.type == ast::builtin(in, bool_) &&
+          test.operand.at == 0 && in.ast.width(node) == in.ast.width(test.operand.id),
+          "testing for nonzero retains the full operand source range");
+    return test.operand.id;
+  };
+
+  // N3096 §6.5.3.3. Unary arithmetic uses the promoted type, logical negation yields int.
+  auto unary = [&](ast::NodeId node, ast::UnaryOp op, ast::Builtin type, ast::u32 width) {
+    if (node == ast::NodeId::none || !in.ast.is<ast::Unary>(node)) {
+      check(false, "expected a shared unary node");
+      return ast::NodeId::none;
+    }
+    const auto result = in.ast.get<ast::Unary>(node);
+    check(result.op == op && result.info.type == ast::builtin(in, type) && result.operand.at == 1 &&
+          result.info.category == ast::ValueCategory::prvalue && in.ast.width(node) == width,
+          "unary operator, promoted type and relative operand position");
+    return result.operand.id;
+  };
+  if (const auto sub = binary(normalize("2- -3"), ast::BinaryOp::sub, 4))
+    literal(unary(sub->rhs.id, ast::UnaryOp::minus, int_, 2), 3);
+  const auto plus = unary(normalize("~+3ULL"), ast::UnaryOp::compl_, unsigned_long_long, 3);
+  literal(unary(plus, ast::UnaryOp::plus, unsigned_long_long, 2), 3, unsigned_long_long);
+  const auto negated = predicate(normalize("!4294967296ULL"), 2);
+  literal(truth(unary(negated, ast::UnaryOp::not_, bool_, 2)), 4294967296ULL, unsigned_long_long);
+
+  // N3096 §§6.5.13–14. Conditional evaluation needs the ordered node for each logical operator.
+  auto logical = [&](ast::NodeId node, ast::OrderedOp op, ast::u32 width) -> std::optional<ast::OrderedBinary> {
+    const auto id = predicate(node, width);
+    if (id == ast::NodeId::none || !in.ast.is<ast::OrderedBinary>(id)) {
+      check(false, "logical operators must short circuit");
+      return std::nullopt;
+    }
+    const auto result = in.ast.get<ast::OrderedBinary>(id);
+    check(result.op == op && result.info.type == ast::builtin(in, bool_) && result.lhs.at == 0,
+          "the internal short-circuit predicate has a boolean result");
+    return result;
+  };
+  if (const auto any = logical(normalize("1 || 2 | 4 && 4294967296ULL"), ast::OrderedOp::logical_or, 7)) {
+    check(any->rhs.at == 2, "logical OR locates the complete right operand");
+    literal(truth(any->lhs.id), 1);
+    if (const auto both = logical(truth(any->rhs.id), ast::OrderedOp::logical_and, 5)) {
+      check(both->rhs.at == 4, "the bitwise expression binds more tightly than logical AND");
+      binary(truth(both->lhs.id), ast::BinaryOp::bit_or, 3);
+      literal(truth(both->rhs.id), 4294967296ULL, unsigned_long_long);
+    }
+  }
+  if (const auto both = logical(normalize("1 && 2 && 3"), ast::OrderedOp::logical_and, 5))
+    logical(truth(both->lhs.id), ast::OrderedOp::logical_and, 3);
+
+  // N3096 §6.3.2.1. A local must be read before its truth value is tested.
+  {
+    const auto pp = preprocessed("0 || x");
+    auto resolve = [](ast::NameId) -> std::expected<ast::u32, IntExpressionProblem> { return 7; };
+    ast::Builder builder(in);
+    const auto result = c23::analyze_int_expression(in, builder, target, pp.region, begin, begin + 3,
+                                                    c23::ResolveIntLocal{resolve});
+    check(result && result->type == int_type && result->category == ast::ValueCategory::prvalue,
+          "the C expression reader returns an int value for a logical expression with a local");
+    if (result) {
+      if (const auto any = logical(builder.commit(result->node), ast::OrderedOp::logical_or, 3)) {
+        const auto read = truth(any->rhs.id);
+        if (read != ast::NodeId::none && in.ast.is<ast::ImplicitConversion>(read)) {
+          const auto value = in.ast.get<ast::ImplicitConversion>(read);
+          check(value.conversion == ast::ConversionKind::lvalue_to_rvalue && value.operand.at == 0 &&
+                in.ast.is<ast::LocalRef>(value.operand.id) && in.ast.get<ast::LocalRef>(value.operand.id).local == 7,
+                "the converted operand reads the selected local slot");
+        } else {
+          check(false, "logical OR tests the local value");
+        }
+      }
+    }
+  }
+
   auto expect_failure = [&](std::string_view source, IntExpressionProblem problem, ast::u32 offset) {
     const auto pp = preprocessed(source);
     ast::Builder builder(in);
@@ -179,13 +289,19 @@ int main() {
   };
   expect_failure("2+", IntExpressionProblem::expected_expression, 2);
   expect_failure("(2+3", IntExpressionProblem::expected_close_paren, 4);
-  expect_failure("(2/3)", IntExpressionProblem::unsupported_infix_operator, 2);
+  expect_failure("(2/)", IntExpressionProblem::expected_expression, 3);
+  expect_failure("2 % 3.0", IntExpressionProblem::unsupported_literal_type, 2);
   expect_failure("2<<3", IntExpressionProblem::unsupported_infix_operator, 1);
-  expect_failure("1 < 2 && 2 > 1", IntExpressionProblem::unsupported_infix_operator, 3);
+  expect_failure("1 < 2 &&", IntExpressionProblem::expected_expression, 4);
+  expect_failure("1 || absent", IntExpressionProblem::unresolved_identifier, 2);
+  expect_failure("1 & 2 << 3", IntExpressionProblem::unsupported_infix_operator, 3);
+  expect_failure("2 |", IntExpressionProblem::expected_expression, 2);
+  expect_failure("2 ^ 1.0", IntExpressionProblem::unsupported_literal_type, 2);
   expect_failure("1 < 2.0", IntExpressionProblem::unsupported_literal_type, 2);
   expect_failure("1 <", IntExpressionProblem::expected_expression, 2);
-  expect_failure("-2", IntExpressionProblem::unsupported_unary_operator, 0);
-  expect_failure("2- -3", IntExpressionProblem::unsupported_unary_operator, 2);
+  expect_failure("&2", IntExpressionProblem::unsupported_unary_operator, 0);
+  expect_failure("2- -", IntExpressionProblem::expected_expression, 3);
+  expect_failure("!++x", IntExpressionProblem::unsupported_unary_operator, 1);
   expect_failure("1.0", IntExpressionProblem::unsupported_literal_type, 0);
   expect_failure("2 3", IntExpressionProblem::unsupported_token, 1);
   expect_failure("2 + absent", IntExpressionProblem::unresolved_identifier, 2);
@@ -232,6 +348,15 @@ int main() {
   expect_failure(chain(4096), IntExpressionProblem::nested_too_deeply, full_width);
   expect_width(chain(depth_limit, "=="), full_width, "conversion of comparison results adds no source nesting");
   expect_failure(chain(depth_limit + 1, "=="), IntExpressionProblem::nested_too_deeply, full_width);
+
+  expect_width(chain(depth_limit, "&&"), full_width, "truth conversions add no source nesting");
+  expect_failure(chain(depth_limit + 1, "||"), IntExpressionProblem::nested_too_deeply, full_width);
+  const auto unary_chain = std::string(depth_limit, '!') + "1";
+  expect_width(unary_chain, depth_limit + 1, "128 unary operations retain their source range");
+  expect_failure("~" + unary_chain, IntExpressionProblem::nested_too_deeply, 0);
+  expect_failure("1|" + unary_chain, IntExpressionProblem::nested_too_deeply, 1);
+  expect_failure("!" + surround("1", depth_limit), IntExpressionProblem::nested_too_deeply, 0);
+  expect_failure(std::string(4096, '~') + "1", IntExpressionProblem::nested_too_deeply, 0);
 
   // N3096 and N3220 §5.2.4.1 require at least 63 nested parenthesized expressions.
   expect_width(surround("1", 63), 127, "honor the translation minimum for nested parentheses");
