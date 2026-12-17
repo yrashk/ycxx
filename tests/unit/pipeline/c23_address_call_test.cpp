@@ -463,6 +463,79 @@ void integer_casts() {
   }
 }
 
+// N3096 §§6.3.1.2–3, 6.5.2.2, 6.8.6.4 and [conv.bool], [conv.integral].
+// Compare the conversion function in shared L1. For calls, verify the
+// declared types before lowering and the incoming ABI width afterwards.
+void narrow_abi() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  using B = ast::Builtin;
+  using T = l2::Type;
+  struct Case { const char* spelling; B kind; T width; };
+  for (const auto test : {Case{"char", B::char_, T::i8}, Case{"signed char", B::signed_char, T::i8},
+                          Case{"unsigned char", B::unsigned_char, T::i8}, Case{"short", B::short_, T::i16},
+                          Case{"unsigned short", B::unsigned_short, T::i16}, Case{"bool", B::bool_, T::i1}}) {
+    pl::Session session;
+    const auto text = std::format("{0} narrow(unsigned long n) {{ return n; }} {0} relay({0}); "
+                                  "int bridge(unsigned long n) {{ relay(n); return relay(n); }}", test.spelling);
+    const auto lower = [&](pl::TuId id, bool cpp) -> std::string {
+      pp::Config config;
+      config.target = &ast::x86_64_linux;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      session.set_source(id, cpp ? "bridge.cpp" : "bridge.c", cpp ? "extern \"C\" { " + text + " }" : text,
+                         "bridge.o", {}, config);
+      const auto& unit = session.get<pl::TuUnit>(id);
+      if (unit.functions.size() != 2) return {};
+      const auto type = ast::builtin(session.interners(), test.kind);
+      const auto narrow = std::ranges::find(unit.entities, std::string_view("narrow"), &pl::Entity::name);
+      const auto bridge = std::ranges::find(unit.entities, std::string_view("bridge"), &pl::Entity::name);
+      if (narrow == unit.entities.end() || bridge == unit.entities.end()) return {};
+      const auto& leaf = session.get<pl::FunctionIr>({id, narrow->id});
+      if (!leaf.body || !ir::verify(*leaf.body)) return {};
+      const auto& result = *leaf.body;
+      const auto ret = result.terminator(ir::BlockId{0});
+      if (result.node(ret).op != ir::Op::ret || result.operands_of(ret).size() != 2) return {};
+      const auto value = result.operands_of(ret).back();
+      const auto conversion = test.kind == B::bool_ ? ir::Op::tobool : ir::Op::iconv;
+      check(result.value(value).type == ir::Ty::of(type) && !result.value(value).param &&
+            result.nodes[result.value(value).def].op == conversion, text);
+      const pl::FnKey key{id, bridge->id};
+      const auto& caller = session.get<pl::FunctionIr>(key);
+      if (!caller.body || !ir::verify(*caller.body)) return {};
+      const auto& graph = *caller.body;
+      unsigned calls = 0;
+      for (const auto node : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(node).op != ir::Op::call) continue;
+        ++calls;
+        const auto args = graph.operands_of(node);
+        const auto values = graph.results_of(node);
+        check(args.size() == 2 && values.size() == 2 && graph.value(args.back()).type == ir::Ty::of(type) &&
+              graph.value(values.back()).type == ir::Ty::of(type), "a discarded call retains its result ABI");
+      }
+      check(calls == 2, text);
+      const auto& lowered = session.get<pl::Lower>(key);
+      if (!lowered.body) return {};
+      // System V AMD64 ABI §3.2.3. Ignore unspecified bits above the
+      // declared width, even for a Boolean whose value occupies bit zero.
+      const auto& f = lowered.body->f;
+      bool truncated = false;
+      for (std::uint32_t i = 0; i < f.nodes.size(); ++i) {
+        const auto n = ir::NodeId(i);
+        if (f.node(n).op != l2::Op::trunc || f.type(f.result(n)) != test.width) continue;
+        const auto incoming = f.operands_of(n).front();
+        if (f.type(incoming) == T::i32 && !f.value(incoming).param &&
+            f.nodes[f.value(incoming).def].op == l2::Op::call) truncated = true;
+      }
+      check(truncated, text);
+      return pl::FunctionIr::show(leaf);
+    };
+    const auto c = lower(tu, false);
+    const auto cpp = lower(pl::TuId{1}, true);
+    check(!c.empty() && c == cpp, text);
+  }
+}
+
 // N3096 §§6.2.5, 6.3.1.1–2 and [basic.fundamental], [conv.prom],
 // [conv.bool]. Check full-width truth conversion and plain char promotion
 // through actual object storage in the two source languages.
@@ -593,6 +666,7 @@ int main(int argc, char** argv) {
     conditional_byte_load();
     integer_casts();
     narrow_locals();
+    narrow_abi();
     pointer_distances();
   }
   return ycxx::unit::result("pipeline.c23_address_call");

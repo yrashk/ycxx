@@ -92,6 +92,54 @@ void direct_call_statements() {
           "retain the true result type, resolved callee and complete written statement extent");
   }
 
+  // N3096 §§6.3.1.2–3, 6.3.2.1, 6.5.2.2 and 6.8.6.4. The parameter
+  // object retains const, while the result and argument are unqualified.
+  using B = ast::Builtin;
+  using K = ast::ConversionKind;
+  for (const auto& [spelling, kind] : std::array{
+           std::pair{"char", B::char_}, std::pair{"signed char", B::signed_char},
+           std::pair{"unsigned char", B::unsigned_char}, std::pair{"short", B::short_},
+           std::pair{"unsigned short", B::unsigned_short}, std::pair{"bool", B::bool_},
+           std::pair{"_Bool", B::bool_}}) {
+    const auto text = std::format("{0} pass(const {0} x) {{ return x; }} "
+                                  "{0} narrow(unsigned long n) {{ return n; }} "
+                                  "int caller(unsigned long n) {{ pass(n); return pass(narrow(n)); }}", spelling);
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 3 && tu->front().definition &&
+          (*tu)[1].definition && tu->back().definition, text);
+    if (!tu || tu->size() != 3 || !tu->front().definition || !(*tu)[1].definition || !tu->back().definition) continue;
+    const auto type = ast::builtin(in, kind);
+    const auto wide = ast::builtin(in, B::unsigned_long);
+    const auto slots = in.seqs.elements(tu->front().definition->body.locals);
+    const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, *tu->front().definition));
+    check(slots.size() == 1 && slots[0].type == ast::with_cv(type, ast::Cv::const_) &&
+          read.conversion == K::lvalue_to_rvalue && read.info.type == type &&
+          in.ast.get<ast::LocalRef>(read.operand.id).local == 0, text);
+    const auto converted = [&](ast::NodeId id) {
+      const auto result = in.ast.get<ast::ImplicitConversion>(id);
+      const auto source = in.ast.get<ast::ImplicitConversion>(result.operand.id);
+      check(result.info.type == type && result.conversion == (kind == B::bool_ ? K::boolean : K::integral) &&
+            source.conversion == K::lvalue_to_rvalue && source.info.type == wide, text);
+    };
+    converted(returned_expression(in, *(*tu)[1].definition));
+    const auto& caller = *tu->back().definition;
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(caller.body.tree).stmts);
+    const auto discard = in.ast.get<ast::ExprStmt>(statements.front().id).expr;
+    const auto call = in.ast.get<ast::Call>(discard.id);
+    const auto args = in.ast.children(call.args);
+    check(call.info.type == type && call.function == tu->front().declaration.entity &&
+          args.size() == 1 && args[0].at == 2 && in.ast.width(discard.id) == 4, text);
+    if (args.size() == 1) converted(args[0].id);
+    const auto widen = in.ast.get<ast::ImplicitConversion>(returned_expression(in, caller));
+    const auto outer = in.ast.get<ast::Call>(widen.operand.id);
+    const auto nested = in.ast.children(outer.args);
+    check(widen.info.type == ast::builtin(in, B::int_) && widen.conversion == K::integral &&
+          outer.info.type == type && nested.size() == 1 && in.ast.is<ast::Call>(nested[0].id) &&
+          in.ast.get<ast::Call>(nested[0].id).function == (*tu)[1].declaration.entity,
+          "a matching nested result passes unchanged before the final conversion to int");
+  }
+
   // N3096 §§6.5.2.2, 6.5.17. A comma between arguments belongs
   // to the call. Only the comma after the call sequences two effects.
   {
@@ -212,6 +260,12 @@ void direct_call_statements() {
     check(error && has_return_problem(*error, reason) && parsed.error().at.item == item &&
           input.region.locs[parsed.error().at.offset].offset == offset, text);
   };
+  {
+    constexpr std::string_view frozen = "int f(const unsigned short n) { return n=1; }";
+    reject(frozen, c23::IntExpressionProblem::invalid_assignment_target, frozen.find('='));
+    constexpr std::string_view arity = "bool check(bool); int f(void) { return check(); }";
+    reject(arity, wrong_argument_count, arity.rfind(')'));
+  }
   // N3096 §§6.5.2.4, 6.5.3.1 and 6.5.3.4. Both updates are
   // values in C, even when the operand is a grouped designator.
   for (const auto text : {"int f(int *p) { return *p++; }", "int f(int *p) { return ++*p; }",
@@ -2057,11 +2111,11 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("void f(int *p, int *q) { p += *q++; }", "++", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
   });
-  // By-value byte calls and compound byte updates remain outside this slice.
-  reject.operator()<c23::IntReturnBodyError>("unsigned char f(void) { return 1; }", "{", {}, [](auto error) {
+  // Floating calls, volatile parameter objects and compound byte updates remain unsupported.
+  reject.operator()<c23::IntReturnBodyError>("double f(void) { return 1; }", "{", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_function_type);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(unsigned char b) { return b; }", "unsigned", {}, [](auto error) {
+  reject.operator()<c23::IntReturnBodyError>("int f(volatile unsigned char b) { return b; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_parameter_type);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -2077,7 +2131,7 @@ int main() {
     return has_return_problem(error, unsupported_for_step_target);
   }, 12);
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(bool b) { return b; }", "bool", {}, [](auto error) {
+      "int f(volatile bool b) { return b; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_parameter_type);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -2096,8 +2150,8 @@ int main() {
       "void f(void) { unsigned char b = 1; b += 2; }", "b", {}, [](auto error) {
     return has_return_problem(error, unsupported_while_assignment_target);
   });
-  for (const auto text : {"int use(unsigned char); int f(void) { return use(7); }",
-                          "unsigned char use(void); int f(void) { return use(); }"}) {
+  for (const auto text : {"int use(double); int f(void) { return use(7); }",
+                          "double use(void); int f(void) { return use(); }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "use", {}, [](auto error) {
       return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
     });
@@ -2211,7 +2265,7 @@ int main() {
     return has_return_problem(error, c23::DirectIntCallProblem::wrong_argument_count);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "extern int f(short); int m(void) { return f(4); }", "f", {}, [](auto error) {
+      "extern int f(float); int m(void) { return f(4); }", "f", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
   });
   reject.operator()<c23::IntReturnBodyError>(

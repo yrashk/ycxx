@@ -120,6 +120,39 @@ void edit_sizeof_header() {
         "restoring the original alias recovers the same native object in warm and fresh sessions");
 }
 
+// N3096 §§6.2.7, 6.5.2.2 and 6.7.6.3. A header-only change
+// modifies both the argument conversion and the incoming result ABI.
+void edit_narrow_prototype() {
+  constexpr auto root = "#include \"number.h\"\nint read(unsigned long n) { return relay(n); }\n";
+  constexpr auto path = "/c23-alias/narrow.c";
+  constexpr auto first = "typedef signed char Word;\nWord relay(Word);\n";
+  constexpr auto second = "typedef unsigned short Word;\nWord relay(Word);\n";
+  pl::Session warm;
+  source(warm, consumer, path, root);
+  header(warm, first);
+  const auto original = object_bytes(warm);
+  header(warm, second);
+  const auto edited = object_bytes(warm);
+  pl::Session cold;
+  source(cold, consumer, path, root);
+  header(cold, second);
+  check(original && edited && original != edited && object_bytes(cold) == edited,
+        "changing the signed byte prototype to unsigned short rebuilds the caller as in a cold session");
+  header(warm, std::string(second) + "Word relay(short);\n");
+  const auto& invalid = warm.get<pl::TuFront>(consumer);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().text == "incompatible declarations of C function" &&
+        invalid.messages.front().where.ends_with("number.h:3:6") &&
+        invalid.messages.front().notes.size() == 1 && invalid.messages.front().notes.front().source &&
+        invalid.messages.front().notes.front().source->first.line == 2 &&
+        invalid.messages.front().notes.front().source->first.column == 6 && !object_bytes(warm),
+        "the conflicting signedness is diagnosed at the second header declaration with its prior site");
+  header(warm, second);
+  check(edited && object_bytes(warm) == edited, "removing the conflicting prototype repairs the caller");
+  header(warm, first);
+  check(original && object_bytes(warm) == original, "restoring the original signedness restores the original ELF");
+}
+
 void edit_pointer_header() {
   const std::string text = "#include \"number.h\"\nint inspect(Timer value) { return 7; }\n"
                            "int inspect(void *value);\n";
@@ -170,5 +203,6 @@ int main() {
   edit_header();
   edit_sizeof_header();
   edit_pointer_header();
+  edit_narrow_prototype();
   return ycxx::unit::result("pipeline.c23_typedef_chain");
 }

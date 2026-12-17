@@ -189,7 +189,7 @@ int main() {
   typed.type = ast::function_type(in, long_type, params, {.linkage = ast::LangLinkage::c});
   const auto typed_input = pp::preprocess("return callee(1, 2, saved + 3u, 4, 5, 6);", "typed.c");
   const auto typed_call = analyze(typed_input.region, typed, c23::ResolveIntLocal{resolve});
-  check(typed_input.diags.empty() && typed_call, "admit all six ordinary integer parameter types and a long result");
+  check(typed_input.diags.empty() && typed_call, "admit all six int and wider parameter types and a long result");
   if (typed_call) {
     const auto invocation = in.ast.get<ast::Call>(builder.commit(*typed_call));
     const auto args = in.ast.children(invocation.args);
@@ -207,6 +207,32 @@ int main() {
         }
       }
     }
+  }
+
+  // N3096 §§6.3.1.2–3 and 6.5.2.2. A prototype converts the completed
+  // argument directly to its parameter type, with no default promotion.
+  for (const auto kind : {ast::Builtin::char_, ast::Builtin::signed_char, ast::Builtin::unsigned_char,
+                          ast::Builtin::short_, ast::Builtin::unsigned_short, ast::Builtin::bool_}) {
+    const auto type = ast::builtin(in, kind);
+    auto narrow = decl;
+    narrow.type = ast::function_type(in, type, std::array{type}, {.linkage = ast::LangLinkage::c});
+    const auto input = pp::preprocess(session, "return callee(4294967296ULL + 0);", "typed-narrow.c");
+    const auto parsed = analyze(input.region, narrow);
+    check(input.diags.empty() && parsed, "pass a full-width sum to a narrow fixed parameter");
+    if (!parsed) continue;
+    const auto invocation = in.ast.get<ast::Call>(builder.commit(*parsed));
+    const auto args = in.ast.children(invocation.args);
+    check(invocation.info.type == type && invocation.info.category == ast::ValueCategory::prvalue &&
+          args.size() == 1 && args[0].at == 2 && in.ast.width(args[0].id) == 3,
+          "a narrow call retains its declared result type and complete argument range");
+    if (args.size() != 1) continue;
+    const auto conversion = in.ast.get<ast::ImplicitConversion>(args[0].id);
+    const auto sum = in.ast.get<ast::Binary>(conversion.operand.id);
+    check(conversion.info.type == type && conversion.operand.at == 0 &&
+          conversion.conversion == (kind == ast::Builtin::bool_ ? ast::ConversionKind::boolean
+                                                               : ast::ConversionKind::integral) &&
+          sum.info.type == ull_type && sum.op == ast::BinaryOp::add,
+          "test all bits for Boolean conversion and narrow other integers after addition");
   }
 
   const auto pointer = ast::pointer_to(in, int_type);
@@ -375,13 +401,13 @@ int main() {
   reject("callee(4,7)", wrong, unsupported_prototype, 0);
   wrong.type = ast::function_type(in, int_type, int_params, {.variadic = true, .linkage = ast::LangLinkage::c});
   reject("callee(4,7)", wrong, unsupported_prototype, 0);
-  const auto short_type = ast::builtin(in, ast::Builtin::short_);
-  wrong.type = ast::function_type(in, short_type, int_params, {.linkage = ast::LangLinkage::c});
+  const auto floating = ast::builtin(in, ast::Builtin::double_);
+  wrong.type = ast::function_type(in, floating, int_params, {.linkage = ast::LangLinkage::c});
   reject("callee(4,7)", wrong, unsupported_prototype, 0);
   wrong.type = ast::function_type(in, ast::with_cv(int_type, ast::Cv::const_), int_params,
                                   {.linkage = ast::LangLinkage::c});
   reject("callee(4,7)", wrong, unsupported_prototype, 0);
-  wrong.type = ast::function_type(in, int_type, std::array{int_type, short_type}, {.linkage = ast::LangLinkage::c});
+  wrong.type = ast::function_type(in, int_type, std::array{int_type, floating}, {.linkage = ast::LangLinkage::c});
   reject("callee(4,7)", wrong, unsupported_prototype, 0);
   wrong = decl;
   wrong.kind = ast::DeclKind::variable;
