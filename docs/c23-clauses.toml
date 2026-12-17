@@ -373,6 +373,7 @@ tests = [
   "byte-range/literal-walk.run.c",
   "string-compare/automatic-promotion.run.c",
   "string-compare/terminal-byte-difference.run.c",
+  "switch/promoted-byte.run.c",
 ]
 
 [[clauses]]
@@ -397,6 +398,7 @@ tests = [
   "expressions/integer-casts/scalar-conversions.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
   "string-compare/automatic-promotion.run.c",
+  "switch/unsigned-case.run.c",
 ]
 
 [[clauses]]
@@ -1346,12 +1348,20 @@ id = "6.8.2"
 title = "Labeled statements"
 scope = "leaf"
 owner = 3419
+tests = [
+  "switch/dispatch.run.c",
+  "switch/stray-case.reject.c",
+  "switch/stray-default.reject.c",
+]
 
 [[clauses]]
 id = "6.8.3"
 title = "Compound statement"
 scope = "leaf"
 owner = 3419
+tests = [
+  "switch/final-labels.run.c",
+]
 
 [[clauses]]
 id = "6.8.4"
@@ -1385,6 +1395,17 @@ scope = "leaf"
 owner = 3419
 tests = [
   "first-native/control-flow.run.c",
+  "switch/converted-duplicate.reject.c",
+  "switch/dispatch.run.c",
+  "switch/duplicate-default.reject.c",
+  "switch/final-labels.run.c",
+  "switch/loop-jumps.run.c",
+  "switch/nested-switch.run.c",
+  "switch/nonconstant-case.reject.c",
+  "switch/pointer-control.reject.c",
+  "switch/promoted-byte.run.c",
+  "switch/switch-continue.reject.c",
+  "switch/unsigned-case.run.c",
 ]
 
 [[clauses]]
@@ -1478,6 +1499,8 @@ tests = [
   "loop-jumps/nearest-loop.run.c",
   "loop-jumps/stray-continue.reject.c",
   "loop-jumps/while-retest.run.c",
+  "switch/loop-jumps.run.c",
+  "switch/switch-continue.reject.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
 ]
 
@@ -1492,6 +1515,8 @@ tests = [
   "loop-jumps/inner-break.run.c",
   "loop-jumps/nearest-loop.run.c",
   "loop-jumps/stray-break.reject.c",
+  "switch/loop-jumps.run.c",
+  "switch/nested-switch.run.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
 ]
 

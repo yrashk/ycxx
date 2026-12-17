@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 151 C23 cases
-(13 preprocessing, 10 acceptance, 62 rejection and 66 execution) and four
+The [standalone runner][#3502] discovers 164 C23 cases
+(13 preprocessing, 10 acceptance, 69 rejection and 72 execution) and four
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 149 distinct fixtures to 89 clause entries. These include
-147 standalone C cases and two multi-source directories,
+The inventory maps 162 distinct fixtures to 91 clause entries. These include
+160 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -193,6 +193,11 @@ The [loop jump cases](../tests/own/c23/loop-jumps) exercise the first
 iteration and retest of a do loop, the for increment on continue, and the
 nearest break destination. They also check null statements and body scope
 (N3096 §§6.8.3, 6.8.5 and 6.8.6, N3220 §§6.8.4, 6.8.6 and 6.8.7).
+
+The switch cases (#4099) exercise promotion, converted duplicates,
+fallthrough, trailing labels and the nearest break and continue targets.
+Computed case expressions and jumps past initialized declarations still
+need separate coverage.
 
 ## Procedural C workloads
 
