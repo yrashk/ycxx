@@ -1027,9 +1027,73 @@ int main() {
                           "int f(void) { if (1) if (2) return 7; return 11; }",
                           "int f(void) { if (1) return 7; else return 11; return 13; }",
                           "int f(void) { while (0) {} return 0; }",
+                          "int f(void) { while (0) ; return 0; }",
+                          "int f(void) { if (1) return 7; else ; return 0; }",
+                          "int f(void) { do ; while (0); for (; 0;) ; return 0; }",
+                          "int f(void) { for (;;) { while (1) break; return 7; } }",
+                          "int f(void) { for (;;) { if (0) continue; return 7; } }",
                           "int f(void) { int n=0; while (n) { while (n) n=0; } return n; }"}) {
     const auto input = pp::preprocess(text, "nested.c");
     check(input.diags.empty() && analyze(input.region), text);
+  }
+
+  // N3096 §§6.8.3, 6.8.5.2, 6.8.6.2–3. The condition follows
+  // the body and the trailing semicolon belongs to the do statement.
+  {
+    constexpr std::string_view text =
+        "int f(void) { int n = 0; do { ; if (n) continue; break; } while (n); return n; }";
+    const auto input = pp::preprocess(text, "do.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      check(stmts.size() == 3 && in.ast.is<ast::Do>(stmts[1].id), "one do loop before the return");
+      if (stmts.size() == 3 && in.ast.is<ast::Do>(stmts[1].id)) {
+        const auto loop = in.ast.get<ast::Do>(stmts[1].id);
+        const auto anchor = body_begin(input.region) + stmts[1].at;
+        const auto items = in.ast.children(in.ast.get<ast::Compound>(loop.body.id).stmts);
+        check(loop.body.at == 1 && in.ast.width(stmts[1].id) == 17 &&
+              input.region.site(anchor + loop.condition.at).offset == text.rfind("n)") &&
+              in.ast.get<ast::ImplicitConversion>(loop.condition.id).conversion == ast::ConversionKind::boolean,
+              "the shared Do tests the written operand after the body");
+        check(items.size() == 3, "null, selection and break stay distinct");
+        if (items.size() == 3) {
+          const auto base = anchor + loop.body.at;
+          const auto jump = in.ast.get<ast::If>(items[1].id).then_;
+          check(in.ast.is<ast::ExprStmt>(items[0].id) && in.ast.width(items[0].id) == 1 &&
+                in.ast.get<ast::ExprStmt>(items[0].id).expr.id == ast::NodeId::none &&
+                input.region.site(base + items[0].at).offset == text.find("; if"),
+                "the null statement retains its semicolon without a value");
+          check(in.ast.is<ast::Continue>(jump.id) && in.ast.width(jump.id) == 2 &&
+                input.region.site(base + items[1].at + jump.at).offset == text.find("continue") &&
+                in.ast.is<ast::Break>(items[2].id) && in.ast.width(items[2].id) == 2 &&
+                input.region.site(base + items[2].at).offset == text.find("break"),
+                "both jump nodes include their own semicolon and point to the keyword");
+        }
+      }
+    }
+  }
+
+  {
+    const auto input = pp::preprocess("int f(void) { do continue; while (0); return 7; }", "continue.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "permit a single continue as the do body");
+    if (body) {
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value(), "verify the post-test loop in common L1");
+      if (lowered) {
+        const auto& graph = lowered->body;
+        const auto edges = [&](ir::BlockId id) { return graph.succs_of(graph.terminator(id)); };
+        const auto entry = edges(ir::BlockId{0});
+        check(entry.size() == 1 && edges(entry[0].target).size() == 1, "enter the body before testing");
+        if (entry.size() == 1 && edges(entry[0].target).size() == 1) {
+          const auto test = edges(edges(entry[0].target)[0].target);
+          check(test.size() == 2 && test[0].target == entry[0].target &&
+                graph.node(graph.terminator(test[1].target)).op == ir::Op::ret,
+                "continue reaches the test, whose true edge repeats and false edge returns");
+        }
+      }
+    }
   }
 
   for (const auto levels : {128u, 129u, 4096u}) {
@@ -1285,7 +1349,16 @@ int main() {
   expect_failure("int f(void) { if (1.0) return 7; return 11; }", c23::IntExpressionProblem::unsupported_literal_type, 3);
   expect_failure("int f(void) { if (1) int x=0; return 1; }", IntReturnBodyProblem::unsupported_statement, 5);
   expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 12);
-  expect_failure("int f(void) { if (1) return 7; else ; return 0; }", IntReturnBodyProblem::unsupported_statement, 9);
+  expect_failure("int f(void) { if (1) break; return 0; }", IntReturnBodyProblem::misplaced_break, 5);
+  expect_failure("int f(void) { while (0) ; continue; return 0; }", IntReturnBodyProblem::misplaced_continue, 6);
+  expect_failure("int f(void) { do ; return 0; }", IntReturnBodyProblem::expected_do_while, 3);
+  expect_failure("int f(void) { do ; while (0) return 0; }", IntReturnBodyProblem::expected_semicolon, 7);
+  expect_failure("int f(void) { while (1) { break } return 0; }", IntReturnBodyProblem::expected_semicolon, 7);
+  expect_failure("int f(void) { do continue while (0); return 0; }", IntReturnBodyProblem::expected_semicolon, 3);
+  expect_failure("int f(void) { for (;;) break; }", IntReturnBodyProblem::unsupported_statement, 8);
+  expect_failure("int f(void) { for (;;) { if (0) break; return 1; } }", IntReturnBodyProblem::unsupported_statement, 17);
+  expect_failure("int f(void) { do { int i = 1; } while (i); return 0; }",
+                 c23::IntExpressionProblem::unresolved_identifier, 11);
   expect_failure("int f(void) { for ; return 0; }", IntReturnBodyProblem::expected_for_open_paren, 2);
   expect_failure("int f(void) { for (; 1) {} return 0; }", IntReturnBodyProblem::expected_for_header_semicolon, 5);
   expect_failure("int f(void) { int i=0; for (; i; i++ { } return i; }",
@@ -1300,7 +1373,6 @@ int main() {
   expect_failure("int f(void) { while 1) n=0; return 0; }", IntReturnBodyProblem::expected_while_open_paren, 2);
   expect_failure("int f(void) { while (1 return 0; }", IntReturnBodyProblem::expected_while_close_paren, 4);
   expect_failure("int f(void) { while (1) { n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 6);
-  expect_failure("int f(void) { while (0) ; return 0; }", IntReturnBodyProblem::unsupported_statement, 5);
   expect_failure("int f(void) { while (0) { while (0) n=0; } return 0; }",
                  IntReturnBodyProblem::unsupported_while_assignment_target, 10);
   expect_failure("int f(void) { int n=2; while(n) { n=1; n=; } return n; }",
