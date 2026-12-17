@@ -2101,7 +2101,7 @@ private:
           const bool saved = std::exchange(f.in_condition, true);
           with_operators = expand_line(f, std::move(with_operators));
           f.in_condition = saved;
-          if (nested_probe_limit && std::ranges::any_of(std::span(f.out.diags).subspan(prior_diagnostics),
+          if (c && std::ranges::any_of(std::span(f.out.diags).subspan(prior_diagnostics),
                 [](const Diag& diag) { return lex::message_of(diag.kind).severity == lex::Severity::error; }))
             return std::nullopt;
           argument = with_operators;
