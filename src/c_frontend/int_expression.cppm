@@ -85,6 +85,9 @@ struct IntExpression {
 // Resolve a name to the body slot of a scoped scalar object.
 using ResolveIntLocal = std::function_ref<std::expected<ast::u32, IntExpressionProblem>(ast::NameId)>;
 
+// Resolve the visible file-scope plain int object, or EntityId::none.
+using LookupIntObject = std::function_ref<ast::EntityId(ast::NameId)>;
+
 using LookupReturnFunction = std::function_ref<const ast::DeclSema*(ast::NameId)>;
 
 // The translation unit checks calls against definitions after all declarations.
@@ -98,6 +101,7 @@ struct IntCallContext {
   std::function_ref<bool(ast::NameId)> hidden;
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
   std::optional<LookupTypedef> lookup_typedef = std::nullopt;
+  std::optional<LookupIntObject> lookup_object = std::nullopt;
   bool allow_evaluated_effects = true;
   // Apply assignment conversion to the complete pointer initializer or RHS.
   std::optional<ast::QualType> pointer_destination = std::nullopt;
