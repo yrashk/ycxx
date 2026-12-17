@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 100 C23 cases
-(13 preprocessing, 8 acceptance, 40 rejection and 39 execution) and one
+The [standalone runner][#3502] discovers 108 C23 cases
+(13 preprocessing, 9 acceptance, 44 rejection and 42 execution) and one
 C++26 control. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 98 distinct fixtures to 85 clause entries. These include
-96 standalone C cases and two multi-source directories,
+The inventory maps 106 distinct fixtures to 85 clause entries. These include
+104 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -142,6 +142,13 @@ The execution case uses defined counts and representable signed results.
 The five assertion cases require constant evaluation, including unevaluated
 subexpressions. A diagnostic on unsupported assertion syntax gives no
 evidence about the shift constraint.
+
+The [integer conditional fixtures](../tests/own/c23/expressions/conditional)
+cover precedence, nested choices, mixed signedness and unselected divisions
+(N3096 §6.5.15, N3220 §6.5.16). Both arms must satisfy constraints even
+though only one executes. Four located rejection cases exercise malformed
+operands, missing colons and undeclared names. The assertion case separately
+requires integer constant expression support.
 
 ## Procedural C workloads
 
