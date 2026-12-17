@@ -36,7 +36,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
-from sitegen import features, issues, layout, openmp, pages, playground, proposals  # noqa: E402
+from sitegen import c23, features, issues, layout, openmp, pages, playground, proposals  # noqa: E402
 from sitegen.md import Linker, Renderer  # noqa: E402
 
 HOST = 'darwin-arm64'   # the target measured by main CI's feature-map job
@@ -92,9 +92,9 @@ def load_pipelines(d):
 def llms(site_pages, data_files):
     """/llms.txt (llmstxt.org): what ycxx is, then every page's Markdown copy and the raw data."""
     lines = ['# ycxx', '',
-             '> ycxx is an independent, resident C++26 compiler: preprocessor, front end, constant evaluator, code generator, '
+             '> ycxx is a resident C++26 compiler with experimental C23 support. It has a preprocessor, front end, constant evaluator, code generator, '
              'object writer and linker in one program, which keeps the program\'s analysis in memory and recompiles only what '
-             'an edit affects. It is pre-0.1, written by AI agents from the C++ working draft without reading other compilers\' sources. '
+             'an edit affects. It is pre-0.1, written by AI agents from C and C++ specifications without reading other compilers\' sources. '
              'Its standard library is libycxx (https://libycxx.org/llms.txt).', '',
              'Every page of this site is also served as Markdown: replace a page\'s trailing `/` with `/index.md`. '
              'The raw data the pages are generated from is JSON under /data/, refreshed on every push to main and daily. '
@@ -285,9 +285,10 @@ def main():
     site_pages = [pages.home_page(REPO, renderer, fm, graph, pipes, demo is not None), playground.try_page(REPO, play)]
     site_pages += pages.guide_pages(REPO, renderer, config)
     site_pages += features.pages(fm, nodes, (REPO / 'tools/feature-map/features.toml').read_text())
+    c_page, c_data = c23.page(commit)
     draft, draft_data = pages.draft_page(fm)
     compat, compat_data = pages.compat_page(REPO)
-    site_pages += [openmp.page(omp), draft, compat, proposals.page(REPO, raw), pages.pipeline_page(pipes),
+    site_pages += [c_page, openmp.page(omp), draft, compat, proposals.page(REPO, raw), pages.pipeline_page(pipes),
                    pages.process_page(REPO, renderer, graph), pages.issues_page(graph),
                    pages.contribute_page(REPO, renderer, graph, fm)]
 
@@ -306,9 +307,11 @@ def main():
     data.mkdir(exist_ok=True)
     data_files = [('features.json', 'the feature map: every feature with rank, status, usage, coverage, clauses, issues and probe program, '
                    'the complete coverage case inventory, and the draft\'s clauses with their examples (tools/feature-map/feature-map json)'),
+                  ('c23-coverage.json', 'experimental C23 activation results by stage and host with named native tests and compiler revision'),
                   ('openmp-coverage.json', 'OpenMP feature families with weights, named checks, Linux test outcomes, and issue links'),
                   ('draft-coverage.json', 'every clause of the draft\'s core chapters with the examples ycxx passes, own and in its subtree'),
                   ('compatibility.json', 'docs/compatibility.toml as JSON: each divergence between the draft, GCC and Clang, and what each -fcompat mode does')]
+    (data / 'c23-coverage.json').write_text(json.dumps(c_data, separators=(',', ':')))
     (data / 'features.json').write_text(json.dumps(fm, separators=(',', ':')))
     (data / 'openmp-coverage.json').write_text(json.dumps(omp, separators=(',', ':')))
     (data / 'draft-coverage.json').write_text(json.dumps(draft_data, separators=(',', ':')))
