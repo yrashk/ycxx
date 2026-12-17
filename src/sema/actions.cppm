@@ -8554,6 +8554,28 @@ public:
     spaceship, dot_star, arrow_star,
   };
 
+  // N3096 §6.5 and [expr.compound]. Only built-ins with unsequenced
+  // operands in both languages have a common Binary node.
+  static constexpr std::optional<ast::BinaryOp> unsequenced_binary_op(BinOp op) {
+    switch (op) {
+    case BinOp::mul: return ast::BinaryOp::mul;
+    case BinOp::div: return ast::BinaryOp::div;
+    case BinOp::rem: return ast::BinaryOp::rem;
+    case BinOp::add: return ast::BinaryOp::add;
+    case BinOp::sub: return ast::BinaryOp::sub;
+    case BinOp::lt: return ast::BinaryOp::lt;
+    case BinOp::gt: return ast::BinaryOp::gt;
+    case BinOp::le: return ast::BinaryOp::le;
+    case BinOp::ge: return ast::BinaryOp::ge;
+    case BinOp::eq: return ast::BinaryOp::eq;
+    case BinOp::ne: return ast::BinaryOp::ne;
+    case BinOp::bit_and: return ast::BinaryOp::bit_and;
+    case BinOp::bit_xor: return ast::BinaryOp::bit_xor;
+    case BinOp::bit_or: return ast::BinaryOp::bit_or;
+    default: return std::nullopt;
+    }
+  }
+
   static constexpr std::string_view binary_spellings[] = {"*", "/", "%", "+", "-", "<<", ">>", "<", ">", "<=", ">=",
                                                           "==", "!=", "&", "^", "|", "&&", "||", ",", "<=>"};
 
