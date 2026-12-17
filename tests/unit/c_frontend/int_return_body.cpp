@@ -1244,8 +1244,6 @@ int main() {
   expect_failure("int f(void) { while (0) { int n=0; } return n; }", c23::IntExpressionProblem::unresolved_identifier, 13);
   expect_failure("int f(void) { int x = 1; return x += 1; }", c23::IntExpressionProblem::unsupported_infix_operator, 8);
   expect_failure("int f(void) { static int x = 1; return x; }", IntReturnBodyProblem::unsupported_statement, 1);
-  expect_failure("int f(int *p) { return p << 2; }", c23::IntExpressionProblem::unsupported_identifier_operand, 2);
-  expect_failure("int f(int *p) { return 2 >> p; }", c23::IntExpressionProblem::unsupported_identifier_operand, 4);
   expect_failure("int f(void) { return 1uz; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
   expect_failure("int f(void) { return 9223372036854775808; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
   expect_failure("int f(void) { return 1 }", IntReturnBodyProblem::expected_semicolon, 3);

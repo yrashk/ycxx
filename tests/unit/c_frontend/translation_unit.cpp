@@ -1007,9 +1007,12 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(int) { return 1; }", ")", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return 2 * p; }", "p", {}, [](auto error) {
-    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
-  });
+  for (const auto text : {"int f(int *p) { return 2 * p; }", "int f(int *p) { return p << 2; }",
+                          "int f(int *p) { return 2 >> p; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { int n = p; return n; }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_initializer);
   });
