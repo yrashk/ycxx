@@ -673,7 +673,7 @@ std::string print(Session& s, const Flat& flat) {
   // The line of the last `)` of the invocations printed on this line: tokens up to it stay here.
   u32 cont_line = 0;
   // Keep continuations, columns and spacing physical. Only an output marker
-  // uses the presumed line and filename (C23 N3096 §6.10.4, [cpp.line]).
+  // uses the presumed line and filename (N3096 §6.10.5, N3220 §6.10.6, [cpp.line]).
   Flat::LineDelta location{};
   auto select_location = [&](Flat::LineDelta next) {
     if (next.delta != location.delta || next.name != location.name) cur_file = -1;
