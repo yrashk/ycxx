@@ -383,10 +383,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       object = *lhs;
     } else {
       const auto slot = find_local(name_at(target_at));
-      if (!slot || !admitted_call_integer(in, locals[*slot].type))
-        return failure(prefix || step_token(kind(after)) ? unsupported_for_step_target
-                                                       : unsupported_while_assignment_target, target_at);
-      object = int_local_designator(builder, locals[*slot].type, *slot);
+      const bool step = prefix || step_token(kind(after));
+      const auto problem = step ? unsupported_for_step_target : unsupported_while_assignment_target;
+      if (!slot) return failure(problem, target_at);
+      const auto type = locals[*slot].type;
+      // A discarded pointer step uses the shared scaled update. The
+      // pointer object must be modifiable, its element need not be
+      // (N3096 §§6.5.2.4, 6.5.3.1, 6.5.6).
+      const bool pointer_step = step && admitted_call_pointer(in, type) && ast::cv_of(type) == ast::Cv::none &&
+                                !ast::is_void(in, ast::pointee_of(in, type));
+      if (!pointer_step && !admitted_call_integer(in, type)) return failure(problem, target_at);
+      object = int_local_designator(builder, type, *slot);
     }
     const auto slot_type = object.type;
     if (prefix || step_token(kind(after))) {
