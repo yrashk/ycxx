@@ -1175,6 +1175,29 @@ int main() {
     }
   }
 
+  // N3096 §§6.8.5.3, 6.8.6.4 (#4096). Only the guarded return can
+  // leave this loop. Its omitted condition needs no synthetic exit.
+  {
+    const auto input = pp::preprocess(
+        "int f(void) { for (int i = 0; ; ++i) { unsigned char b = i; if (b == 255) return b - 256; } }",
+        "terminal-for.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "a terminal for with an omitted condition needs no trailing return");
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      check(stmts.size() == 1 && in.ast.is<ast::For>(stmts.front().id), "preserve the single terminal loop");
+      if (stmts.size() == 1 && in.ast.is<ast::For>(stmts.front().id)) {
+        const auto loop = in.ast.get<ast::For>(stmts.front().id);
+        check(loop.condition.id == ast::NodeId::none && loop.increment.id != ast::NodeId::none &&
+              in.ast.is<ast::DeclStmt>(loop.init.id), "omit only the controlling expression");
+      }
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value() &&
+            std::ranges::count_if(lowered->body.nodes, [](const auto& node) { return node.op == ir::Op::ret; }) == 1,
+            "the guarded return is the sole return in verified IR");
+    }
+  }
+
   // N3096 §§6.5.2.1, 6.5.2.4 and 6.5.3.1. The update evaluates
   // samples[i] once and stores through the same address it read.
   for (const bool prefix : {true, false}) {
@@ -1237,6 +1260,9 @@ int main() {
           text);
   };
   expect_failure("int f(void) { return; }", IntReturnBodyProblem::missing_return_value, 2);
+  expect_failure("int f(void) { for (;;) return; }", IntReturnBodyProblem::missing_return_value, 7);
+  expect_failure("int f(void) { for (; 0;) return 5; }", IntReturnBodyProblem::unsupported_statement, 10);
+  expect_failure("int f(void) { if (0) for (;;) return 5; }", IntReturnBodyProblem::unsupported_statement, 13);
   expect_failure("int f(void) { int x; return 1; }", IntReturnBodyProblem::missing_local_initializer, 3);
   expect_failure("int f(void) { int x = x; return 1; }", IntReturnBodyProblem::self_initializer, 4);
   expect_failure("int f(void) { int x = y; int y = 1; return 1; }", IntReturnBodyProblem::unsupported_local_initializer, 4);
