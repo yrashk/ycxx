@@ -1238,10 +1238,6 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
-  "expressions/sizeof/direct-pointer-types.run.c",
-  "expressions/sizeof/incomplete-void-sizeof.reject.c",
-  "expressions/sizeof/integer-names.run.c",
-  "expressions/sizeof/named-declarator-sizeof.reject.c",
   "variably-modified/typedef-bound-evaluation.run.c",
 ]
 
