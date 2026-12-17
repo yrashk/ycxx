@@ -117,6 +117,40 @@ int main() {
     check(false, "nested choices form a shared conditional");
   }
 
+  // N3096 §§6.5.15, 6.5.17. The middle arm is an expression.
+  // A comma after the last arm instead sequences the entire conditional.
+  {
+    const auto id = normalize("1 ? 2, 3 : 4, 5U, (short)6");
+    const auto outer = in.ast.get<ast::OrderedBinary>(id);
+    const auto discard = in.ast.get<ast::ImplicitConversion>(outer.lhs.id);
+    const auto inner = in.ast.get<ast::OrderedBinary>(discard.operand.id);
+    const auto first = in.ast.get<ast::ImplicitConversion>(inner.lhs.id);
+    const auto select = in.ast.get<ast::Conditional>(first.operand.id);
+    const auto middle = in.ast.get<ast::OrderedBinary>(select.then_.id);
+    check(outer.op == ast::OrderedOp::comma && outer.info.type == ast::builtin(in, ast::Builtin::short_) &&
+          outer.info.category == ast::ValueCategory::prvalue && outer.lhs.at == 0 && outer.rhs.at == 10 &&
+          in.ast.width(id) == 14 && in.ast.width(outer.rhs.id) == 4,
+          "the result has the right operand's type without integer promotion");
+    check(discard.conversion == ast::ConversionKind::to_void && first.conversion == ast::ConversionKind::to_void &&
+          discard.info.type == ast::builtin(in, ast::Builtin::void_) && first.info.type == discard.info.type &&
+          inner.op == ast::OrderedOp::comma && inner.info.type == ast::builtin(in, ast::Builtin::unsigned_int) &&
+          inner.lhs.at == 0 && inner.rhs.at == 8 && in.ast.width(outer.lhs.id) == 9,
+          "left association discards each preceding result");
+    check(select.then_.at == 2 && select.else_.at == 6 && in.ast.width(first.operand.id) == 7 &&
+          middle.op == ast::OrderedOp::comma && middle.info.type == int_type &&
+          middle.lhs.at == 0 && middle.rhs.at == 2 && in.ast.width(select.then_.id) == 3,
+          "the selected middle arm contains both operands before the colon");
+    literal(middle.rhs.id, 3);
+    literal(select.else_.id, 4);
+    literal(inner.rhs.id, 5, ast::Builtin::unsigned_int);
+  }
+  if (const auto sum = binary(normalize("(1, 2) + 3"), ast::BinaryOp::add, 7)) {
+    const auto grouped = in.ast.get<ast::Paren>(sum->lhs.id);
+    check(sum->rhs.at == 6 && grouped.operand.at == 1 &&
+          in.ast.get<ast::OrderedBinary>(grouped.operand.id).op == ast::OrderedOp::comma,
+          "grouping completes a comma expression before addition");
+  }
+
   // N3096 §6.5.3.4, N3220 §6.5.4.4. A complete non-VLA operand
   // normalizes to a target size_t literal covering the written operator.
   const auto long_size = normalize("sizeof(volatile long int const)");
@@ -166,6 +200,7 @@ int main() {
              SizeCase{"sizeof(const _Bool)", 1, 5}, SizeCase{"sizeof(long)", word, 4},
              SizeCase{"sizeof(void *)", word, 5}, SizeCase{"sizeof(long long)", 8, 5},
              SizeCase{R"(sizeof "")", 1, 2}, SizeCase{R"(sizeof (("A\0" "B")))", 4, 7},
+             SizeCase{R"(sizeof (0, "xy"))", word, 6},
              SizeCase{R"(sizeof ("abc" + 1))", word, 6}, SizeCase{R"(sizeof "abc"[1])", 1, 5}}) {
       const auto input = pp::preprocess(session, std::format("return {};", expression), "sizeof.c");
       ast::Builder builder(in);
@@ -510,7 +545,11 @@ int main() {
   expect_failure("1 ? 2", IntExpressionProblem::expected_conditional_colon, 3);
   expect_failure("1 ? : 3", IntExpressionProblem::expected_expression, 2);
   expect_failure("1 ? 2 :", IntExpressionProblem::expected_expression, 4);
-  expect_failure("1 ? 2, 3 : 4", IntExpressionProblem::unsupported_infix_operator, 3);
+  expect_failure("1 ? 2, : 4", IntExpressionProblem::expected_expression, 4);
+  expect_failure("1,", IntExpressionProblem::expected_expression, 2);
+  expect_failure("1,,2", IntExpressionProblem::expected_expression, 2);
+  expect_failure("1, missing", IntExpressionProblem::unresolved_identifier, 2);
+  expect_failure("1, 2 = 3", IntExpressionProblem::unsupported_infix_operator, 3);
   expect_failure("1 ? 2 : missing", IntExpressionProblem::unresolved_identifier, 4);
   expect_failure("2 <<", IntExpressionProblem::expected_expression, 2);
   expect_failure("1 < 2 &&", IntExpressionProblem::expected_expression, 4);
@@ -563,6 +602,10 @@ int main() {
   };
 
   constexpr auto full_width = 2 * depth_limit + 1;
+  expect_width(chain(depth_limit, ","), full_width, "128 left-associated commas fit the expression budget");
+  expect_failure(chain(depth_limit + 1, ","), IntExpressionProblem::nested_too_deeply, full_width);
+  expect_failure(chain(4096, ","), IntExpressionProblem::nested_too_deeply, full_width);
+  expect_failure("1," + surround("1", depth_limit), IntExpressionProblem::nested_too_deeply, 1);
   expect_width(chain(depth_limit), full_width, "128 flat additions retain their complete source range");
   expect_failure(chain(depth_limit + 1), IntExpressionProblem::nested_too_deeply, full_width);
   expect_failure(chain(4096), IntExpressionProblem::nested_too_deeply, full_width);
