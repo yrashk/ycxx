@@ -73,10 +73,13 @@ def check(world, host, readelf):
     pid = world.pid()
     symbols(work, readelf, 'ycxx')
     for compiler, standard in peers(host):
-        print(compiler, native(work, compiler, '--version').splitlines()[0], flush=True)
+        version = native(work, compiler, '--version').splitlines()[0]
+        print(compiler, version, flush=True)
+        # The native ELF reader does not ingest Clang's .llvm_addrsig metadata (#489).
+        flags = ['-fno-addrsig'] if 'clang' in version.lower() else []
         for level in ('-O0', '-O2'):
             for part in ('caller', 'provider'):
-                native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie',
+                native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags,
                        '-c', f'{part}.c', '-o', f'peer-{part}.o')
             symbols(work, readelf, 'peer')
             for caller, provider in (('ycxx', 'peer'), ('peer', 'ycxx')):
