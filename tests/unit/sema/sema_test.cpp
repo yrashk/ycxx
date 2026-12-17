@@ -732,6 +732,61 @@ void constants() {
         "a const variable has internal linkage");
 }
 
+void assignment_operators() {
+  using lex::Tk;
+  using AsgOp = sema::Sema::AsgOp;
+  using ast::AssignOp;
+  struct Case {
+    Tk token;
+    AsgOp sema;
+    AssignOp ast;
+  };
+  constexpr Case cases[] = {
+      {Tk::equal, AsgOp::assign, AssignOp::assign},
+      {Tk::starequal, AsgOp::mul, AssignOp::mul},
+      {Tk::slashequal, AsgOp::div, AssignOp::div},
+      {Tk::percentequal, AsgOp::rem, AssignOp::rem},
+      {Tk::plusequal, AsgOp::add, AssignOp::add},
+      {Tk::minusequal, AsgOp::sub, AssignOp::sub},
+      {Tk::lesslessequal, AsgOp::shl, AssignOp::shl},
+      {Tk::greatergreaterequal, AsgOp::shr, AssignOp::shr},
+      {Tk::ampequal, AsgOp::bit_and, AssignOp::bit_and},
+      {Tk::caretequal, AsgOp::bit_xor, AssignOp::bit_xor},
+      {Tk::pipeequal, AsgOp::bit_or, AssignOp::bit_or},
+  };
+
+  // [expr.assign] defines the written operators. Their nonassigning forms remain separate.
+  std::string source = "void f(int left, int right) { ";
+  for (const auto& test : cases) {
+    const auto spelling = lex::spelling(test.token);
+    check(sema::assignment_operator(test.token) == test.sema, spelling);
+    check(sema::Sema::assignment_node_operator(test.sema) == test.ast, spelling);
+    source += std::format("left {} right; ", spelling);
+  }
+  source += '}';
+  for (std::size_t i = 0; i < lex::tk_count; ++i) {
+    const auto token = static_cast<Tk>(i);
+    if (!std::ranges::contains(cases, token, &Case::token))
+      check(!sema::assignment_operator(token), lex::name(token));
+  }
+
+  Analysed a(source);
+  const bool valid = a.pre.diags.empty() && a.diags().empty() && a.its.top.size() == 1;
+  check(valid, "C++ accepts every written assignment operator");
+  if (!valid) return;
+  const auto stmts = a.children(a.get<ast::Compound>(a.body(0).tree).stmts);
+  check(stmts.size() == std::size(cases), "one statement per assignment operator");
+  if (stmts.size() != std::size(cases)) return;
+  for (std::size_t i = 0; i < std::size(cases); ++i) {
+    const auto spelling = lex::spelling(cases[i].token);
+    const bool expression_statement = a.is<ast::ExprStmt>(stmts[i].id);
+    check(expression_statement, spelling);
+    if (!expression_statement) continue;
+    const auto expr = a.get<ast::ExprStmt>(stmts[i].id).expr.id;
+    check(a.is<ast::Assign>(expr) && a.get<ast::Assign>(expr).op == cases[i].ast, spelling);
+  }
+}
+
 void assignments() {
   Analysed a("void f() { char c = 1; c += 1; c <<= 2; c = 3; }");
   check(a.diags().empty(), "no diagnostics");
@@ -1376,6 +1431,7 @@ int main() {
   binary_operator_precedence();
   gnu_pointer_qualifiers();
   constants();
+  assignment_operators();
   assignments();
   diagnostics();
   control_flow();
