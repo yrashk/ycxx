@@ -72,15 +72,17 @@ def check_commands(env, source):
             if condition != '(0, 1)':
                 assert compare(env, source, 'c', profile, ('-pedantic-errors',)) == (0, selected, b''), (profile, condition)
         accepted = 'int choose(void) { if (1) return 7; return 8; }\n'
-        rejected = accepted.replace('return 7;', '{ return 7; }')
-        source.write_text(accepted)
-        assert compare(env, source, 'c', profile, action='-fsyntax-only') == (0, b'', b''), profile
+        braced = accepted.replace('return 7;', '{ return 7; }')
+        for valid in (accepted, braced):
+            source.write_text(valid)
+            assert compare(env, source, 'c', profile, action='-fsyntax-only') == (0, b'', b''), profile
+        rejected = braced.replace('return 7;', 'return 7 + ;')
         source.write_text(rejected)
         status, output, diagnostics = compare(env, source, 'c', profile, action='-fsyntax-only')
-        column = rejected.index('{', rejected.index('if')) + 1
-        expected = f'{source.name}:1:{column}: error: unsupported C statement'.encode()
+        column = rejected.index(';') + 1
+        expected = f'{source.name}:1:{column}: error: invalid or unsupported C expression'.encode()
         assert status == 1 and not output and expected in diagnostics, (profile, status, output, diagnostics)
-        source.write_text(accepted)
+        source.write_text(braced)
         assert compare(env, source, 'c', profile, action='-fsyntax-only') == (0, b'', b''), profile
     source.write_text(SOURCE)
 
