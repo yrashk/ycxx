@@ -86,9 +86,54 @@ void edit_header() {
         "restoring a failed header recovers the declaration and native object");
 }
 
+void edit_pointer_header() {
+  const std::string text = "#include \"number.h\"\nint inspect(Timer value) { return 7; }\n"
+                           "int inspect(void *value);\n";
+  const std::string initial = "typedef void *Timer;\n";
+  const std::string pointer_const = "typedef void *const Timer;\n";
+  const auto signature = [](pl::Session& session) -> std::optional<ast::Fp128> {
+    const auto& unit = session.get<pl::TuUnit>(consumer);
+    if (unit.front_failed || unit.entities.size() != 1) return std::nullopt;
+    const auto& in = session.interners();
+    return in.types.fp(in.canonical(unit.entities.front().type));
+  };
+  pl::Session resident;
+  source(resident, consumer, "/c23-alias/source.c", text);
+  source(resident, aliases_only, "/c23-alias/types.c", "#include \"number.h\"\n");
+  header(resident, initial);
+  const auto first = signature(resident);
+  const auto original = object_bytes(resident);
+  check(first && original, "resolve a void pointer alias and its compatible explicit-pointer declaration");
+  const auto& native = resident.get<pl::Tu>({aliases_only});
+  check(native.errors.empty() && native.object && native.object->symbols.empty(),
+        "a translation unit of pointer aliases emits no symbols");
+
+  header(resident, pointer_const);
+  check(first && signature(resident) == first,
+        "qualifying the pointer itself preserves the adjusted parameter signature");
+  pl::Session cold;
+  source(cold, consumer, "/c23-alias/source.c", text);
+  header(cold, pointer_const);
+  const auto edited = object_bytes(resident);
+  check(first && signature(cold) == first && edited && edited == object_bytes(cold),
+        "the edited pointer signature and native definition agree between cold and resident");
+
+  header(resident, "typedef const void *Timer;\n");
+  const auto& incompatible = resident.get<pl::TuFront>(consumer);
+  check(incompatible.has_errors() && incompatible.messages.size() == 1 &&
+        incompatible.messages.front().offset == text.rfind("inspect") &&
+        incompatible.messages.front().text == "incompatible declarations of C function" &&
+        !resident.get<pl::Tu>({consumer}).object, "qualifying the pointee conflicts at the explicit-pointer declaration");
+  header(resident, initial);
+  check(first && signature(resident) == first && original && object_bytes(resident) == original &&
+        resident.get<pl::Tu>({aliases_only}).object.has_value(),
+        "restoring the pointer alias recovers the original signature and native object");
+}
+
 }  // namespace
 
 int main() {
   edit_header();
+  edit_pointer_header();
   return ycxx::unit::result("pipeline.c23_typedef_chain");
 }
