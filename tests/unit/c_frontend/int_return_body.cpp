@@ -557,6 +557,97 @@ int main() {
     }
   }
 
+  // N3096 §§6.5.16.1, 6.8.2, 6.8.5.1. Read the full condition before
+  // narrowing, and observe each completed assignment in the next statement.
+  auto check_typed_loop = [&] {
+    constexpr std::string_view text =
+        "int f(unsigned long n, unsigned int low) { while (n) { low = n; n = low; n = 0; } return low; }";
+    const auto input = pp::preprocess(text, "typed-while.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, text);
+    if (!parsed) return;
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(body.has_value(), text);
+    if (!body) return;
+    const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto narrow = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto locals = in.seqs.elements(body->locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(locals.size() == 2 && stmts.size() == 2 && in.ast.is<ast::While>(stmts.front().id), text);
+    if (locals.size() != 2 || stmts.size() != 2 || !in.ast.is<ast::While>(stmts.front().id)) return;
+    const auto loop = in.ast.get<ast::While>(stmts.front().id);
+    const auto truth = in.ast.get<ast::ImplicitConversion>(loop.condition.id);
+    const auto read = in.ast.get<ast::ImplicitConversion>(truth.operand.id);
+    check(truth.conversion == ast::ConversionKind::boolean && read.info.type == wide &&
+          read.conversion == ast::ConversionKind::lvalue_to_rvalue && in.ast.is<ast::Compound>(loop.body.id),
+          "the guard tests every bit of the wide parameter before entering the compound");
+    if (!in.ast.is<ast::Compound>(loop.body.id)) return;
+    const auto parts = in.ast.children(in.ast.get<ast::Compound>(loop.body.id).stmts);
+    const auto base = start + stmts.front().at + loop.body.at;
+    const auto offset = [&](ast::u32 at) { return input.region.locs[base + at].offset; };
+    check(parts.size() == 3 && offset(0) == text.rfind('{') &&
+          offset(in.ast.width(loop.body.id) - 1) == text.find('}') &&
+          input.region.locs[start + stmts.back().at].offset == text.find("return"),
+          "the compound includes both braces and ends before the final return");
+    if (parts.size() != 3) return;
+    constexpr std::array<std::string_view, 3> written{"low = n;", "n = low;", "n = 0;"};
+    const std::array destinations{narrow, wide, wide};
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      const auto expr = in.ast.get<ast::ExprStmt>(parts[i].id).expr;
+      const auto ignored = in.ast.get<ast::ImplicitConversion>(expr.id);
+      const auto store = in.ast.get<ast::Assign>(ignored.operand.id);
+      const auto lhs = in.ast.get<ast::LocalRef>(store.lhs.id);
+      const auto value = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
+      const auto at = parts[i].at + expr.at + ignored.operand.at;
+      const auto pos = text.find(written[i]);
+      check(ignored.conversion == ast::ConversionKind::to_void && lhs.local == (i == 0 ? 1u : 0u) &&
+            lhs.info.type == destinations[i] && value.conversion == ast::ConversionKind::integral &&
+            value.info.type == destinations[i] && offset(at + store.lhs.at) == pos &&
+            offset(at + store.rhs.at) == pos + written[i].find("= ") + 2 &&
+            offset(parts[i].at + in.ast.width(parts[i].id) - 1) == pos + written[i].size() - 1, written[i]);
+    }
+
+    auto declaration = decl;
+    declaration.type = parsed->function_type;
+    const std::array parameters{
+        ast::ParamSema{ast::EntityId::none, wide, locals[0].name, ast::NodeId::none, 0},
+        ast::ParamSema{ast::EntityId::none, narrow, locals[1].name, ast::NodeId::none, 0},
+    };
+    declaration.params = in.intern_seq(std::span<const ast::ParamSema>(parameters));
+    const auto lowered = irgen::function_ir(in, irgen::FunctionInput{entity, declaration, *body, item, start}, facts);
+    check(lowered && ir::verify(lowered->body).has_value(), "verify L1 for the typed compound loop");
+    if (!lowered) return;
+    const auto& graph = lowered->body;
+    const auto entry = graph.succs_of(graph.terminator(ir::BlockId{0}));
+    check(entry.size() == 1, "enter the typed loop through the guard");
+    if (entry.size() != 1) return;
+    const auto head = entry.front().target;
+    const auto branch = graph.terminator(head);
+    const auto edges = graph.succs_of(branch);
+    check(edges.size() == 2 && graph.node(branch).op == ir::Op::cond_br, "branch on the current parameter");
+    if (edges.size() != 2) return;
+    const auto test = ir::NodeId(graph.value(graph.operands_of(branch).front()).def);
+    check(graph.node(test).op == ir::Op::tobool && graph.value(graph.operands_of(test).front()).type == ir::Ty::of(wide),
+          "L1 retains high bits at the guard");
+    std::vector<ir::NodeId> reads, stores;
+    for (auto node : graph.nodes_of(edges.front().target)) {
+      if (graph.node(node).op == ir::Op::load) reads.push_back(node);
+      if (graph.node(node).op == ir::Op::store) stores.push_back(node);
+    }
+    check(reads.size() == 2 && stores.size() == 3, "each written read and store reaches the loop block");
+    if (reads.size() != 2 || stores.size() != 3) return;
+    const auto reload = graph.operands_of(reads[1]);
+    check(reload.front() == graph.results_of(stores[0]).front() && reload.back() == graph.operands_of(stores[0])[1] &&
+          reads[1] < stores[1] &&
+          graph.operands_of(stores[2]).front() == graph.results_of(stores[1]).front() &&
+          graph.operands_of(stores[2])[1] == graph.operands_of(stores[1])[1],
+          "reload the narrowed slot after its store, then sequence both writes to the wide slot");
+  };
+  check_typed_loop();
+
   // N3096 §§6.8.4.1 and 6.8.6.4. Only the false edge of each guard
   // reaches the next statement. Keep the final unconditional return.
   {
@@ -700,7 +791,15 @@ int main() {
   expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 8);
   expect_failure("int f(void) { while 1) n=0; return 0; }", IntReturnBodyProblem::expected_while_open_paren, 2);
   expect_failure("int f(void) { while (1 return 0; }", IntReturnBodyProblem::expected_while_close_paren, 4);
-  expect_failure("int f(void) { while (1) { n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_body, 5);
+  expect_failure("int f(void) { while (1) { n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 6);
+  expect_failure("int f(void) { while (0) {} return 0; }", IntReturnBodyProblem::unsupported_while_body, 6);
+  expect_failure("int f(void) { while (0) { int n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_body, 6);
+  expect_failure("int f(void) { while (0) { while (0) n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_body, 6);
+  expect_failure("int f(void) { int n=2; while(n) { n=1; n=; } return n; }",
+                 IntReturnBodyProblem::missing_assignment_value, 17);
+  expect_failure("int f(void) { int n=2; while(n) { n=1 } return n; }", IntReturnBodyProblem::expected_semicolon, 14);
+  expect_failure("int f(void) { int n=2; while(n) { n=1; return n; }",
+                 IntReturnBodyProblem::expected_while_compound_close, 15);
   expect_failure("int f(void) { while (1) n=0; return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 5);
   expect_failure("int f(void) { int n=2; while(n) n+=1; return n; }", IntReturnBodyProblem::expected_while_assignment, 11);
   expect_failure("int f(void) { int n=2; while(n) n=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
