@@ -1,11 +1,11 @@
-// C23 int-returning bodies with initialized int locals and direct reads through int pointers.
+// C23 integer-returning bodies with initialized int locals and direct reads through int pointers.
 export module ycxx.c23.int_return_body;
 
 import std;
 import ycxx.ast;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
-import ycxx.c23.int_expression;
+export import ycxx.c23.int_expression;
 import ycxx.pp;
 
 export namespace ycxx::c23 {
@@ -38,11 +38,6 @@ struct IntReturnBodyError {
   ast::u32 token;
   std::variant<IntReturnBodyProblem, IntExpressionProblem, DirectIntCallProblem> problem;
 };
-
-using LookupReturnFunction = std::function_ref<const ast::DeclSema*(ast::NameId)>;
-
-// The translation unit checks calls against definitions after all declarations.
-using NoteFunctionUse = std::function_ref<void(ast::NameId, ast::u32, ast::Linkage)>;
 
 // Parameter name offsets in the prototype must refer to identifiers in this region.
 // [begin, end) encloses the body before region EOF. The resolver sees declarations in

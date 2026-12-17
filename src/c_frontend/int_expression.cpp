@@ -9,6 +9,14 @@ import ycxx.sema.integer_literal;
 import ycxx.stack;
 
 namespace ycxx::c23 {
+bool admitted_call_integer(const ast::Interners& in, ast::QualType type) {
+  const auto b = ast::builtin_of(in, type);
+  using enum ast::Builtin;
+  return ast::cv_of(type) == ast::Cv::none &&
+         (b == int_ || b == unsigned_int || b == long_ || b == unsigned_long ||
+          b == long_long || b == unsigned_long_long);
+}
+
 namespace {
 
 using ast::u32;
@@ -38,8 +46,8 @@ using Expression = std::expected<IntExpression, IntExpressionError>;
 class Parser {
 public:
   Parser(ast::Interners& in, ast::Builder& builder, const ast::Target& target, const pp::Region& region,
-         u32 begin, u32 end, std::optional<ResolveIntLocal> resolve)
-      : in_(in), builder_(builder), target_(target), region_(region), pos_(begin), end_(end), resolve_(resolve) {}
+         u32 begin, u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext* calls)
+      : in_(in), builder_(builder), target_(target), region_(region), pos_(begin), end_(end), resolve_(resolve), calls_(calls) {}
 
   Expression run() {
     u32 depth = 0;
@@ -96,18 +104,113 @@ private:
   // be wide. Both drafts §5.2.4.1 require at least 63 parenthesized levels.
   static constexpr u32 max_depth = 128;
 
+  Expression call(u32& depth) {
+    using enum DirectIntCallProblem;
+    const auto fail = [](u32 at, DirectIntCallProblem problem) {
+      return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
+    };
+    const u32 begin = pos_;
+    if (!calls_) return failure(IntExpressionProblem::unsupported_nested_call);
+    if (stack::deep()) return failure(IntExpressionProblem::nested_too_deeply);
+    const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
+    if (calls_->hidden(name)) return fail(begin, unsupported_designator);
+    const auto* decl = calls_->lookup(name);
+    if (!decl || decl->entity == ast::EntityId::none) return fail(begin, unresolved_function);
+    const auto type = in_.canonical(decl->type);
+    if (decl->kind != ast::DeclKind::function ||
+        (decl->linkage != ast::Linkage::internal && decl->linkage != ast::Linkage::external) ||
+        !in_.types.is<ast::TFunction>(type))
+      return fail(begin, unsupported_prototype);
+    const auto fn = in_.types.get<ast::TFunction>(type);
+    if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
+        fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
+        !admitted_call_integer(in_, fn.ret))
+      return fail(begin, unsupported_prototype);
+    const auto int_type = ast::builtin(in_, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in_, int_type);
+    const auto const_pointer = ast::pointer_to(in_, ast::with_cv(int_type, ast::Cv::const_));
+    const auto params = in_.seqs.elements(fn.params);
+    const auto prior_calls = call_count_;
+    std::vector<ast::Child> args;
+    pos_ += 2;
+    if (kind() != Tk::r_paren) {
+      for (;;) {
+        if (kind() == Tk::eof) return fail(pos_, expected_close_paren);
+        if (kind() == Tk::comma || kind() == Tk::r_paren) return fail(pos_, expected_argument);
+        if (args.size() == params.size()) return fail(pos_, wrong_argument_count);
+        const auto param = params[args.size()];
+        const auto at = pos_;
+        ast::NodeId value;
+        if (param == pointer || param == const_pointer) {
+          if (kind() != Tk::amp) return fail(pos_, pointer_argument_requires_address);
+          ++pos_;
+          if (kind() != Tk::identifier || !calls_->address) return fail(pos_, unsupported_address_operand);
+          const auto slot = (*calls_->address)(in_.names.intern(region_.name(region_.tokens[pos_])));
+          if (!slot) return fail(pos_, unsupported_address_operand);
+          ++pos_;
+          // Preserve the lvalue for & and only add pointed-to const (N3096 §§6.5.3.2, 6.3.2.3).
+          const auto object = int_local_designator(builder_, int_type, *slot);
+          const ast::ExprInfo info{pointer, ast::ValueCategory::prvalue, 0};
+          value = builder_.add(ast::Unary{info, ast::UnaryOp::address_of, {object.node, 1}}, 2);
+          if (param == const_pointer)
+            value = builder_.add(ast::builtin_conversion(value, ast::ConversionKind::qualification, param), 2);
+        } else {
+          if (!admitted_call_integer(in_, param)) return fail(begin, unsupported_prototype);
+          if (kind() == Tk::amp) return fail(pos_, incompatible_address_argument);
+          u32 arg_depth = 0;
+          const auto arg = binary(arg_depth);
+          if (!arg) {
+            const auto error = arg.error();
+            if (error.call || error.problem == IntExpressionProblem::nested_too_deeply) return arg;
+            return fail(error.token, error.problem == IntExpressionProblem::invalid_integer_constant
+                                         ? invalid_integer_constant : unsupported_argument);
+          }
+          depth = std::max(depth, arg_depth);
+          // Prototype arguments convert as if by assignment (N3096 §6.5.2.2/2,6).
+          value = convert_int_expression(builder_, *arg, param);
+        }
+        args.push_back({value, at - begin});
+        if (kind() == Tk::r_paren) break;
+        if (kind() == Tk::eof) return fail(pos_, expected_close_paren);
+        if (kind() != Tk::comma) return fail(pos_, unsupported_argument);
+        ++pos_;
+      }
+    }
+    if (args.size() != params.size()) return fail(pos_, wrong_argument_count);
+    ++pos_;
+    if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
+    if (calls_->note_use) (*calls_->note_use)(name, begin, decl->linkage);
+
+    // Keep the named designator under its function conversion (N3096 §6.3.2.1/4).
+    const auto ref = builder_.add(ast::DeclRef{{type, ast::ValueCategory::lvalue, 0}, decl->entity}, 1);
+    const auto callee = builder_.add(ast::builtin_conversion(ref, ast::ConversionKind::function_to_pointer,
+                                                              ast::pointer_to(in_, type)), 1);
+    const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
+    // A direct designator is inert. Without nested calls the admitted arguments
+    // read nonvolatile values only. With siblings a nested call can change a
+    // value read by another argument (N3096 §§6.5/3, 6.5.2.2/8).
+    const bool interleaved = args.size() > 1 && call_count_ != prior_calls;
+    ++call_count_;
+    const auto make = [&]<class Node>() {
+      return builder_.add(Node{info, decl->entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
+    };
+    return IntExpression{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
+  }
+
   Expression primary(u32& depth) {
     using enum IntExpressionProblem;
     switch (kind()) {
       case Tk::identifier: {
         if (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren)
-          return failure(unsupported_nested_call);
+          return call(depth);
         if (!resolve_) return failure(unresolved_identifier);
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
         const auto index = (*resolve_)(name);
         if (!index) return failure(index.error());
         ++pos_;
-        return int_local_designator(builder_, ast::builtin(in_, ast::Builtin::int_), *index);
+        const auto type = calls_ && !calls_->locals.empty() ? calls_->locals[*index].type
+                                                            : ast::builtin(in_, ast::Builtin::int_);
+        return int_local_designator(builder_, type, *index);
       }
       case Tk::int_lit: {
         const auto& literal = region_.literal(region_.tokens[pos_]);
@@ -236,17 +339,19 @@ private:
   u32 pos_;
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
+  const IntCallContext* calls_;
+  u32 call_count_ = 0;
 };
 
 }  // namespace
 
 std::expected<IntExpression, IntExpressionError> analyze_int_expression(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target,
-    const pp::Region& region, u32 begin, u32 end, std::optional<ResolveIntLocal> resolve) {
+    const pp::Region& region, u32 begin, u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext* calls) {
   const u32 eof_at = region.tokens.empty() ? 0 : u32(region.tokens.size() - 1);
   if (region.tokens.empty() || begin > end || end > eof_at)
     return std::unexpected(IntExpressionError{std::min(begin, eof_at), IntExpressionProblem::invalid_range});
-  return Parser(in, builder, target, region, begin, end, resolve).run();
+  return Parser(in, builder, target, region, begin, end, resolve, calls).run();
 }
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, u32 index) {
@@ -259,7 +364,7 @@ ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, as
   auto value = from.node;
   const auto width = builder.width(value);
   if (from.category == ast::ValueCategory::lvalue) {
-    // The only admitted objects have plain int type (both drafts §6.3.2.1/2).
+    // Read the object in its declared integer type (both drafts §6.3.2.1/2).
     value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type), width);
   }
   if (from.type == to) return value;
