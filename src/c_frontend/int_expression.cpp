@@ -227,12 +227,10 @@ ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, as
   const auto width = builder.width(value);
   if (from.category == ast::ValueCategory::lvalue) {
     // The only admitted objects have plain int type (both drafts §6.3.2.1/2).
-    value = builder.add(ast::ImplicitConversion{{from.type, ast::ValueCategory::prvalue, 0},
-        ast::ConversionKind::lvalue_to_rvalue, ast::EntityId::none, {value, 0}}, width);
+    value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type), width);
   }
   if (from.type == to) return value;
-  return builder.add(ast::ImplicitConversion{{to, ast::ValueCategory::prvalue, 0},
-      ast::ConversionKind::integral, ast::EntityId::none, {value, 0}}, width);
+  return builder.add(ast::builtin_conversion(value, ast::ConversionKind::integral, to), width);
 }
 
 }  // namespace ycxx::c23
