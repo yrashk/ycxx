@@ -226,12 +226,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve});
     if (!test) return std::unexpected(IntReturnBodyError{test.error().token, test.error().problem});
-    const auto value = convert_int_expression(builder, *test, test->type);
     // The controlling expression is its own full expression. Convert the admitted integer
     // value by comparing against zero in its own type (N3096 §§6.8, 6.8.4.1, N3220 §§6.8.1, 6.8.5.2).
     const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
-    const auto truth = builder.add(
-        ast::builtin_conversion(value, ast::ConversionKind::boolean, bool_type), close_paren - condition_at);
+    const auto truth = int_truth_value(builder, *test, bool_type);
     const u32 then_at = close_paren + 1;
     const auto then_end = return_end(then_at);
     if (!then_end) return std::unexpected(then_end.error());

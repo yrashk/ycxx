@@ -6697,10 +6697,6 @@ public:
     case Tk::minusminus: op = ast::UnaryOp::pre_dec; break;
     case Tk::star: op = ast::UnaryOp::deref; break;
     case Tk::amp: op = ast::UnaryOp::address_of; break;
-    case Tk::plus: op = ast::UnaryOp::plus; break;
-    case Tk::minus: op = ast::UnaryOp::minus; break;
-    case Tk::exclaim: op = ast::UnaryOp::not_; break;
-    case Tk::tilde: op = ast::UnaryOp::compl_; break;
     case Tk::kw_sizeof:
       // `sizeof...(P)` ([expr.sizeof]/5).
       if (kind(1) == Tk::ellipsis && kind(2) == Tk::l_paren && kind(3) == Tk::identifier && kind(4) == Tk::r_paren) {
@@ -6819,7 +6815,10 @@ public:
       cast_expression();
       return {NodeId::none, begin, pos()};
     }
-    default: return postfix_expression();
+    default:
+      op = sema::arithmetic_prefix_operator(kind());
+      if (!op) return postfix_expression();
+      break;
     }
     const Tk token = kind();
     bump();
