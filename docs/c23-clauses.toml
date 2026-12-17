@@ -448,6 +448,9 @@ tests = [
   "byte-range/discard-byte-const.reject.c",
   "byte-range/partial-dynamic.run.c",
   "byte-range/write-const-byte.reject.c",
+  "expressions/fixed-string-arguments/embedded-units.run.c",
+  "expressions/fixed-string-arguments/integer-pointer.reject.c",
+  "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
   "index-update/const-index-store.reject.c",
   "index-update/const-unsigned-update.reject.c",
 ]
@@ -587,6 +590,9 @@ scope = "leaf"
 owner = 3418
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "expressions/fixed-string-arguments/embedded-units.run.c",
+  "expressions/fixed-string-arguments/integer-pointer.reject.c",
+  "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
   "preprocess/phase3/literal-boundaries.pp.c",
   "procedural/string-length.run.c",
 ]
@@ -692,6 +698,10 @@ owner = 3419
 related = [3421, 3424]
 tests = [
   "byte-range/discard-byte-const.reject.c",
+  "expressions/fixed-string-arguments/embedded-units.run.c",
+  "expressions/fixed-string-arguments/integer-pointer.reject.c",
+  "expressions/fixed-string-arguments/missing-fixed-argument.reject.c",
+  "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
   "first-native/empty-parameter-list.reject.c",
   "first-native/scalar-call.run.c",
   "index-update/signed-index-stores.run.c",

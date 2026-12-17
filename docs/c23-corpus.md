@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 114 C23 cases
-(13 preprocessing, 9 acceptance, 46 rejection and 46 execution) and one
-C++26 control. Each case needs its corresponding
+The [standalone runner][#3502] discovers 118 C23 cases
+(13 preprocessing, 10 acceptance, 48 rejection and 47 execution) and four
+C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 112 distinct fixtures to 85 clause entries. These include
-110 standalone C cases and two multi-source directories,
+The inventory maps 116 distinct fixtures to 85 clause entries. These include
+114 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -161,6 +161,14 @@ reads and one-past pointers on a zero-trip path. The constraints cover
 both dropping a qualifier at a call and writing a const element (N3096
 §§6.3.1.3, 6.5.2.1–2, 6.5.16 and 6.7.10, N3220 §§6.3.1.3, 6.5.3.2–3,
 6.5.17 and 6.7.11).
+
+The [fixed string argument cases](../tests/own/c23/expressions/fixed-string-arguments)
+compare decay of ordinary C and C++ string literals. C passes a pointer to
+plain char and C++ preserves const. Neither control writes through a
+literal pointer. Runtime cases read across an embedded zero and verify
+the final terminator. The C acceptance case also depends on typedef
+support (N3096 §§6.3.2.1, 6.4.5 and 6.5.2.2, N3220 §§6.3.2.1, 6.4.5
+and 6.5.3.3, C++26 [lex.string] and [conv.array]).
 
 ## Procedural C workloads
 
