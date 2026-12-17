@@ -10,12 +10,17 @@ import ycxx.sema.integer_literal;
 import ycxx.stack;
 
 namespace ycxx::c23 {
+bool admitted_array_element(const ast::Interners& in, ast::QualType element) {
+  const auto b = ast::builtin_of(in, element);
+  return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
+         (b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int || b == ast::Builtin::unsigned_char);
+}
+
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
   if (!ast::is_pointer(in, type) || !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_)) return false;
   const auto element = ast::pointee_of(in, type);
-  const auto b = ast::builtin_of(in, element);
-  return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
-         (b == ast::Builtin::void_ || b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int);
+  return admitted_array_element(in, element) ||
+         (ast::is_void(in, element) && sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_));
 }
 
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type) {

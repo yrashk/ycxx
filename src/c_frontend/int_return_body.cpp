@@ -122,7 +122,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
   };
   const auto starts_declaration = [&](u32 at) {
-    return kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_signed || kind(at) == kw_unsigned;
+    return kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_signed || kind(at) == kw_unsigned ||
+           kind(at) == kw_char || kind(at) == kw_const;
   };
   u32 remaining_elements = max_array_elements;
   struct Initializer {
@@ -158,6 +159,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const u32 init = ++pos;
     if (kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
     ++pos;
+    // N3096 §§6.7.10/12, 6.3.1.3. Convert as for assignment to the
+    // unqualified value type (including modulo conversion to unsigned
+    // char). Keep qualifiers on the array element through decay and reads.
+    const auto value_type = ast::without_cv(element);
     std::vector<ast::Child> elements;
     while (kind(pos) != r_brace) {
       if (count && elements.size() == count) return failure(unsupported_local_initializer, pos);
@@ -171,7 +176,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       ++pos;
       const auto value = analyze_int_expression(in, builder, target, region, begin + start, begin + pos);
       if (!value) return std::unexpected(expression_error(value.error()));
-      elements.push_back({convert_int_expression(builder, *value, element), start - init});
+      elements.push_back({convert_int_expression(builder, *value, value_type), start - init});
       if (kind(pos) == r_brace) break;
       if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
       ++pos;
@@ -182,7 +187,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto type = sema::Types(in, target).array(element, count);
     using enum ast::ValueCategory;
     if (elements.size() < count) {
-      const auto zero = builder.add(ast::ValueInit{{element, prvalue, 0}}, 1);
+      const auto zero = builder.add(ast::ValueInit{{value_type, prvalue, 0}}, 1);
       elements.resize(count, ast::Child{zero, pos - init});
     }
     ++pos;
@@ -237,7 +242,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     while (specs.add(kind(pos), pos)) ++pos;
     const auto resolved = specs.resolve(in);
     if (!resolved) return failure(unsupported_local_declarator, resolved.error().token);
-    if (!*resolved || !admitted_call_integer(in, **resolved)) return failure(unsupported_local_declarator, at);
+    if (!*resolved) return failure(unsupported_local_declarator, at);
     const auto type = **resolved;
     std::vector<ast::Child> vars;
     while (true) {
@@ -248,8 +253,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const u32 first = vars.empty() ? at : pos;
       ++pos;
       const bool array = kind(pos) == l_square;
-      if (array && type != int_type && type != ast::builtin(in, ast::Builtin::unsigned_int))
-        return failure(unsupported_local_declarator, pos);
+      if (array ? !admitted_array_element(in, type) : !admitted_call_integer(in, type))
+        return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
       const u32 index = u32(locals.size());

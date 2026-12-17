@@ -81,6 +81,9 @@ struct IntCallContext {
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
 };
 
+// Element types shared by local arrays and adjusted object pointers.
+// This does not admit narrow scalar parameters or writable scalar slots.
+bool admitted_array_element(const ast::Interners& in, ast::QualType element);
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
 
