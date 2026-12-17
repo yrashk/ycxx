@@ -227,7 +227,10 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case statement_nesting_too_deep: return "C statement nested too deeply";
       case expected_close_brace: return "expected '}' after C block";
       case unsupported_while_assignment_target: return "C assignment needs an initialized integer target";
-      case expected_while_assignment: return "C assignment requires '=' or '+='";
+      case expected_while_assignment: return "expected a C assignment operator";
+      case unsupported_compound_assignment_operand:
+        return "C compound assignment currently requires an ordinary integer right operand";
+      case unsupported_loop_shift_assignment: return "C shift assignments are unsupported";
       case missing_assignment_value: return "expected a value after C assignment operator";
       default: break;
     }
