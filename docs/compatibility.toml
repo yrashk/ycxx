@@ -288,6 +288,34 @@ clang_observed = "Clang 23.1.6 diagnosed the incompatible operand with or withou
 limits = "C source selection reaches the existing preprocessing diagnostic. Native C preprocessing and object emission require #3418 and #3419."
 
 [[divergence]]
+id = "c23-optional-floating-suffixes"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "WG14 N3096 §6.4.4.2, N3220 §6.4.4.3, Annex H.5.2 and H.7, #3485"
+probe = "Compile 1.0df, 1.0f32, 0x1p0f32 and 0x1p0df in strict C23."
+spec = "The C numeric classifier recognizes decimal and Annex H suffixes for unavailable types and rejects decimal suffixes on hexadecimal constants."
+gcc = "The classifier uses the same policy. The tested GCC floating types require type and value support."
+clang = "The classifier uses the same policy."
+gcc_observed = "GCC 16.2.0 accepts the first three constants and rejects the hexadecimal constant with a decimal suffix."
+clang_observed = "Clang 23.1.6 rejects all four tested suffixes in C23."
+limits = "Only the lexer API takes the C path in this foundation. Native C preprocessing and optional floating types are tracked in #3418 and #3423."
+evidence = ["https://github.com/yrashk/ycxx/issues/3485"]
+
+[[divergence]]
+id = "c23-signed-bit-precise-pp-range"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "WG14 N3096 §6.10.1/13, N3220 §6.10.2/13, #3604"
+probe = "Preprocess a C23 condition comparing 0xffffffffffffffffwb to -1 with -Wsign-conversion."
+spec = "The lexer preserves the signed bit-precise suffix and its 64-bit magnitude. The directive evaluator requires the corresponding maximum-width representation and its own signed-range check."
+gcc = "The tested preprocessing result outside the signed range requires a directive policy."
+clang = "The tested preprocessing result and conversion warning outside the signed range require a directive policy."
+gcc_observed = "GCC 16.2.0 finds equality and emits no diagnostic."
+clang_observed = "Clang 23.1.6 finds equality and warns about converting -1 to an unsigned value."
+limits = "C directive evaluation remains guarded. The lexer diagnoses magnitudes wider than its 64-bit value field."
+evidence = ["https://github.com/yrashk/ycxx/issues/3604"]
+
+[[divergence]]
 id = "iterating-expansion-statements"
 status = "partial"
 mode_status = { spec = "partial", gcc = "partial", clang = "supported" }
