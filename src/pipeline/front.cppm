@@ -91,6 +91,8 @@ struct SemaResult {
   Shapes shapes;                      // its classes and enumerations, for `layout` (#115)
   std::vector<std::pair<EntityId, ast::Loc>> declared;
   std::vector<BodyAt> bodies;
+  // Checked C declarations without a native entity, indexed by TU token.
+  std::vector<std::pair<std::uint32_t, ast::NodeId>> static_assertions;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
@@ -112,6 +114,7 @@ struct FrontResult {
   // declarator, else its item's start), in item order, and the analysed function bodies.
   std::vector<std::pair<EntityId, ast::Loc>> declared;
   std::vector<BodyAt> bodies;
+  std::string source_declaration_trace;
   bool has_errors() const {
     return std::ranges::any_of(messages, [](const Message& m) { return m.error; });
   }
@@ -166,6 +169,7 @@ struct TuFront {
   using Value = FrontResult;
   static engine::query_task<Value> run(engine::Ctx& cx, TuId tu);
   static engine::SourceSpan trace_span(const engine::Db& db, TuId tu) { return tu_span(db, tu); }
+  static const std::string& show(const Value& v) { return v.source_declaration_trace; }
   // For traces (#245): its errors, with the same source excerpts as the compiler.
   static std::string errors(const Value& v, const engine::Tracer& tracer) { return errors(v, &tracer); }
   static std::string errors(const Value& v, const engine::Tracer* tracer = nullptr) {
@@ -4169,6 +4173,21 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   out.shapes = sema.shapes;
   out.declared = sema.declared;
   out.bodies = sema.bodies;
+  const auto token_site = [&](std::uint32_t index) {
+    const auto loc = region.locs[index];
+    auto where = locations.at(region.site(index));
+    if (loc.expansion != 0) {
+      const auto spelling = locations.at(loc);
+      if (!spelling.empty() && spelling != where) where += std::format(" (spelled at {})", spelling);
+    }
+    return where;
+  };
+  const auto& nodes = universe().in->ast;
+  for (const auto& [token, node] : sema.static_assertions) {
+    const auto assertion = nodes.get<ast::StaticAssert>(node);
+    out.source_declaration_trace += std::format("C StaticAssert at {} through {}\n  condition at {} evaluated to true\n",
+        token_site(token), token_site(token + nodes.width(node) - 1), token_site(token + assertion.condition.at));
+  }
   co_return out;
 }
 

@@ -116,7 +116,7 @@ bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
 bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
 
 // Only the outermost call in an expression statement can discard a void result.
-enum class ExpressionUse { integer_value, integer_call, discarded_call, discarded_update };
+enum class ExpressionUse { integer_value, integer_constant, integer_call, discarded_call, discarded_update };
 
 // Analyze the whole [begin, end) expression, before the region's EOF. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,

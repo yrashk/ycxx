@@ -607,13 +607,14 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   }
   std::pmr::monotonic_buffer_resource arena;
   const bool hosted = !source.config.freestanding;
-  const auto analyzed = c23::analyze_translation_unit(in, world.target, source.config.compatibility, owner,
+  auto analyzed = c23::analyze_translation_unit(in, world.target, source.config.compatibility, owner,
       unit_item, region, &arena, c23::BindFileFunction(bind), hosted, c23::BindFileIntObject(bind_object));
   if (!analyzed) {
     const auto& problem = analyzed.error();
     error(problem.at.offset, c23::describe(problem.failure), problem.previous);
     return out;
   }
+  out.static_assertions = std::move(analyzed->static_assertions);
   std::vector<std::pair<std::uint32_t, Variable>> object_definitions;
   const auto publish_int_object = [&](const c23::FileScopeIntObject& object) {
     const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {
