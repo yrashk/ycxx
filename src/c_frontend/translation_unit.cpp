@@ -372,7 +372,13 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::nonzero_pointer_comparison)
       return "nonzero C integer literal is not a null pointer constant";
     if (*problem == IntExpressionProblem::invalid_assignment_target)
-      return "C assignment expression requires a modifiable integer variable in this subset";
+      return "C assignment expression requires a modifiable integer or pointer variable in this subset";
+    if (*problem == IntExpressionProblem::nonzero_null_pointer_cast)
+      return "C void pointer casts currently require a zero integer literal";
+    if (*problem == IntExpressionProblem::nonzero_pointer_assignment)
+      return "nonzero C integer literal does not convert implicitly to a pointer";
+    if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
+      return "C pointer assignment requires a compatible pointer or null pointer constant";
     if (*problem == IntExpressionProblem::unsupported_assignment_effect)
       return "C assignment effects in indexed or compound updates are unsupported";
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
@@ -380,7 +386,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)
       return "C sizeof currently supports integers, object pointers and fixed array expressions";
     if (*problem == IntExpressionProblem::unsupported_body_int_cast_type)
-      return "C casts currently require an unqualified integer type";
+      return "C casts currently support unqualified integers and zero cast to void *";
     if (*problem == IntExpressionProblem::expected_conditional_colon)
       return "expected ':' after the middle operand of C '?:'";
     if (*problem == IntExpressionProblem::nested_too_deeply) return "C expression nested too deeply";

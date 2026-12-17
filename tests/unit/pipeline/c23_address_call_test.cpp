@@ -95,6 +95,33 @@ void resident_null() {
   check(first && restored == first && image(cold) == first, "repair restores the same native image as a cold build");
 }
 
+void resident_null_header() {
+  constexpr auto file = "/c23-address/store.c";
+  constexpr auto text = "#include \"null.h\"\n"
+                        "int main(void) { const int *p = nullptr; p = NULL; return p == 0; }\n";
+  const auto header = [](pl::Session& session, std::string replacement) {
+    session.db().set<pp::FileContent>(pp::path_id("/c23-address/null.h"), "#define NULL " + replacement + "\n");
+  };
+  pl::Session warm;
+  source(warm, file, text);
+  header(warm, "((void *)0)");
+  const auto original = image(warm);
+  check(original.has_value(), "link a store of the grouped void-pointer null macro");
+  header(warm, "((void *)1)");
+  const auto& invalid = warm.get<pl::TuFront>(tu);
+  check(invalid.has_errors() && invalid.messages.size() == 1 && !image(warm),
+        "a header-only edit invalidates the pointer store and its native output");
+  header(warm, "0UL");
+  check(image(warm).has_value(), "repair with a zero integer macro");
+  header(warm, "((void *)0)");
+  const auto restored = image(warm);
+  pl::Session cold;
+  source(cold, file, text);
+  header(cold, "((void *)0)");
+  check(original && restored == original && image(cold) == original,
+        "restoring the header recovers the initial and cold executable without editing the source");
+}
+
 void discarded_call_results() {
   namespace ast = ycxx::ast;
   namespace ir = ycxx::ir;
@@ -447,6 +474,7 @@ int main(int argc, char** argv) {
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     resident_null();
+    resident_null_header();
     discarded_call_results();
     assignment_arguments();
     void_definitions();

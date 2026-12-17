@@ -264,6 +264,89 @@ void direct_call_statements() {
       }
     }
   }
+  // N3096 §§6.3.2.3, 6.5.4, 6.5.9, 6.5.16.1 and 6.7.10.
+  // An explicit void-pointer cast is part of the written null constant.
+  // Retain both conversions and the grouping at every use site.
+  for (const auto expr : {"inspect(((void *)0))", "p == ((void *)0)", "((void *)0) != p",
+                          "inspect(p = ((void *)0))"}) {
+    const auto text = std::format("int inspect(const int *); int f(void) {{ "
+                                  "const int *p = 0U; p = nullptr; return {}; }}", expr);
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& fn = *tu->back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_));
+    check(slots.size() == 1 && slots[0].type == pointer && stmts.size() == 3, text);
+    if (slots.size() != 1 || stmts.size() != 3) continue;
+    const auto local = in.ast.get<ast::LocalVar>(slots.front().decl);
+    const auto init = in.ast.get<ast::ImplicitConversion>(local.init.id);
+    const auto statement = in.ast.get<ast::ExprStmt>(stmts[1].id);
+    const auto discard = in.ast.get<ast::ImplicitConversion>(statement.expr.id);
+    const auto stored = [&](ast::NodeId id) {
+      const auto store = in.ast.get<ast::ScalarAssign>(id);
+      check(store.info.type == pointer && store.info.category == ast::ValueCategory::prvalue &&
+            store.lhs.at == 0 && store.rhs.at == 2 && in.ast.get<ast::LocalRef>(store.lhs.id).local == 0, text);
+      return store.rhs.id;
+    };
+    const auto value = in.ast.get<ast::ImplicitConversion>(stored(discard.operand.id));
+    check(local.init.at == 5 && init.info.type == pointer && init.conversion == ast::ConversionKind::null_pointer &&
+          in.ast.get<ast::Literal>(init.operand.id).info.type == ast::builtin(in, ast::Builtin::unsigned_int) &&
+          discard.conversion == ast::ConversionKind::to_void && value.info.type == pointer &&
+          value.conversion == ast::ConversionKind::null_pointer &&
+          in.values.is<ast::VNullptr>(in.ast.get<ast::Literal>(value.operand.id).value), text);
+    const auto result = returned_expression(in, fn);
+    ast::NodeId converted;
+    if (in.ast.is<ast::Call>(result)) {
+      const auto args = in.ast.children(in.ast.get<ast::Call>(result).args);
+      check(args.size() == 1 && args[0].at == 2, text);
+      if (args.size() != 1) continue;
+      converted = text.contains("inspect(p =") ? stored(args[0].id) : args[0].id;
+    } else {
+      const auto cmp = in.ast.get<ast::Binary>(in.ast.get<ast::ImplicitConversion>(result).operand.id);
+      const bool left = cmp.op == ast::BinaryOp::ne;
+      check(cmp.rhs.at == (left ? 8u : 2u), text);
+      converted = left ? cmp.lhs.id : cmp.rhs.id;
+    }
+    const auto outer = in.ast.get<ast::ImplicitConversion>(converted);
+    const auto group = in.ast.get<ast::Paren>(outer.operand.id);
+    const auto cast = in.ast.get<ast::ImplicitConversion>(group.operand.id);
+    check(outer.info.type == pointer && outer.conversion == ast::ConversionKind::null_pointer &&
+          outer.operand.at == 0 && in.ast.width(converted) == 7 && group.operand.at == 1 &&
+          cast.info.type == ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_)) &&
+          cast.conversion == ast::ConversionKind::null_pointer && in.ast.width(group.operand.id) == 5 &&
+          cast.operand.at == 4 && in.ast.get<ast::Literal>(cast.operand.id).info.type == ast::builtin(in, ast::Builtin::int_),
+          text);
+  }
+  {
+    constexpr std::string_view text = "int inspect(int *); int f(void) { return inspect(((void *)1)); }";
+    reject(text, nonzero_pointer_argument, text.find('1'));
+    constexpr std::string_view variable = "int inspect(int *); int f(int n) { return inspect(((void *)n)); }";
+    reject(variable, unsupported_argument, variable.rfind('n'));
+  }
+  for (const auto text : {"int f(int *q) { const int *p = nullptr; p = q; return p == q; }",
+                          "int f(void) { void *p = ((void *)0); p = nullptr; return 0 == p; }",
+                          "int f(void) { int *const p = nullptr; return p == 0; }",
+                          "int f(int *p) { while (0) p = 0; return 1; }"}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+  }
+  for (const std::string_view text : {"void f(int *p) { p = (1U); }",
+                                      "int f(int *p) { return (p = 1) == 0; }"})
+    reject(text, c23::IntExpressionProblem::nonzero_pointer_assignment, text.find('1'));
+  for (const std::string_view text : {"void f(int *p, const int *q) { p = q; }",
+                                      "void f(int *p, char *q) { p = q; }",
+                                      "void f(int *p) { int q = 0; p = q; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_pointer_assignment, text.rfind('q'));
+  {
+    constexpr std::string_view cast = "void f(int *p) { p = ((void *)1); }";
+    reject(cast, c23::IntExpressionProblem::nonzero_null_pointer_cast, cast.find('1'));
+    constexpr std::string_view frozen = "int f(int *const p) { return (p = nullptr) == 0; }";
+    reject(frozen, c23::IntExpressionProblem::invalid_assignment_target, frozen.find('='));
+  }
   // Null conversion needs no pointee access. The wider set of formals
   // does not yet admit general pointer arguments, even from void *.
   for (const std::string_view text : {
@@ -2199,7 +2282,7 @@ int main() {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_compound_assignment_operand);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(int *p) { while (0) p = 0; return 1; }", "p", {}, [](auto error) {
+      "int f(int *const p) { while (0) p = 0; return 1; }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
   });
   reject.operator()<c23::IntReturnBodyError>(

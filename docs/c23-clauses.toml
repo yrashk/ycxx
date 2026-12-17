@@ -508,6 +508,13 @@ tests = [
   "null-values/nonconstant-comparison.reject.c",
   "null-values/nonzero-argument.reject.c",
   "null-values/qualified-calls.run.c",
+  "pointer-stores/grouped-null.run.c",
+  "pointer-stores/initialized-const.run.c",
+  "pointer-stores/macro-arguments.run.c",
+  "pointer-stores/nonzero-store.reject.c",
+  "pointer-stores/replaced-local.run.c",
+  "pointer-stores/runtime-zero.reject.c",
+  "pointer-stores/stddef-null.run.c",
 ]
 
 [[clauses]]
@@ -763,6 +770,9 @@ tests = [
   "null-values/nonzero-argument.reject.c",
   "null-values/nullptr-to-int.reject.c",
   "null-values/qualified-calls.run.c",
+  "pointer-stores/grouped-null.run.c",
+  "pointer-stores/macro-arguments.run.c",
+  "pointer-stores/stddef-null.run.c",
   "procedural/factorial.run.c",
   "procedural/fibonacci.run.c",
 ]
@@ -896,6 +906,9 @@ tests = [
   "expressions/integer-casts/split-unsigned-long.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
   "narrow-locals/qualified-casts.run.c",
+  "pointer-stores/grouped-null.run.c",
+  "pointer-stores/macro-arguments.run.c",
+  "pointer-stores/replaced-local.run.c",
   "procedural/string-compare.run.c",
 ]
 
@@ -975,6 +988,11 @@ tests = [
   "null-values/comparison-orders.run.c",
   "null-values/nonconstant-comparison.reject.c",
   "null-values/nonzero-comparison.reject.c",
+  "pointer-stores/grouped-null.run.c",
+  "pointer-stores/initialized-const.run.c",
+  "pointer-stores/macro-arguments.run.c",
+  "pointer-stores/replaced-local.run.c",
+  "pointer-stores/stddef-null.run.c",
 ]
 
 [[clauses]]
@@ -1069,6 +1087,7 @@ tests = [
   "narrow-locals/const-bool.reject.c",
   "narrow-locals/const-short.reject.c",
   "narrow-locals/short-promotion.run.c",
+  "pointer-stores/const-pointer.reject.c",
   "search/const-reversed-subscript.reject.c",
   "search/nested-assignment.run.c",
   "string-compare/const-byte-store.reject.c",
@@ -1093,6 +1112,9 @@ tests = [
   "index-update/unsigned-to-signed-argument.reject.c",
   "null-values/nonzero-argument.reject.c",
   "null-values/nullptr-to-int.reject.c",
+  "pointer-stores/macro-arguments.run.c",
+  "pointer-stores/nonzero-store.reject.c",
+  "pointer-stores/replaced-local.run.c",
   "procedural/insertion-sort.run.c",
   "string-length/drop-const.reject.c",
 ]
@@ -1402,6 +1424,12 @@ tests = [
   "initialization/nonconstant-array-designator.reject.c",
   "initialization/out-of-bounds-designator.reject.c",
   "initialization/unknown-member-designator.reject.c",
+  "pointer-stores/const-pointer.reject.c",
+  "pointer-stores/grouped-null.run.c",
+  "pointer-stores/initialized-const.run.c",
+  "pointer-stores/replaced-local.run.c",
+  "pointer-stores/runtime-zero.reject.c",
+  "pointer-stores/stddef-null.run.c",
   "procedural/histogram.run.c",
   "procedural/string-length.run.c",
   "string-compare/automatic-promotion.run.c",

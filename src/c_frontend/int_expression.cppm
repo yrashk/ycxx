@@ -35,6 +35,9 @@ enum class IntExpressionProblem {
   invalid_sizeof_type,
   incomplete_sizeof_type,
   nonzero_pointer_comparison,
+  nonzero_null_pointer_cast,
+  nonzero_pointer_assignment,
+  unsupported_pointer_assignment,
 };
 
 enum class DirectIntCallProblem {
@@ -74,12 +77,12 @@ struct IntExpression {
   ast::ValueCategory category = ast::ValueCategory::prvalue;
   // The type before array conversion for sizeof. Only parentheses carry it forward.
   std::optional<ast::QualType> array_type = std::nullopt;
-  // Only a written integer literal or nullptr can supply a null pointer
-  // in this subset. Preserve the token through grouping, never through folding.
+  // Keep a written integer literal or nullptr through grouping and the
+  // explicit (void *) cast of zero, never through folding or a store.
   std::optional<ast::u32> literal_token = std::nullopt;
 };
 
-// Resolve a name to the body slot of a scoped integer object.
+// Resolve a name to the body slot of a scoped scalar object.
 using ResolveIntLocal = std::function_ref<std::expected<ast::u32, IntExpressionProblem>(ast::NameId)>;
 
 using LookupReturnFunction = std::function_ref<const ast::DeclSema*(ast::NameId)>;
@@ -96,6 +99,8 @@ struct IntCallContext {
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
   std::optional<LookupTypedef> lookup_typedef = std::nullopt;
   bool allow_evaluated_effects = true;
+  // Apply assignment conversion to the complete pointer initializer or RHS.
+  std::optional<ast::QualType> pointer_destination = std::nullopt;
 };
 
 // Element types shared by local arrays and adjusted object pointers.
@@ -132,10 +137,10 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
 ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder, IntExpression value,
                                 ast::QualType destination);
 
-// For a checked, modifiable nonvolatile integer destination. The stored
-// value has the destination type and no longer designates the object.
-IntExpression assign_integer(const ast::Interners& in, ast::Builder& builder, IntExpression object,
-                             IntExpression value, ast::u32 rhs_at, ast::u32 width);
+// For a checked modifiable object. Pointer values must already have
+// undergone the destination conversion. The result is a C prvalue.
+IntExpression assign_scalar(const ast::Interners& in, ast::Builder& builder, IntExpression object,
+                            IntExpression value, ast::u32 rhs_at, ast::u32 width);
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
 
