@@ -7343,9 +7343,8 @@ public:
       if (k == ast::ConversionKind::boolean) bits = {u64(!ast::wide::is_zero(bits)), 0};
       return literal(to, w_->values.integer(to, bits), ValueCategory::prvalue, e.begin, e.end);
     }
-    u8 width = k == ast::ConversionKind::lvalue_to_rvalue || cat != ValueCategory::prvalue ? e.info.bit_width : u8(0);
-    ExprInfo info{to, cat, 0, width};
-    return node(ast::ImplicitConversion{info, k, EntityId::none, at(e, e.begin)}, e.begin, e.end, info);
+    const auto conversion = ast::builtin_conversion(e.id, k, to, cat, e.info.bit_width);
+    return node(conversion, e.begin, e.end, conversion.info);
   }
 
   // A target takes a function type ([over.over]), after removing a reference or pointer.
