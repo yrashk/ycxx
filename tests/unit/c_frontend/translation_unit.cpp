@@ -360,6 +360,36 @@ int main() {
     }
   }
 
+  // N3096 §§6.7.6.2, 6.7.6.3. Adjust the parameter before checking
+  // compatibility or allocating its slot, retaining the element qualifiers.
+  for (const auto cv : {ast::Cv::none, ast::Cv::const_}) {
+    const auto text = std::format(
+        "int first({0}int []); int first({0}int *); int first({0}int values[]) {{ return *values; }}",
+        cv == ast::Cv::none ? "" : "const ");
+    const auto input = pp::preprocess(session, text, "/c23-unit/array-definition.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 3 && tu->back().definition, text);
+    if (!tu || tu->size() != 3 || !tu->back().definition) continue;
+    const auto& definition = *tu->back().definition;
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, cv));
+    const auto slots = in.seqs.elements(definition.body.locals);
+    check(slots.size() == 1 && slots[0].type == pointer && in.names.spelling(slots[0].name) == "values" &&
+          slots[0].flags == sema::local_flag::parameter, "the adjusted parameter occupies the pointer slot");
+    for (const auto& entry : *tu) {
+      const auto parameters = in.seqs.elements(entry.declaration.params);
+      check(entry.group.identity == tu->front().group.identity &&
+            entry.declaration.type == tu->front().declaration.type && parameters.size() == 1 &&
+            parameters[0].type == pointer, "all three declarators share an adjusted function type and identity");
+    }
+    const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, definition));
+    const auto deref = in.ast.get<ast::Unary>(read.operand.id);
+    const auto address = in.ast.get<ast::ImplicitConversion>(deref.operand.id);
+    check(deref.op == ast::UnaryOp::deref && deref.info.type == ast::builtin(in, ast::Builtin::int_, cv) &&
+          address.conversion == ast::ConversionKind::lvalue_to_rvalue && address.info.type == pointer &&
+          in.ast.get<ast::LocalRef>(address.operand.id).local == 0,
+          "indirection reads an adjusted pointer parameter without a second array decay");
+  }
+
   // N3096 §§6.3.1.3, 6.5.2.2 and 6.8.6.4. Read each parameter in its own
   // type, convert at the prototype boundary and convert again at the return.
   struct IntegerCase {
@@ -497,36 +527,6 @@ int main() {
             input.region.locs[tu.error().at.offset].offset == outermost,
             std::format("locate excessive nesting of {} calls and {} parentheses at the outer call", calls, parentheses));
     }
-  }
-
-  // N3096 §§6.7.6.2, 6.7.6.3. Adjust the parameter before checking
-  // compatibility or allocating its slot, retaining the element qualifiers.
-  for (const auto cv : {ast::Cv::none, ast::Cv::const_}) {
-    const auto text = std::format(
-        "int first({0}int []); int first({0}int *); int first({0}int values[]) {{ return *values; }}",
-        cv == ast::Cv::none ? "" : "const ");
-    const auto input = pp::preprocess(session, text, "/c23-unit/array-definition.c");
-    const auto tu = analyze(input.region, owner);
-    check(input.diags.empty() && tu && tu->size() == 3 && tu->back().definition, text);
-    if (!tu || tu->size() != 3 || !tu->back().definition) continue;
-    const auto& definition = *tu->back().definition;
-    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, cv));
-    const auto slots = in.seqs.elements(definition.body.locals);
-    check(slots.size() == 1 && slots[0].type == pointer && in.names.spelling(slots[0].name) == "values" &&
-          slots[0].flags == sema::local_flag::parameter, "the adjusted parameter occupies the pointer slot");
-    for (const auto& entry : *tu) {
-      const auto parameters = in.seqs.elements(entry.declaration.params);
-      check(entry.group.identity == tu->front().group.identity &&
-            entry.declaration.type == tu->front().declaration.type && parameters.size() == 1 &&
-            parameters[0].type == pointer, "all three declarators share an adjusted function type and identity");
-    }
-    const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, definition));
-    const auto deref = in.ast.get<ast::Unary>(read.operand.id);
-    const auto address = in.ast.get<ast::ImplicitConversion>(deref.operand.id);
-    check(deref.op == ast::UnaryOp::deref && deref.info.type == ast::builtin(in, ast::Builtin::int_, cv) &&
-          address.conversion == ast::ConversionKind::lvalue_to_rvalue && address.info.type == pointer &&
-          in.ast.get<ast::LocalRef>(address.operand.id).local == 0,
-          "indirection reads an adjusted pointer parameter without a second array decay");
   }
 
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
