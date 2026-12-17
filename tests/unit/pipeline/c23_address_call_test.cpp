@@ -265,6 +265,60 @@ void integer_casts() {
   }
 }
 
+// N3096 §6.5.6/9 and [expr.add]. Pointer differences count elements.
+// On x86-64 Linux the shared lowering divides the signed byte distance
+// by four for int, while char requires no scaling.
+void pointer_distances() {
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  using Op = l2::Op;
+  const auto matches = [](const l2::Function& f, bool bytes) {
+    if (std::ranges::count(f.nodes, Op::ptr2int, &l2::Node::op) != 2 ||
+        std::ranges::count(f.nodes, Op::sdiv, &l2::Node::op) != (bytes ? 0 : 1)) return false;
+    for (std::uint32_t i = 0; i < f.nodes.size(); ++i) {
+      const auto ret = ir::NodeId(i);
+      if (f.node(ret).op != Op::ret || f.operands_of(ret).size() != 2) continue;
+      auto value = f.operands_of(ret).back();
+      if (f.type(value) != l2::Type::i64 || f.value(value).param) return false;
+      if (!bytes) {
+        const auto scale = ir::NodeId(f.value(value).def);
+        if (f.node(scale).op != Op::sdiv || !(f.node(scale).flags & ir::bit(ir::Flag::exact))) return false;
+        const auto divisor = f.operands_of(scale).back();
+        if (f.value(divisor).param) return false;
+        const auto constant = ir::NodeId(f.value(divisor).def);
+        if (f.node(constant).op != Op::const_ || f.imms_of(constant).front() != 4) return false;
+        value = f.operands_of(scale).front();
+      }
+      if (f.value(value).param) return false;
+      const auto sub = ir::NodeId(f.value(value).def);
+      return f.node(sub).op == Op::sub && std::ranges::all_of(f.operands_of(sub), [&](auto input) {
+        return !f.value(input).param && f.nodes[f.value(input).def].op == Op::ptr2int;
+      });
+    }
+    return false;
+  };
+  for (const bool bytes : {false, true}) {
+    for (const bool cpp : {false, true}) {
+      pl::Session session;
+      pp::Config config;
+      config.target = &ycxx::ast::x86_64_linux;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      const auto text = std::format("{0}long distance(const {1} *end, {1} *start) {{ return end - start; }}",
+                                    cpp ? "extern \"C\" " : "", bytes ? "char" : "int");
+      session.set_source(tu, cpp ? "distance.cpp" : "distance.c", text, "distance.o", {}, config);
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      check(unit.functions.size() == 1, text);
+      if (unit.functions.size() != 1) continue;
+      const pl::FnKey key{tu, unit.functions.front().entity};
+      const auto& generated = session.get<pl::FunctionIr>(key);
+      const auto& lowered = session.get<pl::Lower>(key);
+      check(generated.body && ir::verify(*generated.body) &&
+            std::ranges::count(generated.body->nodes, ir::Op::ptr_diff, &ir::Node::op) == 1 &&
+            lowered.body && matches(lowered.body->f, bytes), text);
+    }
+  }
+}
+
 void write_fixture_object(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -289,6 +343,7 @@ int main(int argc, char** argv) {
     void_definitions();
     conditional_byte_load();
     integer_casts();
+    pointer_distances();
   }
   return ycxx::unit::result("pipeline.c23_address_call");
 }

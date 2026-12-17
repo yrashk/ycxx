@@ -985,6 +985,94 @@ int main() {
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
 
+  // N3096 §6.7.10. The final null fits an inferred or padded bound,
+  // but an exact fit stores only the three explicitly written bytes.
+  for (const auto& [declaration, size] : std::array{
+           std::pair{R"(char a[] = "A\0" "B";)", 4u}, std::pair{R"(char a[3] = "A\0" "B";)", 3u},
+           std::pair{R"(char a[6] = {"A\0" "B",};)", 6u}}) {
+    const auto text = std::format("int f(void) {{ {} a[1] = 'x'; return a[1]; }}", declaration);
+    const auto input = pp::preprocess(session, text, "/c23-unit/string-array.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto& fn = *tu->front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto character = ast::builtin(in, ast::Builtin::char_);
+    check(slots.size() == 1 && in.types.is<ast::TArray>(slots[0].type), text);
+    if (slots.size() != 1 || !in.types.is<ast::TArray>(slots[0].type)) continue;
+    const auto array = in.types.get<ast::TArray>(slots[0].type);
+    const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init;
+    const auto elements = in.ast.children(in.ast.get<ast::InitList>(init.id).elems);
+    check(array.elem == character && ast::int_bits(in, array.bound) == ast::Bits128{size, 0} &&
+          elements.size() == size, text);
+    constexpr std::array<ast::u64, 4> bytes{'A', 0, 'B', 0};
+    for (std::size_t i = 0; i < elements.size(); ++i) {
+      const auto id = elements[i].id;
+      if (i >= bytes.size()) {
+        check(in.ast.is<ast::ValueInit>(id), "zero-fill the remainder after the string terminator");
+        continue;
+      }
+      const auto literal = in.ast.get<ast::Literal>(id);
+      check(literal.info.type == character && ast::int_bits(in, literal.value) == ast::Bits128{bytes[i], 0} &&
+            in.ast.width(id) == 2 && input.region.site(fn.begin + 1 + init.at + elements[i].at).offset == text.find('"'),
+            "each initialized byte retains the complete adjacent string span");
+    }
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    const auto expr = in.ast.get<ast::ExprStmt>(stmts[1].id);
+    const auto discard = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
+    const auto store = in.ast.get<ast::Assign>(discard.operand.id);
+    check(store.op == ast::AssignOp::assign && store.computation == character &&
+          in.ast.get<ast::ImplicitConversion>(store.rhs.id).info.type == character,
+          "convert the character constant to the mutable array's element type before storing");
+  }
+
+  // N3096 §§6.5.3.2, 6.5.6. Read through the current pointer, advance
+  // its own slot, and subtract the unchanged starting pointer.
+  {
+    constexpr std::string_view text =
+        "long length(const char *text) { const char *end = text; while (*end) ++end; return end - text; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/pointer-local.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto& fn = *tu->front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto element = ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
+      const auto pointer = ast::pointer_to(in, element);
+      check(slots.size() == 2 && slots[0].type == pointer && slots[1].type == pointer,
+            "retain pointed-to const in both slots");
+      if (slots.size() == 2) {
+        const auto local = in.ast.get<ast::LocalVar>(slots[1].decl);
+        const auto read_slot = [&](ast::NodeId id) {
+          const auto read = in.ast.get<ast::ImplicitConversion>(id);
+          return in.ast.get<ast::LocalRef>(read.operand.id).local;
+        };
+        const auto statements = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+        const auto loop = in.ast.get<ast::While>(statements[1].id);
+        const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
+        const auto step = in.ast.get<ast::Unary>(in.ast.get<ast::ImplicitConversion>(expr.expr.id).operand.id);
+        check(step.op == ast::UnaryOp::pre_inc && step.info.type == pointer &&
+              in.ast.get<ast::LocalRef>(step.operand.id).local == 1 &&
+              input.region.site(fn.begin + statements[1].at + loop.condition.at).offset == text.find("*end)"),
+              "test the pointed-to byte and advance the local copy");
+        const auto diff = in.ast.get<ast::Binary>(returned_expression(in, fn));
+        check(read_slot(local.init.id) == 0 && diff.op == ast::BinaryOp::sub &&
+              diff.info.type == ast::builtin(in, target.ptrdiff_type) &&
+              read_slot(diff.lhs.id) == 1 && read_slot(diff.rhs.id) == 0 && diff.rhs.at == 2,
+              "copy the parameter and form a signed ptrdiff_t in source order");
+      }
+    }
+  }
+  for (const auto text : {"int f(int *p) { return *(p + 0); }", "int f(int *p) { return *p + 1; }",
+                          "int f(int *p, int n) { n += *p; return n; }",
+                          "int f(int *p) { return 3 * *(p - 1U); }",
+                          "int f(char *p) { const char *q = p; return *q != 0; }",
+                          "int f(void) { char a[] = \"ab\"; a[1] = 'x'; return a[1]; }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/indirect.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem) {
     const auto input = pp::preprocess(session, text, "/c23-unit/error.c");
@@ -1010,6 +1098,24 @@ int main() {
       "void use(char *); void f(const char *p) { use(p); }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   });
+  for (const auto text : {"int f(const char *p) { char *q = p; return 0; }",
+                          "int f(int *p) { char *q = p; return 0; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_initializer);
+    });
+  }
+  for (const auto text : {"long f(int *p, char *q) { return p - q; }",
+                          "long f(void *p, void *q) { return p - q; }", "long f(int *q) { return 1 - q; }",
+                          "int f(void *q) { return 1 + *q; }", "int f(int q) { return 1 + *q; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "q", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  for (const auto text : {"void f(const char *p) { p[1] = 'x'; }", "void f(char *p) { p[1] += 1; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
+    });
+  }
   // The byte object path does not yet admit by-value byte calls or stores.
   reject.operator()<c23::IntReturnBodyError>("unsigned char f(void) { return 1; }", "{", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_function_type);
@@ -1059,6 +1165,9 @@ int main() {
     c23::IntReturnBodyProblem problem;
   };
   for (const auto& [declaration, token, problem] : std::array{
+           BadArray{R"(char a[1] = "ab";)", R"("ab")", unsupported_local_initializer},
+           BadArray{"char *a = a;", "a", self_initializer},
+           BadArray{"char *a;", ";", missing_local_initializer},
            BadArray{"int a[0] = {};", "0", unsupported_local_declarator},
            BadArray{"int a[4097] = {};", "4097", unsupported_local_declarator},
            BadArray{"int a[4095] = {}, b[2] = {};", "2", unsupported_local_declarator},
@@ -1176,12 +1285,18 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *; }", ";", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::missing_indirection_operand);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *(p + 0); }", "(", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection) &&
-           c23::describe(error) == "unsupported C indirection expression";
-  });
-  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *p + 1; }", "+", {}, [](auto error) {
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *p++; }", "++", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
+  });
+  for (const auto& [text, token] : std::array{
+           std::pair{"void f(int *p, int n) { n += *p++ + 1; }", "++"},
+           std::pair{"void f(int *p, int n) { n += *p--; }", "--"}}) {
+    reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_token);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("void f(int n) { n += *; }", ";", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
   });
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *missing; }", "missing", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
