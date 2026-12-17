@@ -376,7 +376,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // lowering is valid because designating a known nonvolatile slot has no observable
     // effect (N3096 §§6.5.16/3, 6.5.16.1/2; N3220 §§6.5.17.1/3, 6.5.17.2/2).
     const auto store = builder.add(ast::Assign{{slot_type, ast::ValueCategory::lvalue, 0},
-        ast::AssignOp(std::to_underlying(*op)), {object.node, 0}, {converted, rhs_at - at}, computation}, assignment_width);
+        sema::Sema::assignment_node_operator(*op), {object.node, 0}, {converted, rhs_at - at}, computation}, assignment_width);
     const auto void_type = ast::builtin(in, ast::Builtin::void_);
     const auto discarded = builder.add(
         ast::builtin_conversion(store, ast::ConversionKind::to_void, void_type), assignment_width);
