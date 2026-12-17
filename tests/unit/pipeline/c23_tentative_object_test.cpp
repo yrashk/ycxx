@@ -227,6 +227,36 @@ void ordinary_namespace_conflicts() {
   }
 }
 
+// N3096 §§6.2.7 and 6.7.3. An intervening compatible tentative
+// definition must not displace the first declaration in a diagnostic.
+void incompatible_object_types() {
+  constexpr std::string_view name = "quota";
+  constexpr std::string_view first = "extern int quota;";
+  const auto names_object = [&](const auto& span, unsigned line, std::string_view spelling) {
+    const auto column = spelling.find(name) + 1;
+    return span && span->first.line == line && span->end.line == line &&
+           span->first.column == column && span->end.column == column + name.size();
+  };
+  pl::Session session;
+  const auto prefix = std::format("{}\nsigned int quota;\n", first);
+  source(session, prefix);
+  const auto initial = session.get<pl::Tu>({tu}).object;
+  check(initial && initial->symbols.size() == 1, "a compatible tentative definition supplies storage");
+  for (const auto type : {"const int", "volatile int", "short", "long", "unsigned int"}) {
+    const auto last = std::format("extern {} quota;", type);
+    const auto text = prefix + last;
+    source(session, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().text == "incompatible declarations of C object" &&
+          front.messages.front().offset == text.rfind(name) && names_object(front.messages.front().source, 3, last) &&
+          front.messages.front().notes.size() == 1 && names_object(front.messages.front().notes.front().source, 1, first) &&
+          !session.get<pl::Tu>({tu}).object, text);
+  }
+  source(session, prefix);
+  check(initial && session.get<pl::Tu>({tu}).object == initial, "removing the conflict restores the tentative object");
+}
+
 void source_order_of_definitions() {
   pl::Session warm;
   source(warm, "int front_count;\nint rear_count;\n");
@@ -271,6 +301,7 @@ int main() {
   initializer_subset();
   aliased_object();
   ordinary_namespace_conflicts();
+  incompatible_object_types();
   source_order_of_definitions();
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");
