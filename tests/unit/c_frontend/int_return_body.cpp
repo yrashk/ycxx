@@ -1160,6 +1160,61 @@ int main() {
     }
   }
 
+  // N3096 §§6.5.2.1, 6.5.2.4 and 6.5.3.1. The update evaluates
+  // samples[i] once and stores through the same address it read.
+  for (const bool prefix : {true, false}) {
+    const auto text = std::format(
+        "int f(void) {{ int samples[] = {{0}}; unsigned int bins[] = {{4294967295U}}; int i=0; {} return 0; }}",
+        prefix ? "++bins[samples[i]];" : "bins[samples[i]]--;");
+    const auto input = pp::preprocess(text, "histogram.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto start = body_begin(input.region);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(stmts.size() == 5 && in.ast.is<ast::ExprStmt>(stmts[3].id), "the discarded update is one statement");
+    if (stmts.size() != 5 || !in.ast.is<ast::ExprStmt>(stmts[3].id)) continue;
+    const auto expr = in.ast.get<ast::ExprStmt>(stmts[3].id).expr;
+    const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
+    const auto step = in.ast.get<ast::Unary>(discard.operand.id);
+    const auto target_at = start + stmts[3].at + expr.at + discard.operand.at + step.operand.at;
+    const auto bin = in.ast.get<ast::Unary>(step.operand.id);
+    const auto address = in.ast.get<ast::Binary>(bin.operand.id);
+    const auto index = in.ast.get<ast::ImplicitConversion>(address.rhs.id);
+    const auto sample = in.ast.get<ast::Unary>(index.operand.id);
+    const auto count_type = ast::builtin(in, ast::Builtin::unsigned_int);
+    check(discard.conversion == ast::ConversionKind::to_void &&
+          step.op == (prefix ? ast::UnaryOp::pre_inc : ast::UnaryOp::post_dec) &&
+          bin.op == ast::UnaryOp::deref && bin.info.category == ast::ValueCategory::lvalue &&
+          bin.info.type == count_type && address.op == ast::BinaryOp::add &&
+          index.conversion == ast::ConversionKind::lvalue_to_rvalue && index.info.type == int_type &&
+          sample.op == ast::UnaryOp::deref && sample.info.category == ast::ValueCategory::lvalue,
+          "read the inner int index and retain the outer unsigned lvalue");
+    check(in.ast.width(step.operand.id) == 7 && in.ast.width(expr.id) == 8 &&
+          input.region.locs[target_at].offset == text.rfind("bins") &&
+          input.region.locs[target_at + bin.operand.at + address.rhs.at].offset == text.rfind("samples"),
+          "both index levels keep their written spans under either step operator");
+    const auto lowered = generate(*body, start);
+    check(lowered && ir::verify(lowered->body).has_value(), "verify shared L1 for indexed updates");
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    std::vector<ir::NodeId> loads, stores;
+    for (const auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op == ir::Op::load) loads.push_back(node);
+      if (graph.node(node).op == ir::Op::store) stores.push_back(node);
+    }
+    check(loads.size() == 3 && !stores.empty(), "read i, samples[i] and the old bin exactly once");
+    if (loads.size() != 3 || stores.empty()) continue;
+    const auto stored = graph.operands_of(stores.back());
+    const auto operation = ir::NodeId(graph.value(stored.back()).def);
+    check(stored[1] == graph.operands_of(loads.back()).back() &&
+          graph.value(stored.back()).type == ir::Ty::of(count_type) &&
+          graph.node(operation).op == (prefix ? ir::Op::add : ir::Op::sub) &&
+          !(graph.node(operation).flags & ir::bit(ir::Flag::nsw)) &&
+          graph.operands_of(operation).front() == graph.results_of(loads.back()).back(),
+          "write the unsigned update through the original bin address, permitting wraparound");
+  }
+
   auto expect_failure = [&](std::string_view text, auto problem, ast::u32 relative) {
     const auto input = pp::preprocess(text, "unsupported.c");
     const auto result = analyze(input.region);
