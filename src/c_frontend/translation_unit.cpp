@@ -139,7 +139,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (kind(pos) != identifier) return failure(pos, expected_function_name);
     const u32 name_token = pos++;
     const auto name = name_at(name_token);
-    if ((kind(pos) == semi || kind(pos) == equal) && in.canonical(**type) == int_type) {
+    if (kind(pos) == semi || kind(pos) == equal) {
+      if (!in.same_type(**type, int_type)) {
+        // Every admitted object has unqualified int type. A different scalar
+        // type violates same-scope compatibility (N3096 §6.7/4), even when
+        // that type is not yet supported for a first declaration.
+        if (const auto prior = object_location(name); prior && !ast::is_void(in, **type))
+          return failure(name_token, incompatible_object_type, prior);
+        return failure(pos, unsupported_declarator);
+      }
       if (storage == ast::Storage::static_) return failure(name_token, unsupported_object_declaration);
       if (const auto alias = typedefs.find(name); alias != typedefs.end())
         return failure(name_token, object_name_conflict, alias->second.at);
@@ -278,6 +286,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case expected_declaration_end: return "expected ';' or a C function body";
       case unsupported_object_declaration: return "unsupported C file-scope object declaration";
       case object_name_conflict: return "C object and a different ordinary declaration use the same name";
+      case incompatible_object_type: return "incompatible declarations of C object";
       case unsupported_object_initializer: return "C file-scope int initializer needs a supported signed integer literal";
       case invalid_object_initializer_literal: return "invalid C integer literal in file-scope initializer";
       case object_initializer_out_of_range: return "C file-scope initializer value is outside the representable int range";

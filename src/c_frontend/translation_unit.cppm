@@ -21,6 +21,7 @@ enum class TranslationUnitProblem {
   expected_declaration_end,
   unsupported_object_declaration,
   object_name_conflict,
+  incompatible_object_type,
   unsupported_object_initializer,
   invalid_object_initializer_literal,
   object_initializer_out_of_range,
