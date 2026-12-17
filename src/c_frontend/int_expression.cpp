@@ -11,6 +11,15 @@ import ycxx.sema.integer_literal;
 import ycxx.stack;
 
 namespace ycxx::c23 {
+bool ordinary_string_literal(const pp::Region& region, ast::u32 at) {
+  if (at >= region.tokens.size()) return false;
+  const auto& token = region.tokens[at];
+  if (token.kind != lex::Tk::string_lit || (token.flags & lex::tok_flag::continued)) return false;
+  const auto& literal = region.literal(token);
+  return !literal.bad && !literal.raw && literal.encoding == lex::Encoding::ordinary &&
+         literal.ud_suffix == lex::no_name;
+}
+
 bool admitted_array_element(const ast::Interners& in, ast::QualType element) {
   const auto b = ast::builtin_of(in, element);
   return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
@@ -332,11 +341,8 @@ private:
         // its first token. Preserve the whole run for source positions.
         // C uses char[N], while C++ passes const char to the same builder.
         const auto begin = pos_;
-        const auto& token = region_.tokens[begin];
-        const auto& literal = region_.literal(token);
-        if ((token.flags & lex::tok_flag::continued) || literal.bad || literal.raw ||
-            literal.encoding != lex::Encoding::ordinary || literal.ud_suffix != lex::no_name)
-          return failure(unsupported_literal_type);
+        if (!ordinary_string_literal(region_, begin)) return failure(unsupported_literal_type);
+        const auto& literal = region_.literal(region_.tokens[begin]);
         ++pos_;
         while (kind() == Tk::string_lit && (region_.tokens[pos_].flags & lex::tok_flag::continued)) ++pos_;
         sema::Types types(in_, target_);
@@ -374,7 +380,8 @@ private:
 
   // N3096 §§6.5.6, 6.5.9. The caller has checked the operand pair.
   IntExpression pointer_binary(IntExpression left, IntExpression right, ast::BinaryOp op, u32 begin, u32 right_at) {
-    const bool equality = op != ast::BinaryOp::add;
+    const bool difference = op == ast::BinaryOp::sub && ast::is_pointer(in_, right.type);
+    const bool equality = op != ast::BinaryOp::add && op != ast::BinaryOp::sub;
     auto pointer_type = ast::is_pointer(in_, left.type) ? left.type : right.type;
     if (equality && left.type != right.type) {
       const auto a = ast::pointee_of(in_, left.type);
@@ -383,14 +390,25 @@ private:
       pointer_type = ast::pointer_to(in_, ast::with_cv(ast::with_cv(element, ast::cv_of(a)), ast::cv_of(b)));
     }
     const auto operand = [&](IntExpression expr) {
+      if (difference) return expr.node;
       return ast::is_pointer(in_, expr.type) ? convert_pointer(expr, pointer_type)
                                              : convert_int_expression(builder_, expr, ast::promoted(in_, target_, expr.type));
     };
-    const auto result = equality ? ast::builtin(in_, ast::Builtin::bool_) : pointer_type;
+    const auto result = difference ? ast::builtin(in_, target_.ptrdiff_type)
+                      : equality ? ast::builtin(in_, ast::Builtin::bool_) : pointer_type;
     const ast::ExprInfo info{result, ast::ValueCategory::prvalue, 0};
     const auto node = builder_.add(ast::Binary{info, op, {operand(left), 0}, {operand(right), right_at - begin}},
                                    pos_ - begin);
     return equality ? predicate_result(node, result) : IntExpression{node, result};
+  }
+
+  // N3096 §6.5.3.2. Dereference and subscript preserve pointee
+  // qualifiers until the enclosing expression requests a value.
+  IntExpression dereference(IntExpression address, u32 begin, u32 offset) {
+    const auto element = ast::pointee_of(in_, address.type);
+    const ast::ExprInfo info{element, ast::ValueCategory::lvalue, 0};
+    const auto node = builder_.add(ast::Unary{info, ast::UnaryOp::deref, {address.node, offset}}, pos_ - begin);
+    return {node, element, ast::ValueCategory::lvalue};
   }
 
   Expression postfix(u32& depth) {
@@ -414,10 +432,7 @@ private:
       // E1[E2] is *((E1)+(E2)) in either operand order. The C++ subscript
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
       const auto address = pointer_binary(*left, *right, ast::BinaryOp::add, begin, right_at);
-      const auto element = ast::pointee_of(in_, address.type);
-      const ast::ExprInfo info{element, ast::ValueCategory::lvalue, 0};
-      const auto node = builder_.add(ast::Unary{info, ast::UnaryOp::deref, {address.node, 0}}, pos_ - begin);
-      left = IntExpression{node, element, ast::ValueCategory::lvalue};
+      left = dereference(address, begin, 0);
     }
     return left;
   }
@@ -453,7 +468,7 @@ private:
         }
         casts.push_back({pos_, next + 1, **type});
         pos_ = next + 1;
-      } else if (sema::arithmetic_prefix_operator(kind())) {
+      } else if (kind() == Tk::star || sema::arithmetic_prefix_operator(kind())) {
         ++pos_;
       } else {
         break;
@@ -463,8 +478,6 @@ private:
     u32 at = pos_;
     auto operand = postfix(depth);
     if (!operand) return operand;
-    if (at != begin && ast::is_pointer(in_, operand->type))
-      return failure_at(at, IntExpressionProblem::unsupported_identifier_operand);
     // Fold prefixes from the inside out without recursing per token. A
     // parenthesized operand has already consumed part of the depth budget.
     while (at != begin) {
@@ -472,6 +485,14 @@ private:
       const bool cast = !casts.empty() && casts.back().operand == at;
       at = cast ? casts.back().begin : at - 1;
       if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
+      const bool pointer = ast::is_pointer(in_, operand->type);
+      if (!cast && region_.tokens[at].kind == Tk::star) {
+        if (!pointer || ast::is_void(in_, ast::pointee_of(in_, operand->type)))
+          return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
+        operand = dereference(*operand, at, operand_at - at);
+        continue;
+      }
+      if (pointer) return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
       if (cast) {
         // N3096 §§6.3.1.2–3. Test bool in the full source width. Signed
         // narrowing uses the same low-bit policy as return conversion.
@@ -565,8 +586,14 @@ private:
         // pointer addition. Shared lowering supplies element scaling.
         const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality &&
                               matching_pointees(ast::pointee_of(in_, left->type), ast::pointee_of(in_, right->type));
-        if (!equality && !(lp != rp && region_.tokens[right_at - 1].kind == Tk::plus &&
-                           !ast::is_void(in_, ast::pointee_of(in_, lp ? left->type : right->type))))
+        const auto token = region_.tokens[right_at - 1].kind;
+        const auto element = ast::pointee_of(in_, lp ? left->type : right->type);
+        const bool offset = lp != rp && (token == Tk::plus || (lp && token == Tk::minus));
+        // Subtract compatible complete object pointers in element units.
+        // Unlike equality, a void pointer cannot supply the element stride.
+        const bool difference = lp && rp && token == Tk::minus &&
+            ast::without_cv(element) == ast::without_cv(ast::pointee_of(in_, right->type));
+        if (!equality && (!(offset || difference) || ast::is_void(in_, element)))
           return failure_at(rp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
         left = pointer_binary(*left, *right, std::get<ast::BinaryOp>(op->c_op), begin, right_at);
         continue;

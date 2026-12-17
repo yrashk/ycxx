@@ -86,6 +86,7 @@ struct IntCallContext {
 // This does not admit narrow scalar parameters or writable scalar slots.
 bool admitted_array_element(const ast::Interners& in, ast::QualType element);
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
+bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
 
 // Only the outermost call in an expression statement can discard a void result.
