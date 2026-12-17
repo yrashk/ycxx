@@ -860,6 +860,41 @@ void conditionals() {
   check(l.diags.size() == 1 && m.line == 1 && m.file == "x.cpp", "a diagnostic's presumed location");
 }
 
+// N3096 §§5.1.1.2, 6.4.5, 6.10.5 and [lex.string]. The second
+// spelling continues a string, but its own physical bytes locate the error.
+void string_escape_locations() {
+  constexpr std::string_view path = "shared.h";
+  constexpr std::string_view spliced = "\"A\" \"b\\\ncd\\x{41}\"\n";
+  constexpr std::string_view marker = "#line 70 \"logical.c\"\n";
+  const std::vector<std::uint32_t> expected{'A', 'b', 'c', 'd', 'A'};
+  MemHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  pp::Session c(host, config);
+  config.standard = lex::SourceStandard::cxx26;
+  pp::Session cpp(host, config);
+  const auto decoded = [&](const pp::Preprocessed& p) {
+    const auto& r = p.region;
+    return p.diags.empty() && r.tokens.size() == 3 && r.tokens[0].kind == Tk::string_lit &&
+           r.tokens[1].has(lex::tok_flag::continued) && r.literal(r.tokens[0]).units == expected;
+  };
+  for (const bool remap : {false, true}) {
+    const auto input = std::string(remap ? marker : "") + std::string(spliced);
+    check(decoded(pp::preprocess(cpp, input, path)), "C++ decodes a delimited escape after splicing");
+    const auto result = pp::preprocess(c, input, path);
+    check(kinds(result) == std::vector{lex::LexDiag::empty_escape},
+          "C uses its own escape grammar in continued tokens");
+    if (result.diags.size() != 1) continue;
+    const auto& d = result.diags.front();
+    const auto m = pp::message(c, c.files.id(path), path, d);
+    check(d.offset == input.find(R"(\x{41})") && m.column == 3 && m.line == (remap ? 71u : 2u) &&
+          m.file == (remap ? "logical.c" : path), "diagnose the physical backslash on the presumed line");
+    auto repaired = input;
+    repaired.replace(input.find(R"(\x{41})"), 6, R"(\x41)");
+    check(decoded(pp::preprocess(c, repaired, path)), "a C escape restores the same bytes in the resident session");
+  }
+}
+
 void c_directive_comma() {
   using lex::LexDiag;
   MemHost host;
@@ -2675,6 +2710,7 @@ int main() {
   function_like();
   expansion_names();
   conditionals();
+  string_escape_locations();
   c_directive_comma();
   traces();
   reuse();
