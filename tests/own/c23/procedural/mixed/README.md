@@ -19,6 +19,6 @@ check_range() (
     "$2" -std=c++26 consumer.cpp "$out/minimum.o" "$out/maximum.o" -o "$out/consumer"
     "$out/consumer"
 )
-check_range gcc-16 g++-16
+check_range gcc-16 g++-16 &&
 check_range clang-23 clang++-23
 ```
