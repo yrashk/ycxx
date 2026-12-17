@@ -651,6 +651,12 @@ tests = [
   "procedural/insertion-sort.run.c",
   "procedural/mixed",
   "procedural/string-compare.run.c",
+  "search/const-reversed-subscript.reject.c",
+  "search/nearest-else.run.c",
+  "search/nested-assignment.run.c",
+  "search/subscript-orders.run.c",
+  "search/two-integer-subscript.reject.c",
+  "search/two-pointer-subscript.reject.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
 ]
 
@@ -866,6 +872,10 @@ id = "6.5.17.1"
 title = "General"
 scope = "leaf"
 owner = 3421
+tests = [
+  "search/const-reversed-subscript.reject.c",
+  "search/nested-assignment.run.c",
+]
 
 [[clauses]]
 id = "6.5.17.2"
@@ -1226,6 +1236,7 @@ scope = "leaf"
 owner = 3419
 tests = [
   "first-native/control-flow.run.c",
+  "search/nearest-else.run.c",
 ]
 
 [[clauses]]
@@ -1253,6 +1264,9 @@ tests = [
   "procedural/binary-search.run.c",
   "procedural/gcd.run.c",
   "procedural/insertion-sort.run.c",
+  "search/nearest-else.run.c",
+  "search/nested-assignment.run.c",
+  "search/subscript-orders.run.c",
 ]
 
 [[clauses]]

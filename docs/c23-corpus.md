@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 75 C23 cases
-(13 preprocessing, 6 acceptance, 28 rejection and 28 execution) and one
+The [standalone runner][#3502] discovers 81 C23 cases
+(13 preprocessing, 6 acceptance, 31 rejection and 31 execution) and one
 C++26 control. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 73 distinct fixtures to 83 clause entries. These include
-71 standalone C cases and two multi-source directories,
+The inventory maps 79 distinct fixtures to 84 clause entries. These include
+77 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -117,6 +117,12 @@ read through a postincremented pointer. The rejection controls cover excess
 elements and modification of a const pointer (N3096 §§6.3.2.1, 6.5.2.4,
 6.5.6, 6.5.9, 6.5.16.2 and 6.7.10, N3220 §§6.3.2.1, 6.5.3.5, 6.5.7,
 6.5.10, 6.5.17.3 and 6.7.11).
+
+The [search controls](../tests/own/c23/search) exercise both subscript
+orders, binding of an unbraced else and nested assignment (N3096 §§6.5.2.1,
+6.5.16, 6.8.4.1 and 6.8.5.1, N3220 §§6.5.3.2, 6.5.17.1, 6.8.5.2 and
+6.8.6.2). Nested assignment and writes to subscripted objects need their
+own positive implementation evidence.
 
 ## Procedural C workloads
 
