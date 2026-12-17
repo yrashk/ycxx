@@ -5247,3 +5247,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   can mistake left-margin footer numbers for paragraphs and skip a lowercase
   heading such as `void`. Compare marker sequences page by page against PDF
   coordinates and preserve each draft's own raw anchors. (#3913)
+
+- A driver flag can unblock an unchanged compiler test recipe without
+  enabling a new warning category. Check alias precedence with both peers
+  and verify a real existing warning during cold and resident replay.
+  Learned on #3666.
