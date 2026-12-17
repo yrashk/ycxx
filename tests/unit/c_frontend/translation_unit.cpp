@@ -1056,6 +1056,22 @@ int main() {
       "int target(void); int f(void) { int target = target; return 1; }", "target", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
   });
+  // N3096 §§6.5.2.1, 6.5.6, 6.5.16.1. A void pointer can carry an
+  // address, but its pointee is incomplete and keeps its qualifiers.
+  for (const auto text : {"int f(void *p) { return p + 1 == p; }", "int f(const void *p) { return 1 + p == p; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  for (const auto text : {"int f(void *p) { return p[0]; }", "int f(const void *p) { return 0[p]; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "void g(void *); void f(const void *p) { g(p); }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::pointer_argument_requires_address);
+  });
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return p[]; }", "]", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
   });

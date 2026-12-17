@@ -38,6 +38,14 @@ void explicit_end(int);
 void implicit_end(int);
 int value_tick(int);
 int read_ticks(void);
+void forward_mutable(void *);
+void forward_const(const void *);
+int same_addresses(int *, const int *);
+int check_addresses(int *p, const int *q) {
+    forward_mutable(p);
+    forward_const(q);
+    return same_addresses(p, q);
+}
 int check_ticks(void) {
     explicit_end(1);
     value_tick(3);
@@ -53,6 +61,7 @@ int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
     int keys[] = {-15, -3, -3, -3, -3, 18, 99};
     if (check_ticks() != 12345) return 20;
+    if (check_addresses(values, values + 1) != 1) return 21;
     if (last_match(keys + 7, 0, 99) != -1) return 12;
     if (last_match(keys, 7, -15) != 0) return 13;
     if (last_match(keys, 7, 99) != 6) return 14;
@@ -78,6 +87,10 @@ PROVIDER = """int inspect(const int *);
 unsigned int previous(long long);
 int value_tick(int);
 void void_tick(int);
+void save_mutable(void *);
+void save_const(const void *);
+void forward_mutable(void *p) { save_mutable(p); }
+void forward_const(const void *q) { save_const(q); return; }
 void explicit_end(int n) {
     void_tick(n);
     value_tick(n + 1);
@@ -128,7 +141,8 @@ int relay(int a, int b, int c, int d, int e, int f, int g) {
 
 # N3096 §§6.3.2.2, 6.8.3, 6.8.6.4 and 6.9.1 (#3816, #3843, #3998).
 # Keep the observation in a separate peer object. Every full expression
-# contributes one digit, even when the caller discards the integer result.
+# in check_ticks contributes digits even for a discarded integer result.
+# N3096 §6.3.2.3. Compare both forwarded pointers to distinct live elements.
 HOOKS = """static unsigned int ticks;
 void void_tick(int digit) { ticks = ticks * 10 + digit; }
 int value_tick(int digit) {
@@ -136,6 +150,13 @@ int value_tick(int digit) {
     return 99;
 }
 int read_ticks(void) { return ticks; }
+static void *saved_mutable;
+static const void *saved_const;
+void save_mutable(void *p) { saved_mutable = p; }
+void save_const(const void *q) { saved_const = q; }
+int same_addresses(int *p, const int *q) {
+    return saved_mutable == p && saved_const == q;
+}
 """
 
 
@@ -162,10 +183,11 @@ def native(work, *args):
 
 def symbols(work, readelf, owner):
     caller = ('inspect', 'previous')
-    provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match', 'explicit_end', 'implicit_end')
+    provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
+                'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const')
     for part, defined, imported in (
-        ('caller', caller, (*provider, 'value_tick', 'read_ticks')),
-        ('provider', provider, (*caller, 'value_tick', 'void_tick')),
+        ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses')),
+        ('provider', provider, (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const')),
     ):
         rows = native(work, readelf, '-Ws', f'{owner}-{part}.o').splitlines()
         for name in (*defined, *imported):
