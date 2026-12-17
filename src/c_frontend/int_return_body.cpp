@@ -130,14 +130,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::NodeId node;
     u32 at;
   };
-  const auto array_initializer = [&](ast::NameId name, u32& pos) -> std::expected<Initializer, IntReturnBodyError> {
+  const auto array_initializer = [&](ast::NameId name, ast::QualType element, u32& pos)
+      -> std::expected<Initializer, IntReturnBodyError> {
     // Only explicit positive literal bounds and inferred bounds (N3096
     // §§6.7.6.2, 6.7.10). Check the target and expansion budget before
     // materializing elements, including a large unwritten tail.
     ++pos;
     const auto fits = [&](ast::u64 count) {
       return count && count <= remaining_elements &&
-             ast::array_size_fits(target[ast::Builtin::int_].size, count, ast::ptrdiff_max_bytes(target));
+             ast::array_size_fits(target[*ast::builtin_of(in, element)].size, count, ast::ptrdiff_max_bytes(target));
     };
     u32 count = 0;
     if (kind(pos) != r_square) {
@@ -170,7 +171,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       ++pos;
       const auto value = analyze_int_expression(in, builder, target, region, begin + start, begin + pos);
       if (!value) return std::unexpected(expression_error(value.error()));
-      elements.push_back({convert_int_expression(builder, *value, int_type), start - init});
+      elements.push_back({convert_int_expression(builder, *value, element), start - init});
       if (kind(pos) == r_brace) break;
       if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
       ++pos;
@@ -178,10 +179,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!count) count = u32(elements.size());
     if (!count) return failure(unsupported_local_initializer, pos);
     remaining_elements -= count;
-    const auto type = sema::Types(in, target).array(int_type, count);
+    const auto type = sema::Types(in, target).array(element, count);
     using enum ast::ValueCategory;
     if (elements.size() < count) {
-      const auto zero = builder.add(ast::ValueInit{{int_type, prvalue, 0}}, 1);
+      const auto zero = builder.add(ast::ValueInit{{element, prvalue, 0}}, 1);
       elements.resize(count, ast::Child{zero, pos - init});
     }
     ++pos;
@@ -247,14 +248,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const u32 first = vars.empty() ? at : pos;
       ++pos;
       const bool array = kind(pos) == l_square;
-      if (array && type != int_type) return failure(unsupported_local_declarator, pos);
+      if (array && type != int_type && type != ast::builtin(in, ast::Builtin::unsigned_int))
+        return failure(unsupported_local_declarator, pos);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
       const u32 index = u32(locals.size());
       if (scope.nested) scope.previous.emplace_back(name, prior);
       slots.insert_or_assign(name, index);
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
-      const auto init = array ? array_initializer(name, pos) : scalar_initializer(name, type, pos);
+      const auto init = array ? array_initializer(name, type, pos) : scalar_initializer(name, type, pos);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
       locals[index].type = init->type;
@@ -280,7 +282,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return end_at;
   };
   const auto read_indirect = [&](u32 expression_at, u32 semicolon_at, bool advance)
-      -> std::expected<ast::NodeId, IntReturnBodyError> {
+      -> std::expected<IntExpression, IntReturnBodyError> {
     const u32 operand_at = expression_at + 1;
     if (operand_at == semicolon_at) return failure(missing_indirection_operand, operand_at);
     if (kind(operand_at) != identifier) return failure(unsupported_indirection, operand_at);
@@ -312,7 +314,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                ast::without_cv(pointer_type)), 1);
     const u32 width = semicolon_at - expression_at;
     const auto referent = builder.add(ast::Unary{{pointee, lvalue, 0}, ast::UnaryOp::deref, {address, 1}}, width);
-    return builder.add(ast::builtin_conversion(referent, ast::ConversionKind::lvalue_to_rvalue, int_type), width);
+    return IntExpression{referent, pointee, lvalue};
   };
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
     if (returns_void) return builder.add(ast::Return{}, 2);
@@ -321,7 +323,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(expression_at) == star) {
       const auto read = read_indirect(expression_at, semicolon_at, false);
       if (!read) return std::unexpected(read.error());
-      expression = convert_int_expression(builder, {*read, int_type}, ast::without_cv(function.ret));
+      expression = convert_int_expression(builder, *read, ast::without_cv(function.ret));
     } else {
       const auto calls = call_context();
       const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
@@ -346,37 +348,67 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto operation = [&](u32 at, u32 rhs_end) -> std::expected<ast::NodeId, IntReturnBodyError> {
     const bool prefix = step_token(kind(at));
-    const bool step = prefix || step_token(kind(at + 1));
     const u32 target_at = at + prefix;
-    if (kind(target_at) != identifier) return failure(expected_for_step_target, target_at);
-    const auto slot = find_local(name_at(target_at));
-    if (!slot || !admitted_call_integer(in, locals[*slot].type))
-      return failure(step ? unsupported_for_step_target : unsupported_while_assignment_target, target_at);
-    const auto slot_type = locals[*slot].type;
-    const auto object = int_local_designator(builder, slot_type, *slot);
-    if (step) {
-      if (at + 2 != rhs_end) return failure(unexpected_for_step_tail, at + 2);
+    u32 after = target_at + 1;
+    const bool indexed = after < rhs_end && kind(after) == l_square;
+    if (kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
+      return failure(expected_for_step_target, target_at);
+    IntExpression object;
+    if (indexed) {
+      // N3096 §§6.5.2.1, 6.5.16. Keep the subscript lvalue intact. The
+      // address calculation must be inert on this shared assignment path.
+      for (u32 i = target_at; i + 1 < rhs_end; ++i)
+        if (kind(i) == identifier && kind(i + 1) == l_paren)
+          return std::unexpected(IntReturnBodyError{begin + i, IntExpressionProblem::unsupported_nested_call});
+      do {
+        u32 depth = 1;
+        while (++after < rhs_end) {
+          if (kind(after) == l_square) ++depth;
+          if (kind(after) == r_square && --depth == 0) break;
+        }
+        if (after == rhs_end) return failure(unmodifiable_indexed_target, after);
+        ++after;
+      } while (after < rhs_end && kind(after) == l_square);
+      const auto calls = call_context();
+      const auto lhs = analyze_int_expression(in, builder, target, region, begin + target_at, begin + after,
+                                              ResolveIntLocal{resolve}, &calls);
+      if (!lhs) return std::unexpected(expression_error(lhs.error()));
+      if (lhs->category != ast::ValueCategory::lvalue || !admitted_call_integer(in, lhs->type))
+        return failure(unmodifiable_indexed_target, target_at + 1);
+      object = *lhs;
+    } else {
+      const auto slot = find_local(name_at(target_at));
+      if (!slot || !admitted_call_integer(in, locals[*slot].type))
+        return failure(prefix || step_token(kind(after)) ? unsupported_for_step_target
+                                                       : unsupported_while_assignment_target, target_at);
+      object = int_local_designator(builder, locals[*slot].type, *slot);
+    }
+    const auto slot_type = object.type;
+    if (prefix || step_token(kind(after))) {
+      const u32 end_at = after + !prefix;
+      if (end_at != rhs_end) return failure(unexpected_for_step_tail, end_at);
       // N3096 §§6.5.2.4, 6.5.3.1 (N3220 §§6.5.3.5, 6.5.4.1).
       using U = ast::UnaryOp;
       const auto op = prefix ? (kind(at) == plusplus ? U::pre_inc : U::pre_dec)
-                             : (kind(at + 1) == plusplus ? U::post_inc : U::post_dec);
+                             : (kind(after) == plusplus ? U::post_inc : U::post_dec);
       const auto category = prefix ? ast::ValueCategory::lvalue : ast::ValueCategory::prvalue;
-      return discard(builder.add(ast::Unary{{slot_type, category, 0}, op, {object.node, target_at - at}}, 2), 2);
+      const auto update = builder.add(ast::Unary{{slot_type, category, 0}, op, {object.node, target_at - at}}, end_at - at);
+      return discard(update, end_at - at);
     }
     using A = sema::Sema::AsgOp;
-    const auto op = sema::assignment_operator(kind(at + 1));
-    if (op != A::assign && op != A::add) return failure(expected_while_assignment, at + 1);
-    const u32 rhs_at = at + 2;
+    const auto op = sema::assignment_operator(kind(after));
+    if (op != A::assign && op != A::add) return failure(expected_while_assignment, after);
+    const u32 rhs_at = after + 1;
     if (rhs_at == rhs_end) return failure(missing_assignment_value, rhs_at);
     IntExpression value;
     if (op == A::add && kind(rhs_at) == star) {
-      const auto read = read_indirect(rhs_at, rhs_end, true);
+      const auto read = read_indirect(rhs_at, rhs_end, !indexed);
       if (!read) return std::unexpected(read.error());
-      value = {*read, int_type};
+      value = *read;
     } else {
       // A call could observe or modify the destination. Keep it out of +=
       // until its ordering relative to the old-value read is represented.
-      if (op == A::add) {
+      if (op == A::add && !indexed) {
         for (u32 i = rhs_at; i + 1 < rhs_end; ++i)
           if (kind(i) == identifier && kind(i + 1) == l_paren)
             return std::unexpected(IntReturnBodyError{begin + i, IntExpressionProblem::unsupported_nested_call});
@@ -394,7 +426,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const u32 assignment_width = rhs_end - at;
     // In C the assignment result is a non-lvalue and this grammar discards it.
     // Normalize the storage operation under a void conversion. The shared RHS-first
-    // lowering is valid because designating a known nonvolatile slot has no observable
+    // lowering is valid because designating the nonvolatile object has no observable
     // effect (N3096 §§6.5.16/3, 6.5.16.1/2; N3220 §§6.5.17.1/3, 6.5.17.2/2).
     const auto store = builder.add(ast::Assign{{slot_type, ast::ValueCategory::lvalue, 0},
         sema::Sema::assignment_node_operator(*op), {object.node, 0}, {converted, rhs_at - at}, computation}, assignment_width);
@@ -448,7 +480,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto stmt = builder.add(ast::ExprStmt{{value->node, 0}}, end_at + 1 - at);
       return std::pair{stmt, end_at + 1};
     }
-    if (token == identifier || step_token(token)) {
+    if (token == identifier || step_token(token) || (token == int_lit && kind(at + 1) == l_square)) {
       const auto semicolon = expression_end(at + 1);
       if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);
       return operation_statement(at, semicolon);
