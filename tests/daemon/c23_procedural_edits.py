@@ -42,61 +42,82 @@ def execute(output, expected, stage):
     return stage['sha256']
 
 
-def trace(stderr, rc, stage):
-    records = [json.loads(line) for line in stderr.splitlines()]
+def trace(records, rc, stage, workers=None):
+    require(all(isinstance(r, dict) and 'error' not in r for r in records), 'invalid trace record')
     end, = [r for r in records if 'exit_status' in r]
     summary, = [r['summary'] for r in records if 'summary' in r]
     root, = [r for r in records if r.get('kind') == 'Build' and r['parent'] == 0]
-    stage.update(root=root['outcome'], diagnostic=end['diagnostics'],
+    stage.update(compile=end['exit_status'], root=root['outcome'], diagnostic=end['diagnostics'],
                  executed=summary['executed'], reused=summary['reused'], events=summary['events'])
     require(end['exit_status'] == rc and summary['events'] == sum('id' in r for r in records),
             'inconsistent engine trace')
     require('ignoring YCXX_THREADS' not in end['diagnostics'], 'worker count was not honored')
+    if workers is not None:
+        # In docs/TRACE.md, -1 is the requesting thread, outside the pool.
+        ids = {r[key] for r in records for key in ('worker', 'end_worker') if key in r}
+        stage['workers'] = sorted(ids)
+        require(summary['executed'] > 0 and all(-1 <= i < workers for i in ids),
+                'cold trace has no execution or an out-of-range worker')
 
 
 def watch(world, args, output, header, contents, reference, stages):
     """Consume complete trace rounds, bounding both waits and the pending log."""
     output.unlink(missing_ok=True)
-    client = subprocess.Popen([world.ycxx, 'cxx', '--watch', '--trace-engine', *args], cwd=world.scope,
+    client = subprocess.Popen([world.ycxx, 'cxx', '--watch', '--trace-engine=json', *args], cwd=world.scope,
                               env=world.daemon, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     world.clients.append(client)
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(client.stderr, selectors.EVENT_READ)
             pending = b''
-            for label, expected in [('watch', 41), ('header_edit', 43), ('header_restore', 41)]:
+            rounds = [('watch', 41), ('header_edit', 43), ('header_restore', 41)]
+            for number, (label, expected) in enumerate(rounds, start=1):
                 stage = stages[label] = {}
-                if label != 'watch':
+                if number > 1:
                     edit(header, contents(expected))
                 deadline = time.monotonic() + 45
+                records = []
+                size = len(pending)
                 while True:
-                    match = re.search(rb'(?m)^ycxx: watching [^\n]*\n', pending)
-                    if match:
-                        break
                     remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not selector.select(remaining):
-                        raise ValueError(f'watch timed out {pending[-500:]!r}')
-                    data = os.read(client.stderr.fileno(), 65536)
-                    require(data and len(pending) < 8 * 1024 * 1024, f'watch stopped or log too large {pending[-500:]!r}')
-                    pending += data
-                log, pending = pending[:match.end()], pending[match.end():]
-                require(header.name.encode() in match.group() and b'Build(' in log,
-                        f'missing header or trace {log[-500:]!r}')
-                summary, = [line for line in log.splitlines() if line.startswith(b'trace: ')]
-                stage['trace'] = summary.decode(errors='replace')
+                    require(remaining > 0, 'watch timed out')
+                    line, separator, tail = pending.partition(b'\n')
+                    if not separator:
+                        require(selector.select(remaining), 'watch timed out')
+                        data = os.read(client.stderr.fileno(), 65536)
+                        size += len(data)
+                        require(data and size <= 16 * 1024 * 1024, 'watch stopped or trace too large')
+                        pending += data
+                        continue
+                    pending = tail
+                    record = json.loads(line)
+                    require(isinstance(record, dict), 'invalid watch record')
+                    if 'watching' in record:
+                        paths = record['watching']
+                        require(isinstance(paths, list) and str(header.resolve()) in paths,
+                                f'watch omitted {header.name}')
+                        break
+                    records.append(record)
+                stage['build'], = [r['build'] for r in records if 'build' in r]
+                require(stage['build'] == number, 'unexpected watch build number')
+                trace(records, 0, stage)
+                if number == 2:
+                    require(stage['root'] == 'executed', 'changed header did not execute Build')
                 digest = execute(output, expected, stage)
                 require((digest == reference) == (expected == 41), 'wrong watched executable digest')
     finally:
-        if client.poll() is None:
+        alive = client.poll() is None
+        if alive:
             client.send_signal(signal.SIGINT)
         try:
-            client.wait(timeout=10)
+            status = client.wait(timeout=10)
         except subprocess.TimeoutExpired:
             client.kill()
             client.wait(timeout=5)
             raise
         finally:
             client.stderr.close()
+    require(alive and status == -signal.SIGINT, f'unexpected watch exit {status}')
 
 
 def measure(world, row):
@@ -127,15 +148,16 @@ def measure(world, row):
         rc, stdout, stderr = world.cxx(['--trace-engine=json', *args], work, env, timeout=60)
         stage['compile'] = rc
         try:
-            trace(stderr, rc, stage)
+            workers = int(env['YCXX_THREADS']) if label in ('cold1', 'cold4') else None
+            trace([json.loads(line) for line in stderr.splitlines()], rc, stage, workers)
         except (ValueError, KeyError, TypeError):
             stage['tail'] = stderr[-600:].decode(errors='replace')
             raise
         require(not stdout, 'unexpected compiler stdout')
         if error_line is not None:
             location = re.escape(source.name) + rf':{error_line}:\d+: error:'
-            require(rc == 1 and not output.exists() and re.search(location, stage['diagnostic']),
-                    'expected a located error and no executable')
+            require(rc == 1 and not output.exists() and re.search(location, stage['diagnostic']) and
+                    'YCXX_UNKNOWN_RESULT' in stage['diagnostic'], 'expected a located identifier error and no executable')
             return
         require(rc == 0, 'compilation failed')
         return execute(output, expected, stage)
