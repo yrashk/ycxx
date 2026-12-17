@@ -119,8 +119,13 @@ def read_report(artifact, run):
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         require(archive.namelist().count('report.json') == 1)
         entry = archive.getinfo('report.json')
-        require(entry.file_size <= MAX_REPORT and entry.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
-        return json.loads(archive.read(entry))
+        require(entry.orig_filename == 'report.json' and entry.file_size <= MAX_REPORT
+                and entry.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
+        # Bound the inflated bytes independently of the size declared by the ZIP.
+        with archive.open(entry) as member:
+            raw = member.read(MAX_REPORT + 1)
+        require(len(raw) == entry.file_size)
+        return json.loads(raw)
 
 
 def measure(repo, revision):
@@ -149,7 +154,7 @@ def measure(repo, revision):
 def fetch(repo, revision):
     try:
         return measure(repo, revision)
-    except (OSError, subprocess.SubprocessError, zipfile.BadZipFile, RuntimeError, zlib.error,
+    except (OSError, EOFError, subprocess.SubprocessError, zipfile.BadZipFile, RuntimeError, zlib.error,
             ValueError, TypeError, KeyError, AttributeError, IndexError):
         print('site: no complete verified C23 reports for this checkout', file=sys.stderr)
         return None

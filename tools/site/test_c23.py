@@ -156,7 +156,7 @@ for name in ('own/c23/../outside.pp.c', 'own/c23/<img>.pp.c'):
 
 # Exercise the network boundary with synthetic GitHub responses. An unrelated
 # run, a swapped archive or a corrupt member leaves the historical page intact.
-def refresh(run_change=None, artifact_change=None, bad_zip=False):
+def refresh(run_change=None, artifact_change=None, bad_zip=False, nul_suffix=False):
     repository = dict(id=7, full_name='yrashk/ycxx')
     run = dict(id=1234, head_branch='main', event='push', path='.github/workflows/ci.yml',
                head_sha=checkout, repository=repository, head_repository=repository,
@@ -167,8 +167,10 @@ def refresh(run_change=None, artifact_change=None, bad_zip=False):
     for i, (key, report_data) in enumerate(fixtures().items(), 1):
         buf = BytesIO()
         with zipfile.ZipFile(buf, 'w') as z:
-            z.writestr('report.json', json.dumps(report_data))
+            z.writestr('report.jsonX' if nul_suffix else 'report.json', json.dumps(report_data))
         blob = b'invalid' if bad_zip else buf.getvalue()
+        if nul_suffix:
+            blob = blob.replace(b'report.jsonX', b'report.json\0')
         blobs[f'artifacts/{i}/zip'] = blob
         listing.append(dict(id=i, name=key, size_in_bytes=len(blob), expired=False, workflow_run=origin,
                             digest='sha256:' + sha256(blob).hexdigest()))
@@ -195,5 +197,22 @@ for mutation in ({'expired': True}, {'digest': 'sha256:' + '0' * 64}, {'size_in_
     assert refresh(artifact_change=mutation) is None
 assert refresh(bad_zip=True) is None
 with patch.object(c23_reports, 'MAX_REPORT', 5):
+    assert refresh() is None
+assert refresh(nul_suffix=True) is None
+with patch.object(zipfile.ZipExtFile, 'read', side_effect=EOFError):
+    assert refresh() is None
+
+# A short read can still be valid JSON. Verify the size independently of parsing.
+read = zipfile.ZipExtFile.read
+
+
+def bounded(member, n=-1):
+    assert n == c23_reports.MAX_REPORT + 1
+    return read(member, n)
+
+
+with patch.object(zipfile.ZipExtFile, 'read', bounded):
+    assert refresh() == current
+with patch.object(zipfile.ZipExtFile, 'read', lambda member, n: bounded(member, n).replace(b': ', b':', 1)):
     assert refresh() is None
 print('site C23 evidence: ok')
