@@ -149,13 +149,7 @@ private:
     }
 
     auto type = **base;
-    while (take(Tk::star)) {
-      type = ast::pointer_to(in_, type);
-      while (kind() == Tk::kw_const || kind() == Tk::kw_volatile) {
-        type = ast::with_cv(type, kind() == Tk::kw_const ? ast::Cv::const_ : ast::Cv::volatile_);
-        ++pos_;
-      }
-    }
+    while (take(Tk::star)) type = pointer_after_star(in_, type, tokens_, pos_);
 
     std::optional<u32> name;
     if (take(Tk::identifier)) name = token() - 1;
