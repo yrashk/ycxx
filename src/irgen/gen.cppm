@@ -4503,10 +4503,15 @@ class Gen {
 
   // Evaluates unsequenced operands in order, inside a `useq` group when they can conflict.
   template <class Operands, class Each>
-  void unsequenced(const Operands& operands, Each&& each) {
+  void unsequenced(const Operands& operands, Each&& each, bool reads_first = false) {
     int writers = 0, touchers = 0;
     for (At o : operands) {
       int e = effects(o);
+      // A compound assignment loads its first operand without an explicit conversion node.
+      if (reads_first) {
+        e = std::max(e, 1);
+        reads_first = false;
+      }
       writers += e == 2;
       touchers += e >= 1;
     }
@@ -5757,6 +5762,16 @@ class Gen {
       default: throw Unsupported{"this arithmetic operator"};
     }
   }
+  ir::Flags c_left_shift_flags(ast::QualType t) {
+    if (!is_signed(t)) return 0;
+    // Clang 23 permits the sign bit in a C integer constant expression
+    // if the product fits the corresponding unsigned type (#3505, #3574).
+    // Counts and negative inputs keep the same checks in every profile.
+    const auto overflow = fn_.thunk && fn_.compatibility == ast::Compatibility::clang
+                              ? ir::Flag::nuw : ir::Flag::nsw;
+    return ir::bit(overflow) | ir::bit(ir::Flag::nonnegative_lhs);
+  }
+
   // `x << y` and `x >> y` in the promoted type of `x` ([expr.shift]); `y` keeps its own type.
   ValueId shift(bool left, ast::QualType t, ValueId x, ValueId y, ir::Flags left_flags = 0) {
     if (left) return pure(ir::Op::shl, t, {x, y}, {}, left_flags);
@@ -5828,16 +5843,7 @@ class Gen {
     switch (bn.op) {
       // Ordinary C shifts use these unsequenced operators. Signed left
       // shift requires a nonnegative left operand and a representable result.
-      case shl: case shr: {
-        // Clang 23 permits the sign bit in a C integer constant expression
-        // if the product fits the corresponding unsigned type (#3505, #3574).
-        // This affects the constant thunk only. Counts and negative inputs
-        // keep the same checks in every profile.
-        const auto overflow = fn_.thunk && fn_.compatibility == ast::Compatibility::clang
-                                  ? ir::Flag::nuw : ir::Flag::nsw;
-        const auto strict = ir::bit(overflow) | ir::bit(ir::Flag::nonnegative_lhs);
-        return shift(bn.op == shl, t, x, y, is_signed(t) ? strict : 0);
-      }
+      case shl: case shr: return shift(bn.op == shl, t, x, y, c_left_shift_flags(t));
       case lt: case gt: case le: case ge: case eq: case ne: {
         if (cls(ot) == TypeClass::pointer) {
           ir::Pred p = bn.op == lt ? ir::Pred::lt : bn.op == gt ? ir::Pred::gt : bn.op == le ? ir::Pred::le
@@ -7495,14 +7501,59 @@ class Gen {
     unsupported(a, "as a glvalue");
   }
 
+  // The RHS is already converted. Convert the old value to the computation
+  // type and the result back to the destination type ([expr.assign], N3096 §6.5.16.2).
+  ValueId compound_value(At a, ast::AssignOp op, ast::QualType destination, ast::QualType computation,
+                         ValueId old, ValueId rhs, ast::QualType rhs_type, ir::Flags left_flags = 0) {
+    using enum ast::AssignOp;
+    if (cls(destination) == TypeClass::pointer) {
+      if (op != add && op != sub) unsupported(a, "on a pointer");
+      const ValueId index = op == add ? rhs : negated_index(rhs_type, rhs);
+      return pure(ir::Op::ptr_add, destination, {old, index}, {word(ty(facts_.pointee(destination)))});
+    }
+    const ValueId lhs = arithmetic(destination, computation, old);
+    ValueId result{};
+    if (op == shl || op == shr) {
+      result = shift(op == shl, computation, lhs, rhs, left_flags);
+    } else {
+      const auto binary_op = [&] {
+        using B = ast::BinaryOp;
+        switch (op) {
+          case mul: return B::mul;
+          case div: return B::div;
+          case rem: return B::rem;
+          case add: return B::add;
+          case sub: return B::sub;
+          case bit_and: return B::bit_and;
+          case bit_xor: return B::bit_xor;
+          case bit_or: return B::bit_or;
+          default: unsupported(a, "as a scalar compound assignment");
+        }
+      };
+      result = arith(binary_op(), computation, lhs, rhs);
+    }
+    if (cls(destination) == TypeClass::bool_) return pure(ir::Op::tobool, destination, {result});
+    return arithmetic(computation, destination, result);
+  }
+
   ValueId scalar_assign(At a) {
-    const auto assignment = get<ast::ScalarAssign>(a);
+    const auto s = get<ast::ScalarAssign>(a);
+    const bool compound = s.op != ast::AssignOp::assign;
+    const At rhs = child(a, s.rhs);
     Place destination;
-    ValueId value{};
-    unsequenced(std::array{child(a, assignment.lhs), child(a, assignment.rhs)}, [&](std::size_t i, At operand) {
-      if (i == 0) destination = lvalue(operand);
-      else value = rvalue(operand);
-    });
+    ValueId old{}, value{};
+    unsequenced(std::array{child(a, s.lhs), rhs}, [&](std::size_t i, At operand) {
+      if (i == 0) {
+        destination = lvalue(operand);
+        if (compound) old = load(destination);
+      } else {
+        value = rvalue(operand);
+      }
+    }, /*reads_first=*/compound);
+    if (compound) {
+      const auto flags = s.op == ast::AssignOp::shl ? c_left_shift_flags(s.computation) : 0;
+      value = compound_value(a, s.op, destination.type, s.computation, old, value, info(rhs).type, flags);
+    }
     store(destination, value);
     return value;
   }
@@ -7532,38 +7583,12 @@ class Gen {
       store_complex(p, re, im);
       return p;
     }
-    ValueId v = rvalue(child(a, s.rhs));
-    At rhs = child(a, s.rhs);
+    const At rhs = child(a, s.rhs);
+    ValueId v = rvalue(rhs);
     Place p = lvalue(child(a, s.lhs));
-    if (s.op == ast::AssignOp::assign) {
-      store(p, v);
-      return p;
-    }
-    ValueId old = load(p);
-    ValueId r{};
-    if (cls(p.type) == TypeClass::pointer) {
-      if (s.op != ast::AssignOp::add && s.op != ast::AssignOp::sub) unsupported(a, "on a pointer");
-      ast::QualType it = info(rhs).type;  // an integer; `computation` is the pointer type
-      ValueId i = s.op == ast::AssignOp::add ? v : negated_index(it, v);
-      r = pure(ir::Op::ptr_add, p.type, {old, i}, {word(ty(facts_.pointee(p.type)))});
-    } else {
-      bool is_shift = s.op == ast::AssignOp::shl || s.op == ast::AssignOp::shr;
-      // The left operand is converted to the computation type and the result back ([expr.assign]).
-      ast::QualType ct = s.computation;
-      ValueId x = arithmetic(p.type, ct, old);
-      if (is_shift) {
-        r = shift(s.op == ast::AssignOp::shl, ct, x, v);
-      } else {
-        using enum ast::AssignOp;
-        ast::BinaryOp op = s.op == mul ? ast::BinaryOp::mul : s.op == div ? ast::BinaryOp::div
-                         : s.op == rem ? ast::BinaryOp::rem : s.op == add ? ast::BinaryOp::add
-                         : s.op == sub ? ast::BinaryOp::sub : s.op == bit_and ? ast::BinaryOp::bit_and
-                         : s.op == bit_xor ? ast::BinaryOp::bit_xor : ast::BinaryOp::bit_or;
-        r = arith(op, ct, x, v);
-      }
-      r = arithmetic(ct, p.type, r);
-    }
-    store(p, r);
+    if (s.op != ast::AssignOp::assign)
+      v = compound_value(a, s.op, p.type, s.computation, load(p), v, info(rhs).type);
+    store(p, v);
     return p;
   }
 
