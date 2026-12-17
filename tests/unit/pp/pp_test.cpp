@@ -1389,6 +1389,48 @@ int nested_probe = 0;
   }
 }
 
+void nested_c_embed_depth() {
+  // N3096 §§6.10.1, 6.10.3.2 and N3220 §§6.10.2, 6.10.4.2. Count active
+  // __has_embed operators, not the surrounding directive or limit parentheses.
+  const auto probes = [](unsigned count) {
+    std::string expression = "__has_embed(\"data.bin\")";
+    for (unsigned i = 1; i < count; ++i)
+      expression = std::format("__has_embed(\"data.bin\" limit({}))", expression);
+    return expression;
+  };
+  const auto allowed = probes(64);
+  const auto excessive = probes(65);
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    host.files["data.bin"] = "QR";
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session session(host, config);
+    const auto verify = [&](bool directive) {
+      const auto source = directive
+          ? std::format("#embed \"data.bin\" limit({}) if_empty(99)\n", allowed)
+          : std::format("#if {} == __STDC_EMBED_FOUND__\nint found;\n#endif\n", allowed);
+      const auto [output, reports] = pp::preprocess_to_text(session, source, "depth.c");
+      check(reports.empty() && output == (directive ? "# 1 \"depth.c\"\n81\n" : "# 2 \"depth.c\"\nint found;\n"),
+            "64 simultaneous C embed probes select a nonempty resource and limit the output to one byte");
+    };
+    for (bool directive : {false, true}) {
+      verify(directive);
+      const auto failed = directive
+          ? std::format("#embed \"data.bin\" limit({}) if_empty(99)\n", excessive)
+          : std::format("#if {}\nint leaked;\n#endif\n", excessive);
+      const auto source = failed + std::format("#if {} == __STDC_EMBED_FOUND__\nint recovered;\n#endif\n", allowed);
+      const auto [output, reports] = pp::preprocess_to_text(session, source, "depth.c");
+      check(reports.size() == 1 && reports.front().kind == lex::LexDiag::embed_probe_depth &&
+                reports.front().primary.offset == failed.rfind("__has_embed") &&
+                output == std::format("# {} \"depth.c\"\nint recovered;\n", directive ? 3 : 5),
+            "the 65th probe diagnoses once, emits no fallback and restores the full budget in the same file");
+      verify(directive);
+    }
+  }
+}
+
 void nested_c_embed_operand_roles() {
   using lex::LexDiag;
   MemHost host;
@@ -2619,6 +2661,7 @@ int main() {
   c_embed_parameter_spellings();
   c_embed_offset_profiles();
   nested_c_embed_resources();
+  nested_c_embed_depth();
   nested_c_embed_operand_roles();
   balanced_conditional_probe_operands();
   has_builtin_source_standard();
