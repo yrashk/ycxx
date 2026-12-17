@@ -864,9 +864,9 @@ void conditionals() {
 // spelling continues a string, but its own physical bytes locate the error.
 void string_escape_locations() {
   constexpr std::string_view path = "shared.h";
-  constexpr std::string_view spliced = "\"A\" \"b\\\ncd\\x{41}\"\n";
-  constexpr std::string_view marker = "#line 70 \"logical.c\"\n";
-  const std::vector<std::uint32_t> expected{'A', 'b', 'c', 'd', 'A'};
+  constexpr std::string_view spliced = "\"b\\\ncd\\x{41}\\\n\\o{102}\"\n";
+  constexpr std::string_view marker = "\n#line 70 \"logical.c\"\n";
+  const std::vector<std::uint32_t> expected{'A', 'b', 'c', 'd', 'A', 'B'};
   MemHost host;
   pp::Config config;
   config.standard = lex::SourceStandard::c23;
@@ -879,17 +879,24 @@ void string_escape_locations() {
            r.tokens[1].has(lex::tok_flag::continued) && r.literal(r.tokens[0]).units == expected;
   };
   for (const bool remap : {false, true}) {
-    const auto input = std::string(remap ? marker : "") + std::string(spliced);
-    check(decoded(pp::preprocess(cpp, input, path)), "C++ decodes a delimited escape after splicing");
+    // The first token has no presumed-location adjustment. The second
+    // crosses two physical lines after the directive, one per bad escape.
+    const auto input = std::format("\"A\"{}{}", remap ? marker : " ", spliced);
+    check(decoded(pp::preprocess(cpp, input, path)), "C++ decodes delimited escapes after splicing");
     const auto result = pp::preprocess(c, input, path);
-    check(kinds(result) == std::vector{lex::LexDiag::empty_escape},
+    check(kinds(result) == std::vector{lex::LexDiag::empty_escape, lex::LexDiag::unknown_escape},
           "C uses its own escape grammar in continued tokens");
-    if (result.diags.size() != 1) continue;
-    const auto& d = result.diags.front();
-    const auto m = pp::message(c, c.files.id(path), path, d);
-    check(d.offset == input.find(R"(\x{41})") && m.column == 3 && m.line == (remap ? 71u : 2u) &&
-          m.file == (remap ? "logical.c" : path), "diagnose the physical backslash on the presumed line");
+    if (result.diags.size() != 2) continue;
+    const auto located = [&](std::size_t index, std::string_view escape, unsigned line, unsigned column) {
+      const auto& d = result.diags[index];
+      const auto m = pp::message(c, c.files.id(path), path, d);
+      check(d.offset == input.find(escape) && m.column == column && m.line == line &&
+            m.file == (remap ? "logical.c" : path), "diagnose the physical backslash on the presumed line");
+    };
+    located(0, R"(\x{41})", remap ? 71 : 2, 3);
+    located(1, R"(\o{102})", remap ? 72 : 3, 1);
     auto repaired = input;
+    repaired.replace(input.find(R"(\o{102})"), 7, R"(\102)");
     repaired.replace(input.find(R"(\x{41})"), 6, R"(\x41)");
     check(decoded(pp::preprocess(c, repaired, path)), "a C escape restores the same bytes in the resident session");
   }

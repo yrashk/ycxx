@@ -136,6 +136,41 @@ int main() {
   }
 
   using enum ast::Builtin;
+  // N3096 §§6.3.1.2–3, 6.5.4 and N3220 §6.5.5. Even an identity
+  // cast has a written type name and yields a non-lvalue.
+  struct CastCase {
+    std::string_view type;
+    ast::Builtin destination;
+    ast::u32 words;
+  };
+  for (const auto& [type, destination, words] : std::array{
+           CastCase{"bool", bool_, 1}, CastCase{"char", char_, 1}, CastCase{"signed char", signed_char, 2},
+           CastCase{"unsigned char", unsigned_char, 2}, CastCase{"short", short_, 1},
+           CastCase{"unsigned short int", unsigned_short, 3}, CastCase{"int", int_, 1},
+           CastCase{"unsigned", unsigned_int, 1}, CastCase{"long", long_, 1},
+           CastCase{"long unsigned int", unsigned_long, 3}, CastCase{"signed long long", long_long, 3},
+           CastCase{"unsigned long long int", unsigned_long_long, 4}}) {
+    const auto text = std::format("({}) 258", type);
+    const auto id = normalize(text);
+    check(id != ast::NodeId::none && in.ast.is<ast::ImplicitConversion>(id), text);
+    if (id == ast::NodeId::none || !in.ast.is<ast::ImplicitConversion>(id)) continue;
+    const auto cast = in.ast.get<ast::ImplicitConversion>(id);
+    const auto kind = destination == bool_ ? ast::ConversionKind::boolean : ast::ConversionKind::integral;
+    check(cast.info.type == ast::builtin(in, destination) && cast.info.category == ast::ValueCategory::prvalue &&
+          cast.conversion == kind && cast.operand.at == words + 2 && in.ast.width(id) == words + 3, text);
+    literal(cast.operand.id, 258);
+  }
+  // The outer cast binds more tightly than multiplication. The inner
+  // conversion follows the complete parenthesized addition.
+  if (const auto mul = binary(normalize("(int)(unsigned char)(255UL + 2UL) * 3"), ast::BinaryOp::mul, 14)) {
+    const auto outer = in.ast.get<ast::ImplicitConversion>(mul->lhs.id);
+    const auto inner = in.ast.get<ast::ImplicitConversion>(outer.operand.id);
+    const auto group = in.ast.get<ast::Paren>(inner.operand.id);
+    check(mul->rhs.at == 13 && outer.operand.at == 3 && outer.info.type == int_type &&
+          inner.operand.at == 4 && inner.info.type == ast::builtin(in, unsigned_char) &&
+          in.ast.width(inner.operand.id) == 5, "nested casts retain independent offsets");
+    binary(group.operand.id, ast::BinaryOp::add, 3, unsigned_long);
+  }
   literal(normalize("2147483648"), 2147483648u, long_);
   literal(normalize("0x80000000"), 2147483648u, unsigned_int);
   literal(normalize("020000000000"), 2147483648u, unsigned_int);
@@ -336,12 +371,36 @@ int main() {
     }
   }
 
+  {
+    constexpr std::string_view text = "(int) x";
+    const auto input = preprocessed(text);
+    const auto resolve = [](ast::NameId) -> std::expected<ast::u32, IntExpressionProblem> { return 4; };
+    ast::Builder builder(in);
+    const auto result = c23::analyze_int_expression(in, builder, target, input.region, begin, begin + 4,
+                                                    c23::ResolveIntLocal{resolve});
+    check(result && result->category == ast::ValueCategory::prvalue, "a cast reads the local even at the same type");
+    if (result) {
+      const auto cast = in.ast.get<ast::ImplicitConversion>(builder.commit(result->node));
+      const auto read = in.ast.get<ast::ImplicitConversion>(cast.operand.id);
+      check(cast.operand.at == 3 && cast.conversion == ast::ConversionKind::integral &&
+            read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.operand.at == 0 &&
+            in.ast.width(cast.operand.id) == 1 && in.ast.get<ast::LocalRef>(read.operand.id).local == 4 &&
+            input.region.site(begin + cast.operand.at).offset == std::string_view("return (int) x;").find('x'),
+            "the read retains the source position of the local after the cast");
+    }
+  }
+
   auto expect_failure = [&](std::string_view source, IntExpressionProblem problem, ast::u32 offset) {
     const auto pp = preprocessed(source);
     ast::Builder builder(in);
     const auto result = parse(builder, pp.region);
     check(!result && result.error().problem == problem && result.error().token == begin + offset, source);
   };
+  expect_failure("(int)", IntExpressionProblem::expected_expression, 3);
+  expect_failure("(unsigned short 7", IntExpressionProblem::expected_close_paren, 3);
+  expect_failure("(int *) 7", IntExpressionProblem::unsupported_body_int_cast_type, 2);
+  expect_failure("(unsigned signed) 7", IntExpressionProblem::unsupported_body_int_cast_type, 2);
+  expect_failure("(double) 7", IntExpressionProblem::unsupported_body_int_cast_type, 1);
   expect_failure("2+", IntExpressionProblem::expected_expression, 2);
   expect_failure("(2+3", IntExpressionProblem::expected_close_paren, 4);
   expect_failure("(2/)", IntExpressionProblem::expected_expression, 3);
@@ -418,6 +477,12 @@ int main() {
   expect_width(choices, 4 * depth_limit + 1, "128 right-associated choices retain their full range");
   expect_failure("1?1:" + choices, IntExpressionProblem::nested_too_deeply, 1);
   expect_failure("1?" + choices + ":0", IntExpressionProblem::nested_too_deeply, 1);
+  std::string casts;
+  for (ast::u32 i = 0; i < depth_limit; ++i) casts += "(int)";
+  casts += "1";
+  expect_width(casts, depth_limit * 3 + 1, "128 explicit casts retain their operand");
+  expect_failure("(int)" + casts, IntExpressionProblem::nested_too_deeply, 0);
+  expect_failure("~" + casts, IntExpressionProblem::nested_too_deeply, 0);
   const auto unary_chain = std::string(depth_limit, '!') + "1";
   expect_width(unary_chain, depth_limit + 1, "128 unary operations retain their source range");
   expect_failure("~" + unary_chain, IntExpressionProblem::nested_too_deeply, 0);

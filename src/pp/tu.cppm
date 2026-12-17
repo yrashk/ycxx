@@ -414,6 +414,11 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     }
     return entry->second;
   };
+  // Escape errors arrive in spelling order. Validate each token once,
+  // even if it contains many invalid escapes. Map entries are stable.
+  std::size_t checked_token = pp.size();
+  const lex::Source* checked_source = nullptr;
+  u32 logical_start = 0;
   auto report_at = [&](std::size_t i) {
     return [&, i](u32 offset, lex::LexDiag d, u64 a, u64 b) {
       const PTok& token = pp[i];
@@ -421,17 +426,23 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       Diag at{loc.file, loc.offset + offset, d, {a, b}, 0, std::nullopt};
       if (c_language && offset != 0 && (token.tok.kind == Tk::pp_number || token.tok.kind == Tk::string_lit)) {
         const std::string_view spelling = s.spellings.literal(token.tok.payload).spelling;
-        const FileId file = flat.files[loc.file];
-        // Prepare a map only for a literal diagnostic that might cross a splice.
-        // The flat location still names the spelling, including a sourced macro token.
-        if (const auto* content = s.files.content(file);
-            content && loc.offset < content->text.size() && offset < spelling.size() &&
-            std::string_view(content->text).substr(loc.offset, std::size_t(offset) + 1).contains('\\')) {
-          std::vector<lex::LexDiagnostic> ignored;
-          const auto source = literal_sources.try_emplace(file, content->text, ignored, false,
-                                                         detail::line_splicing(s.config)).first;
-          at.offset = detail::physical_spelling_byte(source->second, loc.offset, spelling, offset).value_or(at.offset);
+        if (checked_token != i) {
+          checked_token = i;
+          checked_source = nullptr;
+          const FileId file = flat.files[loc.file];
+          if (const auto* content = s.files.content(file);
+              content && loc.offset < content->text.size() &&
+              std::string_view(content->text).substr(loc.offset, spelling.size()).contains('\\')) {
+            std::vector<lex::LexDiagnostic> ignored;
+            const auto source = literal_sources.try_emplace(file, content->text, ignored, false,
+                                                           detail::line_splicing(s.config)).first;
+            if (const auto start = detail::logical_spelling_start(source->second, loc.offset, spelling)) {
+              checked_source = &source->second;
+              logical_start = *start;
+            }
+          }
         }
+        if (checked_source && offset < spelling.size()) at.offset = checked_source->physical(logical_start + offset);
       }
       // A warning is hidden where its token's outermost expansion is in a system header, as Clang
       // and GCC decide. One spelled in a system header's macro and expanded elsewhere is reported
