@@ -290,7 +290,8 @@ private:
     // recursive edge enters an argument, parentheses or a right operand.
     // The post-order checks also count iteratively parsed left and unary chains.
     if (frames_ == 0) root_ = pos_;
-    if (frames_ > max_depth || stack::deep())
+    // Allow one excess level so the post-order diagnostic can name the offending operator.
+    if (frames_ > max_depth + 1 || stack::deep())
       return failure_at(root_, IntExpressionProblem::nested_too_deeply);
     ++frames_;
     auto result = binary_operands(depth, minimum_precedence);
