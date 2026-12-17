@@ -518,6 +518,33 @@ int main() {
     }
   }
 
+  // N3096 §§6.3.2.1, 6.5.3.4, 6.7.6.3, 6.9. Keep array bounds
+  // through parentheses, but an adjusted parameter is already a pointer.
+  // An unevaluated direct call must not require an internal definition.
+  {
+    struct SizeCase {
+      std::string_view text;
+      ast::u32 bytes;
+      ast::u32 width;
+    };
+    const auto type = ast::builtin(in, target.size_type);
+    for (const auto& [text, bytes, width] : std::array{
+             SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof ((a)); }", 12, 6},
+             SizeCase{"unsigned long f(int a[]) { return sizeof a; }", 8, 2},
+             SizeCase{"unsigned long f(const int *p) { return sizeof *p; }", 4, 3},
+             SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof a[9]; }", 4, 5},
+             SizeCase{"static long read(int); unsigned long f(void) { return sizeof read(3); }", 8, 5}}) {
+      const auto input = pp::preprocess(session, text, "/c23-unit/sizeof.c");
+      const auto tu = analyze(input.region, owner);
+      check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+      if (!tu || tu->empty() || !tu->back().definition) continue;
+      const auto id = returned_expression(in, *tu->back().definition);
+      check(in.ast.is<ast::Literal>(id) && in.ast.get<ast::Literal>(id).info.type == type &&
+            in.ast.get<ast::Literal>(id).value == ast::int_value(in, target, type, bytes) &&
+            in.ast.width(id) == width, text);
+    }
+  }
+
   const auto self = pp::preprocess(session, "int self(void) { return self(); }\n", "/c23-unit/self.c");
   const auto self_tu = analyze(self.region, ast::seed("/c23-unit/self.c"));
   check(self_tu && self_tu->size() == 1 && self_tu->front().definition,
@@ -1260,6 +1287,10 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>(
       "int f(int x) { if (x ? 1) return 7; return 11; }", ")", {}, [](auto error) {
     return error.token == 12 && has_return_problem(error, c23::IntExpressionProblem::expected_conditional_colon);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int read(int); int f(void) { return sizeof read(); }", ")", {}, [](auto error) {
+    return error.token == 16 && has_return_problem(error, c23::DirectIntCallProblem::wrong_argument_count);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int f(int,int); int g(int); int m(void) { return f(4,g()); }", ")", {}, [](auto error) {
