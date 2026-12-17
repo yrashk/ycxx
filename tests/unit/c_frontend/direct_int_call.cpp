@@ -97,6 +97,63 @@ int main() {
             "convert the resolved int lvalue to an int argument value");
     }
   }
+  // N3096 §§6.3.1.3, 6.5.2.2. Evaluate each expression in its own
+  // arithmetic type before converting the completed argument to its formal.
+  const auto uint_type = ast::builtin(in, ast::Builtin::unsigned_int);
+  struct ArgumentCase {
+    std::string_view expression;
+    ast::QualType second;
+  };
+  for (const auto& [expression, second] : std::array{
+           ArgumentCase{"callee(saved+3,7)", int_type}, ArgumentCase{"callee(4+3,7)", int_type},
+           ArgumentCase{"callee(4,7u)", uint_type}, ArgumentCase{"callee(4,2147483648)", long_type}}) {
+    const auto input = pp::preprocess(std::format("return {};", expression), "arguments.c");
+    const auto parsed = analyze(input.region, decl, c23::ResolveIntLocal{resolve});
+    check(input.diags.empty() && parsed, expression);
+    if (!parsed) continue;
+    const auto args = in.ast.children(in.ast.get<ast::Call>(builder.commit(*parsed)).args);
+    check(args.size() == 2, expression);
+    if (args.size() != 2) continue;
+    if (second == int_type) {
+      const auto sum = in.ast.get<ast::Binary>(args[0].id);
+      check(args[0].at == 2 && args[1].at == 6 && in.ast.width(args[0].id) == 3 &&
+            sum.op == ast::BinaryOp::add && sum.info.type == int_type, expression);
+    } else {
+      const auto converted = in.ast.get<ast::ImplicitConversion>(args[1].id);
+      const auto literal = in.ast.get<ast::Literal>(converted.operand.id);
+      check(args[1].at == 4 && converted.conversion == ast::ConversionKind::integral &&
+            converted.info.type == int_type && literal.info.type == second, expression);
+    }
+  }
+
+  auto typed = decl;
+  const auto ulong_type = ast::builtin(in, ast::Builtin::unsigned_long);
+  const auto ll_type = ast::builtin(in, ast::Builtin::long_long);
+  const auto ull_type = ast::builtin(in, ast::Builtin::unsigned_long_long);
+  const auto params = std::array{int_type, uint_type, long_type, ulong_type, ll_type, ull_type};
+  typed.type = ast::function_type(in, long_type, params, {.linkage = ast::LangLinkage::c});
+  const auto typed_input = pp::preprocess("return callee(1, 2, saved + 3u, 4, 5, 6);", "typed.c");
+  const auto typed_call = analyze(typed_input.region, typed, c23::ResolveIntLocal{resolve});
+  check(typed_input.diags.empty() && typed_call, "admit all six ordinary integer parameter types and a long result");
+  if (typed_call) {
+    const auto invocation = in.ast.get<ast::Call>(builder.commit(*typed_call));
+    const auto args = in.ast.children(invocation.args);
+    check(invocation.info.type == long_type && args.size() == params.size(), "retain the declared result and arity");
+    if (args.size() == params.size()) {
+      check(in.ast.is<ast::Literal>(args.front().id), "pass the matching int literal unchanged");
+      for (std::size_t i = 1; i < args.size(); ++i) {
+        const auto conversion = in.ast.get<ast::ImplicitConversion>(args[i].id);
+        check(conversion.conversion == ast::ConversionKind::integral && conversion.info.type == params[i],
+              "each argument converts to its corresponding parameter type");
+        if (i == 2) {
+          const auto sum = in.ast.get<ast::Binary>(conversion.operand.id);
+          check(sum.op == ast::BinaryOp::add && sum.info.type == uint_type && args[i].at == 6 &&
+                in.ast.width(args[i].id) == 3, "add in unsigned int before converting to long");
+        }
+      }
+    }
+  }
+
   const auto pointer = ast::pointer_to(in, int_type);
   const auto const_pointer = ast::pointer_to(in, ast::with_cv(int_type, ast::Cv::const_));
   auto mixed = decl;
@@ -160,14 +217,13 @@ int main() {
   reject("callee(4)", decl, wrong_argument_count, 3);
   reject("callee(4,7,1)", decl, wrong_argument_count, 6);
   reject("callee(4,++x)", decl, unsupported_argument, 4);
-  reject("callee(4,g())", decl, unsupported_argument, 4);
+  reject("callee(4,g())", decl, unresolved_function, 4);
   reject("callee(4,saved)", decl, unsupported_argument, 4);
   reject("callee(4,missing)", decl, unsupported_argument, 4, c23::ResolveIntLocal{resolve});
   reject("callee(saved,)", decl, expected_argument, 4, c23::ResolveIntLocal{resolve});
-  reject("callee(saved+3,7)", decl, unsupported_argument, 3, c23::ResolveIntLocal{resolve});
-  reject("callee(4+3,7)", decl, unsupported_argument, 3);
-  reject("callee(4,7u)", decl, unsupported_argument, 4);
-  reject("callee(4,2147483648)", decl, unsupported_argument, 4);
+  reject("callee(saved+3,missing)", decl, unsupported_argument, 6, c23::ResolveIntLocal{resolve});
+  reject("callee(4+3,)", decl, expected_argument, 6);
+  reject("callee(4,7.0)", decl, unsupported_argument, 4);
   reject("callee(4,08)", decl, invalid_integer_constant, 4);
   reject("callee(4,7)+1", decl, unexpected_token_after_call, 6);
   auto with_pointer = decl;
@@ -186,12 +242,13 @@ int main() {
   reject("callee(4,7)", wrong, unsupported_prototype, 0);
   wrong.type = ast::function_type(in, int_type, int_params, {.variadic = true, .linkage = ast::LangLinkage::c});
   reject("callee(4,7)", wrong, unsupported_prototype, 0);
-  wrong.type = ast::function_type(in, long_type, int_params, {.linkage = ast::LangLinkage::c});
+  const auto short_type = ast::builtin(in, ast::Builtin::short_);
+  wrong.type = ast::function_type(in, short_type, int_params, {.linkage = ast::LangLinkage::c});
   reject("callee(4,7)", wrong, unsupported_prototype, 0);
   wrong.type = ast::function_type(in, ast::with_cv(int_type, ast::Cv::const_), int_params,
                                   {.linkage = ast::LangLinkage::c});
   reject("callee(4,7)", wrong, unsupported_prototype, 0);
-  wrong.type = ast::function_type(in, int_type, std::array{int_type, long_type}, {.linkage = ast::LangLinkage::c});
+  wrong.type = ast::function_type(in, int_type, std::array{int_type, short_type}, {.linkage = ast::LangLinkage::c});
   reject("callee(4,7)", wrong, unsupported_prototype, 0);
   wrong = decl;
   wrong.kind = ast::DeclKind::variable;

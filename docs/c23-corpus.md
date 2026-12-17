@@ -66,14 +66,18 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 55 C23 cases and one C++26
-control. YCXX reports each C case as unsupported until the corresponding
-[compiler stage](TESTING.md#independent-c23-fixtures) is enabled.
+At `c95daa8f7`, the [standalone runner][#3502] discovers 68 C23 cases
+(13 preprocessing, 6 acceptance, 24 rejection and 25 execution) and one
+C++26 control. Each case needs its corresponding
+[compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 55 C23 fixtures to 74 clause entries. Of these fixtures,
-54 run as standalone tests. The remaining fixture links two C sources and
-awaits ordered execution in [#3448]. The runner's 55th standalone C case
-covers the hosted atomic library, which is tracked separately below.
+The inventory maps 66 distinct fixtures to 79 clause entries. These include
+64 standalone C cases and two multi-source directories,
+`first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
+The other four standalone cases are the hosted atomic library test tracked
+below and three cases awaiting clause mapping under
+[#3425](https://github.com/yrashk/ycxx/issues/3425) for plain `char` tentative
+definitions, nested `#embed` limits and number/character token boundaries.
 
 The [preprocessing cases](../tests/own/c23/preprocess/README.md),
 [line-splicing cases](../tests/own/c23/preprocess/phase2/README.md),
@@ -100,6 +104,43 @@ compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+## Procedural C workloads
+
+The [procedural suite](../tests/own/c23/procedural) for [#4082] has ten
+standalone `.run.c` files and one [mixed case](../tests/own/c23/procedural/mixed/README.md).
+The table gives fixture names relative to `procedural/`. The clause mappings
+describe what each program checks. The string routines implement their own
+loops, so these cases provide no evidence about the system library. The
+mixed row covers the two C definitions. The C++ consumer uses C language
+linkage under C++26 [dcl.link].
+
+| Fixture | Observable check | N3096 | N3220 |
+| --- | --- | --- | --- |
+| `fibonacci.run.c` | Two recursive calls use the caller's original argument and sum to 987 for input 16. | §6.5.2.2 ¶9, §6.5.6 | §6.5.3.3 ¶9, §6.5.7 |
+| `factorial.run.c` | Multiplication converts `unsigned` to `unsigned long long` and preserves all digits of 20 factorial. | §6.3.1.8, §6.5.2.2 ¶9, §6.5.5 | §6.3.1.8, §6.5.3.3 ¶9, §6.5.6 |
+| `gcd.run.c` | The loop tests the divisor before taking the remainder, including when either input is zero. | §6.5.5, §6.8.5.1 | §6.5.6, §6.8.6.2 |
+| `binary-search.run.c` | Integer division selects the midpoint. The search returns the first duplicate and guards the final subscript at the end of the range. | §6.5.2.1, §6.5.5, §6.5.13, §6.8.5.1 | §6.5.3.2, §6.5.6, §6.5.14, §6.8.6.2 |
+| `insertion-sort.run.c` | Nested loops shift elements through an adjusted array parameter. The left boundary check guards the preceding element and both sentinels survive. | §6.5.2.1, §6.5.13, §6.5.16.1, §6.7.6.3 ¶6, §6.8.5.1, §6.8.5.3 | §6.5.3.2, §6.5.14, §6.5.17.2, §6.7.7.4 ¶6, §6.8.6.2, §6.8.6.4 |
+| `string-length.run.c` | Pointer subtraction measures concatenated literals and an initialized character array before and after replacing its embedded null. | §6.4.5, §6.5.6, §6.7.10 | §6.4.5, §6.5.7, §6.7.11 |
+| `string-compare.run.c` | Casts of subscripted characters to `unsigned char` give the correct ordering across the 0x7f/0x80 boundary. | §6.5.2.1, §6.5.4, §6.5.8, §6.5.15 | §6.5.3.2, §6.5.5, §6.5.9, §6.5.16 |
+| `array-sum.run.c` | `total += *first++` uses each old pointer value once and stops at the exclusive end, including a one-past pointer. | §6.5.2.4, §6.5.3.2, §6.5.6, §6.5.16.2 | §6.5.3.5, §6.5.4.2, §6.5.7, §6.5.17.3 |
+| `histogram.run.c` | Empty initialization clears every bin. Two calls increment caller-owned bins through adjusted array parameters. | §6.5.2.1, §6.5.3.1, §6.7.6.3 ¶6, §6.7.10 | §6.5.3.2, §6.5.4.1, §6.7.7.4 ¶6, §6.7.11 |
+| `crc32.run.c` | Unsigned right shifts, low-bit tests and conditional XOR feedback yield `0xcbf43926` for bytes 49 through 57. | §6.5.7, §§6.5.10–6.5.11, §6.5.15, §6.5.16.2 | §6.5.8, §§6.5.11–6.5.12, §6.5.16, §6.5.17.3 |
+| `mixed` | Separately compiled minimum and maximum functions have external linkage and scan full and partial ranges. | §6.2.2, §6.5.2.1, §6.8.5.3, §6.9.1 | §6.2.2, §6.5.3.2, §6.8.6.4, §6.9.2 |
+
+On x86-64 Linux, run the [milestone runner](../tests/daemon/c23_procedural.py)
+with the path to a built YCXX executable.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_procedural.py build/bin/ycxx
+```
+
+The runner writes 66 JSON records for 11 workloads in three compatibility
+profiles, each run cold and resident. A failed build remains in the results.
+These runs count as 11 distinct fixtures in the inventory.
+
+[#4082]: https://github.com/yrashk/ycxx/issues/4082
 
 ## Atomic, initialization and advanced integer cases
 

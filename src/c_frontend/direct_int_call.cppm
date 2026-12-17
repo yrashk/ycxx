@@ -1,34 +1,12 @@
-// C23 direct int-returning calls with plain int and automatic int address arguments.
+// C23 standalone direct integer calls.
 export module ycxx.c23.direct_int_call;
 
 import std;
 import ycxx.ast;
-import ycxx.c23.int_expression;
+export import ycxx.c23.int_expression;
 import ycxx.pp;
 
 export namespace ycxx::c23 {
-
-enum class DirectIntCallProblem {
-  invalid_range,
-  unsupported_designator,
-  unresolved_function,
-  unsupported_prototype,
-  expected_open_paren,
-  expected_close_paren,
-  expected_argument,
-  unsupported_argument,
-  unsupported_address_operand,
-  incompatible_address_argument,
-  pointer_argument_requires_address,
-  invalid_integer_constant,
-  wrong_argument_count,
-  unexpected_token_after_call,
-};
-
-struct DirectIntCallError {
-  ast::u32 token;
-  DirectIntCallProblem problem;
-};
 
 // The caller supplies a resolved, interned declaration for the ordinary name at `begin`.
 // If supplied, the resolver admits only initialized, nonvolatile plain int body slots.

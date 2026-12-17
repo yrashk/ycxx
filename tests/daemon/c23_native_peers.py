@@ -13,11 +13,30 @@ from process import Env, failures
 # N3096 §§6.2.2, 6.5.2.2 and 6.5.3.2. System V AMD64 psABI §3.2.3 passes the
 # seventh INTEGER argument on the stack. The call back reads a live automatic
 # object through a pointer. A permutation of the first six values reduces the sum.
+#
+# N3096 §§6.3.1.3, 6.5.2.2 and 6.8.6.4 (#4085). Each recursive step adds
+# UINT_MAX via a peer callback. The inner call produces 2*UINT_MAX - 3,
+# which must survive both return and argument passing before the final step.
 CALLER = """int relay(int, int, int, int, int, int, int);
+long long accumulate(unsigned int, long long, unsigned int);
+unsigned int previous(long long value) {
+    if (value < 0) return 0;
+    return value - 1;
+}
 int inspect(const int *p) { return *p; }
-int main(void) { return relay(1, 2, 3, 4, 5, 6, 42); }
+int main(void) {
+    if (accumulate(2, -3, 0) / 4 != 2147483646) return 2;
+    if (accumulate(1, accumulate(2, -3, 0), 0) - 6 * accumulate(0, 2147483647, 0) != 0) return 3;
+    if (accumulate(1, -2147483647, -1) != 2147483647) return 4;
+    return relay(1, 2, 3, 4, 5, 6, 42);
+}
 """
 PROVIDER = """int inspect(const int *);
+unsigned int previous(long long);
+long long accumulate(unsigned int count, long long seed, unsigned int term) {
+    if (count == 0) return seed;
+    return previous(term) + accumulate(count - 1, seed, term);
+}
 int relay(int a, int b, int c, int d, int e, int f, int g) {
     int stored = g;
     if (a + 2*b + 3*c + 4*d + 5*e + 6*f != 91) return 1;
@@ -48,9 +67,13 @@ def native(work, *args):
 
 
 def symbols(work, readelf, owner):
-    for part, defined, imported in (('caller', 'inspect', 'relay'), ('provider', 'relay', 'inspect')):
+    for part, defined, imported in (
+        ('caller', ('inspect', 'previous'), ('relay', 'accumulate')),
+        ('provider', ('relay', 'accumulate'), ('inspect', 'previous')),
+    ):
         rows = native(work, readelf, '-Ws', f'{owner}-{part}.o').splitlines()
-        for name, external in ((defined, False), (imported, True)):
+        for name in (*defined, *imported):
+            external = name in imported
             entry, = [row.split() for row in rows if row.split()[-1:] == [name]]
             assert entry[4] == 'GLOBAL' and (entry[6] == 'UND') == external, (owner, part, entry)
 

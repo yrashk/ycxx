@@ -149,6 +149,15 @@ struct Call {
   LibraryBuiltin builtin = LibraryBuiltin::none;
 };
 
+// C permits interleaving argument evaluations, including around nested calls.
+// All operands finish before entry to the called function (N3096 §6.5.2.2/8).
+struct UnsequencedCall {
+  ExprInfo info;
+  EntityId function;
+  [[=unsequenced]] Child callee;
+  [[=unsequenced]] ChildList args;
+};
+
 // A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
 // `allocation` calls the selected allocation function with the size, then the new-placement's
 // arguments, if `placement`. A non-allocating form ([new.delete.placement]) reuses the storage it
@@ -1175,7 +1184,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
                           OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten, OpenMpScope, OpenMpOrdered, OpenMpOrderedLoop>;
 
-using Nodes = BaseNodes::append<ExpansionStmt>;
+using Nodes = BaseNodes::append<ExpansionStmt, UnsequencedCall>;
 static_assert(Nodes::size < max_node_kinds);
 
 template <class T>
