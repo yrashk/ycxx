@@ -1379,12 +1379,15 @@ private:
         report(f, s, lex::LexDiag::line_bad_name);
         return;
       }
-      std::string n;
-      for (std::size_t i = 1; i + 1 < lit->size(); ++i) {
-        if ((*lit)[i] == '\\' && i + 2 < lit->size()) ++i;
-        n += (*lit)[i];
-      }
-      name = std::move(n);
+      // N3096 §6.10.4 and [cpp.line]: use the string value, not its spelling.
+      // Decode a copy so a shared macro token retains its original spelling and state.
+      Literal decoded = s_->spellings.literal(s.tok.payload);
+      Literal* run[] = {&decoded};
+      lex::concatenate_strings(std::span<Literal*>(run), [&](std::size_t, u32 offset, lex::LexDiag k, u64 a, u64 b) {
+        report(f, condition_site(f, s, offset), k, a, b);
+      });
+      if (decoded.bad) return;
+      name.emplace(decoded.units.begin(), decoded.units.end());
       used = 2;
     }
     if (line.size() > used) {
