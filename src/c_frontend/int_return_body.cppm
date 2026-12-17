@@ -12,6 +12,7 @@ export namespace ycxx::c23 {
 
 enum class IntReturnBodyProblem {
   expected_compound_statement,
+  body_too_large,
   unsupported_function_type,
   unsupported_parameter_type,
   unnamed_parameter,

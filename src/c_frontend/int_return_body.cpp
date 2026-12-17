@@ -29,6 +29,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
 
   if (kind(0) != l_brace) return failure(expected_compound_statement, 0);
+  // A fresh Builder has a 24-bit draft index for nodes and sequences together.
+  // Reserve eight entries per token: even a comparison needs at most two reads,
+  // two promotions, a predicate and its int conversion. The braces cover the
+  // compound, statement list and body metadata. A depth bound alone cannot
+  // protect the index from a wide, balanced expression (#4071).
+  constexpr auto max_body_tokens = ast::max_node_index / 8;
+  if (tokens.size() > max_body_tokens) return failure(body_too_large, max_body_tokens);
   const auto function_type = in.canonical(prototype.function_type);
   if (!in.types.is<ast::TFunction>(function_type)) return failure(unsupported_function_type, 0);
   const auto function = in.types.get<ast::TFunction>(function_type);
