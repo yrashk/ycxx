@@ -1073,6 +1073,33 @@ int main() {
     check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
   }
 
+  // N3096 §§6.5.6 and 6.5.16.2. A const pointee does not prevent
+  // updating the pointer. Keep an unsigned index integral through -=.
+  for (const auto spelling : {"char", "unsigned char", "int", "unsigned int"}) {
+    const auto text = std::format("void f(const {} *p, unsigned n) {{ p += n; p -= n; }}", spelling);
+    const auto input = pp::preprocess(session, text, "/c23-unit/offset.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto& fn = *tu->front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    check(stmts.size() == 2 && slots.size() == 2, text);
+    if (stmts.size() != 2 || slots.size() != 2) continue;
+    for (std::size_t i = 0; i < stmts.size(); ++i) {
+      const auto expr = in.ast.get<ast::ExprStmt>(stmts[i].id).expr;
+      const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
+      const auto update = in.ast.get<ast::Assign>(discard.operand.id);
+      const auto index = in.ast.get<ast::ImplicitConversion>(update.rhs.id);
+      check(discard.conversion == ast::ConversionKind::to_void &&
+            update.op == (i == 0 ? ast::AssignOp::add : ast::AssignOp::sub) &&
+            update.computation == slots[0].type && update.info.type == slots[0].type &&
+            in.ast.get<ast::LocalRef>(update.lhs.id).local == 0 && update.rhs.at == 2 &&
+            index.conversion == ast::ConversionKind::lvalue_to_rvalue && index.info.type == slots[1].type &&
+            in.ast.get<ast::LocalRef>(index.operand.id).local == 1, text);
+    }
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem) {
     const auto input = pp::preprocess(session, text, "/c23-unit/error.c");
@@ -1116,6 +1143,15 @@ int main() {
       return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
     });
   }
+  for (const auto text : {"void f(void *p) { p += 1; }", "void f(const void *p) { p -= 1; }",
+                          "void f(char *const p) { p += 1; }", "void f(const int *const p) { p -= 1; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("void f(int *p, int *q) { p += *q++; }", "++", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
+  });
   // The byte object path does not yet admit by-value byte calls or stores.
   reject.operator()<c23::IntReturnBodyError>("unsigned char f(void) { return 1; }", "{", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_function_type);
