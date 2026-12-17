@@ -545,6 +545,10 @@ int main() {
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  reject.operator()<c23::FunctionDeclarationError>("int f(void); long f(void);", "f", 4, [](auto error) {
+    return error.problem == c23::FunctionDeclarationProblem::incompatible_type &&
+           error.declaration.at.offset == 7;
+  });
   reject.operator()<c23::PrototypeError>("int q(int values[count], int count);", "count", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter && error.token == 6;
   });
@@ -566,10 +570,6 @@ int main() {
   reject.operator()<c23::FunctionDeclarationError>(
       "int q(const char **); int q(char *a[]) { return 0; }", "q", 4, [](auto error) {
     return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
-  });
-  reject.operator()<c23::FunctionDeclarationError>("int f(void); long f(void);", "f", 4, [](auto error) {
-    return error.problem == c23::FunctionDeclarationProblem::incompatible_type &&
-           error.declaration.at.offset == 7;
   });
   reject.operator()<c23::FunctionDeclarationError>(
       "int f(void) { return 1; }\nint f(void) { return 2; }", "f", 4, [](auto error) {
