@@ -52,7 +52,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const bool returns_void = ast::is_void(in, function.ret);
   if (function.linkage != ast::LangLinkage::c || function.variadic ||
       params.size() != prototype.parameters.size() ||
-      (!returns_void && !admitted_call_integer(in, ast::without_cv(function.ret))))
+      (!returns_void && !admitted_integer_value(in, ast::without_cv(function.ret))))
     return failure(unsupported_function_type, 0);
   std::vector<ast::LocalRec> locals;
   locals.reserve(params.size());
@@ -63,13 +63,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // Parameter objects retain top-level const even though the function
   // type and the result of an lvalue conversion omit it (N3096 §§6.3.2.1/2,
   // 6.7.6.3/14, N3220 §§6.3.2.1/2, 6.7.7.4/14). Stores check the slot type.
-  const auto integer_parameter = [&](ast::QualType type) {
+  const auto integer_object = [&](ast::QualType type) {
     return sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
-           admitted_call_integer(in, ast::without_cv(type));
+           admitted_integer_value(in, ast::without_cv(type));
   };
   for (const auto& param : prototype.parameters) {
     const auto type = in.canonical(param.object_type);
-    if (!integer_parameter(type) && !admitted_call_pointer(in, type)) {
+    if (!integer_object(type) && !admitted_call_pointer(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }
@@ -89,18 +89,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (slot == slots.end()) return std::nullopt;
     return slot->second;
   };
-  // N3096 §§6.8.2 and 6.8.6.4 (N3220 §§6.8.3 and 6.8.7.5).
-  // Keep the object's width and qualifiers until a value is requested.
-  // Parameter and return ABI restrictions are checked separately.
-  const auto local_integer = [&](ast::QualType type) {
-    return sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
-           modifiable_local_integer(in, ast::without_cv(type));
-  };
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
-      if (admitted_call_pointer(in, type) ||
-          (*index < params.size() ? integer_parameter(type) : local_integer(type))) return *index;
+      if (admitted_call_pointer(in, type) || integer_object(type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (lookup(operand)) return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
@@ -318,7 +310,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (prior && *prior >= scope.first) return failure(duplicate_local_name, pos);
       ++pos;
       const bool array = kind(pos) == l_square;
-      if (array ? !admitted_array_element(in, type) : !pointer && !local_integer(type))
+      if (array ? !admitted_array_element(in, type) : !pointer && !integer_object(type))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
@@ -376,7 +368,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // For an unrepresentable conversion to a signed type, current x86-64 Linux,
     // AArch64 Linux and AArch64 Darwin use the low bits at the destination
     // width interpreted as two's complement (both drafts §6.3.1.3/3).
-    const auto expression = convert_int_expression(builder, *value, ast::without_cv(function.ret));
+    const auto expression = integer_store_value(in, builder, *value, function.ret);
     return success(builder.add(ast::Return{{expression, 1}}, semicolon_at + 1 - at));
   };
 
@@ -386,6 +378,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto discard = [&](ast::NodeId value, u32 width) {
     const auto void_type = ast::builtin(in, ast::Builtin::void_);
     return builder.add(ast::builtin_conversion(value, ast::ConversionKind::to_void, void_type), width);
+  };
+  // Keep the existing indexed and compound store subset independent of
+  // the prototype. It requires integers unchanged by promotion (§6.3.1.1),
+  // except for the simple char store checked below.
+  const auto promoted_integer = [&](ast::QualType type) {
+    return admitted_integer_value(in, type) && ast::promoted(in, target, type) == in.canonical(type);
   };
   const auto operation_operand = [&](u32 at, u32 rhs_end, bool first) -> ParsedNode {
     if (kind(at) == identifier && kind(at + 1) == l_paren) {
@@ -450,7 +448,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                               ResolveIntLocal{resolve}, &calls);
       if (!lhs) return std::unexpected(expression_error(lhs.error()));
       const bool char_store = kind(after) == equal && lhs->type == ast::builtin(in, ast::Builtin::char_);
-      if (lhs->category != ast::ValueCategory::lvalue || (!char_store && !admitted_call_integer(in, lhs->type)))
+      if (lhs->category != ast::ValueCategory::lvalue || (!char_store && !promoted_integer(lhs->type)))
         return failure(unmodifiable_indexed_target, target_at + 1);
       object = *lhs;
     } else {
@@ -461,7 +459,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool simple = kind(after) == equal;
       const bool pointer = admitted_call_pointer(in, type) && ast::cv_of(type) == ast::Cv::none;
       const bool pointer_step = pointer && offset && !ast::is_void(in, ast::pointee_of(in, type));
-      if (!(simple ? pointer || modifiable_local_integer(in, type) : pointer_step || admitted_call_integer(in, type)))
+      if (!(simple ? pointer || admitted_integer_value(in, type) : pointer_step || promoted_integer(type)))
         return failure(unsupported_while_assignment_target, target_at);
       object = int_local_designator(builder, type, *slot);
     }

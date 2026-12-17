@@ -109,12 +109,11 @@ struct IntCallContext {
 };
 
 // Element types shared by local arrays and adjusted object pointers.
-// Array, call ABI and scalar local admission are independent.
 bool admitted_array_element(const ast::Interners& in, ast::QualType element);
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
 bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
-bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
-bool modifiable_local_integer(const ast::Interners& in, ast::QualType type);
+// Unqualified integer values shared by parameters, results and scalar locals.
+bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
 
 // Only the outermost call in an expression statement can discard a void result.
 enum class ExpressionUse { integer_value, integer_call, discarded_call, discarded_update };
@@ -138,7 +137,8 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
     const pp::Region& region, ast::u32 begin, ast::u32 end, ResolveIntLocal resolve,
     const IntCallContext& calls, ExpressionUse use);
 
-// Initialization and simple assignment use the same unqualified value type.
+// Initialization, assignment, prototype arguments and returns all convert
+// to the unqualified destination type, including bool normalization.
 ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder, IntExpression value,
                                 ast::QualType destination);
 
