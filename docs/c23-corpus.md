@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 263 C23 cases
-(13 preprocessing, 14 acceptance, 113 rejection and 123 execution) and 8
+The [standalone runner][#3502] discovers 270 C23 cases
+(13 preprocessing, 14 acceptance, 115 rejection and 128 execution) and 8
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 261 distinct fixtures to 97 clause entries. These include
-259 standalone C cases and two multi-source directories,
+The inventory maps 268 distinct fixtures to 97 clause entries. These include
+266 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -254,6 +254,10 @@ The hosted return group (#3556) exercises an empty `main`, statements
 before the closing brace and both outcomes of a conditional return. A
 C++ control uses the same branch. A bare `return` in the C entry point
 still violates the return statement constraint.
+
+The file-scope reads (#3558) distinguish a visible earlier declaration
+from a later definition. They test local and parameter shadowing and
+read an external object before and after writes from a C++ provider.
 
 ## Procedural C workloads
 
