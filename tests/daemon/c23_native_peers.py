@@ -34,6 +34,24 @@ long long accumulate(unsigned int, long long, unsigned int);
 long long advance(long long, long long, unsigned int);
 long range_sum(const int *, const int *);
 int last_match(const int *, int, int);
+void explicit_end(int);
+void implicit_end(int);
+int value_tick(int);
+int read_ticks(void);
+void forward_mutable(void *);
+void forward_const(const void *);
+int same_addresses(int *, const int *);
+int check_addresses(int *p, const int *q) {
+    forward_mutable(p);
+    forward_const(q);
+    return same_addresses(p, q);
+}
+int check_ticks(void) {
+    explicit_end(1);
+    value_tick(3);
+    implicit_end(4);
+    return read_ticks();
+}
 unsigned int previous(long long value) {
     if (value < 0) return 0;
     return value - 1;
@@ -42,6 +60,8 @@ int inspect(const int *p) { return *p; }
 int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
     int keys[] = {-15, -3, -3, -3, -3, 18, 99};
+    if (check_ticks() != 12345) return 20;
+    if (check_addresses(values, values + 1) != 1) return 21;
     if (last_match(keys + 7, 0, 99) != -1) return 12;
     if (last_match(keys, 7, -15) != 0) return 13;
     if (last_match(keys, 7, 99) != 6) return 14;
@@ -65,6 +85,30 @@ int main(void) {
 """
 PROVIDER = """int inspect(const int *);
 unsigned int previous(long long);
+int value_tick(int);
+void void_tick(int);
+void save_mutable(void *);
+void save_const(const void *);
+void restore_mutable(int *);
+void restore_const(const int *);
+void forward_mutable(void *p) {
+    save_mutable(p);
+    restore_mutable(p);
+}
+void forward_const(const void *q) {
+    save_const(q);
+    restore_const(q);
+    return;
+}
+void explicit_end(int n) {
+    void_tick(n);
+    value_tick(n + 1);
+    return;
+}
+void implicit_end(int n) {
+    value_tick(n);
+    void_tick(n + 1);
+}
 long long accumulate(unsigned int count, long long seed, unsigned int term) {
     if (count == 0) return seed;
     return previous(term) + accumulate(count - 1, seed, term);
@@ -104,6 +148,32 @@ int relay(int a, int b, int c, int d, int e, int f, int g) {
 """
 
 
+# N3096 §§6.3.2.2, 6.8.3, 6.8.6.4 and 6.9.1 (#3816, #3843, #3998).
+# Keep the observation in a separate peer object. Every full expression
+# in check_ticks contributes digits even for a discarded integer result.
+# N3096 §6.3.2.3. Compare both forwarded pointers to distinct live elements.
+HOOKS = """static unsigned int ticks;
+void void_tick(int digit) { ticks = ticks * 10 + digit; }
+int value_tick(int digit) {
+    ticks = ticks * 10 + digit;
+    return 99;
+}
+int read_ticks(void) { return ticks; }
+static void *saved_mutable;
+static const void *saved_const;
+static int *restored_mutable;
+static const int *restored_const;
+void restore_mutable(int *p) { restored_mutable = p; }
+void restore_const(const int *q) { restored_const = q; }
+void save_mutable(void *p) { saved_mutable = p; }
+void save_const(const void *q) { saved_const = q; }
+int same_addresses(int *p, const int *q) {
+    return saved_mutable == p && saved_const == q &&
+           restored_mutable == p && restored_const == q;
+}
+"""
+
+
 def peers(host):
     # Match the C23 driver's oracle settings. The bootstrap lane can have
     # only a host C compiler with the provisional spelling of the standard.
@@ -126,9 +196,13 @@ def native(work, *args):
 
 
 def symbols(work, readelf, owner):
+    caller = ('inspect', 'previous')
+    provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
+                'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const')
     for part, defined, imported in (
-        ('caller', ('inspect', 'previous'), ('relay', 'accumulate', 'advance', 'range_sum', 'last_match')),
-        ('provider', ('relay', 'accumulate', 'advance', 'range_sum', 'last_match'), ('inspect', 'previous')),
+        ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses')),
+        ('provider', provider, (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',
+                                         'restore_mutable', 'restore_const')),
     ):
         rows = native(work, readelf, '-Ws', f'{owner}-{part}.o').splitlines()
         for name in (*defined, *imported):
@@ -141,6 +215,7 @@ def check(world, host, readelf):
     work = world.scope
     (work / 'caller.c').write_text(CALLER)
     (work / 'provider.c').write_text(PROVIDER)
+    (work / 'hooks.c').write_text(HOOKS)
     for part in ('caller', 'provider'):
         obj = work / f'ycxx-{part}.o'
         args = [TARGET, '-std=c23', '-nostdinc', '-c', f'{part}.c', '-o', obj.name]
@@ -160,12 +235,12 @@ def check(world, host, readelf):
         # The native ELF reader does not ingest Clang's .llvm_addrsig metadata (#489).
         flags = ['-fno-addrsig'] if 'clang' in version.lower() else []
         for level in ('-O0', '-O2'):
-            for part in ('caller', 'provider'):
+            for part in ('caller', 'provider', 'hooks'):
                 native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags,
                        '-c', f'{part}.c', '-o', f'peer-{part}.o')
             symbols(work, readelf, 'peer')
             for caller, provider in (('ycxx', 'peer'), ('peer', 'ycxx')):
-                inputs = [f'{caller}-caller.o', f'{provider}-provider.o']
+                inputs = [f'{caller}-caller.o', f'{provider}-provider.o', 'peer-hooks.o']
                 print(level, *inputs, flush=True)
                 native(work, compiler, '-no-pie', *inputs, '-o', 'system')
                 execute(work / 'system', 42)

@@ -40,6 +40,7 @@ enum class DirectIntCallProblem {
   unsupported_address_operand,
   incompatible_address_argument,
   pointer_argument_requires_address,
+  discarded_pointer_qualifiers,
   invalid_integer_constant,
   wrong_argument_count,
   unexpected_token_after_call,
@@ -79,7 +80,11 @@ struct IntCallContext {
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
 };
 
+bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
+
+// Only the outermost call in an expression statement can discard a void result.
+enum class ExpressionUse { integer_value, integer_call, discarded_call };
 
 // Analyze the whole [begin, end) expression, before the region's EOF. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,
@@ -87,7 +92,7 @@ bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
 std::expected<IntExpression, IntExpressionError> analyze_int_expression(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::optional<ResolveIntLocal> resolve = std::nullopt,
-    const IntCallContext* calls = nullptr);
+    const IntCallContext* calls = nullptr, ExpressionUse use = ExpressionUse::integer_value);
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
 

@@ -205,6 +205,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return "C address argument needs an initialized automatic int local";
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
+      case discarded_pointer_qualifiers: return "C argument discards pointed-to qualifiers";
       case pointer_argument_requires_address: return "unsupported C pointer argument; use the address of an int local";
       default: return "invalid or unsupported C function call";
     }
@@ -214,6 +215,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     switch (*problem) {
       case duplicate_local_name: return "duplicate name in the same C block";
       case self_initializer: return "reading a C object in its own initializer is unsupported";
+      case value_in_void_return: return "a void C function cannot return a value";
       case missing_local_initializer: return "expected an initializer for this C local";
       case unsupported_local_initializer: return "unsupported C local initializer";
       case unsupported_statement: return "unsupported C statement";

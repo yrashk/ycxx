@@ -31,17 +31,9 @@ std::expected<ast::NodeId, DirectIntCallError> analyze_direct_int_call(
   const auto lookup = [&](ast::NameId id) { return id == name ? &declaration : nullptr; };
   const auto hidden = [](ast::NameId) { return false; };
   const IntCallContext calls{lookup, std::nullopt, resolve_address, {}, hidden};
-  // This entry point requires a single call, even if a larger expression is valid.
-  u32 depth = 1;
-  u32 stop = begin + 2;
-  while (stop < end && depth) {
-    if (kind(stop) == l_paren) ++depth;
-    if (kind(stop) == r_paren) --depth;
-    ++stop;
-  }
-  if (stop != end) return failure(unexpected_token_after_call, stop);
   const auto result = builder.try_append([&] {
-    return analyze_int_expression(in, builder, target, region, begin, stop, resolve, &calls);
+    return analyze_int_expression(in, builder, target, region, begin, end, resolve, &calls,
+                                  ExpressionUse::integer_call);
   });
   if (!result) return failure(result.error().call.value_or(unsupported_argument), result.error().token);
   return result->node;

@@ -42,9 +42,140 @@ bool has_return_problem(const c23::IntReturnBodyError& error, Problem expected) 
   return problem && *problem == expected;
 }
 
+void direct_call_statements() {
+  using enum c23::DirectIntCallProblem;
+  constexpr auto file = "/c23-unit/direct-call-statement.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  for (const auto spelling : {std::string_view("int"), std::string_view("void")}) {
+    const auto source = std::format("{} record_sample(int); "
+        "int process_sample(int count) {{ record_sample(count); return count; }}", spelling);
+    const auto input = pp::preprocess(session, source, file);
+    const auto parsed = analyze(input.region);
+    check(parsed && parsed->size() == 2 && parsed->back().definition,
+          "admit one direct int or void call before a terminal return");
+    if (!parsed || parsed->size() != 2 || !parsed->back().definition) continue;
+    const auto& body = *parsed->back().definition;
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(body.body.tree).stmts);
+    if (statements.size() != 2 || !in.ast.is<ast::ExprStmt>(statements.front().id)) {
+      check(false, "keep the direct call in one expression statement");
+      continue;
+    }
+    const auto expression = in.ast.get<ast::ExprStmt>(statements.front().id).expr;
+    const auto result = ast::builtin(in, spelling == "void" ? ast::Builtin::void_ : ast::Builtin::int_);
+    check(expression.at == 0 && in.ast.is<ast::Call>(expression.id) &&
+          in.ast.get<ast::Call>(expression.id).info.type == result &&
+          in.ast.get<ast::Call>(expression.id).function == parsed->front().declaration.entity &&
+          in.ast.width(statements.front().id) == 5 && in.ast.is<ast::Return>(statements.back().id) &&
+          input.region.locs[body.begin + statements.front().at].offset == source.rfind("record_sample"),
+          "retain the true result type, resolved callee and complete written statement extent");
+  }
+
+  const auto reject = [&](std::string_view text, auto reason, std::size_t offset) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto parsed = analyze(input.region);
+    const auto* error = parsed ? nullptr : std::get_if<c23::IntReturnBodyError>(&parsed.error().failure);
+    check(error && has_return_problem(*error, reason) && parsed.error().at.item == item &&
+          input.region.locs[parsed.error().at.offset].offset == offset, text);
+  };
+  constexpr std::string_view hidden = "int step(int); int run(int step) { step(1); return 0; }";
+  reject(hidden, unsupported_designator, hidden.rfind("step"));
+  constexpr std::string_view object = "int step(void); int run(void) { int step=1; step(); return 0; }";
+  reject(object, unsupported_designator, object.rfind("step"));
+  constexpr std::string_view absent = "int run(void) { missing(); return 0; }";
+  reject(absent, unresolved_function, absent.find("missing"));
+  constexpr std::string_view arity = "int step(int); int run(void) { step(); return 0; }";
+  reject(arity, wrong_argument_count, arity.rfind("step()") + sizeof("step(") - 1);
+  constexpr std::string_view suffix = "int step(int); int run(void) { step(4) + 1; return 0; }";
+  reject(suffix, unexpected_token_after_call, suffix.find('+'));
+  constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
+  reject(value, unsupported_prototype, value.rfind("step"));
+
+  constexpr std::string_view operand = "void step(int); int run(void) { return 1 + step(4); }";
+  reject(operand, unsupported_prototype, operand.rfind("step"));
+  constexpr std::string_view argument = "void step(int); int run(void) { step(step(4)); return 0; }";
+  reject(argument, unsupported_prototype, argument.rfind("step"));
+  constexpr std::string_view returned = "void run(void) { return 42; }";
+  reject(returned, c23::IntReturnBodyProblem::value_in_void_return, returned.find("42"));
+  constexpr std::string_view void_expression = "void step(void); void run(void) { return step(); }";
+  reject(void_expression, c23::IntReturnBodyProblem::value_in_void_return, void_expression.rfind("step"));
+
+  constexpr std::string_view repeated = "void step(int); int run(void) { step(4); step(5); return 0; }";
+  const auto repeated_input = pp::preprocess(session, repeated, file);
+  const auto twice = analyze(repeated_input.region);
+  check(twice && twice->size() == 2 && twice->back().definition,
+        "admit consecutive direct call statements before the return");
+  if (twice && twice->size() == 2 && twice->back().definition) {
+    const auto& body = *twice->back().definition;
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(body.body.tree).stmts);
+    check(statements.size() == 3 && in.ast.is<ast::ExprStmt>(statements[0].id) &&
+          in.ast.is<ast::ExprStmt>(statements[1].id) && in.ast.is<ast::Return>(statements[2].id) &&
+          repeated_input.region.locs[body.begin + statements[0].at].offset == repeated.find("step(4)") &&
+          repeated_input.region.locs[body.begin + statements[1].at].offset == repeated.find("step(5)"),
+          "keep both full expressions in source order and retain the written return");
+  }
+
+  // N3096 §§6.5.2.2, 6.8.3 and 6.8.6.4. Reaching the closing brace
+  // has no written return, while return; has a location and no operand.
+  for (const bool explicit_return : {false, true}) {
+    const auto text = std::format("int next(void); void sink(int, int); void notify(int n) {{ sink(next(), n); {} }}",
+                                  explicit_return ? "return;" : "");
+    const auto input = pp::preprocess(session, text, file);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->size() == 3 && parsed->back().definition, text);
+    if (!parsed || parsed->size() != 3 || !parsed->back().definition) continue;
+    const auto& fn = *parsed->back().definition;
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    check(stmts.size() == (explicit_return ? 2u : 1u) && in.ast.is<ast::ExprStmt>(stmts.front().id), text);
+    if (stmts.size() != (explicit_return ? 2u : 1u) || !in.ast.is<ast::ExprStmt>(stmts.front().id)) continue;
+    const auto expr = in.ast.get<ast::ExprStmt>(stmts.front().id).expr;
+    check(in.ast.is<ast::UnsequencedCall>(expr.id), "a nested argument and a sibling retain C evaluation order");
+    if (in.ast.is<ast::UnsequencedCall>(expr.id)) {
+      const auto call = in.ast.get<ast::UnsequencedCall>(expr.id);
+      const auto args = in.ast.children(call.args);
+      check(ast::is_void(in, call.info.type) && call.function == (*parsed)[1].declaration.entity &&
+            args.size() == 2 && in.ast.is<ast::Call>(args[0].id) &&
+            in.ast.get<ast::Call>(args[0].id).function == parsed->front().declaration.entity,
+            "only the inner call supplies an integer value");
+    }
+    if (explicit_return) {
+      const auto last = stmts.back();
+      check(in.ast.is<ast::Return>(last.id) && in.ast.get<ast::Return>(last.id).value.id == ast::NodeId::none &&
+            in.ast.width(last.id) == 2 && input.region.locs[fn.begin + last.at].offset == text.find("return"),
+            "the shared return node spans the keyword and semicolon with no value child");
+    }
+  }
+  const auto empty = pp::preprocess(session, "void empty(void) {}", file);
+  const auto empty_tu = analyze(empty.region);
+  check(empty_tu && empty_tu->size() == 1 && empty_tu->front().definition &&
+        in.ast.get<ast::Compound>(empty_tu->front().definition->body.tree).stmts.size == 0,
+        "an empty void body has no synthetic return");
+
+  constexpr std::string_view missing_body = "static int step(int); int run(void) { step(4); return 0; }";
+  const auto missing_input = pp::preprocess(session, missing_body, file);
+  const auto missing = analyze(missing_input.region);
+  const auto* problem = missing ? nullptr : std::get_if<c23::TranslationUnitProblem>(&missing.error().failure);
+  check(problem && *problem == c23::TranslationUnitProblem::missing_internal_function_definition &&
+        missing_input.region.locs[missing.error().at.offset].offset == missing_body.rfind("step") &&
+        missing.error().previous &&
+        missing_input.region.locs[missing.error().previous->offset].offset == missing_body.find("step"),
+        "the discarded call still requires the used internal function's definition");
+}
+
 }  // namespace
 
 int main() {
+  direct_call_statements();
   ast::Interners in;
   const auto& target = ast::x86_64_linux;
   const ast::ItemId item{1};
@@ -977,6 +1108,25 @@ int main() {
       "int target(void); int f(void) { int target = target; return 1; }", "target", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
   });
+  // N3096 §§6.5.2.1, 6.5.6, 6.5.16.1. A void pointer can carry an
+  // address, but its pointee is incomplete and keeps its qualifiers.
+  for (const auto text : {"int f(void *p) { return p + 1 == p; }", "int f(const void *p) { return 1 + p == p; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  for (const auto text : {"int f(void *p) { return p[0]; }", "int f(const void *p) { return 0[p]; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  for (const auto text : {"void g(void *); void f(const void *p) { g(p); }",
+                          "void g(int *); void f(const void *p) { g(p); }",
+                          "void g(void *); void f(const int *p) { g(p); }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+    });
+  }
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return p[]; }", "]", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
   });
