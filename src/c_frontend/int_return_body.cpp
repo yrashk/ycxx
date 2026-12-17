@@ -382,7 +382,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return IntExpression{referent, pointee, lvalue};
   };
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
-    if (returns_void) return builder.add(ast::Return{}, 2);
+    if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
     if (kind(expression_at) == star) {
       if (expression_at + 1 == semicolon_at) return failure(missing_indirection_operand, semicolon_at);
