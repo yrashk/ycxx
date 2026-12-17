@@ -441,6 +441,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (error.problem == IntExpressionProblem::unsupported_token)
           return failure(unexpected_for_step_tail, error.token - begin);
         if (!grouped && error.problem == IntExpressionProblem::invalid_update_target &&
+            error.update_begin == begin + at &&
             (error.token == begin + (prefix ? at : after) ||
              (indexed && error.token > begin + after && kind(error.token - begin - 1) == r_square)))
           return indexed ? failure(unmodifiable_indexed_target, target_at + 1)

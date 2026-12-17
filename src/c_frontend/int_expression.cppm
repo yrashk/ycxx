@@ -83,6 +83,9 @@ struct IntExpressionError {
   ast::u32 token;
   IntExpressionProblem problem;
   std::optional<DirectIntCallProblem> call = std::nullopt;
+  // The operator token alone cannot distinguish a nested postfix update
+  // from one applied to the entire statement designator.
+  std::optional<ast::u32> update_begin = std::nullopt;
 };
 
 struct IntExpression {

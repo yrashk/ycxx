@@ -652,7 +652,7 @@ private:
     const auto type = object.type;
     if (!modifiable_scalar(in_, object) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
-      return failure_at(op_at, invalid_update_target);
+      return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
     if (!unevaluated) ++effects_.count;
     using U = ast::UnaryOp;
     const bool increment = region_.tokens[op_at].kind == Tk::plusplus;
