@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import incremental, pp_tokens, toolchain
-from .discover import directives_of, kind_of, markers_in
+from .discover import c23_peers, directives_of, kind_of, markers_in
 from .transcript import Transcript
 
 
@@ -794,7 +794,11 @@ def execute(test, ctx, *, named_results=None, report_details=None):
             check_xfails(test, ctx.cut.name, ctx.host)
         if test.standard == 'c23':
             check_c23_fixture_flags(flags)
-            cxx_only = {'DRAFT-PART', 'DRAFT-UNIT', 'DRAFT-DIAGNOSTICS', 'PP-MODULES', 'PEER', 'PEER-WITH'}
+            try:
+                c23_peers(test.path, test.kind, test.directives)
+            except (OSError, ValueError) as error:
+                raise Unresolved(str(error)) from error
+            cxx_only = {'DRAFT-PART', 'DRAFT-UNIT', 'DRAFT-DIAGNOSTICS', 'PP-MODULES'}
             if unsupported := sorted(cxx_only & test.directives.keys()):
                 raise Unresolved(f'C23 fixtures do not support {", ".join(unsupported)}')
         if 'DRAFT-PART' in test.directives and test.kind not in ('accept', 'reject', 'preprocess'):

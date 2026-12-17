@@ -126,7 +126,12 @@ YCXX C23 fixtures require the matching stage in `tests/features/ycxx.txt`
 (`c23-syntax`, `c23-preprocess` or `c23-run`). Before a stage is enabled its
 fixtures appear as UNSUPPORTED. The JSON report records each source
 standard, and reports the configured C oracle separately when C23 cases
-are selected. This slice covers a single C translation unit per fixture.
+are selected. Each C23 fixture has one root translation unit.
+A `.run.c` test can name regular sibling files ending in `.c`, `.cpp` or
+`.C` on separate `// PEER: name` lines. The selected Clang peer compiles
+them in C23 or C++26 mode by suffix. The compiler under test links the
+resulting objects with the C root. Changing a companion selects the root
+for affected testing. See the mixed-object rules below.
 Mixed-input, ABI and incremental cases are tracked in the
 [C23 epic](https://github.com/yrashk/ycxx/issues/3414).
 
