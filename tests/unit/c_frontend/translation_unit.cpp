@@ -253,6 +253,74 @@ int main() {
           call.function == address_tu->front().declaration.entity,
           "the address refers to storage owned by a completed local declaration in the same body");
   }
+  // N3096 §§6.7.6.2, 6.7.10, 6.3.2.1 and 6.5.6. Complete the array
+  // before decaying it at the two argument sites, including its one-past end.
+  struct ArrayCase {
+    std::string_view declaration;
+    unsigned written;
+    bool reversed;
+  };
+  for (const auto& [declaration, written, reversed] : std::array{
+           ArrayCase{"int values[] = {11, 22, 33};", 3, false},
+           ArrayCase{"int values[3] = {11, 22,};", 2, true},
+           ArrayCase{"int values[3] = {};", 0, false}}) {
+    const auto text = std::format("int consume(int *, const int *); int f(void) {{ {} return consume(values, {}); }}",
+                                  declaration, reversed ? "3 + values" : "values + 3");
+    const auto input = pp::preprocess(session, text, "/c23-unit/array.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& fn = *tu->back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 1 && in.types.is<ast::TArray>(slots[0].type), "the object retains its array type");
+    if (slots.size() != 1 || !in.types.is<ast::TArray>(slots[0].type)) continue;
+    const auto array = in.types.get<ast::TArray>(slots[0].type);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, integer);
+    check(array.elem == integer && array.bound != ast::ConstId::none && ast::int_bits(in, array.bound) == ast::Bits128{3, 0},
+          "both the inferred and explicit arrays contain three ints");
+    const auto object = in.ast.get<ast::LocalVar>(slots[0].decl);
+    const auto init = in.ast.get<ast::InitList>(object.init.id);
+    const auto elems = in.ast.children(init.elems);
+    check(init.info.type == slots[0].type && elems.size() == 3, "normalize every array element");
+    if (elems.size() != 3) continue;
+    for (unsigned i = 0; i < elems.size(); ++i) {
+      const auto site = input.region.locs[fn.begin + 1 + object.init.at + elems[i].at].offset;
+      if (i < written) {
+        const auto expected = 11 * (i + 1);
+        check(in.ast.is<ast::Literal>(elems[i].id) &&
+              in.ast.get<ast::Literal>(elems[i].id).value == ast::int_value(in, target, integer, expected) &&
+              site == text.find(std::to_string(expected)), "the written element retains its value and location");
+      } else {
+        check(in.ast.is<ast::ValueInit>(elems[i].id) && in.ast.get<ast::ValueInit>(elems[i].id).info.type == integer &&
+              site == text.find('}'), "zero-initialize omitted elements at the closing brace");
+      }
+    }
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
+    const auto args = in.ast.children(call.args);
+    check(call.function == tu->front().declaration.entity && args.size() == 2, text);
+    if (args.size() != 2) continue;
+    const auto decays = [&](ast::NodeId id) {
+      if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+      const auto decay = in.ast.get<ast::ImplicitConversion>(id);
+      return decay.conversion == ast::ConversionKind::array_to_pointer && decay.info.type == pointer &&
+             in.ast.is<ast::LocalRef>(decay.operand.id) && in.ast.get<ast::LocalRef>(decay.operand.id).local == 0;
+    };
+    check(decays(args[0].id), "pass the initial element pointer without reading the entire array");
+    const auto qualify = in.ast.get<ast::ImplicitConversion>(args[1].id);
+    check(qualify.conversion == ast::ConversionKind::qualification &&
+          qualify.info.type == ast::pointer_to(in, ast::with_cv(integer, ast::Cv::const_)) &&
+          in.ast.is<ast::Binary>(qualify.operand.id), "add pointed-to const to the one-past pointer");
+    if (!in.ast.is<ast::Binary>(qualify.operand.id)) continue;
+    const auto add = in.ast.get<ast::Binary>(qualify.operand.id);
+    const auto array_operand = reversed ? add.rhs : add.lhs;
+    const auto index_operand = reversed ? add.lhs : add.rhs;
+    check(add.op == ast::BinaryOp::add && add.info.type == pointer && decays(array_operand.id) &&
+          array_operand.at == (reversed ? 2u : 0u) && index_operand.at == (reversed ? 0u : 2u) &&
+          in.ast.width(args[1].id) == 3,
+          "both orders of addition use the same array and preserve the three-token span");
+  }
+
   const auto self = pp::preprocess(session, "int self(void) { return self(); }\n", "/c23-unit/self.c");
   const auto self_tu = analyze(self.region, ast::seed("/c23-unit/self.c"));
   check(self_tu && self_tu->size() == 1 && self_tu->front().definition,
@@ -598,6 +666,35 @@ int main() {
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  using enum c23::IntReturnBodyProblem;
+  struct BadArray {
+    std::string_view declaration;
+    std::string_view token;
+    c23::IntReturnBodyProblem problem;
+  };
+  for (const auto& [declaration, token, problem] : std::array{
+           BadArray{"int a[0] = {};", "0", unsupported_local_declarator},
+           BadArray{"int a[4097] = {};", "4097", unsupported_local_declarator},
+           BadArray{"int a[4095] = {}, b[2] = {};", "2", unsupported_local_declarator},
+           BadArray{"int a[2 = {1};", "=", unsupported_local_declarator},
+           BadArray{"int a[2];", ";", missing_local_initializer},
+           BadArray{"long a[1] = {1};", "[", unsupported_local_declarator},
+           BadArray{"int a[] = {};", "}", unsupported_local_initializer},
+           BadArray{"int a[1] = {1, 2};", "2", unsupported_local_initializer},
+           BadArray{"int a[] = {1 + 2};", "+", unsupported_local_initializer},
+           BadArray{"int a[] = {a};", "a", self_initializer}}) {
+    reject.operator()<c23::IntReturnBodyError>(std::format("int f(void) {{ {} return 0; }}", declaration), token, {},
+        [&](auto error) { return has_return_problem(error, problem); });
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "int consume(int *); int f(void) { int values[] = {1}; return consume(&values); }", "values", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int consume(int *); int f(void) { int values[] = {1}; return consume(values + values); }",
+      "values", {}, [](auto error) {
+    return error.token == 27 && has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+  });
   reject.operator()<c23::FunctionDeclarationError>("int f(void); long f(void);", "f", 4, [](auto error) {
     return error.problem == c23::FunctionDeclarationProblem::incompatible_type &&
            error.declaration.at.offset == 7;
