@@ -181,6 +181,8 @@ int main() {
       const auto first = in.ast.get<ast::LocalVar>(first_decls[0].id);
       const auto second = in.ast.get<ast::LocalVar>(second_decls[0].id);
       const auto ret = in.ast.get<ast::Return>(children[2].id);
+      check(in.ast.width(first_decls[0].id) == 5 && in.ast.width(second_decls[0].id) == 5,
+            "each single declaration spans the specifier through the semicolon");
       check(first.local == 0 && second.local == 1 && locals[0].decl == first_decls[0].id &&
             locals[1].decl == second_decls[0].id && locals[0].entity == ast::EntityId::none &&
             locals[1].entity == ast::EntityId::none && locals[0].flags == 0 && locals[1].flags == 0,
@@ -225,6 +227,74 @@ int main() {
       }
     }
   }
+
+  // N3096 §§6.2.1, 6.7.10 and 6.8.2. The previous declarator already
+  // names an initialized object, including within a loop iteration.
+  auto check_declarators = [&] {
+    constexpr std::string_view text =
+        "int f(void) { unsigned int n = 1, out = 0; while (n) { "
+        "unsigned long base = 4294967296UL, next = base + 3UL; out = next; n = 0; } return out; }";
+    const auto input = pp::preprocess(text, "declarators.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) return;
+    const auto start = body_begin(input.region);
+    const auto slots = in.seqs.elements(body->locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(slots.size() == 4 && stmts.size() == 3, "two declarations introduce four separate objects");
+    if (slots.size() != 4 || stmts.size() != 3) return;
+    const auto loop = in.ast.get<ast::While>(stmts[1].id);
+    const auto parts = in.ast.children(in.ast.get<ast::Compound>(loop.body.id).stmts);
+    check(parts.size() == 3 && in.ast.is<ast::DeclStmt>(parts.front().id), "one declaration precedes two stores");
+    if (parts.size() != 3 || !in.ast.is<ast::DeclStmt>(parts.front().id)) return;
+    const auto decls = in.ast.children(in.ast.get<ast::DeclStmt>(parts.front().id).decls);
+    const auto begin = start + stmts[1].at + loop.body.at + parts.front().at;
+    const auto offset = [&](ast::u32 at) { return input.region.locs[begin + at].offset; };
+    const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+    check(decls.size() == 2 && slots[2].type == wide && slots[3].type == wide,
+          "carry both type specifiers across the comma");
+    if (decls.size() != 2) return;
+    const auto first = in.ast.get<ast::LocalVar>(decls[0].id);
+    const auto second = in.ast.get<ast::LocalVar>(decls[1].id);
+    check(first.local == 2 && slots[2].decl == decls[0].id && offset(decls[0].at) == text.find("unsigned long") &&
+          offset(decls[0].at + first.init.at) == text.find("4294967296") &&
+          offset(decls[0].at + in.ast.width(decls[0].id) - 1) == text.find(", next"),
+          "the first declarator includes the specifiers and comma");
+    check(second.local == 3 && slots[3].decl == decls[1].id && offset(decls[1].at) == text.find("next") &&
+          offset(decls[1].at + second.init.at) == text.find("base +") &&
+          offset(decls[1].at + in.ast.width(decls[1].id) - 1) == text.find("; out"),
+          "the second declarator starts at its own name and ends at the semicolon");
+    const auto sum = in.ast.get<ast::Binary>(second.init.id);
+    const auto read = in.ast.get<ast::ImplicitConversion>(sum.lhs.id);
+    check(sum.info.type == wide && sum.op == ast::BinaryOp::add &&
+          read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          in.ast.get<ast::LocalRef>(read.operand.id).local == first.local,
+          "read the preceding wide object before adding in its type");
+
+    const auto lowered = generate(*body, start);
+    check(lowered && ir::verify(lowered->body).has_value(), "verify L1 for loop-local declarators");
+    if (!lowered) return;
+    const auto& graph = lowered->body;
+    const auto entry = graph.succs_of(graph.terminator(ir::BlockId{0}));
+    check(entry.size() == 1, "initialize outer objects before the loop head");
+    if (entry.size() != 1) return;
+    const auto branches = graph.succs_of(graph.terminator(entry.front().target));
+    check(branches.size() == 2, "enter the compound only on a true condition");
+    if (branches.size() != 2) return;
+    std::vector<ir::NodeId> loads, stores;
+    for (const auto node : graph.nodes_of(branches.front().target)) {
+      if (graph.node(node).op == ir::Op::load) loads.push_back(node);
+      if (graph.node(node).op == ir::Op::store) stores.push_back(node);
+    }
+    check(loads.size() == 2 && stores.size() == 4, "execute both initializers on the iteration path");
+    if (loads.size() != 2 || stores.size() != 4) return;
+    for (std::size_t i = 0; i < 2; ++i) {
+      const auto load = graph.operands_of(loads[i]);
+      check(load.front() == graph.results_of(stores[i]).front() && load.back() == graph.operands_of(stores[i])[1] &&
+            loads[i] < stores[i + 1], "the next full expression reads the just-initialized slot");
+    }
+  };
+  check_declarators();
 
   // N3096 and N3220 §6.2.1: the parameter and earlier locals remain in scope
   // as the block grows. Each pair of declarations reads the same earlier slot.
@@ -769,10 +839,13 @@ int main() {
   expect_failure("int f(void) { int x = y; int y = 1; return 1; }", IntReturnBodyProblem::unsupported_local_initializer, 4);
   expect_failure("int f(void) { int x = 1; int x = 2; return x; }", IntReturnBodyProblem::duplicate_local_name, 7);
   expect_failure("int f(void) { int *x = 0; return 1; }", IntReturnBodyProblem::unsupported_local_declarator, 2);
-  expect_failure("int f(void) { int x = 1 + 2; return x; }", IntReturnBodyProblem::unsupported_local_initializer, 5);
-  expect_failure("int f(void) { int x = 1; int y = x + 1; return y; }",
-                 IntReturnBodyProblem::unsupported_local_initializer, 10);
-  expect_failure("int f(void) { int x = 1u; return x; }", IntReturnBodyProblem::unsupported_local_initializer, 4);
+  expect_failure("int f(void) { int x = 1 + y; return x; }", IntReturnBodyProblem::unsupported_local_initializer, 6);
+  expect_failure("int f(void) { int x = 1, x = 2; return x; }", IntReturnBodyProblem::duplicate_local_name, 6);
+  expect_failure("int f(void) { int x = 1, y = x + y; return y; }", IntReturnBodyProblem::self_initializer, 10);
+  expect_failure("int f(void) { int x = y, y = 1; return x; }", IntReturnBodyProblem::unsupported_local_initializer, 4);
+  expect_failure("int f(void) { int x = 1; while (0) { int x = x; } return x; }",
+                 IntReturnBodyProblem::self_initializer, 14);
+  expect_failure("int f(void) { while (0) { int n=0; } return n; }", c23::IntExpressionProblem::unresolved_identifier, 13);
   expect_failure("int f(void) { int x = 1; return x += 1; }", c23::IntExpressionProblem::unsupported_infix_operator, 8);
   expect_failure("int f(void) { static int x = 1; return x; }", IntReturnBodyProblem::unsupported_statement, 1);
   expect_failure("int f(void) { return 1 << 2; }", c23::IntExpressionProblem::unsupported_infix_operator, 3);
@@ -793,7 +866,6 @@ int main() {
   expect_failure("int f(void) { while (1 return 0; }", IntReturnBodyProblem::expected_while_close_paren, 4);
   expect_failure("int f(void) { while (1) { n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 6);
   expect_failure("int f(void) { while (0) {} return 0; }", IntReturnBodyProblem::unsupported_while_body, 6);
-  expect_failure("int f(void) { while (0) { int n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_body, 6);
   expect_failure("int f(void) { while (0) { while (0) n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_body, 6);
   expect_failure("int f(void) { int n=2; while(n) { n=1; n=; } return n; }",
                  IntReturnBodyProblem::missing_assignment_value, 17);

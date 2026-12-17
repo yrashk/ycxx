@@ -220,6 +220,7 @@ int main() {
          std::string_view{"int consumer(int value) { if (local_step(value)) return 1; return 0; }\n"},
          std::string_view{"int consumer(int value) { return 2 + local_step(value); }\n"},
          std::string_view{"int consumer(int value) { while (0) { value = 1; value = local_step(value); } return value; }\n"},
+         std::string_view{"int consumer(int value) { int next = local_step(value); return next; }\n"},
          std::string_view{"int wrap(int); int consumer(int value) { return wrap(local_step(value)); }\n"}}) {
       const auto text = prefix + std::string(body);
       const auto input = pp::preprocess(session, text, path);
@@ -367,13 +368,14 @@ int main() {
     std::string_view spelling;
     ast::Builtin type;
   };
-  for (const auto& [spelling, type] : std::array{
-           IntegerCase{"int", ast::Builtin::int_},
-           IntegerCase{"unsigned int", ast::Builtin::unsigned_int},
-           IntegerCase{"long", ast::Builtin::long_},
-           IntegerCase{"unsigned long", ast::Builtin::unsigned_long},
-           IntegerCase{"long long", ast::Builtin::long_long},
-           IntegerCase{"unsigned long long", ast::Builtin::unsigned_long_long}}) {
+  constexpr std::array integer_cases{
+      IntegerCase{"int", ast::Builtin::int_},
+      IntegerCase{"unsigned int", ast::Builtin::unsigned_int},
+      IntegerCase{"long", ast::Builtin::long_},
+      IntegerCase{"unsigned long", ast::Builtin::unsigned_long},
+      IntegerCase{"long long", ast::Builtin::long_long},
+      IntegerCase{"unsigned long long", ast::Builtin::unsigned_long_long}};
+  for (const auto& [spelling, type] : integer_cases) {
     const auto text = std::format("{0} id({0}); {0} id({0} n) {{ return n; }} int use(void) {{ return id(4); }}", spelling);
     const auto input = pp::preprocess(session, text, "/c23-unit/typed.c");
     const auto tu = analyze(input.region, owner);
@@ -499,6 +501,52 @@ int main() {
               "convert the assignment to the wide parameter and discard its result");
       }
     }
+  }
+
+  // N3096 §§6.2.1, 6.5.2.2 and 6.7.10. The comma between arguments
+  // belongs to the call. The next comma introduces a new declarator.
+  for (const auto& [spelling, type] : integer_cases) {
+    const auto text = std::format(
+        "{0} combine({0}, {0}); {0} f({0} x) {{ {0} first = combine(x, 3), copy = first; "
+        "while (copy) {{ {0} before = x, x = combine(before, copy), after = x; copy = 0; }} return x; }}",
+        spelling);
+    const auto input = pp::preprocess(session, text, "/c23-unit/scope.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& fn = *tu->back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto expected = ast::builtin(in, type);
+    check(slots.size() == 6 && std::ranges::all_of(slots, [&](const auto& slot) { return slot.type == expected; }),
+          "all declarators retain the common type, including the shadowing local");
+    if (slots.size() != 6) continue;
+    const auto initializer = [&](ast::u32 slot) { return in.ast.get<ast::LocalVar>(slots[slot].decl).init.id; };
+    const auto reads = [&](ast::NodeId id, ast::u32 slot) {
+      if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+      const auto read = in.ast.get<ast::ImplicitConversion>(id);
+      return read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == expected &&
+             in.ast.is<ast::LocalRef>(read.operand.id) && in.ast.get<ast::LocalRef>(read.operand.id).local == slot;
+    };
+    check(slots[0].name == slots[4].name && reads(initializer(2), 1) && reads(initializer(3), 0) &&
+          reads(initializer(5), 4) && reads(returned_expression(in, fn), 0),
+          "before and after the loop-local binding, x denotes the parameter");
+    for (const auto index : {1u, 4u}) {
+      const auto init = in.ast.get<ast::Call>(initializer(index));
+      const auto args = in.ast.children(init.args);
+      check(init.function == tu->front().declaration.entity && init.info.type == expected && args.size() == 2 &&
+            (index == 1 ? reads(args[0].id, 0) : reads(args[0].id, 3) && reads(args[1].id, 2)),
+            "initializer calls read the completed objects in scope at each declaration");
+    }
+  }
+  for (const auto text : {
+           "int f(void) { int x = 1 + 2; return x; }",
+           "int f(void) { int x = 1; int y = x + 1; return y; }",
+           "int f(void) { int x = 1u; return x; }",
+           "int f(void) { while (0) { int n=0; } return 0; }",
+           "int g(void); int f(void) { while (0) { int g = 1; } while (0) { int g = 2; } return g(); }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/local.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
 
   // Exercise N3096 §6.5.2.2 calls at the §5.2.4.1 parenthesis nesting scale.
