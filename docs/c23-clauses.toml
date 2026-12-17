@@ -655,6 +655,7 @@ title = "Primary expressions"
 scope = "preamble"
 owner = 3421
 tests = [
+  "expressions/loop-comma/unknown-later-target.reject.c",
   "for-loops/body-local-in-step.reject.c",
   "for-loops/expired-for-index.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
@@ -993,6 +994,8 @@ scope = "leaf"
 owner = 3421
 tests = [
   "byte-range/write-const-byte.reject.c",
+  "expressions/loop-comma/missing-body-value.reject.c",
+  "expressions/loop-comma/nonmodifiable-later-target.reject.c",
   "index-update/const-index-store.reject.c",
   "search/const-reversed-subscript.reject.c",
   "search/nested-assignment.run.c",
@@ -1037,6 +1040,15 @@ id = "6.5.18"
 title = "Comma operator"
 scope = "leaf"
 owner = 3421
+tests = [
+  "expressions/loop-comma/call-separators.run.c",
+  "expressions/loop-comma/continue-step.run.c",
+  "expressions/loop-comma/loop-comma.run.c",
+  "expressions/loop-comma/missing-body-value.reject.c",
+  "expressions/loop-comma/missing-step.reject.c",
+  "expressions/loop-comma/nonmodifiable-later-target.reject.c",
+  "expressions/loop-comma/unknown-later-target.reject.c",
+]
 
 [[clauses]]
 id = "6.6"
@@ -1481,6 +1493,8 @@ title = "The for statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/loop-comma/continue-step.run.c",
+  "expressions/loop-comma/loop-comma.run.c",
   "first-native/control-flow.run.c",
   "for-loops/body-local-in-step.reject.c",
   "for-loops/consecutive-for.run.c",
@@ -1521,6 +1535,7 @@ title = "The continue statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/loop-comma/continue-step.run.c",
   "first-native/control-flow.run.c",
   "loop-jumps/do-retest.run.c",
   "loop-jumps/for-step.run.c",
