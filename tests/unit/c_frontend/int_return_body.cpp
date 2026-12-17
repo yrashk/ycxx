@@ -394,6 +394,44 @@ int main() {
   };
   check_declarators();
 
+  // N3096 §6.7.10/11. No initializer, explicit 0 and empty braces have
+  // different syntax and initial state. Never read an indeterminate value.
+  {
+    constexpr std::string_view text =
+        "int f(void) { int x, z = 0, e = {}, *raw, *p = {}, a[2], b[2] = {}; "
+        "unsigned char c; x = 7; c = x; raw = &x; a[0] = c; return a[0] + *raw; }";
+    const auto input = pp::preprocess(text, "automatic.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto locals = in.seqs.elements(body->locals);
+      constexpr std::array absent{true, false, false, true, false, true, false, true};
+      check(locals.size() == absent.size(), "each declarator introduces a distinct automatic object");
+      if (locals.size() == absent.size()) {
+        for (std::size_t i = 0; i < locals.size(); ++i) {
+          const auto var = in.ast.get<ast::LocalVar>(locals[i].decl);
+          check(var.local == i && (var.init == ast::Child{}) == absent[i] &&
+                bool(locals[i].flags & ast::local_flag::indeterminate) == absent[i],
+                std::format("local {} marks exactly the omitted initializers", i));
+        }
+        const auto init = [&](std::size_t i) { return in.ast.get<ast::LocalVar>(locals[i].decl).init; };
+        check(in.ast.width(locals[0].decl) == 3 && in.ast.width(locals[3].decl) == 3 &&
+              in.ast.width(locals[5].decl) == 5, "uninitialized declarators retain their separator");
+        check(init(1).at == 2 && in.ast.is<ast::Literal>(init(1).id) &&
+              in.ast.get<ast::Literal>(init(1).id).value == ast::int_value(in, target, int_type, 0),
+              "an explicitly written zero remains an integer literal");
+        for (const auto i : {2, 4}) {
+          const auto braces = init(i);
+          check(braces.at == (i == 2 ? 2u : 3u) && in.ast.is<ast::ValueInit>(braces.id) &&
+                in.ast.width(braces.id) == 2 && in.ast.get<ast::ValueInit>(braces.id).info.type == locals[i].type,
+                "empty braces zero-initialize an integer or null-initialize a pointer in its own type");
+        }
+        check(in.ast.is<ast::InitList>(init(6).id) && in.ast.get<ast::InitList>(init(6).id).elems.size == 2,
+              "an empty array initializer still covers the whole bound");
+      }
+    }
+  }
+
   // N3096 and N3220 §6.2.1: the parameter and earlier locals remain in scope
   // as the block grows. Each pair of declarations reads the same earlier slot.
   auto check_many_locals = [&] {
@@ -1659,7 +1697,9 @@ int main() {
   expect_failure("int f(void) { for (;;) return; }", IntReturnBodyProblem::missing_return_value, 7);
   expect_failure("int f(void) { for (; 0;) return 5; }", IntReturnBodyProblem::unsupported_statement, 10);
   expect_failure("int f(void) { if (0) for (;;) return 5; }", IntReturnBodyProblem::unsupported_statement, 13);
-  expect_failure("int f(void) { int x; return 1; }", IntReturnBodyProblem::missing_local_initializer, 3);
+  expect_failure("int f(void) { int x = ; return 1; }", IntReturnBodyProblem::missing_local_initializer, 4);
+  expect_failure("int f(void) { int x = , y; return 1; }", IntReturnBodyProblem::missing_local_initializer, 4);
+  expect_failure("int f(void) { int x }", IntReturnBodyProblem::expected_semicolon, 3);
   expect_failure("int f(void) { int x = x; return 1; }", IntReturnBodyProblem::self_initializer, 4);
   expect_failure("int f(void) { int x = y; int y = 1; return 1; }", IntReturnBodyProblem::unsupported_local_initializer, 4);
   expect_failure("int f(void) { int x = 1; int x = 2; return x; }", IntReturnBodyProblem::duplicate_local_name, 7);
