@@ -1590,6 +1590,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     test it with a type from an unnamed namespace as well as a global one.
   - Learned on #3747.
 
+- **Check C main fallthrough against the effective hosted mode.** A freestanding
+  startup path can use the same symbol. Exercise an unchanged C main across both
+  modes, and verify that the hosted compound keeps its written statements when
+  shared lowering supplies the return value. [#3556](https://github.com/yrashk/ycxx/issues/3556)
+
 - **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)
   used `sizeof('a')` as a control. C and C++ can see the same tokens and make no different
   lookups, yet compute different sizes. Include the effective standard in contextual selection

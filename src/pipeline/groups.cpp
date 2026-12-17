@@ -601,8 +601,9 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     return out;
   }
   std::pmr::monotonic_buffer_resource arena;
+  const bool hosted = !source.config.freestanding;
   const auto analyzed = c23::analyze_translation_unit(in, world.target, source.config.compatibility, owner,
-                                                     unit_item, region, &arena, c23::BindFileFunction(bind));
+                                                     unit_item, region, &arena, c23::BindFileFunction(bind), hosted);
   if (!analyzed) {
     const auto& problem = analyzed.error();
     error(problem.at.offset, c23::describe(problem.failure), problem.previous);
@@ -621,7 +622,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
                                                      : object.first_tentative;
     // Hosted startup calls a function named main (N3096 §5.1.2.2.1/1).
     const auto spelling = in.names.spelling(object.name);
-    if (definition_token && spelling == "main" && !source.config.freestanding) {
+    if (definition_token && spelling == "main" && hosted) {
       error(*definition_token, "unsupported hosted C object definition of 'main'; startup requires a function");
       return false;
     }
@@ -667,12 +668,12 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       // Hosted and native startup can both select this symbol. This slice admits
       // the zero-parameter entry form of N3096 §5.1.2.2.1.
       const auto type = in.types.get<ast::TFunction>(in.canonical(declaration.type));
-      if (in.seqs.size(type.params) != 0 || in.canonical(type.ret) != ast::builtin(in, ast::Builtin::int_)) {
+      if (!c23::supported_main_signature(in, type)) {
         error(function.group.definition->at.offset, "unsupported C entry signature; use 'int main(void)'");
         return out;
       }
       out.unit.main = declaration.entity;
-    } else if (spelling == "main" && !source.config.freestanding) {
+    } else if (spelling == "main" && hosted) {
       error(function.group.definition->at.offset, "hosted C 'main' must have external linkage");
       return out;
     }

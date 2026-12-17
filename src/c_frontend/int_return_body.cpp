@@ -19,7 +19,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
     LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use,
-    std::optional<LookupTypedef> lookup_typedef) {
+    std::optional<LookupTypedef> lookup_typedef, bool hosted_main) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -708,8 +708,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         children.push_back({item->first, next - at});
         next = item->second;
       }
-      // Shared function lowering terminates a live void fallthrough.
-      if (outer && !returns_void && !final_return && !final_unbounded_for) return failure(unsupported_statement, next);
+      // Shared lowering terminates void fallthrough and returns zero at a
+      // live end of hosted main (N3096 §5.1.2.2.3/1, N3220 §5.1.2.3.4/1).
+      if (outer && !returns_void && !hosted_main && !final_return && !final_unbounded_for)
+        return failure(unsupported_statement, next);
       // Bindings end at the closing brace. The shared Compound ends each
       // local's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).
       leave_scope(scope);
