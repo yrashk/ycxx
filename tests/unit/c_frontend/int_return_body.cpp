@@ -228,6 +228,100 @@ int main() {
     }
   }
 
+  // N3096 §§6.3.1.3, 6.5.16, 6.5.16.1. Narrow at the inner
+  // assignment, widen its result and return the outer store's input.
+  {
+    constexpr std::string_view text = "int f(void) { int n=0; unsigned char b=0; return n = b = 511; }";
+    const auto input = pp::preprocess(text, "assignment-value.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto start = body_begin(input.region);
+      const auto stmt = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts).back();
+      const auto returned = in.ast.get<ast::Return>(stmt.id).value;
+      const auto outer = in.ast.get<ast::ScalarAssign>(returned.id);
+      const auto widen = in.ast.get<ast::ImplicitConversion>(outer.rhs.id);
+      const auto inner = in.ast.get<ast::ScalarAssign>(widen.operand.id);
+      const auto narrow = in.ast.get<ast::ImplicitConversion>(inner.rhs.id);
+      const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+      const auto at = start + stmt.at + returned.at;
+      check(in.ast.width(returned.id) == 5 && in.ast.width(widen.operand.id) == 3 &&
+            outer.lhs.at == 0 && inner.lhs.at == 0 && outer.rhs.at == 2 && inner.rhs.at == 2 &&
+            input.region.site(at + outer.rhs.at).offset == text.find("b = 511") &&
+            input.region.site(at + outer.rhs.at + inner.rhs.at).offset == text.find("511"),
+            "right association and converted operands preserve their written token positions");
+      check(outer.info.category == ast::ValueCategory::prvalue && outer.info.type == int_type &&
+            inner.info.category == ast::ValueCategory::prvalue && inner.info.type == byte &&
+            narrow.conversion == ast::ConversionKind::integral && narrow.info.type == byte &&
+            widen.conversion == ast::ConversionKind::integral && widen.info.type == int_type &&
+            in.ast.get<ast::LocalRef>(outer.lhs.id).local == 0 && in.ast.get<ast::LocalRef>(inner.lhs.id).local == 1,
+            "the outer assignment sees the converted byte value");
+      const auto lowered = generate(*body, start);
+      check(lowered && ir::verify(lowered->body).has_value(), text);
+      if (lowered) {
+        const auto& graph = lowered->body;
+        std::vector<ir::NodeId> stores;
+        for (auto id : graph.nodes_of(ir::BlockId{0}))
+          if (graph.node(id).op == ir::Op::store) stores.push_back(id);
+        check(stores.size() == 4 && std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) == 0,
+              "two initializers and two assignments require no reload");
+        if (stores.size() == 4) {
+          const auto small = graph.operands_of(stores[2]);
+          const auto large = graph.operands_of(stores[3]);
+          const auto converted = ir::NodeId(graph.value(large.back()).def);
+          const auto ret = graph.terminator(ir::BlockId{0});
+          check(small[1] == graph.operands_of(stores[1])[1] && large[1] == graph.operands_of(stores[0])[1] &&
+                graph.value(small.back()).type == ir::Ty::of(byte) && graph.node(converted).op == ir::Op::iconv &&
+                graph.operands_of(converted).front() == small.back() &&
+                graph.node(ret).op == ir::Op::ret && graph.operands_of(ret).back() == large.back(),
+                "the stored byte feeds the extension and the stored int feeds the return directly");
+        }
+      }
+    }
+  }
+
+  // N3096 §§6.5.13–14. Only one outgoing edge evaluates the assignment.
+  for (const bool conjunction : {false, true}) {
+    const auto text = std::format("int f(void) {{ int n=0; return n {} (n=1); }}", conjunction ? "&&" : "||");
+    const auto input = pp::preprocess(text, "assignment-guard.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), text);
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    const auto edges = graph.succs_of(graph.terminator(ir::BlockId{0}));
+    const auto stores = [&](ir::BlockId block) {
+      return std::ranges::count(graph.nodes_of(block), ir::Op::store, [&](auto node) { return graph.node(node).op; });
+    };
+    check(edges.size() == 2 && stores(ir::BlockId{0}) == 1 && stores(edges[conjunction ? 0 : 1].target) == 1 &&
+          stores(edges[conjunction ? 1 : 0].target) == 0, "short-circuiting skips the RHS store");
+  }
+
+  // N3096 §6.5/3. Distinct slots let us inspect unsequenced sibling
+  // accesses without depending on the result of undefined behavior.
+  {
+    constexpr std::string_view text = "int f(void) { int x=0, y=2; return (x=1) + y; }";
+    const auto input = pp::preprocess(text, "assignment-siblings.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value(), text);
+      if (lowered) {
+        const auto& nodes = lowered->body.nodes;
+        const auto first = std::ranges::find(nodes, ir::Op::useq__begin, &ir::Node::op);
+        const auto next = std::ranges::find(nodes, ir::Op::useq__next, &ir::Node::op);
+        const auto last = std::ranges::find(nodes, ir::Op::useq__end, &ir::Node::op);
+        check(first < next && next < last && last != nodes.end() &&
+              std::ranges::count(first, next, ir::Op::store, &ir::Node::op) == 1 &&
+              std::ranges::count(next, last, ir::Op::load, &ir::Node::op) == 1,
+              "the assignment and sibling read occupy separate unsequenced operands");
+      }
+    }
+  }
+
   // N3096 §§6.2.1, 6.7.10 and 6.8.2. The previous declarator already
   // names an initialized object, including within a loop iteration.
   auto check_declarators = [&] {

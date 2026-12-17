@@ -549,7 +549,8 @@ int main() {
   expect_failure("1,", IntExpressionProblem::expected_expression, 2);
   expect_failure("1,,2", IntExpressionProblem::expected_expression, 2);
   expect_failure("1, missing", IntExpressionProblem::unresolved_identifier, 2);
-  expect_failure("1, 2 = 3", IntExpressionProblem::unsupported_infix_operator, 3);
+  expect_failure("1, 2 = 3", IntExpressionProblem::invalid_assignment_target, 3);
+  expect_failure("(1 + 2) = 3", IntExpressionProblem::invalid_assignment_target, 5);
   expect_failure("1 ? 2 : missing", IntExpressionProblem::unresolved_identifier, 4);
   expect_failure("2 <<", IntExpressionProblem::expected_expression, 2);
   expect_failure("1 < 2 &&", IntExpressionProblem::expected_expression, 4);

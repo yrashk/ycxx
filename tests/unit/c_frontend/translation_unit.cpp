@@ -178,6 +178,28 @@ void direct_call_statements() {
     }
   }
 
+  // N3096 §§6.5/2, 6.5.2.2, 6.5.3.4. Inspect the conflicting
+  // arguments only as AST. There is no defined execution result to test.
+  for (const bool evaluated : {true, false}) {
+    const auto text = std::format("int pair(int,int); int run(int x) {{ return pair({}, x); }}",
+                                  evaluated ? "x=1" : "sizeof(x=1)");
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto result = returned_expression(in, *tu->back().definition);
+    if (evaluated) {
+      check(in.ast.is<ast::UnsequencedCall>(result), "a sibling read must not be ordered after an assignment");
+      if (!in.ast.is<ast::UnsequencedCall>(result)) continue;
+      const auto args = in.ast.children(in.ast.get<ast::UnsequencedCall>(result).args);
+      check(args.size() == 2 && args[0].at == 2 && args[1].at == 6 &&
+            in.ast.is<ast::ScalarAssign>(args[0].id) && in.ast.is<ast::ImplicitConversion>(args[1].id),
+            "the assignment stops at the argument separator");
+    } else {
+      check(in.ast.is<ast::Call>(result), "an unevaluated assignment adds no argument effect");
+    }
+  }
+
   const auto reject = [&](std::string_view text, auto reason, std::size_t offset) {
     const auto input = pp::preprocess(session, text, file);
     const auto parsed = analyze(input.region);
@@ -185,6 +207,21 @@ void direct_call_statements() {
     check(error && has_return_problem(*error, reason) && parsed.error().at.item == item &&
           input.region.locs[parsed.error().at.offset].offset == offset, text);
   };
+  for (const std::string_view text : {
+           "int f(int x) { return (x=1)=2; }",
+           "int f(const int x) { return x=1; }",
+           "int f(int *p) { return p[0]=1; }",
+           "int f(int *p) { return *p=1; }",
+           "int f(int x) { return (x, x)=1; }",
+           "int f(int x) { return sizeof((x+1)=2); }"}) {
+    reject(text, c23::IntExpressionProblem::invalid_assignment_target, text.rfind('='));
+  }
+  for (const std::string_view text : {
+           "int f(int x, int y) { x += (y=2); return x; }",
+           "int f(int *p, int y) { p[0] = (y=2); return y; }",
+           "int f(int *p, int y) { p[y=0] = 2; return y; }"}) {
+    reject(text, c23::IntExpressionProblem::unsupported_assignment_effect, text.find("y=") + 1);
+  }
   constexpr std::string_view hidden = "int step(int); int run(int step) { step(1); return 0; }";
   reject(hidden, unsupported_designator, hidden.rfind("step"));
   constexpr std::string_view object = "int step(void); int run(void) { int step=1; step(); return 0; }";
@@ -726,6 +763,7 @@ int main() {
              SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
              SizeCase{"typedef void T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
              SizeCase{"typedef const int *P; unsigned long f(void) { return sizeof(P); }", 8, 4},
+             SizeCase{"unsigned long f(void) { unsigned char b=0; return sizeof(b=511); }", 1, 6},
              SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof (1, a); }", 8, 6},
              SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof ((a)); }", 12, 6},
              SizeCase{"unsigned long f(int a[]) { return sizeof a; }", 8, 2},
@@ -1080,6 +1118,45 @@ int main() {
     const auto input = pp::preprocess(session, text, "/c23-unit/local.c");
     const auto tu = analyze(input.region, owner);
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+  }
+
+  // N3096 §§6.5.15–17. Keep grouping, comma and the outer
+  // declarator boundary independent of right-associative assignment.
+  for (const auto text : {
+           "int f(int x) { return (x) = 4; }",
+           "int f(int x) { return (x=5) * 2; }",
+           "int f(int x) { return x=3, x+1; }",
+           "int f(int x) { int y=x=2, z=y; return z; }",
+           "int f(int x, int y) { x=y=4; return x+y; }",
+           "int f(int x, int y) { return x = y ? 2 : 3; }",
+           "int f(int x, int y) { return x ? y=2 : 3; }",
+           "int f(int x) { x += sizeof(x=2); return x; }",
+           "int f(void) { unsigned char b=1; b=511; return b; }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/assignment.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+  }
+
+  // Use distinct objects so the depth test never depends on multiple
+  // unsequenced writes to the same object.
+  for (const unsigned count : {128u, 129u}) {
+    std::string text = "int f(void) { int ";
+    for (unsigned i = 0; i < count; ++i) text += std::format("x{}=0{}", i, i + 1 == count ? ";" : ",");
+    text += " return ";
+    for (unsigned i = 0; i < count; ++i) text += std::format("x{}=", i);
+    text += "1; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/assignment-depth.c");
+    const auto tu = analyze(input.region, owner);
+    if (count == 128) {
+      check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition &&
+            in.ast.width(returned_expression(in, *tu->front().definition)) == 2 * count + 1,
+            "128 assignment operators fit the shared expression depth limit");
+    } else {
+      const auto* error = tu ? nullptr : std::get_if<c23::IntReturnBodyError>(&tu.error().failure);
+      check(input.diags.empty() && error && has_return_problem(*error, c23::IntExpressionProblem::nested_too_deeply) &&
+            input.region.site(tu.error().at.offset).offset == text.find('=', text.find("return")),
+            "the excess outer assignment is diagnosed at its equals sign");
+    }
   }
 
   // Exercise N3096 §6.5.2.2 calls at the §5.2.4.1 parenthesis nesting scale.
@@ -1654,7 +1731,7 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("void f(int *p, int *q) { p += *q++; }", "++", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
   });
-  // The byte object path does not yet admit by-value byte calls or stores.
+  // By-value byte calls and compound byte updates remain outside this slice.
   reject.operator()<c23::IntReturnBodyError>("unsigned char f(void) { return 1; }", "{", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_function_type);
   });
@@ -1678,7 +1755,7 @@ int main() {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "void f(void) { unsigned char b = 1; b = 2; }", "b", {}, [](auto error) {
+      "void f(void) { unsigned char b = 1; b += 2; }", "b", {}, [](auto error) {
     return has_return_problem(error, unsupported_while_assignment_target);
   });
   for (const auto text : {"int use(unsigned char); int f(void) { return use(7); }",
