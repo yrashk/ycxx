@@ -30,11 +30,15 @@ int evaluate(int x, int y) {
 int main(void) { return evaluate(THRESHOLD, 13); }
 """
 # N3096 §§6.5.16, 6.8.5.1. Two parameter updates for a threshold of 3 and
-# none for 9. A single check or a post-test loop would change an exit code.
+# none for 9. Truncating the condition call to int would skip the first loop.
 LOOP = """#include "values.h"
+unsigned long long more(int count) { return 0x100000000ULL * (count > THRESHOLD); }
+long long decrease(int count, int step) { return count - step; }
 int count_down(int count) {
     int step = 2;
-    while (count > THRESHOLD) count = count - step;
+    if (count < 0) return 98;
+    while (more(count)) count = decrease(count, step);
+    if (count > THRESHOLD) return 99;
     return count + 40;
 }
 int main(void) { return count_down(7); }

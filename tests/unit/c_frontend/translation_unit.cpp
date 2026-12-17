@@ -638,6 +638,14 @@ int main() {
     return has_return_problem(error, c23::DirectIntCallProblem::unresolved_function);
   });
   reject.operator()<c23::IntReturnBodyError>(
+      "int f(int n) { while (n) n = absent(n); return n; }", "absent", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unresolved_function);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int *p) { while (0) p = 0; return 1; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
       "int g(int); int f(int x) { if (x) return g(missing); return 11; }", "missing", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
