@@ -68,10 +68,62 @@ void shift_language_controls() {
   }
 }
 
+void escaped_assertion_trace() {
+  pl::Session session;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &ycxx::ast::x86_64_linux;
+  session.set_source(program, "/c23-assert/\033[31m.c", "#define SAFE 1\nstatic_assert(SAFE);\n",
+                     "escaped.o", {}, config);
+  const auto& front = session.get<pl::TuFront>(program);
+  const auto& trace = pl::TuFront::show(front);
+  check(!front.has_errors() && !trace.contains('\033') &&
+        trace.contains("C StaticAssert at /c23-assert/\\u{1b}[31m.c:2:1") &&
+        trace.contains("condition at /c23-assert/\\u{1b}[31m.c:2:15 (spelled at /c23-assert/\\u{1b}[31m.c:1:14)"),
+        "escape the control byte in the assertion, expansion and macro spelling paths");
+}
+
+// Change only compatibility, retaining the source, path, target and language.
+void shift_compatibility_controls() {
+  using enum ycxx::ast::Compatibility;
+  const auto probe = [](pl::Session& session, ycxx::ast::Compatibility mode) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &ycxx::ast::x86_64_linux;
+    config.compatibility = mode;
+    session.set_source(program, "/c23-assert/sign.c",
+        "static_assert(2 << 30);\nstatic_assert((3 << 30) == -1073741824);\n"
+        "static_assert(1LL << 63);\nint main(void) { return 0; }\n", "sign.o", {}, config);
+    const auto& front = session.get<pl::TuFront>(program);
+    const auto& trace = pl::TuFront::show(front);
+    auto native = image(session);
+    if (mode == clang) {
+      check(!front.has_errors() && native && trace.contains("C StaticAssert at /c23-assert/sign.c:3:1"),
+            "Clang mode accepts all three sign-bit assertions");
+    } else {
+      check(front.has_errors() && front.messages.size() == 1 && !native && trace.empty() &&
+            front.messages.front().where.ends_with("sign.c:1:15") &&
+            front.messages.front().text.ends_with(": signed integer overflow"),
+            "spec and GCC modes reject the first shift without stale trace or output");
+    }
+    return std::pair{trace, std::move(native)};
+  };
+  pl::Session warm;
+  const auto initial_result = probe(warm, clang);
+  for (const auto mode : {spec, clang, gcc, clang}) {
+    pl::Session cold;
+    const auto result = probe(warm, mode);
+    check(result == probe(cold, mode), "a compatibility-only edit matches a cold compilation");
+    if (mode == clang) check(result == initial_result, "restoring Clang mode restores the trace and executable");
+  }
+}
+
 }  // namespace
 
 int main() {
   shift_language_controls();
+  shift_compatibility_controls();
+  escaped_assertion_trace();
   pl::Session warm;
   sources(warm);
   header(warm, initial);
