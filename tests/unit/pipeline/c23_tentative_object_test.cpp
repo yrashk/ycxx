@@ -310,8 +310,7 @@ void visible_global_reads() {
   for (const auto outside : {
            "int ledger;\nint read(void) { return ledger = 2; }\n",
            "int ledger;\nint read(void) { ledger = 2; return 0; }\n",
-           "int ledger;\nint read(void) { return ledger(); }\n",
-           "int ledger;\nint take(int *);\nint read(void) { return take(&ledger); }\n"}) {
+           "int ledger;\nint read(void) { return ledger(); }\n"}) {
     set_c(outside);
     check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object, outside);
   }
@@ -348,6 +347,7 @@ void nested_global_reads() {
           "only the inner initializer names the block-scope ledger");
   }
   for (const auto body : {"return take(take(ledger));", "int n = 0; n = ledger; return n;",
+                          "int *p = &ledger; return take(*p);",
                           "if (ledger) return 2; return 1;",
                           "switch (ledger) { case 0: return 1; } return 2;"}) {
     source(session, std::format("extern int ledger; int take(int); int read(void) {{ {} }}", body));

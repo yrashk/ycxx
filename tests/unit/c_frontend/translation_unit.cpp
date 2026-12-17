@@ -366,6 +366,10 @@ void direct_call_statements() {
     constexpr std::string_view text = "int f(void) { return nullptr; }";
     reject(text, c23::IntExpressionProblem::unsupported_literal_type, text.find("nullptr"));
   }
+  for (const std::string_view text : {"int f(int n) { return &(n=2) != 0; }",
+                                      "int f(int n) { return &(n,n) != 0; }",
+                                      "int f(int n) { return &(n+1) != 0; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_address_operand, text.find('&') + 1);
   for (const std::string_view text : {
            "int f(int x) { return (x=1)=2; }",
            "int f(const int x) { return x=1; }",
@@ -772,6 +776,54 @@ int main() {
     check(locals.size() == 1 && locals[0].decl != ast::NodeId::none && in.names.spelling(locals[0].name) == "saved" &&
           call.function == address_tu->front().declaration.entity,
           "the address refers to storage owned by a completed local declaration in the same body");
+  }
+  // N3096 §§6.3.2.1 and 6.5.3.2. Address-of preserves the
+  // designator's type and suppresses the ordinary lvalue conversion.
+  auto address_config = config;
+  address_config.standard = lex::SourceStandard::c23;
+  pp::Session address_session(host, address_config);
+  for (const auto& [expression, name] : std::array{
+           std::pair{"&(arg)", "arg"}, std::pair{"&*p", "p"}, std::pair{"&a[2]", "a"}}) {
+    const auto text = std::format("int take(const int *); int f(const int arg) {{ const int *p = nullptr; "
+                                  "const int a[] = {{1,2}}; return take({}); }}", expression);
+    const auto input = pp::preprocess(address_session, text, "/c23-unit/address.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& fn = *tu->back().definition;
+    const auto ret = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts).back();
+    const auto result = in.ast.get<ast::Return>(ret.id).value;
+    const auto args = in.ast.children(in.ast.get<ast::Call>(result.id).args);
+    check(args.size() == 1 && args[0].at == 2 && in.ast.is<ast::Unary>(args[0].id), text);
+    if (args.size() != 1 || !in.ast.is<ast::Unary>(args[0].id)) continue;
+    const auto at = fn.begin + ret.at + result.at + args[0].at;
+    const auto address = in.ast.get<ast::Unary>(args[0].id);
+    const auto type = ast::builtin(in, ast::Builtin::int_, ast::Cv::const_);
+    check(address.op == ast::UnaryOp::address_of && address.info.type == ast::pointer_to(in, type) &&
+          address.info.category == ast::ValueCategory::prvalue && address.operand.at == 1 &&
+          input.region.site(at).offset == text.find('&'), text);
+    if (std::string_view(name) == "arg") {
+      const auto group = in.ast.get<ast::Paren>(address.operand.id);
+      const auto ref = in.ast.get<ast::LocalRef>(group.operand.id);
+      check(group.operand.at == 1 && ref.local == 0 && ref.info.type == type &&
+            ref.info.category == ast::ValueCategory::lvalue && in.ast.width(args[0].id) == 4, text);
+    } else {
+      const auto deref = in.ast.get<ast::Unary>(address.operand.id);
+      const bool subscript = std::string_view(name) == "a";
+      check(deref.op == ast::UnaryOp::deref && deref.info.type == type &&
+            deref.info.category == ast::ValueCategory::lvalue && deref.operand.at == (subscript ? 0u : 1u) &&
+            in.ast.width(args[0].id) == (subscript ? 5u : 3u) &&
+            (subscript ? in.ast.get<ast::Binary>(deref.operand.id).op == ast::BinaryOp::add
+                       : in.ast.get<ast::ImplicitConversion>(deref.operand.id).conversion ==
+                             ast::ConversionKind::lvalue_to_rvalue), text);
+    }
+  }
+  for (const auto text : {"int g(int *); int f(int n) { return g(&n); }",
+                          "int g(char *); int f(void) { char c = 1; return g(&c); }",
+                          "int f(void) { const unsigned char b = 2; const unsigned char *q = &(b); return *q; }",
+                          "int f(void) { unsigned int u = 3; unsigned int *q = &u; return *q; }"}) {
+    const auto input = pp::preprocess(address_session, text, "/c23-unit/address.c");
+    check(input.diags.empty() && analyze(input.region, owner), text);
   }
   // N3096 §§6.7.6.2, 6.7.10, 6.3.2.1 and 6.5.6. Complete the array
   // before decaying it at the two argument sites, including its one-past end.
@@ -2121,9 +2173,8 @@ int main() {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int *); int f(int n) { return g(&n); }", "n", {}, [](auto error) {
-    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand) &&
-           c23::describe(error) == "C address argument needs an initialized automatic int local";
+      "int g(int *); int f(unsigned int n) { return g(&n); }", "&", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int g(int *); int f(int *p) { return g(&p); }", "p", {}, [](auto error) {
@@ -2172,9 +2223,9 @@ int main() {
     return has_return_problem(error, unsupported_for_step_target);
   }, 8);
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int *); int f(const int x) { return g(&x); }", "x", {}, [](auto error) {
-    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
-  }, 19);
+      "int g(int *); int f(const int x) { return g(&x); }", "&", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  }, 18);
   reject.operator()<c23::IntReturnBodyError>("int f(volatile int x) { return x; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_parameter_type);
   }, 3);

@@ -28,11 +28,10 @@ int main() {
                           in.intern_seq(std::span<const ast::ParamSema>{}),
                           in.intern_seq(std::span<const ast::TemplateParamSema>{})};
   auto analyze = [&](const pp::Region& region, const ast::DeclSema& candidate,
-                     std::optional<c23::ResolveIntLocal> resolve = std::nullopt,
-                     std::optional<c23::ResolveIntLocal> resolve_address = std::nullopt) {
+                     std::optional<c23::ResolveIntLocal> resolve = std::nullopt) {
     // A leading return and trailing semicolon put the call inside a larger real region.
     return analyze_direct_int_call(in, builder, target, name, candidate, region, 1,
-                                   ast::u32(region.tokens.size() - 2), resolve, resolve_address);
+                                   ast::u32(region.tokens.size() - 2), resolve);
   };
 
   constexpr std::string_view source = "return callee(4, 0x7);";
@@ -217,7 +216,7 @@ int main() {
                                  {.linkage = ast::LangLinkage::c});
   constexpr std::string_view address_source = "return callee(6, &saved, &saved, saved);";
   const auto addressed = pp::preprocess(address_source, "call.c");
-  const auto mixed_call = analyze(addressed.region, mixed, c23::ResolveIntLocal{resolve}, c23::ResolveIntLocal{resolve});
+  const auto mixed_call = analyze(addressed.region, mixed, c23::ResolveIntLocal{resolve});
   check(mixed_call.has_value(), "pass an initialized local's address to both writable and const pointer formals");
   if (mixed_call) {
     const ast::Red call_at(in.ast, builder.commit(*mixed_call), 1);
@@ -317,11 +316,10 @@ int main() {
         builder.width(*no_arguments) == 3, "a C23 empty prototype admits a call with zero arguments");
 
   auto reject = [&](std::string_view expression, const ast::DeclSema& candidate, DirectIntCallProblem problem,
-                    ast::u32 relative, std::optional<c23::ResolveIntLocal> locals = std::nullopt,
-                    std::optional<c23::ResolveIntLocal> address_locals = std::nullopt) {
+                    ast::u32 relative, std::optional<c23::ResolveIntLocal> locals = std::nullopt) {
     const auto input = pp::preprocess(session, std::format("return {};", expression), "reject.c");
     const auto before = builder.draft_count();
-    const auto rejected = analyze(input.region, candidate, locals, address_locals);
+    const auto rejected = analyze(input.region, candidate, locals);
     check(!rejected && rejected.error().problem == problem && rejected.error().token == 1 + relative, expression);
     check(builder.draft_count() == before, "a rejected call leaves the caller's builder untouched");
   };
@@ -352,8 +350,8 @@ int main() {
   reject(R"(callee("Q", L"x", "A", "B"))", text_function, unsupported_argument, 4);
   reject(R"(callee(4,"Q"))", with_pointer, incompatible_address_argument, 4);
   reject(R"(callee("Q",7))", decl, unsupported_argument, 2);
-  reject("callee(4,&saved)", decl, incompatible_address_argument, 4, slot, slot);
-  reject("callee(4,saved)", with_pointer, pointer_argument_requires_address, 4, slot, slot);
+  reject("callee(4,&saved)", decl, incompatible_address_argument, 4, slot);
+  reject("callee(4,saved)", with_pointer, pointer_argument_requires_address, 4, slot);
   reject("callee(4,1U)", with_pointer, nonzero_pointer_argument, 4);
   reject("callee(4,(1ULL))", with_pointer, nonzero_pointer_argument, 5);
   reject("callee((nullptr),7)", decl, nullptr_requires_pointer, 3);
@@ -363,10 +361,14 @@ int main() {
   // More general integer constant expressions are deferred.
   reject("callee(4,5-5)", with_pointer, pointer_argument_requires_address, 4);
   reject("callee(4,false)", with_pointer, pointer_argument_requires_address, 4);
-  reject("callee(4,&(saved))", with_pointer, unsupported_address_operand, 5, slot, slot);
-  reject("callee(4,&missing)", with_pointer, unsupported_address_operand, 5, slot, slot);
-  reject("callee(4,&saved)", with_pointer, unsupported_address_operand, 5, slot);
-  reject("callee(4,&saved+1)", with_pointer, unsupported_argument, 6, slot, slot);
+  for (const auto expression : {"callee(4,&(saved))", "callee(4,&saved+1)", "callee(4,&saved != 0)"}) {
+    const auto input = pp::preprocess(session, std::format("return {};", expression), "address.c");
+    const auto& function = std::string_view(expression).contains("!=") ? decl : with_pointer;
+    check(input.diags.empty() && analyze(input.region, function, slot), expression);
+  }
+  reject("callee(4,&missing)", with_pointer, unsupported_address_operand, 5, slot);
+  reject("callee(4,&saved)", with_pointer, unsupported_address_operand, 5);
+  reject("callee(4,&(saved, saved))", with_pointer, unsupported_address_operand, 5, slot);
 
   auto wrong = decl;
   wrong.type = ast::function_type(in, int_type, int_params);
