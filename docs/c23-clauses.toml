@@ -259,6 +259,9 @@ title = "Scopes of identifiers, type names, and compound literals"
 scope = "leaf"
 owner = 3420
 tests = [
+  "for-loops/body-local-in-step.reject.c",
+  "for-loops/expired-for-index.reject.c",
+  "for-loops/nested-for-shadow.run.c",
   "loop-scope/same-block-redeclaration.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
   "loop-scope/while-shadow-order.run.c",
@@ -306,6 +309,7 @@ tests = [
   "bit-precise/promotions-and-conversions.run.c",
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
   "first-native/scalar-call.run.c",
+  "for-loops/unsigned-for-wrap.run.c",
 ]
 
 [[clauses]]
@@ -620,6 +624,8 @@ title = "Primary expressions"
 scope = "preamble"
 owner = 3421
 tests = [
+  "for-loops/body-local-in-step.reject.c",
+  "for-loops/expired-for-index.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
 ]
 
@@ -689,6 +695,10 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
+  "for-loops/consecutive-for.run.c",
+  "for-loops/nested-for-shadow.run.c",
+  "for-loops/unsigned-for-wrap.run.c",
+  "for-loops/while-for-updates.run.c",
   "procedural/array-sum.run.c",
 ]
 
@@ -710,6 +720,10 @@ title = "Prefix increment and decrement operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "for-loops/consecutive-for.run.c",
+  "for-loops/nested-for-shadow.run.c",
+  "for-loops/unsigned-for-wrap.run.c",
+  "for-loops/while-for-updates.run.c",
   "procedural/histogram.run.c",
 ]
 
@@ -1261,6 +1275,7 @@ scope = "leaf"
 owner = 3419
 tests = [
   "first-native/control-flow.run.c",
+  "for-loops/while-for-updates.run.c",
   "procedural/binary-search.run.c",
   "procedural/gcd.run.c",
   "procedural/insertion-sort.run.c",
@@ -1282,6 +1297,12 @@ scope = "leaf"
 owner = 3419
 tests = [
   "first-native/control-flow.run.c",
+  "for-loops/body-local-in-step.reject.c",
+  "for-loops/consecutive-for.run.c",
+  "for-loops/expired-for-index.reject.c",
+  "for-loops/nested-for-shadow.run.c",
+  "for-loops/unsigned-for-wrap.run.c",
+  "for-loops/while-for-updates.run.c",
   "procedural/insertion-sort.run.c",
   "procedural/mixed",
 ]

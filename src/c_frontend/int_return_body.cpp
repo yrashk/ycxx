@@ -116,6 +116,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     bool nested;
     std::vector<std::pair<ast::NameId, std::optional<u32>>> previous;
   };
+  const auto leave_scope = [&](const Scope& scope) {
+    for (const auto& [name, previous] : scope.previous) {
+      if (previous) slots.at(name) = *previous;
+      else slots.erase(name);
+    }
+  };
   const auto starts_declaration = [&](u32 at) {
     return kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_signed || kind(at) == kw_unsigned;
   };
@@ -331,17 +337,38 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return success(builder.add(ast::Return{{expression, 1}}, semicolon_at + 1 - at));
   };
 
-  const auto build_assignment = [&](u32 at) -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
-    const auto slot = find_local(name_at(at));
-    if (!slot || !admitted_call_integer(in, locals[*slot].type)) return failure(unsupported_while_assignment_target, at);
+  using ParsedNode = std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError>;
+  const auto step_token = [](lex::Tk token) { return token == plusplus || token == minusminus; };
+  // These stores are always discarded. The shared prefix and assignment
+  // lvalue categories never escape the void conversion as C expression results.
+  const auto discard = [&](ast::NodeId value, u32 width) {
+    const auto void_type = ast::builtin(in, ast::Builtin::void_);
+    return builder.add(ast::builtin_conversion(value, ast::ConversionKind::to_void, void_type), width);
+  };
+  const auto operation = [&](u32 at, u32 rhs_end) -> std::expected<ast::NodeId, IntReturnBodyError> {
+    const bool prefix = step_token(kind(at));
+    const bool step = prefix || step_token(kind(at + 1));
+    const u32 target_at = at + prefix;
+    if (kind(target_at) != identifier) return failure(expected_for_step_target, target_at);
+    const auto slot = find_local(name_at(target_at));
+    if (!slot || !admitted_call_integer(in, locals[*slot].type))
+      return failure(step ? unsupported_for_step_target : unsupported_while_assignment_target, target_at);
     const auto slot_type = locals[*slot].type;
+    const auto object = int_local_designator(builder, slot_type, *slot);
+    if (step) {
+      if (at + 2 != rhs_end) return failure(unexpected_for_step_tail, at + 2);
+      // N3096 §§6.5.2.4, 6.5.3.1 (N3220 §§6.5.3.5, 6.5.4.1).
+      using U = ast::UnaryOp;
+      const auto op = prefix ? (kind(at) == plusplus ? U::pre_inc : U::pre_dec)
+                             : (kind(at + 1) == plusplus ? U::post_inc : U::post_dec);
+      const auto category = prefix ? ast::ValueCategory::lvalue : ast::ValueCategory::prvalue;
+      return discard(builder.add(ast::Unary{{slot_type, category, 0}, op, {object.node, target_at - at}}, 2), 2);
+    }
     using A = sema::Sema::AsgOp;
     const auto op = sema::assignment_operator(kind(at + 1));
     if (op != A::assign && op != A::add) return failure(expected_while_assignment, at + 1);
     const u32 rhs_at = at + 2;
-    if (kind(rhs_at) == semi) return failure(missing_assignment_value, rhs_at);
-    const auto rhs_end = expression_end(rhs_at);
-    if (kind(rhs_end) != semi) return failure(expected_semicolon, rhs_end);
+    if (rhs_at == rhs_end) return failure(missing_assignment_value, rhs_at);
     IntExpression value;
     if (op == A::add && kind(rhs_at) == star) {
       const auto read = read_indirect(rhs_at, rhs_end, true);
@@ -365,7 +392,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // (N3096 §§6.3.1.8, 6.5.16.2/3). Only the distinct pointer slot can advance.
     const auto computation = op == A::add ? *ast::usual_arithmetic(in, target, slot_type, value.type) : slot_type;
     const auto converted = convert_int_expression(builder, value, computation);
-    const auto object = int_local_designator(builder, slot_type, *slot);
     const u32 assignment_width = rhs_end - at;
     // In C the assignment result is a non-lvalue and this grammar discards it.
     // Normalize the storage operation under a void conversion. The shared RHS-first
@@ -373,30 +399,29 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // effect (N3096 §§6.5.16/3, 6.5.16.1/2; N3220 §§6.5.17.1/3, 6.5.17.2/2).
     const auto store = builder.add(ast::Assign{{slot_type, ast::ValueCategory::lvalue, 0},
         sema::Sema::assignment_node_operator(*op), {object.node, 0}, {converted, rhs_at - at}, computation}, assignment_width);
-    const auto void_type = ast::builtin(in, ast::Builtin::void_);
-    const auto discarded = builder.add(
-        ast::builtin_conversion(store, ast::ConversionKind::to_void, void_type), assignment_width);
-    const auto statement = builder.add(ast::ExprStmt{{discarded, 0}}, assignment_width + 1);
-    return success(std::pair{statement, rhs_end + 1});
+    return discard(store, assignment_width);
+  };
+  const auto operation_statement = [&](u32 at, u32 semicolon) -> ParsedNode {
+    const auto value = operation(at, semicolon);
+    if (!value) return std::unexpected(value.error());
+    const auto statement = builder.add(ast::ExprStmt{{*value, 0}}, semicolon + 1 - at);
+    return success(std::pair{statement, semicolon + 1});
   };
 
-  using ParsedNode = std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError>;
-  const auto condition = [&](u32 control_at, bool looping) -> ParsedNode {
-    if (kind(control_at + 1) != l_paren)
-      return failure(looping ? expected_while_open_paren : expected_if_open_paren, control_at + 1);
-    const u32 condition_at = control_at + 2;
-    u32 close_paren = condition_at;
+  // An unmatched ')' closes the header; parentheses within a clause
+  // belong to its expression, including calls with multiple arguments.
+  const auto clause_end = [&](u32 pos) {
     u32 depth = 0;
-    for (; ; ++close_paren) {
-      const auto token = kind(close_paren);
-      if (token == r_paren && depth == 0) break;
-      if (token == eof || token == r_brace || token == semi || token == kw_return || token == kw_else)
-        return failure(looping ? expected_while_close_paren : expected_if_close_paren, close_paren);
-      if (token == l_brace)
-        return std::unexpected(IntReturnBodyError{begin + close_paren, IntExpressionProblem::unsupported_token});
+    for (;; ++pos) {
+      const auto token = kind(pos);
+      if (token == r_paren && depth == 0) return pos;
+      if (token == eof || token == r_brace || token == semi || token == kw_return || token == kw_else ||
+          token == l_brace) return pos;
       if (token == l_paren) ++depth;
       if (token == r_paren) --depth;
     }
+  };
+  const auto condition = [&](u32 condition_at, u32 close_paren) -> std::expected<ast::NodeId, IntReturnBodyError> {
     const auto calls = call_context();
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls);
@@ -404,8 +429,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // Convert the controlling full expression by comparing its value with zero in its
     // own type (N3096 §§6.8, 6.8.4.1, 6.8.5; N3220 §§6.8.1, 6.8.5.2, 6.8.6.1).
     const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
-    const auto truth = int_truth_value(builder, *test, bool_type);
-    return success(std::pair{truth, close_paren + 1});
+    return success(int_truth_value(builder, *test, bool_type));
   };
 
   // Bound recursive statement consumers as well as descent. The outer
@@ -423,9 +447,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Each statement discards the result of one full expression. Preserve
       // the true call type for ABI lowering (N3096 §§6.3.2.2/1, 6.8.3/2).
       const auto stmt = builder.add(ast::ExprStmt{{value->node, 0}}, end_at + 1 - at);
-      return std::pair{stmt, end_at + 1};
+      return success(std::pair{stmt, end_at + 1});
     }
-    if (token == identifier) return build_assignment(at);
+    if (token == identifier || step_token(token)) {
+      const auto semicolon = expression_end(at + 1);
+      if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);
+      return operation_statement(at, semicolon);
+    }
     if (token == kw_return) {
       const auto semicolon = return_end(at);
       if (!semicolon) return std::unexpected(semicolon.error());
@@ -433,7 +461,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!result) return std::unexpected(result.error());
       return success(std::pair{*result, *semicolon + 1});
     }
-    if (token != l_brace && token != kw_if && token != kw_while)
+    if (token != l_brace && token != kw_if && token != kw_while && token != kw_for)
       return failure(unsupported_statement, at);
     if (nesting > max_nesting || stack::deep()) return failure(statement_nesting_too_deep, at);
 
@@ -456,21 +484,63 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (outer && !returns_void && !final_return) return failure(unsupported_statement, next);
       // Bindings end at the closing brace. The shared Compound ends each
       // local's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).
-      for (const auto& [name, previous] : scope.previous) {
-        if (previous) slots.at(name) = *previous;
-        else slots.erase(name);
-      }
+      leave_scope(scope);
       ++next;
       return success(std::pair{builder.add(ast::Compound{builder.list(children)}, next - at), next});
     }
 
+    if (token == kw_for) {
+      // Clause 1 runs once and introduces a scope containing both later
+      // clauses and the body (N3096 §6.8.5.3, N3220 §6.8.6.4). The shared
+      // For ends that scope on loop exit and treats an absent test as true.
+      if (kind(at + 1) != l_paren) return failure(expected_for_open_paren, at + 1);
+      Scope scope{u32(locals.size()), true, {}};
+      const u32 init_at = at + 2;
+      const auto initializer = [&]() -> ParsedNode {
+        if (starts_declaration(init_at)) return declaration(init_at, scope);
+        const auto end_at = clause_end(init_at);
+        if (kind(end_at) != semi) return failure(expected_for_header_semicolon, end_at);
+        if (init_at == end_at) return success(std::pair{builder.add(ast::ExprStmt{}, 1), end_at + 1});
+        return operation_statement(init_at, end_at);
+      }();
+      if (!initializer) return std::unexpected(initializer.error());
+      const u32 test_at = initializer->second;
+      const u32 test_end = clause_end(test_at);
+      if (kind(test_end) != semi) return failure(expected_for_header_semicolon, test_end);
+      ast::Child truth, increment;
+      if (test_at != test_end) {
+        const auto test = condition(test_at, test_end);
+        if (!test) return std::unexpected(test.error());
+        truth = {*test, test_at - at};
+      }
+      const u32 step_at = test_end + 1;
+      const u32 close = clause_end(step_at);
+      if (kind(close) != r_paren) return failure(expected_for_close_paren, close);
+      if (step_at != close) {
+        const auto value = operation(step_at, close);
+        if (!value) return std::unexpected(value.error());
+        increment = {*value, step_at - at};
+      }
+      const auto body = parse(close + 1, nesting + 1);
+      if (!body) return std::unexpected(body.error());
+      leave_scope(scope);
+      const ast::For loop{{initializer->first, init_at - at}, truth, increment, {body->first, close + 1 - at}};
+      return success(std::pair{builder.add(loop, body->second - at), body->second});
+    }
+
     const bool looping = token == kw_while;
-    const auto test = condition(at, looping);
+    if (kind(at + 1) != l_paren)
+      return failure(looping ? expected_while_open_paren : expected_if_open_paren, at + 1);
+    const u32 close = clause_end(at + 2);
+    if (kind(close) == l_brace)
+      return std::unexpected(IntReturnBodyError{begin + close, IntExpressionProblem::unsupported_token});
+    if (kind(close) != r_paren) return failure(looping ? expected_while_close_paren : expected_if_close_paren, close);
+    const auto test = condition(at + 2, close);
     if (!test) return std::unexpected(test.error());
-    const ast::Child truth{test->first, 2};
-    const auto body = parse(test->second, nesting + 1);
+    const ast::Child truth{*test, 2};
+    const auto body = parse(close + 1, nesting + 1);
     if (!body) return std::unexpected(body.error());
-    const ast::Child controlled{body->first, test->second - at};
+    const ast::Child controlled{body->first, close + 1 - at};
     u32 next = body->second;
     if (looping) {
       // The shared loop retests before every execution (N3096 §6.8.5.1).

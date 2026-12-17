@@ -1108,6 +1108,10 @@ int main() {
       "int target(void); int f(void) { int target = target; return 1; }", "target", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
   });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int *p) { for (; 0; p++) {} return 0; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_for_step_target);
+  });
   // N3096 §§6.5.2.1, 6.5.6, 6.5.16.1. A void pointer can carry an
   // address, but its pointee is incomplete and keeps its qualifiers.
   for (const auto text : {"int f(void *p) { return p + 1 == p; }", "int f(const void *p) { return 1 + p == p; }"}) {
