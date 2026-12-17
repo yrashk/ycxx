@@ -75,6 +75,8 @@ enum class DirectIntCallProblem {
 struct DirectIntCallError {
   ast::u32 token;
   DirectIntCallProblem problem;
+  // The standalone call API also retains the precise expression failure.
+  std::optional<IntExpressionProblem> argument = std::nullopt;
 };
 
 struct IntExpressionError {

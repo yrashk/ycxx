@@ -304,14 +304,28 @@ private:
         const auto arg = assignment(arg_depth);
         if (!arg) {
           const auto error = arg.error();
-          if (error.call || error.problem == IntExpressionProblem::nested_too_deeply ||
-              error.problem == IntExpressionProblem::invalid_update_target) return arg;
-          if (error.problem == IntExpressionProblem::nonzero_null_pointer_cast)
-            return fail(error.token, nonzero_pointer_argument);
-          if (error.problem == IntExpressionProblem::unsupported_address_operand)
-            return fail(error.token, unsupported_address_operand);
-          return fail(error.token, error.problem == IntExpressionProblem::invalid_integer_constant
-                                       ? invalid_integer_constant : unsupported_argument);
+          if (error.call) return arg;
+          // Keep the original constraint and token through every enclosing
+          // call. An invalid selection is not an argument conversion error.
+          using E = IntExpressionProblem;
+          switch (error.problem) {
+            case E::nested_too_deeply:
+            case E::invalid_update_target:
+            case E::expected_generic_open_paren:
+            case E::expected_generic_comma:
+            case E::unsupported_generic_controller:
+            case E::invalid_generic_type:
+            case E::unsupported_generic_type:
+            case E::expected_generic_colon:
+            case E::duplicate_generic_type:
+            case E::duplicate_generic_default:
+            case E::unmatched_generic_type:
+            case E::expected_generic_close_paren: return arg;
+            case E::nonzero_null_pointer_cast: return fail(error.token, nonzero_pointer_argument);
+            case E::unsupported_address_operand: return fail(error.token, unsupported_address_operand);
+            case E::invalid_integer_constant: return fail(error.token, invalid_integer_constant);
+            default: return fail(error.token, unsupported_argument);
+          }
         }
         depth = std::max(depth, arg_depth);
         const auto argument = pointer_value(*arg);
