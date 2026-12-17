@@ -216,7 +216,10 @@ int main() {
           "even a redeclared static function needs no definition when it is unused");
 
     for (const std::string_view body : {call,
-         std::string_view{"int consumer(int value) { if (0) return local_step(value); return value; }\n"}}) {
+         std::string_view{"int consumer(int value) { if (0) return local_step(value); return value; }\n"},
+         std::string_view{"int consumer(int value) { if (local_step(value)) return 1; return 0; }\n"},
+         std::string_view{"int consumer(int value) { return 2 + local_step(value); }\n"},
+         std::string_view{"int wrap(int); int consumer(int value) { return wrap(local_step(value)); }\n"}}) {
       const auto text = prefix + std::string(body);
       const auto input = pp::preprocess(session, text, path);
       const auto rejected = analyze(input.region, tu_owner);
@@ -357,6 +360,86 @@ int main() {
     }
   }
 
+  // N3096 §§6.3.1.3, 6.5.2.2 and 6.8.6.4. Read each parameter in its own
+  // type, convert at the prototype boundary and convert again at the return.
+  struct IntegerCase {
+    std::string_view spelling;
+    ast::Builtin type;
+  };
+  for (const auto& [spelling, type] : std::array{
+           IntegerCase{"int", ast::Builtin::int_},
+           IntegerCase{"unsigned int", ast::Builtin::unsigned_int},
+           IntegerCase{"long", ast::Builtin::long_},
+           IntegerCase{"unsigned long", ast::Builtin::unsigned_long},
+           IntegerCase{"long long", ast::Builtin::long_long},
+           IntegerCase{"unsigned long long", ast::Builtin::unsigned_long_long}}) {
+    const auto text = std::format("{0} id({0}); {0} id({0} n) {{ return n; }} int use(void) {{ return id(4); }}", spelling);
+    const auto input = pp::preprocess(session, text, "/c23-unit/typed.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 3 && (*tu)[1].definition && tu->back().definition, text);
+    if (!tu || tu->size() != 3 || !(*tu)[1].definition || !tu->back().definition) continue;
+    const auto expected = ast::builtin(in, type);
+    const auto& identity = *(*tu)[1].definition;
+    const auto slots = in.seqs.elements(identity.body.locals);
+    const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, identity));
+    check(slots.size() == 1 && slots.front().type == expected && read.info.type == expected &&
+          read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          in.ast.get<ast::LocalRef>(read.operand.id).info.type == expected, text);
+    auto value = returned_expression(in, *tu->back().definition);
+    if (type != ast::Builtin::int_) {
+      const auto to_int = in.ast.get<ast::ImplicitConversion>(value);
+      check(to_int.conversion == ast::ConversionKind::integral &&
+            to_int.info.type == ast::builtin(in, ast::Builtin::int_), "convert the call result for the caller");
+      value = to_int.operand.id;
+    }
+    const auto call = in.ast.get<ast::Call>(value);
+    const auto args = in.ast.children(call.args);
+    check(call.function == tu->front().declaration.entity && call.function == (*tu)[1].declaration.entity &&
+          call.info.type == expected && args.size() == 1, text);
+    if (args.size() != 1) continue;
+    if (type == ast::Builtin::int_) {
+      check(in.ast.is<ast::Literal>(args.front().id), "the int argument needs no conversion");
+    } else {
+      const auto argument = in.ast.get<ast::ImplicitConversion>(args.front().id);
+      check(argument.info.type == expected && argument.conversion == ast::ConversionKind::integral &&
+            in.ast.is<ast::Literal>(argument.operand.id), "convert the argument to the prototype parameter type");
+    }
+  }
+  {
+    // N3096 §§6.2.1, 6.5.2.2. The recursive references bind before the definition ends.
+    constexpr std::string_view text =
+        "unsigned long fib(unsigned long n) { if (n == 0) return 0; if (n == 1) return 1;"
+        " return fib(n - 1) + fib(n - 2); }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/fib.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto& function = tu->front();
+      const auto sum = in.ast.get<ast::Binary>(returned_expression(in, *function.definition));
+      const auto type = ast::builtin(in, ast::Builtin::unsigned_long);
+      check(sum.op == ast::BinaryOp::add && sum.info.type == type, "add in the recursive result type");
+      for (const auto child : {sum.lhs, sum.rhs}) {
+        const auto call = in.ast.get<ast::Call>(child.id);
+        const auto args = in.ast.children(call.args);
+        check(call.function == function.declaration.entity && call.info.type == type && args.size() == 1 &&
+              in.ast.is<ast::Binary>(args.front().id) && in.ast.get<ast::Binary>(args.front().id).info.type == type,
+              "each recursive argument retains its own arithmetic subtree");
+      }
+    }
+  }
+  for (const auto text : {
+           "int f(int,int); int g(void); int m(void) { return f(4,g()); }",
+           "int f(long); int m(void) { return f(4); }",
+           "int f(int); int m(void) { return f(4u); }",
+           "int g(void); int f(int x) { return x + g(); }",
+           "int g(int); int f(int x) { return g(x + 1); }",
+           "int g(void); int f(void) { if (g()) return 7; return 11; }",
+           "int get(const int *); int id(int); int f(void) { int n = 2; return id(get(&n) + 1); }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/nested.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem) {
     const auto input = pp::preprocess(session, text, "/c23-unit/error.c");
@@ -403,15 +486,15 @@ int main() {
     return has_return_problem(error, c23::IntExpressionProblem::unsupported_infix_operator);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "extern int f(int,int); extern int g(void); int m(void) { return f(4,g()); }", "g", {}, [](auto error) {
-    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+      "int f(int,int); int g(int); int m(void) { return f(4,g()); }", ")", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::wrong_argument_count);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "extern int f(long); int m(void) { return f(4); }", "f", {}, [](auto error) {
+      "extern int f(short); int m(void) { return f(4); }", "f", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "extern int f(int); int m(void) { return f(4u); }", "4u", {}, [](auto error) {
+      "extern int f(int); int m(void) { return f(4.0); }", "4.0", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -484,20 +567,36 @@ int main() {
     return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(void); int f(int x) { return x + g(); }", "g", {}, [](auto error) {
-    return has_return_problem(error, c23::IntExpressionProblem::unsupported_nested_call);
+      "int g(void); int f(int g) { return 1 + g(); }", "g", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_designator);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int); int f(int x) { return g(x + 1); }", "+", {}, [](auto error) {
-    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+      "int g(int); int f(int x) { return g(x + 1,); }", ")", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::expected_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(void); int f(void) { if (g()) return 7; return 11; }", "g", {}, [](auto error) {
-    return has_return_problem(error, c23::IntExpressionProblem::unsupported_nested_call);
+      "int f(void) { if (g()) return 7; return 11; } int g(void);", "g", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unresolved_function);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int g(int); int f(int x) { if (x) return g(missing); return 11; }", "missing", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int); int f(void) { return g(missing()); }", "missing", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unresolved_function);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int); int f(void) { int g = 1; if (g(2)) return 1; return 0; }", "g", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_designator);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int *); int f(long n) { return 1 + g(&n); }", "n", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int, ...); int f(void) { return 1 + g(2, 3); }", "g", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int pick(void); int f(int pick) { return pick(); }", "pick", {}, [](auto error) {
