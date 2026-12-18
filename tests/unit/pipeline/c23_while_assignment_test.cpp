@@ -135,14 +135,38 @@ void resident(const std::optional<std::filesystem::path>& output) {
   pl::Session fresh;
   source(fresh, file, compound);
   check(subtraction && image(fresh) == subtraction, "compound subtraction produces identical cold and resident images");
-  auto invalid = compound;
-  invalid.replace(invalid.find("count -= step"), std::string_view("count -= step").size(), "count <<= step");
+  auto shift = compound;
+  shift.replace(shift.find("return count + 40"), std::string_view("return count + 40").size(),
+                "return step >>= 1");
+  source(warm, file, shift);
+  const auto shifted = image(warm);
+  pl::Session shift_cold;
+  source(shift_cold, file, shift);
+  check(shifted && shifted != subtraction && image(shift_cold) == shifted,
+        "a shift used as a return value changes the image and agrees with a cold build");
+  auto invalid = shift;
+  invalid.replace(invalid.find("step >>= 1"), std::string_view("step >>= 1").size(),
+                  "(step >>= 1) = 1");
   source(warm, file, invalid);
   const auto& diagnosed = warm.get<pl::TuFront>(tu);
   check(diagnosed.has_errors() && diagnosed.messages.size() == 1 &&
-        diagnosed.messages.front().text == "C shift assignments are unsupported" &&
-        diagnosed.messages.front().offset == invalid.find("<<=") && !image(warm),
-        "the loop reports unsupported shift assignment before object emission");
+        diagnosed.messages.front().text == "C assignment requires a supported modifiable integer or pointer lvalue" &&
+        diagnosed.messages.front().offset == invalid.rfind("= 1") && !image(warm),
+        "the result of a C compound assignment cannot designate another store");
+  // [expr.assign] gives the same expression an lvalue result. Change only
+  // the language, then check that the C diagnosis survives the round trip.
+  pp::Config cpp;
+  cpp.target = &ycxx::ast::x86_64_linux;
+  cpp.standard = ycxx::lex::SourceStandard::cxx26;
+  warm.set_source(tu, file, invalid, "while-assignment.o", {}, cpp);
+  check(image(warm).has_value(), "C++ can assign to the result of a compound shift");
+  source(warm, file, invalid);
+  const auto& again = warm.get<pl::TuFront>(tu);
+  check(again.has_errors() && again.messages.size() == 1 &&
+        again.messages.front().offset == invalid.rfind("= 1") && !image(warm),
+        "switching back to C restores the lvalue diagnostic");
+  source(warm, file, shift);
+  check(shifted && image(warm) == shifted, "repair restores the shift value image");
   source(warm, file, compound);
   check(subtraction && image(warm) == subtraction, "repair restores the compound subtraction image");
   source(warm, file, initial);
@@ -236,10 +260,12 @@ int main(int argc, char** argv) {
     // N3096 §§6.5.16, 6.5.16.1 and [expr.assign]. The slot is inert,
     // so narrowing and storing the RHS should produce the same L1.
     equivalent_loop("unsigned int l1_store(unsigned long n) { unsigned int low = 0; low = n; return low; }");
-    equivalent_loop("int l1_for(void) { int sum = 0; for (int i = 5; i; --i) sum += i; return sum; }");
+    // Keep a literal RHS for exact L1 comparisons. With two reads the
+    // frontends may legitimately thread the load states in opposite orders.
+    equivalent_loop("int l1_for(void) { int sum = 0; for (int i = 5; i; --i) sum += 2; return sum; }");
     // N3096 §6.5.17 and [expr.comma]. All operands are discarded in these positions.
-    equivalent_loop("int l1_comma(void) { int i=1; int n=0; for (i=2, n=i; i; --i, n+=i) "
-                    "n++, n+=i, ++n; return n; }");
+    equivalent_loop("int l1_comma(void) { int i=1; int n=0; for (i=2, n=i; i; --i, n+=2) "
+                    "n++, n+=2, ++n; return n; }");
     // N3096 §6.5.17 and [expr.comma]. Use prvalues on the right in
     // both languages so that the comparison has identical value categories.
     equivalent_loop("int l1_value_comma(int n) { if (n ^ 1, n & 1) return n | 2, n ^ 3; return n & 1, 0; }");

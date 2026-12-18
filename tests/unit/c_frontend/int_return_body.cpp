@@ -1,6 +1,7 @@
 // Feed shared preprocessing token fixtures directly to the C body analyzer and common IR generator.
 import std;
 import ycxx.ast;
+import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
 import ycxx.c23.int_expression;
 import ycxx.c23.int_return_body;
@@ -1063,7 +1064,7 @@ int main() {
           "pointer equality produces C int before the loop tests its truth");
     const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id).expr;
     const auto ignored = in.ast.get<ast::ImplicitConversion>(expr.id);
-    const auto add = in.ast.get<ast::Assign>(ignored.operand.id);
+    const auto add = in.ast.get<ast::ScalarAssign>(ignored.operand.id);
     const auto read = in.ast.get<ast::ImplicitConversion>(add.rhs.id);
     const auto deref = in.ast.get<ast::Unary>(read.operand.id);
     const auto increment = in.ast.get<ast::Unary>(deref.operand.id);
@@ -1142,21 +1143,119 @@ int main() {
            std::pair{"+=", ast::AssignOp::add}, std::pair{"-=", ast::AssignOp::sub},
            std::pair{"*=", ast::AssignOp::mul}, std::pair{"/=", ast::AssignOp::div},
            std::pair{"%=", ast::AssignOp::rem}, std::pair{"&=", ast::AssignOp::bit_and},
-           std::pair{"^=", ast::AssignOp::bit_xor}, std::pair{"|=", ast::AssignOp::bit_or}}) {
-    const auto text = std::format("int f(void) {{ int n=0; while (n) n {} 1UL; return n; }}", token);
+           std::pair{"^=", ast::AssignOp::bit_xor}, std::pair{"|=", ast::AssignOp::bit_or},
+           std::pair{"<<=", ast::AssignOp::shl}, std::pair{">>=", ast::AssignOp::shr}}) {
+    const auto text = std::format("int f(void) {{ int n=2; n {0} 1UL; return n {0} 1UL; }}", token);
     const auto input = pp::preprocess(text, "compound.c");
     const auto body = analyze(input.region);
     check(input.diags.empty() && body, "integer compound assignment with a wider right operand");
     if (body) {
       const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
-      const auto loop = in.ast.get<ast::While>(stmts[1].id);
-      const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
+      const auto expr = in.ast.get<ast::ExprStmt>(stmts[1].id);
       const auto discarded = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
-      const auto update = in.ast.get<ast::Assign>(discarded.operand.id);
-      check(discarded.conversion == ast::ConversionKind::to_void && update.op == op &&
-            update.info.type == int_type && update.computation == ast::builtin(in, ast::Builtin::unsigned_long) &&
-            update.lhs.at == 0 && update.rhs.at == 2 && in.ast.width(discarded.operand.id) == 3, text);
+      const auto returned = in.ast.get<ast::Return>(stmts.back().id).value;
+      const auto update = in.ast.get<ast::ScalarAssign>(discarded.operand.id);
+      const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+      const bool shift = op == ast::AssignOp::shl || op == ast::AssignOp::shr;
+      check(discarded.conversion == ast::ConversionKind::to_void && discarded.operand.id == returned.id &&
+            update.op == op && update.info.category == ast::ValueCategory::prvalue &&
+            update.info.type == int_type && update.computation == (shift ? int_type : wide) &&
+            in.ast.get<ast::Literal>(update.rhs.id).info.type == wide &&
+            update.lhs.at == 0 && update.rhs.at == 2 && in.ast.width(returned.id) == 3, text);
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body), text);
     }
+  }
+
+  // N3096 §§6.3.1.1, 6.5.7 and 6.5.16.2. The outer addition consumes
+  // the converted result of the inner shift, including conversion to bool.
+  for (const auto& [name, kind] : std::array{
+           std::pair{"unsigned char", ast::Builtin::unsigned_char}, std::pair{"bool", ast::Builtin::bool_}}) {
+    const auto text = std::format("int f(void) {{ int n=2; {} b=1; unsigned char k=8; return n += b <<= k; }}", name);
+    const auto input = pp::preprocess(text, "compound-chain.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto stmt = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts).back();
+    const auto outer = in.ast.get<ast::ScalarAssign>(in.ast.get<ast::Return>(stmt.id).value.id);
+    const auto widen = in.ast.get<ast::ImplicitConversion>(outer.rhs.id);
+    const auto inner = in.ast.get<ast::ScalarAssign>(widen.operand.id);
+    const auto count = in.ast.get<ast::ImplicitConversion>(inner.rhs.id);
+    const auto small = ast::builtin(in, kind);
+    check(outer.op == ast::AssignOp::add && widen.info.type == int_type &&
+          inner.op == ast::AssignOp::shl && inner.info.type == small && inner.computation == int_type &&
+          count.info.type == int_type && count.conversion == ast::ConversionKind::integral, text);
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body), text);
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    std::vector<ir::NodeId> stores;
+    for (auto node : graph.nodes_of(ir::BlockId{0}))
+      if (graph.node(node).op == ir::Op::store) stores.push_back(node);
+    check(stores.size() == 5 && std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) == 3, text);
+    if (stores.size() != 5) continue;
+    const auto stored = graph.operands_of(stores[3]).back();
+    const auto result = graph.operands_of(stores[4]).back();
+    const auto sum = ir::NodeId(graph.value(result).def);
+    const auto extension = ir::NodeId(graph.value(graph.operands_of(sum).back()).def);
+    check(graph.value(stored).type == ir::Ty::of(small) &&
+          graph.node(ir::NodeId(graph.value(stored).def)).op ==
+              (kind == ast::Builtin::bool_ ? ir::Op::tobool : ir::Op::iconv) &&
+          graph.node(sum).op == ir::Op::add && graph.operands_of(extension).front() == stored &&
+          graph.operands_of(graph.terminator(ir::BlockId{0})).back() == result, text);
+  }
+
+  // Both operands write distinct objects. Read and update the same indexed
+  // element once, after evaluating its index exactly once.
+  {
+    constexpr auto text = "int f(void) { int a[] = {3}; int i=0, j=2; return a[i++] += j++; }";
+    const auto input = pp::preprocess(text, "compound-effects.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body), text);
+      if (lowered) {
+        const auto& graph = lowered->body;
+        const auto& nodes = graph.nodes;
+        const auto begin_group = std::ranges::find(nodes, ir::Op::useq__begin, &ir::Node::op);
+        const auto next = std::ranges::find(nodes, ir::Op::useq__next, &ir::Node::op);
+        const auto end = std::ranges::find(nodes, ir::Op::useq__end, &ir::Node::op);
+        const auto last = std::ranges::find_last(nodes, ir::Op::store, &ir::Node::op).begin();
+        check(begin_group < next && next < end && end < last && last != nodes.end() &&
+              std::ranges::count(begin_group, next, ir::Op::load, &ir::Node::op) == 2 &&
+              std::ranges::count(next, end, ir::Op::load, &ir::Node::op) == 1 &&
+              std::ranges::count(begin_group, next, ir::Op::store, &ir::Node::op) == 1 &&
+              std::ranges::count(next, end, ir::Op::store, &ir::Node::op) == 1 &&
+              std::ranges::count(end, nodes.end(), ir::Op::store, &ir::Node::op) == 1, text);
+        if (begin_group < next && next < end && end < last && last != nodes.end()) {
+          const auto load = std::ranges::find_last(begin_group, next, ir::Op::load, &ir::Node::op).begin();
+          const auto stored = graph.operands_of(ir::NodeId(last - nodes.begin()));
+          check(load != next && graph.operands_of(ir::NodeId(load - nodes.begin())).back() == stored[1] &&
+                graph.operands_of(graph.terminator(ir::BlockId{0})).back() == stored.back(), text);
+        }
+      }
+    }
+  }
+
+  for (const auto text : {"int f(void) { int n=4; int *p=&n; p += 1; return *(p -= 1U); }",
+                          "int f(void) { int n=4; int *p=&n; p -= 0; return *(p += 0U); }"}) {
+    const auto input = pp::preprocess(text, "compound-pointer.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body), text);
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    int offsets = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op != ir::Op::ptr_add) continue;
+      const auto scale = graph.imms_of(node);
+      check(scale.size() == 1 && scale.front() == std::to_underlying(int_type), text);
+      ++offsets;
+    }
+    check(offsets == 2, text);
   }
 
   for (const auto& [pointer, operand, problem, token] : std::array{
@@ -1464,7 +1563,7 @@ int main() {
       return discarded.operand.id;
     };
     const auto step = in.ast.get<ast::ScalarAssign>(store(loop.increment.id));
-    const auto update = in.ast.get<ast::Assign>(store(in.ast.get<ast::ExprStmt>(loop.body.id).expr.id));
+    const auto update = in.ast.get<ast::ScalarAssign>(store(in.ast.get<ast::ExprStmt>(loop.body.id).expr.id));
     check(step.info.category == ast::ValueCategory::prvalue && update.op == ast::AssignOp::add,
           "distinguish the simple iteration assignment from the compound body update");
     check(truth.conversion == ast::ConversionKind::boolean && read_slot(truth.operand.id) == slot &&
@@ -1538,9 +1637,9 @@ int main() {
             "preserve each right operand position in a left-associated chain");
       check(in.ast.is<ast::ScalarAssign>(effect(init.lhs)) && in.ast.is<ast::ScalarAssign>(effect(init.rhs)) &&
             in.ast.get<ast::Unary>(effect(step.lhs)).op == ast::UnaryOp::pre_dec &&
-            in.ast.get<ast::Assign>(effect(step.rhs)).op == ast::AssignOp::add &&
+            in.ast.get<ast::ScalarAssign>(effect(step.rhs)).op == ast::AssignOp::add &&
             in.ast.get<ast::Unary>(effect(inner.lhs)).op == ast::UnaryOp::post_inc &&
-            in.ast.get<ast::Assign>(effect(inner.rhs)).op == ast::AssignOp::add &&
+            in.ast.get<ast::ScalarAssign>(effect(inner.rhs)).op == ast::AssignOp::add &&
             in.ast.get<ast::Unary>(effect(outer.rhs)).op == ast::UnaryOp::pre_inc, text);
       const auto lowered = generate(*body, start);
       check(lowered && ir::verify(lowered->body).has_value() &&
@@ -1750,7 +1849,6 @@ int main() {
   expect_failure("int f(void) { int x = 1; while (0) { int x = x; } return x; }",
                  IntReturnBodyProblem::self_initializer, 14);
   expect_failure("int f(void) { while (0) { int n=0; } return n; }", c23::IntExpressionProblem::unresolved_identifier, 13);
-  expect_failure("int f(void) { int x = 1; return x += 1; }", c23::IntExpressionProblem::unsupported_infix_operator, 8);
   expect_failure("int f(void) { static int x = 1; return x; }", IntReturnBodyProblem::unsupported_statement, 1);
   expect_failure("int f(void) { return 1uz; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
   expect_failure("int f(void) { return 9223372036854775808; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
@@ -1839,9 +1937,7 @@ int main() {
                  IntReturnBodyProblem::expected_close_brace, 19);
   expect_failure("int f(void) { while (1) n=0; return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 5);
   expect_failure("int f(void) { int n=2; while(n) n+=step(); return n; }",
-                 c23::IntExpressionProblem::unsupported_nested_call, 12);
-  expect_failure("int f(void) { int n=2; while(n) n<<=1; return n; }",
-                 IntReturnBodyProblem::unsupported_loop_shift_assignment, 11);
+                 c23::DirectIntCallProblem::unresolved_function, 12);
   expect_failure("int f(void) { int n=2; while(n) n%=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
   expect_failure("int f(void) { int n=2; while(n) n=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
   expect_failure("int f(void) { int n=2; while(n) n=1 }", IntReturnBodyProblem::expected_semicolon, 13);
