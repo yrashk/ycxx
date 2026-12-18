@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 288 C23 cases
-(13 preprocessing, 14 acceptance, 121 rejection and 140 execution) and 10
+The [standalone runner][#3502] discovers 296 C23 cases
+(13 preprocessing, 14 acceptance, 126 rejection and 143 execution) and 10
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 286 distinct fixtures to 97 clause entries. These include
-284 standalone C cases and two multi-source directories,
+The inventory maps 294 distinct fixtures to 97 clause entries. These include
+292 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -269,6 +269,11 @@ value in separate evaluations. Narrow wrap cases assume 8-bit bytes and
 16-bit shorts. The boolean cases require nonzero conversion of both
 −1 and 2. Taking the address of a prefix result distinguishes the C
 constraint from the C++ lvalue control.
+
+Narrow function signatures (#4107) distinguish plain, signed and
+unsigned character types. C callers and providers exchange twelve
+arguments with C++ peers. The fixtures require 8-bit bytes and 16-bit
+shorts and check boolean conversion before narrowing.
 
 ## Procedural C workloads
 

@@ -337,6 +337,8 @@ tests = [
   "first-native/scalar-call.run.c",
   "for-loops/unsigned-for-wrap.run.c",
   "index-update/unsigned-index-updates.run.c",
+  "narrow-abi/plain-vs-signed.reject.c",
+  "narrow-abi/plain-vs-unsigned.reject.c",
 ]
 
 [[clauses]]
@@ -404,6 +406,9 @@ tests = [
   "bit-precise/advertised-limit.accept.c",
   "bit-precise/promotions-and-conversions.run.c",
   "byte-range/literal-walk.run.c",
+  "narrow-abi/c-caller.run.c",
+  "narrow-abi/c-provider.run.c",
+  "narrow-abi/nested-conversions.run.c",
   "narrow-locals/character-promotion.run.c",
   "narrow-locals/qualified-casts.run.c",
   "narrow-locals/short-promotion.run.c",
@@ -420,6 +425,9 @@ owner = 3421
 tests = [
   "expressions/integer-casts/scalar-conversions.run.c",
   "first-native/boolean-short-circuit.run.c",
+  "narrow-abi/c-caller.run.c",
+  "narrow-abi/c-provider.run.c",
+  "narrow-abi/nested-conversions.run.c",
   "narrow-locals/boolean-width.run.c",
   "update-values/boolean-update.run.c",
 ]
@@ -436,6 +444,9 @@ tests = [
   "expressions/assignment-values/converted-chain.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
+  "narrow-abi/c-caller.run.c",
+  "narrow-abi/c-provider.run.c",
+  "narrow-abi/nested-conversions.run.c",
   "narrow-locals/character-promotion.run.c",
   "narrow-locals/short-promotion.run.c",
   "string-compare/automatic-promotion.run.c",
@@ -808,6 +819,10 @@ tests = [
   "index-update/signed-index-stores.run.c",
   "index-update/signed-to-unsigned-argument.reject.c",
   "index-update/unsigned-to-signed-argument.reject.c",
+  "narrow-abi/c-caller.run.c",
+  "narrow-abi/c-provider.run.c",
+  "narrow-abi/missing-argument.reject.c",
+  "narrow-abi/nested-conversions.run.c",
   "null-values/nonconstant-argument.reject.c",
   "null-values/nonzero-argument.reject.c",
   "null-values/nullptr-to-int.reject.c",
@@ -1262,6 +1277,9 @@ tests = [
   "external-int/rank-conflict.reject.c",
   "external-int/signedness-conflict.reject.c",
   "loop-scope/same-block-redeclaration.reject.c",
+  "narrow-abi/plain-vs-signed.reject.c",
+  "narrow-abi/plain-vs-unsigned.reject.c",
+  "narrow-abi/promoted-prototype.reject.c",
   "pointer-typedef/changed-pointee.reject.c",
   "pointer-typedef/dropped-pointer-qualifier.reject.c",
   "pointer-typedef/moved-qualifier.reject.c",
@@ -1432,6 +1450,9 @@ scope = "leaf"
 owner = 3420
 tests = [
   "first-native/empty-parameter-list.reject.c",
+  "narrow-abi/plain-vs-signed.reject.c",
+  "narrow-abi/plain-vs-unsigned.reject.c",
+  "narrow-abi/promoted-prototype.reject.c",
   "pointer-typedef/changed-prototype.reject.c",
   "pointer-typedef/qualified-prototypes.accept.c",
   "pointer-typedef/void-prototype.run.c",
@@ -1801,6 +1822,9 @@ owner = 3419
 tests = [
   "hosted-return/bare-return.reject.c",
   "hosted-return/conditional-explicit.run.c",
+  "narrow-abi/bare-return.reject.c",
+  "narrow-abi/c-provider.run.c",
+  "narrow-abi/nested-conversions.run.c",
   "string-compare/guarded-terminal-loop.run.c",
   "string-compare/missing-return-value.reject.c",
 ]

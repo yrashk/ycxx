@@ -34,15 +34,7 @@ bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
          (ast::is_void(in, element) && sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_));
 }
 
-bool admitted_call_integer(const ast::Interners& in, ast::QualType type) {
-  const auto b = ast::builtin_of(in, type);
-  using enum ast::Builtin;
-  return ast::cv_of(type) == ast::Cv::none &&
-         (b == int_ || b == unsigned_int || b == long_ || b == unsigned_long ||
-          b == long_long || b == unsigned_long_long);
-}
-
-bool modifiable_local_integer(const ast::Interners& in, ast::QualType type) {
+bool admitted_integer_value(const ast::Interners& in, ast::QualType type) {
   const auto b = ast::builtin_of(in, type);
   return ast::cv_of(type) == ast::Cv::none && b &&
          (*b == ast::Builtin::bool_ || *b == ast::Builtin::char_ ||
@@ -273,7 +265,7 @@ private:
     const bool discarded_void = use == ExpressionUse::discarded_call && ast::is_void(in_, fn.ret);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
-        (!discarded_void && !admitted_call_integer(in_, fn.ret)))
+        (!discarded_void && !admitted_integer_value(in_, fn.ret)))
       return fail(begin, unsupported_prototype);
     const auto params = in_.seqs.elements(fn.params);
     const auto prior_effects = effect_count_;
@@ -291,7 +283,7 @@ private:
         // or an existing pointer value still needs the supported subset.
         const bool pointer_param = ast::is_pointer(in_, param);
         const bool null_only = pointer_param && !admitted_call_pointer(in_, param);
-        if (!pointer_param && !admitted_call_integer(in_, param)) return fail(begin, unsupported_prototype);
+        if (!pointer_param && !admitted_integer_value(in_, param)) return fail(begin, unsupported_prototype);
         u32 arg_depth = 0;
         const auto arg = assignment(arg_depth);
         if (!arg) {
@@ -307,7 +299,9 @@ private:
         }
         depth = std::max(depth, arg_depth);
         const auto argument = pointer_value(*arg);
-        // Prototype arguments convert as if by assignment (N3096 §6.5.2.2/2,6).
+        // N3096 §6.5.2.2/2,6. Convert as for assignment to each declared
+        // parameter. A prototype keeps narrow values at their own rank.
+        // Target-specific register extension belongs to ABI lowering.
         ast::NodeId value;
         if (pointer_param && argument.literal_token) {
           const auto converted = null_pointer(argument, param);
@@ -326,7 +320,7 @@ private:
           if (is_nullptr(argument)) return fail(*argument.literal_token, nullptr_requires_pointer);
           if (ast::is_pointer(in_, argument.type))
             return fail(at, region_.tokens[at].kind == Tk::amp ? incompatible_address_argument : unsupported_argument);
-          value = convert_int_expression(builder_, argument, param);
+          value = integer_store_value(in_, builder_, argument, param);
         }
         args.push_back({value, at - begin});
         if (kind() == Tk::r_paren) break;
@@ -526,7 +520,7 @@ private:
     const auto type = object.type;
     const bool pointer = admitted_call_pointer(in_, type) && ast::cv_of(type) == ast::Cv::none &&
                          !ast::is_void(in_, ast::pointee_of(in_, type));
-    if (object.category != ast::ValueCategory::lvalue || (!pointer && !modifiable_local_integer(in_, type)))
+    if (object.category != ast::ValueCategory::lvalue || (!pointer && !admitted_integer_value(in_, type)))
       return failure_at(op_at, invalid_update_target);
     if (!unevaluated) ++effect_count_;
     using U = ast::UnaryOp;
@@ -776,7 +770,7 @@ private:
         node = builder_.get<ast::Paren>(node).operand.id;
       const bool pointer = admitted_call_pointer(in_, value->type) && ast::cv_of(value->type) == ast::Cv::none;
       if (ast::kind_of(node) != ast::Nodes::index_of<ast::LocalRef>() ||
-          value->category != ast::ValueCategory::lvalue || (!pointer && !modifiable_local_integer(in_, value->type)))
+          value->category != ast::ValueCategory::lvalue || (!pointer && !admitted_integer_value(in_, value->type)))
         return failure(invalid_assignment_target);
       if (stores.size() == max_depth) return failure_at(stores.front().equal, nested_too_deeply);
       stores.push_back({*value, start, pos_, depth});
