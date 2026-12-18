@@ -112,10 +112,11 @@ using LookupReturnFunction = std::function_ref<const ast::DeclSema*(ast::NameId)
 using NoteFunctionUse = std::function_ref<void(ast::NameId, ast::u32, ast::Linkage)>;
 
 struct IntCallContext {
-  LookupReturnFunction lookup;
-  std::optional<NoteFunctionUse> note_use;
-  std::span<const ast::LocalRec> locals;
-  std::function_ref<bool(ast::NameId)> hidden;
+  // File-scope assertions need only the visible type and object names.
+  std::optional<LookupReturnFunction> lookup = std::nullopt;
+  std::optional<NoteFunctionUse> note_use = std::nullopt;
+  std::span<const ast::LocalRec> locals = {};
+  std::optional<std::function_ref<bool(ast::NameId)>> hidden = std::nullopt;
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
   std::optional<LookupTypedef> lookup_typedef = std::nullopt;
   std::optional<LookupIntObject> lookup_object = std::nullopt;

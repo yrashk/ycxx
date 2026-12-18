@@ -96,7 +96,7 @@ bool invalid_constant_operand(IntExpressionProblem problem) {
 
 std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_static_assertion(
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::ItemId item,
-    const pp::Region& region, ast::u32 begin, std::pmr::memory_resource* arena) {
+    const pp::Region& region, ast::u32 begin, std::pmr::memory_resource* arena, const IntCallContext& scope) {
   using ast::u32;
   using enum lex::Tk;
   using enum TranslationUnitProblem;
@@ -122,15 +122,15 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
   ++pos;
 
   // N3096 §6.6/3,4,8 and §6.7.11: check the operand subset before evaluation.
-  // This parser invocation admits ordinary integer constants but has no object or call bindings,
-  // including in operands that the interpreter will skip. Interpret only the typed predicate.
+  // sizeof checks types at this declaration. No evaluated object read
+  // or call reaches the typed predicate, even in a skipped branch.
   using Kind = StaticAssertionError::Kind;
   // Bound draft nodes as in function bodies, including the final predicate.
   if (pos - begin > ast::max_node_index / 8)
     return fail(begin, StaticAssertionError{Kind::unsupported, {}});
   ast::Builder builder(in, arena);
   const auto condition = analyze_int_expression(in, builder, target, region, condition_begin, condition_end,
-                                                std::nullopt, nullptr, ExpressionUse::integer_constant);
+                                                std::nullopt, &scope, ExpressionUse::integer_constant);
   if (!condition) {
     const auto error = condition.error();
     const auto category = invalid_constant_operand(error.problem) ? Kind::ineligible : Kind::unsupported;
@@ -240,6 +240,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!object) return std::nullopt;
     return ast::DeclRef{{in.canonical(object->type), ast::ValueCategory::lvalue, 0}, object->entity};
   };
+  const IntCallContext assertion_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object};
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
     if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
@@ -252,7 +253,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   while (kind(pos) != eof) {
     const u32 begin = pos;
     if (kind(pos) == kw_static_assert) {
-      const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena);
+      const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
+                                                      assertion_scope);
       if (!assertion) return std::unexpected(assertion.error());
       result.static_assertions.emplace_back(begin, assertion->first);
       pos = assertion->second;

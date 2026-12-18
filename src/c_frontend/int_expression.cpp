@@ -283,11 +283,11 @@ private:
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
     };
     const u32 begin = pos_;
-    if (constant_ || !calls_)
+    if (constant_ || !calls_ || !calls_->lookup)
       return failure(IntExpressionProblem::unsupported_nested_call);
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
-    if (calls_->hidden(name)) return fail(begin, unsupported_designator);
-    const auto* decl = calls_->lookup(name);
+    if (calls_->hidden && (*calls_->hidden)(name)) return fail(begin, unsupported_designator);
+    const auto* decl = (*calls_->lookup)(name);
     if (!decl || decl->entity == ast::EntityId::none) return fail(begin, unresolved_function);
     const auto type = in_.canonical(decl->type);
     if (decl->kind != ast::DeclKind::function ||
@@ -497,10 +497,10 @@ private:
       case Tk::identifier: {
         if (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren)
           return call(depth, ExpressionUse::integer_value);
-        // The assertion subset has no named constants. A name inside
-        // sizeof may be valid but needs a declaration to supply its type.
-        if (constant_) return failure(unevaluated_ ? unsupported_identifier_operand : unresolved_identifier);
-        if (!resolve_) return failure(unresolved_identifier);
+        // N3096 §6.6/8. Only an unevaluated sizeof operand can use
+        // the type of a visible object in the closed integer subset.
+        if (constant_ && !unevaluated_) return failure(unresolved_identifier);
+        if (constant_ && (!calls_ || !calls_->lookup_object)) return failure(unsupported_identifier_operand);
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
         // N3096 §6.3.2.1. Completed arrays decay here. Scalar objects
         // remain designators until the surrounding operator is known.
@@ -519,7 +519,8 @@ private:
             }
           }
         }
-        const auto index = (*resolve_)(name);
+        const auto index = resolve_ ? (*resolve_)(name)
+                                    : std::expected<u32, IntExpressionProblem>(std::unexpect, unresolved_identifier);
         if (!index) {
           // An unsupported local or self-reference still hides an outer object.
           if (index.error() != unresolved_identifier || !calls_ || !calls_->lookup_object)
