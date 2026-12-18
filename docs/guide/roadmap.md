@@ -59,9 +59,11 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   continue in [#209](https://github.com/yrashk/ycxx/issues/209), and native library module integration
   continues in [#2899](https://github.com/yrashk/ycxx/issues/2899).
 
-- Native C23, beginning with per-source language selection, resident cache isolation and
-  an independent conformance corpus. The first executable milestone uses the existing native
-  Linux x86-64 pipeline. [#3414](https://github.com/yrashk/ycxx/issues/3414)
+- [Experimental C23](c23.md) builds small native executables and mixed C/C++ programs
+  on x86-64 Linux. The [procedural milestone](https://github.com/yrashk/ycxx/issues/4082)
+  extends declarations, expressions, loops, pointers and arrays. The
+  [C23 epic](https://github.com/yrashk/ycxx/issues/3414) also tracks advanced types,
+  library and ABI integration, independent tests, external suites and real projects.
 
 - OpenMP 6.1 for C++. On hosted x86-64 Linux, compile and link with `-fopenmp=experimental`
   to use the supported CPU parallel regions, static loop reductions, and `<omp.h>` team queries.

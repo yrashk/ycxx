@@ -3,6 +3,24 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Experimental native C23 (#3414, 2026-12-18)
+
+- The [C23 guide](docs/guide/c23.md) shows how to run
+  [CRC32](tests/own/c23/procedural/crc32.run.c) and a
+  [two-file C library with a C++ caller](tests/own/c23/procedural/mixed).
+  At [`503b6db0d`](https://github.com/yrashk/ycxx/issues/3414#issuecomment-7828464543),
+  x86-64 Linux passed 9/11 [procedural workloads](https://github.com/yrashk/ycxx/issues/4082).
+  Across spec, GCC and Clang profiles, 54/66 cold and resident executions
+  and 27/33 edit and recovery checks passed. String comparison and string
+  length failed in every profile.
+- The [regular driver](https://github.com/yrashk/ycxx/actions/runs/50212215521)
+  at that revision passed 13 preprocessing cases and marked 102 cases
+  unsupported on each of Linux x86-64, Linux ARM64 and macOS ARM64.
+  The [public report](https://ycxx.org/c23/) tracks those results separately
+  from the opt-in native workloads. All 1,296 freestanding cold and resident
+  comparisons agreed, including matching failures. These comparisons
+  do not measure ARM64 execution.
+
 ## Standard headers used: the header sweep (#787, #3714, 2026-12-11)
 
 - `tools/header-sweep/header-sweep` runs three sweeps and prints one row per header or program:
