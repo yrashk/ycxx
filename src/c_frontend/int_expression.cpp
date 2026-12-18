@@ -135,13 +135,17 @@ public:
     }
     const auto begin = pos_;
     auto expr = stop_at_comma ? assignment(depth) : comma_expression(depth);
-    if (expr && !complete()) return invalid_continuation();
-    if (expr && calls_ && calls_->pointer_destination)
-      return pointer_store_value(*expr, *calls_->pointer_destination, begin);
-    if (expr && is_nullptr(*expr))
+    if (!expr) return expr;
+    if (!complete()) return invalid_continuation();
+    const auto destination = calls_ ? calls_->destination : std::nullopt;
+    if (destination && ast::is_pointer(in_, *destination))
+      return pointer_store_value(*expr, *destination, begin);
+    if (is_nullptr(*expr))
       return failure_at(*expr->literal_token, IntExpressionProblem::unsupported_literal_type);
-    if (expr && ast::is_pointer(in_, expr->type))
+    if (ast::is_pointer(in_, expr->type))
       return failure_at(root_, IntExpressionProblem::unsupported_identifier_operand);
+    if (destination)
+      return IntExpression{integer_store_value(in_, builder_, *expr, *destination), ast::without_cv(*destination)};
     return expr;
   }
 
@@ -275,7 +279,7 @@ private:
     const bool discarded_void = use == ExpressionUse::discarded_call && ast::is_void(in_, fn.ret);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
-        (!discarded_void && !admitted_integer_value(in_, fn.ret)))
+        (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret)))
       return fail(begin, unsupported_prototype);
     const auto params = in_.seqs.elements(fn.params);
     const auto prior_effects = effects_;
@@ -1144,6 +1148,8 @@ ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder,
                                 ast::QualType destination) {
   // Both drafts §§6.3.1.2–3. Test the entire source value against zero
   // before any narrowing. An existing bool value is already normalized.
+  // On supported targets signed narrowing interprets the low bits at
+  // destination width as two's complement.
   const auto type = ast::without_cv(destination);
   if (ast::builtin_of(in, type) == ast::Builtin::bool_ && ast::without_cv(value.type) != type)
     return int_truth_value(builder, value, type);

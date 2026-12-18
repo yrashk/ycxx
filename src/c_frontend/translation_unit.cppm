@@ -66,6 +66,9 @@ struct FileScopeFunction {
   ast::u32 begin;
   ast::u32 end;
   std::optional<FunctionDefinition> definition;
+  // DeclSema has the canonical signature. Preserve aliases on the result
+  // itself and on the pointed-to type in a direct pointer declarator.
+  ast::QualType written_return_type;
 };
 
 struct FileScopeIntInitializer {
