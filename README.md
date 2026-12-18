@@ -1,6 +1,6 @@
 # ycxx
 
-**An independent, resident C++26 compiler.** [ycxx.org](https://ycxx.org) · its standard library: [libycxx.org](https://libycxx.org)
+**An independent, resident C++26 compiler with [experimental C23 support](docs/guide/c23.md).** [ycxx.org](https://ycxx.org) · its standard library: [libycxx.org](https://libycxx.org)
 
 ycxx is being built to compile C++26 from source to linked executables by itself: preprocessor,
 front end, constant evaluator, code generator, object writer and linker. It is designed not to
@@ -26,6 +26,7 @@ executable passes its self-check.
 **Pre-0.1.** See [STATUS.md](STATUS.md) for what works today. CI publishes the
 [C++26 feature map](https://github.com/yrashk/ycxx/issues/282) with measured case totals.
 The [interactive map](https://ycxx.org/features/) shows the named results behind each feature.
+See [C23 test results](https://ycxx.org/c23/) for the separate C measurements.
 
 <p align="center">
 <a href="https://github.com/yrashk/ycxx/issues/282">
@@ -40,6 +41,8 @@ The [interactive map](https://ycxx.org/features/) shows the named results behind
 
 - **The C++26 working draft as the specification.** Core language ([lex] through [except]),
   preprocessing ([cpp]) and the resolutions of the Core Working Group's issues list.
+- **Native C23** under ISO/IEC 9899:2024, sharing semantic operations and native code
+  generation with C++26. [C23 roadmap](https://github.com/yrashk/ycxx/issues/3414)
 - **Resident and incremental.** A query-based engine with recorded dependencies, early cutoff
   and futures: an edit costs work proportional to what it changes, not to the size of the
   translation units that include it. Template instantiations, parsed headers and module
