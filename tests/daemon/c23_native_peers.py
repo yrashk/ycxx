@@ -82,9 +82,13 @@ void retain_text(char *, const char *);
 int check_retained(void);
 int check_guards(void);
 unsigned long guarded_byte(const unsigned char *, unsigned long);
-int test_guards(const unsigned char *p) {
+int byte_order(unsigned char *, const unsigned char *);
+int test_guards(unsigned char *before, unsigned char *p, const unsigned char *end) {
     if (guarded_byte(0, 0x100000001UL) != 1) return 32;
     if (!p || guarded_byte(p, 0x100000001UL) != 0x100000008UL) return 33;
+    if (!(before < p) || before >= p || !(p > before) || p <= before) return 35;
+    if (byte_order(before, p) != 3 || byte_order(p, before) != 12) return 36;
+    if (byte_order(p, p) != 10 || byte_order(p, end) != 3) return 37;
     return 0;
 }
 void publish_text(void) { retain_text("A\\0B", ""); }
@@ -196,6 +200,9 @@ unsigned long guarded_byte(const unsigned char *p, unsigned long base) {
     if (!p) return ((fallback));
     return base + p[0];
 }
+int byte_order(unsigned char *a, const unsigned char *b) {
+    return (a < b) + 2 * (a <= b) + 4 * (a > b) + 8 * (a >= b);
+}
 int narrow_args(char a, signed char b, unsigned char c, short d, unsigned short e, _Bool reg_flag,
                 char g, signed char h, unsigned char i, short j, unsigned short k, NarrowBool stack_flag) {
     if (a != -97 || b != -128 || c != 255 || d != -32768 || e != 65535) return -1;
@@ -298,30 +305,33 @@ int relay(int a, int b, int c, int d, int e, int f, int g) {
 # N3096 §§6.5.3.3, 6.8.4.1 and 6.8.6.4 (#3928). In the system-linked
 # executable, exercise both sides of the ABI with a live nonnull pointer
 # whose low 32 bits are zero. The native freestanding link needs no libc.
+# N3096 §6.5.8 (#4118). Compare adjacent bytes across that boundary in
+# one mapping, then compare to the one-past pointer without loading it.
 HOOKS = """#ifdef HIGH_ADDRESS
 #define _GNU_SOURCE
 #include <sys/mman.h>
 #endif
-int test_guards(const unsigned char *);
+int test_guards(unsigned char *, unsigned char *, const unsigned char *);
 int check_guards(void) {
 #ifdef HIGH_ADDRESS
     // Give Linux a hint only. Never replace an existing mapping.
-    for (unsigned long page = 1; page <= 16; ++page) {
-        unsigned char *p = mmap((void *)(page << 32), 4096, PROT_READ | PROT_WRITE,
-                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) continue;
-        if (p && ((unsigned long)p & 0xffffffffUL) == 0) {
-            *p = 7;
-            int result = test_guards(p);
-            munmap(p, 4096);
+    for (unsigned long high = 1; high <= 16; ++high) {
+        unsigned long boundary = high << 32;
+        unsigned char *base = mmap((void *)(boundary - 4096), 8192, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (base == MAP_FAILED) continue;
+        if (base && (unsigned long)(base + 4096) == boundary) {
+            base[4096] = 7;
+            int result = test_guards(base + 4095, base + 4096, base + 8192);
+            munmap(base, 8192);
             return result;
         }
-        munmap(p, 4096);
+        munmap(base, 8192);
     }
     return 34;
 #else
-    unsigned char byte = 7;
-    return test_guards(&byte);
+    unsigned char bytes[2] = {0, 7};
+    return test_guards(bytes, bytes + 1, bytes + 2);
 #endif
 }
 static unsigned int ticks;
@@ -382,7 +392,7 @@ def symbols(work, readelf, owner):
     provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
                 'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram',
                 'leading_byte', 'byte_word', 'retain_text', 'narrow_args', 'as_char', 'as_signed_byte',
-                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth', 'guarded_byte')
+                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth', 'guarded_byte', 'byte_order')
     for part, defined, imported in (
         ('caller', (*caller, 'test_guards'),
          (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained', 'check_guards')),
