@@ -777,6 +777,159 @@ void resident_object_types() {
   }
 }
 
+// N3096 §§6.2.2, 6.2.4 and 6.7.10. Each declaration needs
+// distinct storage, without a guard or a store on entry to its block.
+void static_local_storage() {
+  namespace obj = ycxx::obj;
+  namespace ir = ycxx::ir;
+  using S = obj::standard_section;
+  const std::string text =
+      "int bump(void) { static int count=3; { static int count; ++count; } return ++count; }\n"
+      "const unsigned char *byte(void) { static const unsigned char count=258; return &count; }\n";
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session session;
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = target;
+    session.set_source(tu, "blocks.c", text, "blocks.o", {}, config);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    check(!unit.front_failed && unit.functions.size() == 2 && unit.variables.size() == 3, target->triple);
+    if (unit.functions.size() != 2 || unit.variables.size() != 3) continue;
+    std::set<ast::EntityId> ids;
+    for (const auto& variable : unit.variables) {
+      const auto e = std::ranges::find(unit.entities, variable.entity, &pl::Entity::id);
+      check(ids.insert(variable.entity).second && !variable.dynamic && !variable.guarded && !variable.coalesced &&
+            e != unit.entities.end() && e->linkage == ast::Linkage::none && e->lang == ast::LangLinkage::c &&
+            e->local_function != ast::EntityId::none && !e->guard, "one unguarded variable per C static local");
+    }
+    for (const auto& fn : unit.functions) {
+      const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+      check(fn.guards.empty() && fn.guard_acquire == ast::EntityId::none && fn.guard_release == ast::EntityId::none &&
+            lowered.body && ir::verify(*lowered.body), text);
+      if (!lowered.body) continue;
+      const auto& nodes = lowered.body->nodes;
+      const auto count = [&](ir::Op op) { return std::ranges::count(nodes, op, &ir::Node::op); };
+      const bool bump = fn.entity == unit.functions.front().entity;
+      check(count(ir::Op::alloc) == 0 && count(ir::Op::call) == 0 &&
+            count(ir::Op::load) == (bump ? 2 : 0) && count(ir::Op::store) == (bump ? 2 : 0),
+            "only the two written increments read and store the C statics");
+    }
+    const auto& native = session.get<pl::Tu>({tu}).object;
+    check(native && std::ranges::none_of(native->symbols, [](const auto& symbol) {
+      return symbol.name_view().contains("cxa_guard") || symbol.name_view().contains("_ZGV");
+    }), text);
+    if (!native) continue;
+    const auto storage = [&](std::string name, S kind, std::vector<std::uint8_t> bytes) {
+      if (target == &ast::aarch64_darwin) name.insert(0, "_");
+      const auto symbol = std::ranges::find_if(native->symbols, [&](const auto& s) { return s.name_view() == name; });
+      check(symbol != native->symbols.end() && symbol->bind == obj::binding::local && symbol->section &&
+            !symbol->weak && symbol->offset == 0, name);
+      if (symbol == native->symbols.end() || !symbol->section) return;
+      const auto& section = native->sections[*symbol->section];
+      const auto expected = obj::section::standard(kind);
+      check(section.segment == expected.segment && section.name == expected.name && section.size() == bytes.size() &&
+            section.align_log2 == std::countr_zero(bytes.size()) &&
+            (kind == S::bss ? section.is_zerofill() : section.bytes == bytes), name);
+    };
+    storage("bump.count", S::data, {3, 0, 0, 0});
+    storage("bump.count.1", S::bss, {0, 0, 0, 0});
+    storage("byte.count", S::rodata, {2});
+  }
+}
+
+// N3096 §§6.2.4 and 6.8.4.2. Entering the second case directly
+// bypasses the declaration, but the static already exists.
+void static_case_entry() {
+  pl::Session session;
+  source(session, "int f(int n) { switch(n) { case 1: static int x=7; x++; break; "
+                  "case 2: return x; } return 0; }");
+  const auto& unit = session.get<pl::TuUnit>(tu);
+  check(!unit.front_failed && unit.variables.size() == 1 && unit.functions.size() == 1 &&
+        session.get<pl::Tu>({tu}).object, "a jump across a static declaration still permits access to the object");
+  if (unit.functions.size() != 1) return;
+  const auto& lowered = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+  check(lowered.body && ycxx::ir::verify(*lowered.body), "verify both paths through the switch");
+  source(session, "int f(int n) { switch(n) { case 1: static int x=7; int y=1; x+=y; break; "
+                  "case 2: return x; } return 0; }");
+  check(session.get<pl::TuFront>(tu).has_errors() && !session.get<pl::Tu>({tu}).object,
+        "bypassing an automatic declaration remains outside the supported subset");
+}
+
+void resident_static_locals() {
+  constexpr pl::TuId right{1};
+  constexpr auto header = "/c23-block/state.h";
+  const std::string original = "static int *state(void) { static int value=7; return &value; }\n";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.target = &ast::x86_64_linux;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    for (const auto& [id, name] : std::array{std::pair{tu, "left"}, std::pair{right, "right"}})
+      session.set_source(id, std::format("/c23-block/{}.c", name),
+                         std::format("#include \"state.h\"\nint *{}(void) {{ return state(); }}\n", name),
+                         std::format("{}.o", name), {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto objects = [&](pl::Session& session) {
+    return std::array{session.get<pl::Tu>({tu}).object, session.get<pl::Tu>({right}).object};
+  };
+  pl::Session warm;
+  setup(warm);
+  edit(warm, original);
+  const auto first = objects(warm);
+  const auto& a = warm.get<pl::TuUnit>(tu).variables;
+  const auto& b = warm.get<pl::TuUnit>(right).variables;
+  check(first[0] && first[1] && a.size() == 1 && b.size() == 1 && a[0].entity != b[0].entity,
+        "the same header function owns separate static storage in its two translation units");
+  auto changed = original;
+  changed.replace(changed.find('7'), 1, "3 + 5");
+  edit(warm, changed);
+  const auto updated = objects(warm);
+  pl::Session cold;
+  setup(cold);
+  edit(cold, changed);
+  check(updated[0] && updated[1] && updated[0] != first[0] && updated[1] != first[1] && updated == objects(cold),
+        "a header initializer edit updates both native objects and matches cold compilation");
+  auto broken = original;
+  broken.replace(broken.find('7'), 1, "1 && (7 / 0)");
+  edit(warm, broken);
+  for (auto id : {tu, right}) {
+    const auto& front = warm.get<pl::TuFront>(id);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().where.ends_with(std::format("state.h:1:{}", broken.find('7') + 1)) &&
+          front.messages.front().text.contains("division by zero") && !warm.get<pl::Tu>({id}).object,
+          "the evaluated division in the header suppresses both prior objects");
+  }
+  edit(warm, original);
+  check(objects(warm) == first, "repair restores both original objects");
+}
+
+// [stmt.dcl], [dcl.inline] and Itanium C++ ABI §§5.1.6 and 5.2.
+// A C++ function with C linkage still has C++ local initialization.
+void cpp_static_local_controls() {
+  namespace obj = ycxx::obj;
+  pl::Session session;
+  pp::Config config;
+  config.target = &ast::x86_64_linux;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  session.set_source(tu, "blocks.cpp",
+      "extern \"C\" int bump(int seed) { static int count=seed; { static int count; ++count; } return ++count; }\n"
+      "inline int *state() { static int value=7; return &value; }\n"
+      "int *use() { return state(); }\n", "blocks.o", {}, config);
+  const auto& native = session.get<pl::Tu>({tu}).object;
+  check(native.has_value(), "emit dynamic, shadowed and inline C++ statics");
+  if (!native) return;
+  const auto symbol = [&](std::string_view name, obj::binding binding, bool weak = false) {
+    return std::ranges::any_of(native->symbols, [&](const auto& s) {
+      return s.defined() && s.name_view() == name && s.bind == binding && s.weak == weak;
+    });
+  };
+  check(symbol("_ZZ4bumpE5count", obj::binding::local) && symbol("_ZZ4bumpE5count_0", obj::binding::local) &&
+        symbol("_ZGVZ4bumpE5count", obj::binding::local), "a C++ dynamic static keeps its guard and local discriminator");
+  check(symbol("_ZZ5statevE5value", obj::binding::global, true), "inline C++ statics retain weak linkage");
+}
+
 void source_order_of_definitions() {
   pl::Session warm;
   source(warm, "int front_count;\nint rear_count;\n");
@@ -830,6 +983,10 @@ int main() {
   integer_object_layout();
   internal_header_objects();
   resident_object_types();
+  static_local_storage();
+  static_case_entry();
+  resident_static_locals();
+  cpp_static_local_controls();
   source_order_of_definitions();
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");

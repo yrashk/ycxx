@@ -1849,6 +1849,7 @@ int main() {
   expect_failure("int f(void) { int x = 1; while (0) { int x = x; } return x; }",
                  IntReturnBodyProblem::self_initializer, 14);
   expect_failure("int f(void) { while (0) { int n=0; } return n; }", c23::IntExpressionProblem::unresolved_identifier, 13);
+  // A standalone body without a function identity cannot own static storage.
   expect_failure("int f(void) { static int x = 1; return x; }", IntReturnBodyProblem::unsupported_statement, 1);
   expect_failure("int f(void) { return 1uz; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
   expect_failure("int f(void) { return 9223372036854775808; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);

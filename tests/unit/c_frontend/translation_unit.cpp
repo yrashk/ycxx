@@ -1020,6 +1020,60 @@ void file_scope_initializers() {
   }
 }
 
+// N3096 §§6.2.1, 6.2.4 and 6.7.10. The local slot resolves
+// each use, while its declaration owns one constant-initialized object.
+void static_local_objects() {
+  constexpr auto file = "/c23-unit/static-locals.c";
+  constexpr std::string_view text =
+      "typedef unsigned char Byte;\n"
+      "int f(void) { static int n = 2 + 1, hits = {}; "
+      "{ static int n; hits += ++n; } return n += hits; }\n"
+      "int g(void) { static const Byte n = 0 ? 7 / 0 : 258; return n; }\n";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto input = pp::preprocess(text, file);
+  const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                  ast::ItemId{1}, input.region, &arena);
+  check(input.diags.empty() && unit && unit->objects.empty() && unit->functions.size() == 2, text);
+  if (!unit || unit->functions.size() != 2) return;
+  const auto& first = unit->functions.front().definition;
+  const auto& second = unit->functions.back().definition;
+  check(first && second, text);
+  if (!first || !second) return;
+  const auto slots = in.seqs.elements(first->body.locals);
+  const auto other = in.seqs.elements(second->body.locals);
+  check(slots.size() == 3 && other.size() == 1, text);
+  if (slots.size() != 3 || other.size() != 1) return;
+  std::set<ast::EntityId> entities;
+  const auto verify = [&](const ast::LocalRec& slot, unsigned index, ast::QualType type, int value) {
+    check(slot.type == type && slot.entity != ast::EntityId::none && entities.insert(slot.entity).second &&
+          !(slot.flags & ast::local_flag::indeterminate) && in.ast.is<ast::StaticVar>(slot.decl), text);
+    if (!in.ast.is<ast::StaticVar>(slot.decl)) return;
+    const auto declaration = in.ast.get<ast::StaticVar>(slot.decl);
+    check(declaration.local == index && declaration.value == ast::int_value(in, target, type, value) &&
+          declaration.init.id == ast::NodeId::none && declaration.destructor == ast::EntityId::none,
+          "each static has its converted value and no runtime initializer");
+  };
+  const auto integer = ast::builtin(in, ast::Builtin::int_);
+  verify(slots[0], 0, integer, 3);
+  verify(slots[1], 1, integer, 0);
+  verify(slots[2], 2, integer, 0);
+  verify(other[0], 0, ast::builtin(in, ast::Builtin::unsigned_char, ast::Cv::const_), 2);
+  const auto stmts = in.ast.children(in.ast.get<ast::Compound>(first->body.tree).stmts);
+  const auto decls = in.ast.children(in.ast.get<ast::DeclStmt>(stmts[0].id).decls);
+  check(decls.size() == 2 && decls[0].id == slots[0].decl && decls[1].id == slots[1].decl &&
+        input.region.site(first->begin + stmts[0].at + decls[1].at).offset == text.find("hits"),
+        "the second declarator retains its own source position");
+  const auto nested = in.ast.children(in.ast.get<ast::Compound>(stmts[1].id).stmts);
+  const auto discard = in.ast.get<ast::ImplicitConversion>(in.ast.get<ast::ExprStmt>(nested.back().id).expr.id);
+  const auto add = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+  const auto step = in.ast.get<ast::Unary>(add.rhs.id);
+  const auto result = in.ast.get<ast::ScalarAssign>(returned_expression(in, *first));
+  check(in.ast.get<ast::LocalRef>(add.lhs.id).local == 1 && in.ast.get<ast::LocalRef>(step.operand.id).local == 2 &&
+        in.ast.get<ast::LocalRef>(result.lhs.id).local == 0, "leaving the nested block restores the outer static");
+}
+
 // N3096 §§6.2.5, 6.2.7, 6.3.2.1 and 6.9.2. Compatible declarations
 // describe one object. Reading it preserves its exact type before promotion.
 void typed_file_objects() {
@@ -1104,6 +1158,7 @@ int main() {
   direct_call_statements();
   sizeof_typedef_names();
   typed_file_objects();
+  static_local_objects();
   file_scope_initializers();
   pointer_results();
   ast::Interners in;
@@ -2983,6 +3038,28 @@ int main() {
       "int pick(void); int f(int pick) { return pick(); }", "pick", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_designator);
   });
+  for (const auto& [text, token] : std::array{
+           std::pair{"int next(void); int f(void) { static int n=next(); return n; }", "next"},
+           std::pair{"int f(int seed) { static int n=seed; return n; }", "seed"},
+           std::pair{"int f(void) { static int n=0 ? 1 : 7/0; return n; }", "7"}}) {
+    reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::nonconstant_static_initializer);
+    });
+  }
+  for (const auto& [text, token] : std::array{
+           std::pair{"void f(void) { static int *p; }", "*"},
+           std::pair{"void f(void) { static int a[2]; }", "["},
+           std::pair{"void f(void) { for (static int n=0; n; --n) ; }", "static"}}) {
+    reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_declarator);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("void f(void) { int n; static int n; }", "n", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::duplicate_local_name);
+  }, 11);
+  reject.operator()<c23::IntReturnBodyError>("void f(void) { static const int n=3; n++; }", "n", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_for_step_target);
+  }, 13);
   reject.operator()<c23::IntReturnBodyError>(
       "int f(int input) { int input = 7; return input; }", "input", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::duplicate_local_name);
