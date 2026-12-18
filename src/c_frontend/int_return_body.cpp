@@ -531,28 +531,28 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §6.5.17, N3220 §6.5.18. Each comma sequences two discarded
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
-  const auto operation = [&](u32 at, u32 end_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
-    const auto first = operation_operand(at, end_at, true);
-    if (!first) return std::unexpected(first.error());
-    auto [chain, pos] = *first;
+  const auto operation = [&](u32 at, u32 end_at) -> ParsedNode {
+    auto parsed = operation_operand(at, end_at, true);
+    if (!parsed) return parsed;
     const ast::ExprInfo info{ast::builtin(in, ast::Builtin::void_), ast::ValueCategory::prvalue, 0};
-    for (u32 count = 1; pos < end_at; ++count) {
+    for (u32 count = 1; parsed->second < end_at; ++count) {
       // Bound the left spine for recursive consumers of the shared AST.
-      if (count == 128) return failure(too_many_comma_operands, pos);
-      const auto right = pos + 1;
+      if (count == 128) return failure(too_many_comma_operands, parsed->second);
+      const auto right = parsed->second + 1;
       if (right == end_at || kind(right) == comma) return failure(missing_comma_operand, right);
-      const auto next = operation_operand(right, end_at, false);
-      if (!next) return std::unexpected(next.error());
-      pos = next->second;
-      chain = builder.add(ast::OrderedBinary{info, ast::OrderedOp::comma, {chain, 0}, {next->first, right - at}},
-                          pos - at);
+      auto next = operation_operand(right, end_at, false);
+      if (!next) return next;
+      const auto chain = builder.add(ast::OrderedBinary{info, ast::OrderedOp::comma,
+                                                       {parsed->first, 0}, {next->first, right - at}},
+                                     next->second - at);
+      *parsed = {chain, next->second};
     }
-    return chain;
+    return parsed;
   };
   const auto operation_statement = [&](u32 at, u32 semicolon) -> ParsedNode {
-    const auto value = operation(at, semicolon);
-    if (!value) return std::unexpected(value.error());
-    const auto statement = builder.add(ast::ExprStmt{{*value, 0}}, semicolon + 1 - at);
+    auto value = operation(at, semicolon);
+    if (!value) return value;
+    const auto statement = builder.add(ast::ExprStmt{{value->first, 0}}, semicolon + 1 - at);
     return success(std::pair{statement, semicolon + 1});
   };
 
@@ -743,7 +743,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (step_at != close) {
         const auto value = operation(step_at, close);
         if (!value) return std::unexpected(value.error());
-        increment = {*value, step_at - at};
+        increment = {value->first, step_at - at};
       }
       const auto body = parse(close + 1, nesting + 1, &loop_context);
       if (!body) return std::unexpected(body.error());
