@@ -310,6 +310,7 @@ tests = [
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
   "first-native/scalar-call.run.c",
   "for-loops/unsigned-for-wrap.run.c",
+  "index-update/unsigned-index-updates.run.c",
 ]
 
 [[clauses]]
@@ -441,6 +442,8 @@ tests = [
   "array-range/partial-array-range.run.c",
   "atomic/atomic-types.accept.c",
   "atomic/core-operations.run.c",
+  "index-update/const-index-store.reject.c",
+  "index-update/const-unsigned-update.reject.c",
 ]
 
 [[clauses]]
@@ -652,6 +655,11 @@ title = "Array subscripting"
 scope = "leaf"
 owner = 3421
 tests = [
+  "index-update/const-index-store.reject.c",
+  "index-update/const-unsigned-update.reject.c",
+  "index-update/nested-index-stores.run.c",
+  "index-update/signed-index-stores.run.c",
+  "index-update/unsigned-index-updates.run.c",
   "procedural/binary-search.run.c",
   "procedural/histogram.run.c",
   "procedural/insertion-sort.run.c",
@@ -675,6 +683,9 @@ related = [3421, 3424]
 tests = [
   "first-native/empty-parameter-list.reject.c",
   "first-native/scalar-call.run.c",
+  "index-update/signed-index-stores.run.c",
+  "index-update/signed-to-unsigned-argument.reject.c",
+  "index-update/unsigned-to-signed-argument.reject.c",
   "procedural/factorial.run.c",
   "procedural/fibonacci.run.c",
 ]
@@ -699,6 +710,9 @@ tests = [
   "for-loops/nested-for-shadow.run.c",
   "for-loops/unsigned-for-wrap.run.c",
   "for-loops/while-for-updates.run.c",
+  "index-update/const-unsigned-update.reject.c",
+  "index-update/nested-index-stores.run.c",
+  "index-update/unsigned-index-updates.run.c",
   "procedural/array-sum.run.c",
 ]
 
@@ -724,6 +738,7 @@ tests = [
   "for-loops/nested-for-shadow.run.c",
   "for-loops/unsigned-for-wrap.run.c",
   "for-loops/while-for-updates.run.c",
+  "index-update/unsigned-index-updates.run.c",
   "procedural/histogram.run.c",
 ]
 
@@ -887,6 +902,7 @@ title = "General"
 scope = "leaf"
 owner = 3421
 tests = [
+  "index-update/const-index-store.reject.c",
   "search/const-reversed-subscript.reject.c",
   "search/nested-assignment.run.c",
 ]
@@ -900,6 +916,11 @@ tests = [
   "atomic/core-operations.run.c",
   "first-native/pointer-qualifier-loss.reject.c",
   "first-native/pointer-roundtrip.run.c",
+  "index-update/nested-index-stores.run.c",
+  "index-update/signed-index-stores.run.c",
+  "index-update/signed-to-unsigned-argument.reject.c",
+  "index-update/unsigned-index-updates.run.c",
+  "index-update/unsigned-to-signed-argument.reject.c",
   "procedural/insertion-sort.run.c",
 ]
 
@@ -1127,6 +1148,8 @@ tests = [
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
   "first-native/pointer-roundtrip.run.c",
+  "index-update/signed-index-stores.run.c",
+  "index-update/unsigned-index-updates.run.c",
   "initialization/aggregate-designators.run.c",
   "initialization/array-designators.run.c",
   "initialization/empty-incomplete-array.reject.c",

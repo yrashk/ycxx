@@ -29,6 +29,10 @@ from process import Env, failures
 # N3096 §§6.5.2.1, 6.5.13, 6.8.4.1 and 6.8.5.1 (#4091). Find the last
 # equal key by searching for the first greater key. The reversed subscript
 # probes the midpoint, and the final short circuit protects the lower bound.
+#
+# N3096 §§6.5.2.1, 6.5.2.4, 6.5.3.1, 6.5.16 and 6.8.5 (#4092).
+# Both algorithms write only an interior range. Reverse the sort order
+# and start the histogram from nonzero counts to test additive updates.
 CALLER = """int relay(int, int, int, int, int, int, int);
 long long accumulate(unsigned int, long long, unsigned int);
 long long advance(long long, long long, unsigned int);
@@ -41,6 +45,31 @@ int read_ticks(void);
 void forward_mutable(void *);
 void forward_const(const void *);
 int same_addresses(int *, const int *);
+void descending(int *, int);
+void histogram(const unsigned int *, int, unsigned int *);
+int check_sort(void) {
+    int items[] = {-99, 3, 5, -1, 3, 12, 99};
+    int expected[] = {-99, 12, 5, 3, 3, -1, 99};
+    descending(items + 1, 0);
+    if (items[1] != 3 || items[2] != 5) return 1;
+    descending(items + 1, 5);
+    for (int i = 0; i < 7; ++i)
+        if (items[i] != expected[i]) return 2;
+    return 0;
+}
+int check_bins(void) {
+    unsigned int samples[] = {2, 3, 0, 1, 1, 3, 3, 0};
+    unsigned int bins[] = {73, 7, 5, 3, 1, 61};
+    unsigned int expected[] = {73, 8, 7, 3, 4, 61};
+    histogram(samples + 1, 0, bins + 1);
+    if (bins[4] != 1) return 1;
+    histogram(samples + 1, 2, bins + 1);
+    if (bins[4] != 2 || bins[1] != 8) return 2;
+    histogram(samples + 3, 4, bins + 1);
+    for (int i = 0; i < 6; ++i)
+        if (bins[i] != expected[i]) return 3;
+    return 0;
+}
 int check_addresses(int *p, const int *q) {
     forward_mutable(p);
     forward_const(q);
@@ -60,6 +89,8 @@ int inspect(const int *p) { return *p; }
 int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
     int keys[] = {-15, -3, -3, -3, -3, 18, 99};
+    if (check_sort() != 0) return 22;
+    if (check_bins() != 0) return 23;
     if (check_ticks() != 12345) return 20;
     if (check_addresses(values, values + 1) != 1) return 21;
     if (last_match(keys + 7, 0, 99) != -1) return 12;
@@ -91,6 +122,21 @@ void save_mutable(void *);
 void save_const(const void *);
 void restore_mutable(int *);
 void restore_const(const int *);
+void descending(int *items, int count) {
+    for (int next = 1; next < count; ++next) {
+        int saved = items[next];
+        int hole = next;
+        while (hole > 0 && items[hole - 1] < saved) {
+            hole[items] = items[hole - 1];
+            hole--;
+        }
+        items[hole] = saved;
+    }
+}
+void histogram(const unsigned int *samples, int count, unsigned int *bins) {
+    for (int i = 0; i < count; ++i)
+        bins[samples[i]]++;
+}
 void forward_mutable(void *p) {
     save_mutable(p);
     restore_mutable(p);
@@ -198,7 +244,7 @@ def native(work, *args):
 def symbols(work, readelf, owner):
     caller = ('inspect', 'previous')
     provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
-                'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const')
+                'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram')
     for part, defined, imported in (
         ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses')),
         ('provider', provider, (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',

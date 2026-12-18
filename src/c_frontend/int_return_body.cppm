@@ -34,6 +34,7 @@ enum class IntReturnBodyProblem {
   unsupported_indirection,
   indirection_requires_pointer,
   unmodifiable_pointer_increment,
+  unmodifiable_indexed_target,
   expected_for_open_paren,
   expected_for_header_semicolon,
   expected_for_close_paren,

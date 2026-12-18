@@ -863,6 +863,71 @@ int main() {
     }
   }
 
+  // N3096 §§6.2.1, 6.5.2.1, 6.5.16 and 6.7.10. Shadow the signed
+  // array with a wider bound and a different element type, then leave scope.
+  {
+    constexpr std::string_view text =
+        "int f(int i) { int bins[] = {3}; { unsigned int bins[2] = {1}; "
+        "i[bins] = -1; bins[i] += 1UL; } 0[bins] = 4; return bins[0]; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/indexed.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto& fn = *tu->front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto unsigned_type = ast::builtin(in, ast::Builtin::unsigned_int);
+      check(slots.size() == 3 && stmts.size() == 4 && slots[1].name == slots[2].name &&
+            in.types.get<ast::TArray>(slots[1].type).elem == integer &&
+            in.types.get<ast::TArray>(slots[2].type).elem == unsigned_type, "each array keeps its own element type and slot");
+      if (slots.size() == 3 && stmts.size() == 4) {
+        const auto init = in.ast.get<ast::LocalVar>(slots[2].decl).init;
+        const auto elems = in.ast.children(in.ast.get<ast::InitList>(init.id).elems);
+        check(elems.size() == 2 && in.ast.get<ast::ImplicitConversion>(elems[0].id).info.type == unsigned_type &&
+              in.ast.get<ast::ValueInit>(elems[1].id).info.type == unsigned_type,
+              "convert the written initializer and zero-fill the tail in unsigned int");
+        const auto update = [&](ast::Child statement, ast::u32 base, std::string_view spelling,
+                                ast::u32 slot, bool reversed, ast::AssignOp op, ast::QualType computation) {
+          const auto expr = in.ast.get<ast::ExprStmt>(statement.id).expr;
+          const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
+          const auto store = in.ast.get<ast::Assign>(discard.operand.id);
+          const auto element = in.ast.get<ast::Unary>(store.lhs.id);
+          const auto add = in.ast.get<ast::Binary>(element.operand.id);
+          const auto array = reversed ? add.rhs : add.lhs;
+          const auto decay = in.ast.get<ast::ImplicitConversion>(array.id);
+          const auto begin = base + statement.at + expr.at + discard.operand.at;
+          check(discard.conversion == ast::ConversionKind::to_void && store.op == op &&
+                store.computation == computation && element.op == ast::UnaryOp::deref &&
+                element.info.category == ast::ValueCategory::lvalue && element.info.type == (slot == 1 ? integer : unsigned_type) &&
+                add.op == ast::BinaryOp::add && decay.conversion == ast::ConversionKind::array_to_pointer &&
+                in.ast.get<ast::LocalRef>(decay.operand.id).local == slot &&
+                input.region.locs[begin + store.lhs.at].offset == text.find(spelling) &&
+                input.region.locs[begin + store.rhs.at].offset == text.find(spelling) + spelling.find("= ") + 2,
+                spelling);
+        };
+        const auto block = in.ast.children(in.ast.get<ast::Compound>(stmts[1].id).stmts);
+        check(block.size() == 3, "the inner array declaration precedes both indexed operations");
+        if (block.size() == 3) {
+          update(block[1], fn.begin + stmts[1].at, "i[bins] = -1", 2, true, ast::AssignOp::assign, unsigned_type);
+          update(block[2], fn.begin + stmts[1].at, "bins[i] += 1UL", 2, false, ast::AssignOp::add,
+                 ast::builtin(in, ast::Builtin::unsigned_long));
+        }
+        update(stmts[2], fn.begin, "0[bins] = 4", 1, true, ast::AssignOp::assign, integer);
+      }
+    }
+  }
+  for (const auto text : {
+           "int read(const unsigned int *p) { return p[0] == 42U; } "
+           "int f(void) { unsigned int a[] = {42U}; return read(a); }",
+           "void set(unsigned int *const p) { p[0] = 1; }",
+           "void use(void *); void f(unsigned int *p) { use(p); }",
+           "void use(unsigned int *); void f(void *p) { use(p); }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/unsigned-pointer.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem) {
     const auto input = pp::preprocess(session, text, "/c23-unit/error.c");
@@ -1111,6 +1176,32 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>(
       "int f(int *p) { for (; 0; p++) {} return 0; }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_for_step_target);
+  });
+  for (const auto text : {"void f(const int *p) { p[0] = 1; }", "void f(const unsigned int *p) { ++p[0]; }",
+                          "void f(const int *p) { 0[p]--; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
+    });
+  }
+  for (const auto text : {"int next(void); void f(int *p) { p[next()] = 1; }",
+                          "int next(void); void f(int *p) { ++p[next()]; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "next", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_nested_call);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("void f(int *p, int *q) { p[0] += *q++; }", "++", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
+  });
+  for (const auto text : {"void use(unsigned int *); void f(int *p) { use(p); }",
+                          "void use(int *); void f(unsigned int *p) { use(p); }",
+                          "void use(int *); void f(void) { unsigned int p[] = {1}; use(p); }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int *a, unsigned int *b) { return a == b; }", "b", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
   });
   // N3096 §§6.5.2.1, 6.5.6, 6.5.16.1. A void pointer can carry an
   // address, but its pointee is incomplete and keeps its qualifiers.

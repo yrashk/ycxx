@@ -13,8 +13,9 @@ namespace ycxx::c23 {
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
   if (!ast::is_pointer(in, type) || !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_)) return false;
   const auto element = ast::pointee_of(in, type);
+  const auto b = ast::builtin_of(in, element);
   return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
-         (ast::is_void(in, element) || ast::builtin_of(in, element) == ast::Builtin::int_);
+         (b == ast::Builtin::void_ || b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int);
 }
 
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type) {
@@ -126,6 +127,13 @@ private:
   // be wide. Both drafts §5.2.4.1 require at least 63 parenthesized levels.
   static constexpr u32 max_depth = 128;
 
+  // N3096 §§6.3.2.3, 6.5.9, 6.5.16.1. Among the admitted pointees,
+  // void can pair with either integer type, but corresponding signed and
+  // unsigned types are distinct. Assignment checks qualifiers separately.
+  bool matching_pointees(ast::QualType a, ast::QualType b) const {
+    return ast::without_cv(a) == ast::without_cv(b) || ast::is_void(in_, a) || ast::is_void(in_, b);
+  }
+
   ast::NodeId convert_pointer(IntExpression from, ast::QualType to) {
     if (from.type == to) return from.node;
     const auto kind = ast::without_cv(ast::pointee_of(in_, from.type)) == ast::without_cv(ast::pointee_of(in_, to))
@@ -168,7 +176,7 @@ private:
         if (args.size() == params.size()) return fail(pos_, wrong_argument_count);
         const auto param = params[args.size()];
         const auto at = pos_;
-        ast::NodeId value;
+        IntExpression argument;
         const bool pointer_param = admitted_call_pointer(in_, param);
         if (pointer_param && kind() == Tk::amp) {
           ++pos_;
@@ -179,8 +187,7 @@ private:
           // Preserve the lvalue for & before pointer conversion (N3096 §§6.5.3.2, 6.3.2.3).
           const auto object = int_local_designator(builder_, int_type, *slot);
           const ast::ExprInfo info{pointer, ast::ValueCategory::prvalue, 0};
-          value = builder_.add(ast::Unary{info, ast::UnaryOp::address_of, {object.node, 1}}, 2);
-          value = convert_pointer({value, pointer}, param);
+          argument = {builder_.add(ast::Unary{info, ast::UnaryOp::address_of, {object.node, 1}}, 2), pointer};
         } else {
           if (!pointer_param && !admitted_call_integer(in_, param)) return fail(begin, unsupported_prototype);
           if (kind() == Tk::amp) return fail(pos_, incompatible_address_argument);
@@ -193,21 +200,21 @@ private:
                                          ? invalid_integer_constant : unsupported_argument);
           }
           depth = std::max(depth, arg_depth);
-          // Prototype arguments convert as if by assignment (N3096 §6.5.2.2/2,6).
-          if (pointer_param) {
-            if (!ast::is_pointer(in_, arg->type)) return fail(at, pointer_argument_requires_address);
-            const auto from = ast::pointee_of(in_, arg->type);
-            const auto to = ast::pointee_of(in_, param);
-            // These families have either compatible pointees or one void
-            // pointee. C permits both directions, preserving qualifiers
-            // (N3096 §§6.3.2.3, 6.5.16.1).
-            if (!sema::Sema::cv_within(ast::cv_of(from), ast::cv_of(to)))
-              return fail(at, discarded_pointer_qualifiers);
-            value = convert_pointer(*arg, param);
-          } else {
-            if (ast::is_pointer(in_, arg->type)) return fail(at, unsupported_argument);
-            value = convert_int_expression(builder_, *arg, param);
-          }
+          argument = *arg;
+        }
+        // Prototype arguments convert as if by assignment (N3096 §6.5.2.2/2,6).
+        ast::NodeId value;
+        if (pointer_param) {
+          if (!ast::is_pointer(in_, argument.type)) return fail(at, pointer_argument_requires_address);
+          const auto from = ast::pointee_of(in_, argument.type);
+          const auto to = ast::pointee_of(in_, param);
+          if (!matching_pointees(from, to)) return fail(at, incompatible_address_argument);
+          if (!sema::Sema::cv_within(ast::cv_of(from), ast::cv_of(to)))
+            return fail(at, discarded_pointer_qualifiers);
+          value = convert_pointer(argument, param);
+        } else {
+          if (ast::is_pointer(in_, argument.type)) return fail(at, unsupported_argument);
+          value = convert_int_expression(builder_, argument, param);
         }
         args.push_back({value, at - begin});
         if (kind() == Tk::r_paren) break;
@@ -433,7 +440,8 @@ private:
       if (lp || rp) {
         // N3096 §§6.5.6, 6.5.9. Keep the source order for either form of
         // pointer addition. Shared lowering supplies element scaling.
-        const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality;
+        const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality &&
+                              matching_pointees(ast::pointee_of(in_, left->type), ast::pointee_of(in_, right->type));
         if (!equality && !(lp != rp && region_.tokens[right_at - 1].kind == Tk::plus &&
                            !ast::is_void(in_, ast::pointee_of(in_, lp ? left->type : right->type))))
           return failure_at(rp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
