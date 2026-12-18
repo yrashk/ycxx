@@ -291,6 +291,8 @@ title = "Linkages of identifiers"
 scope = "leaf"
 owner = 3420
 tests = [
+  "declarations/short-tables/direct.accept.c",
+  "declarations/short-tables/incomplete.reject.c",
   "declarations/tentative-array/cpp-peer.run.c",
   "declarations/tentative-array/omitted-bound-array-c-peer.run.c",
   "declarations/tentative-array/omitted-bound-array-declaration-only.accept.c",
@@ -369,6 +371,7 @@ tests = [
   "bit-precise/minimum-widths.run.c",
   "bit-precise/promotions-and-conversions.run.c",
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
+  "declarations/short-tables/qualifier.reject.c",
   "expressions/pointer-order/qualified-void.run.c",
   "first-native/scalar-call.run.c",
   "for-loops/unsigned-for-wrap.run.c",
@@ -416,6 +419,7 @@ tests = [
   "declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c",
   "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
   "declarations/fixed-tentative-array/shared.run.c",
+  "declarations/short-tables/repeated.accept.c",
   "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
@@ -1473,6 +1477,8 @@ tests = [
   "auto-storage/trailing-comma.reject.c",
   "declarations/fixed-tentative-array/conflict-after-omission.reject.c",
   "declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c",
+  "declarations/short-tables/bound.reject.c",
+  "declarations/short-tables/qualifier.reject.c",
   "declarations/tentative-array/function-after-omitted-bound-array.reject.c",
   "declarations/tentative-array/function-before-omitted-bound-array.reject.c",
   "declarations/tentative-array/scalar-after-omitted-bound-array.reject.c",
@@ -1664,6 +1670,12 @@ tests = [
   "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
   "declarations/fixed-tentative-array/shared.run.c",
   "declarations/fixed-tentative-array/zero-bound.reject.c",
+  "declarations/short-tables/bound.reject.c",
+  "declarations/short-tables/direct.accept.c",
+  "declarations/short-tables/incomplete.reject.c",
+  "declarations/short-tables/qualifier.reject.c",
+  "declarations/short-tables/repeated.accept.c",
+  "declarations/short-tables/zero.reject.c",
   "declarations/tentative-array/incomplete-size.reject.c",
   "declarations/tentative-array/omitted-bound-array-declaration-only.accept.c",
   "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
@@ -1719,6 +1731,8 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "declarations/short-tables/aliases.accept.c",
+  "declarations/short-tables/repeated.accept.c",
   "pointer-typedef/read-through-alias.run.c",
   "pointer-typedef/repeated-aliases.accept.c",
   "sizeof-alias/earlier-chain.run.c",
@@ -2150,6 +2164,10 @@ tests = [
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
   "declarations/fixed-tentative-array/shared.run.c",
+  "declarations/short-tables/aliases.accept.c",
+  "declarations/short-tables/direct.accept.c",
+  "declarations/short-tables/incomplete.reject.c",
+  "declarations/short-tables/repeated.accept.c",
   "declarations/tentative-array/cpp-peer.run.c",
   "declarations/tentative-array/incomplete-size.reject.c",
   "declarations/tentative-array/omitted-bound-array-c-peer.run.c",
