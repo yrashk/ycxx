@@ -516,6 +516,9 @@ private:
             return failure(index.error());
           const auto object = (*calls_->lookup_object)(name);
           if (!object) return failure(unresolved_identifier);
+          // File-scope arrays participate in name lookup, but have no
+          // scalar value or completed bound here, even under sizeof.
+          if (!admitted_integer_object(in_, object->info.type)) return failure(unsupported_identifier_operand);
           ++pos_;
           // Keep the lvalue until its context applies conversion (N3096 §§6.5.1/3, 6.3.2.1/2).
           return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};

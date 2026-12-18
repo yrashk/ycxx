@@ -324,6 +324,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (kind(pos) != identifier) return failure(pos, expected_function_name);
     const u32 name_token = pos++;
     const auto name = name_at(name_token);
+    const bool array = kind(pos) == l_square;
+    if (array) {
+      // N3096 §6.7.6.2/6, N3220 §6.7.7.3/6. Keep the bound unknown
+      // at every declaration, including a tentative definition.
+      if (storage == ast::Storage::static_ || **type != ast::builtin(in, ast::Builtin::int_) ||
+          kind(pos + 1) != r_square)
+        return failure(pos, unsupported_declarator);
+      pos += 2;
+      if (kind(pos) != semi) return failure(pos, unsupported_declarator);
+      *type = sema::Types(in, target).array_unknown(**type);
+    }
     if (kind(pos) == semi || kind(pos) == equal) {
       // For ordinary integer objects compatibility requires the same type,
       // including qualification, through typedefs (N3096 §§6.2.7, 6.7/4).
@@ -332,7 +343,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (prior && !ast::is_void(in, **type) && !in.same_type(prior->type, **type))
         return failure(name_token, incompatible_object_type, ast::Loc{source_item, prior->first_token});
       const auto canonical = in.canonical(**type);
-      if (!admitted_integer_object(in, canonical)) return failure(pos, unsupported_declarator);
+      if (!array && !admitted_integer_object(in, canonical)) return failure(pos, unsupported_declarator);
       const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
                                               prior ? prior->linkage : ast::Linkage::external);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
@@ -478,6 +489,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   for (const auto& [name, token] : internal_function_uses) {
     const auto group = functions.lookup(name);
     if (group && !group->definition) return failure(token, missing_internal_function_definition, group->first.at);
+  }
+  // Only an unresolved tentative definition acquires the one-element
+  // bound at the end of the TU (N3096 §6.9.2/2,5, N3220 §6.9.3/2,5).
+  for (auto& object : result.objects) {
+    if (!object.first_tentative || object.initializer || !in.types.is<ast::TArray>(object.type)) continue;
+    const auto array = in.types.get<ast::TArray>(object.type);
+    if (array.bound == ast::ConstId::none) object.type = sema::Types(in, target).array(array.elem, 1);
   }
   return result;
 }
