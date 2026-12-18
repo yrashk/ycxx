@@ -68,6 +68,41 @@ void shift_language_controls() {
   }
 }
 
+// N3096 §§6.5.1.1, 6.6. Both the assertion evaluator and native
+// lowering see the selected child. Only the type of the controller matters.
+void generic_header_edits() {
+  pl::Session warm;
+  sources(warm);
+  constexpr auto valid = "static_assert(_Generic(1 / 0, int: 41, default: 9 / 0) == 41);\n"
+                         "#define CODE _Generic(1u, unsigned: 41, default: 9 / 0)\n";
+  header(warm, valid);
+  const auto selected = image(warm);
+  check(selected.has_value(), "the controller and skipped arm perform no division");
+  header(warm, "static_assert(41 == 41);\n#define CODE 41\n");
+  check(selected && image(warm) == selected, "native output agrees with the selected result alone");
+
+  const auto reject = [&](std::string text, std::string_view token, std::string_view diagnostic) {
+    const auto column = text.find(token) + 1;
+    header(warm, std::move(text));
+    const auto& front = warm.get<pl::TuFront>(program);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().where.ends_with(std::format("limits.h:1:{}", column)) &&
+          front.messages.front().text.contains(diagnostic) && !image(warm),
+          "a failed generic selection points into the edited association and blocks native output");
+  };
+  reject("static_assert(_Generic(1u / 0, int: 41, default: 9 / 0) == 41);\n#define CODE 41\n",
+         "9 / 0", "division by zero");
+  reject("static_assert(_Generic(1, int: 41, default: missing) == 41);\n#define CODE 41\n",
+         "missing", "integer constant expression");
+  header(warm, valid);
+  pl::Session cold;
+  sources(cold);
+  header(cold, valid);
+  const auto repaired = image(warm);
+  check(selected && repaired == selected && repaired == image(cold),
+        "header restoration replaces both evaluation and skipped-arm diagnostics");
+}
+
 void escaped_assertion_trace() {
   pl::Session session;
   pp::Config config;
@@ -122,6 +157,7 @@ void shift_compatibility_controls() {
 
 int main() {
   shift_language_controls();
+  generic_header_edits();
   shift_compatibility_controls();
   escaped_assertion_trace();
   pl::Session warm;

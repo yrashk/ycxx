@@ -655,5 +655,102 @@ int main() {
   std::string balanced = "1";
   for (int level = 0; level < 10; ++level) balanced = "(" + balanced + "+" + balanced + ")";
   expect_width(balanced, 4093, "a large balanced expression keeps its full range after an over-limit expression");
+
+  pp::Config c_config;
+  c_config.standard = lex::SourceStandard::c23;
+  auto& c_session = pp::configure(c_config);
+  auto generic_input = [&](std::string_view source) {
+    return pp::preprocess(c_session, std::format("return {};", source), "generic-expression.c");
+  };
+
+  // N3096 §6.5.1.1/2–4, N3220 §6.5.2.1/2–4. The selected arm is the only
+  // committed child; the other result literals and the controller stay drafts.
+  const auto selected = generic_input("_Generic(119u, int: 77, unsigned: 29u, default: 61)");
+  const auto previous_literals = in.ast.size(ast::Nodes::index_of<ast::Literal>());
+  ast::Builder generic_builder(in);
+  const auto selection = parse(generic_builder, selected.region);
+  check(selected.diags.empty() && selection && selection->type == ast::builtin(in, unsigned_int),
+        "the generic selection retains the chosen unsigned result type");
+  if (selection) {
+    const auto node = generic_builder.commit(selection->node);
+    check(in.ast.size(ast::Nodes::index_of<ast::Literal>()) == previous_literals + 1,
+          "only the selected literal is reachable in the committed tree");
+    if (in.ast.is<ast::Paren>(node)) {
+      const auto result = in.ast.get<ast::Paren>(node);
+      check(result.form == ast::GroupingForm::generic_selection &&
+            in.ast.width(node) == 16 && result.operand.at == 10 &&
+            result.info.type == ast::builtin(in, unsigned_int) && result.info.category == ast::ValueCategory::prvalue,
+            "the wrapper spans the selection and locates its chosen arm");
+      literal(result.operand.id, 29, unsigned_int);
+    } else {
+      check(false, "the selected expression uses the shared grouping node");
+    }
+  }
+
+  const auto local_name = in.names.intern("value");
+  const auto lookup = [&](ast::NameId name) -> std::expected<ast::u32, IntExpressionProblem> {
+    if (name == local_name) return 3;
+    return std::unexpected(IntExpressionProblem::unresolved_identifier);
+  };
+  const auto lvalue = generic_input("_Generic(4L, default: (value))");
+  ast::Builder lvalue_builder(in);
+  const auto local_selection = c23::analyze_int_expression(in, lvalue_builder, target, lvalue.region, begin,
+      ast::u32(lvalue.region.tokens.size() - 2), c23::ResolveIntLocal{lookup});
+  check(lvalue.diags.empty() && local_selection && local_selection->category == ast::ValueCategory::lvalue,
+        "the selected parenthesized local remains an lvalue");
+  if (local_selection && local_selection->category == ast::ValueCategory::lvalue) {
+    const auto value = c23::convert_int_expression(lvalue_builder, *local_selection, int_type);
+    const auto load_local = lvalue_builder.get<ast::ImplicitConversion>(value);
+    const auto chosen = lvalue_builder.get<ast::Paren>(load_local.operand.id);
+    check(chosen.form == ast::GroupingForm::generic_selection && chosen.operand.at == 6 &&
+          lvalue_builder.get<ast::Paren>(chosen.operand.id).form == ast::GroupingForm::parenthesized,
+          "the selection and the written parentheses keep distinct grouping forms");
+    check(load_local.conversion == ast::ConversionKind::lvalue_to_rvalue && load_local.operand.at == 0 &&
+          lvalue_builder.width(value) == 10, "load the selected object without changing the wrapper's span");
+  }
+
+  struct InvalidSelection {
+    std::string_view source;
+    IntExpressionProblem problem;
+    ast::u32 offset;
+  };
+  constexpr std::array invalid{
+      InvalidSelection{"_Generic 1", IntExpressionProblem::expected_generic_open_paren, 1},
+      InvalidSelection{"_Generic(1 int: 7)", IntExpressionProblem::expected_generic_comma, 3},
+      InvalidSelection{"_Generic(1, int 7)", IntExpressionProblem::expected_generic_colon, 5},
+      InvalidSelection{"_Generic(1, int: 7", IntExpressionProblem::expected_generic_close_paren, 7},
+      InvalidSelection{"_Generic(1u, int: 8, signed int: 13, default: 4)", IntExpressionProblem::duplicate_generic_type, 8},
+      InvalidSelection{"_Generic(1, int: 5, default: 8, default: 13)", IntExpressionProblem::duplicate_generic_default, 12},
+      InvalidSelection{"_Generic(1ULL, unsigned int: 5, int: 8)", IntExpressionProblem::unmatched_generic_type, 2},
+      InvalidSelection{"_Generic(1, int: 5, unsigned int: absent)", IntExpressionProblem::unresolved_identifier, 11},
+      InvalidSelection{"_Generic(1, void: 5, default: 7)", IntExpressionProblem::invalid_generic_type, 4},
+      InvalidSelection{"_Generic(1, int *: 5, default: 7)", IntExpressionProblem::unsupported_generic_type, 4},
+      InvalidSelection{"_Generic(1, int[3]: 5, default: 7)", IntExpressionProblem::unsupported_generic_type, 4},
+  };
+  for (const auto& item : invalid) {
+    const auto input = generic_input(item.source);
+    ast::Builder invalid_builder(in);
+    const auto result = parse(invalid_builder, input.region);
+    check(input.diags.empty() && !result && result.error().problem == item.problem &&
+          result.error().token == begin + item.offset, item.source);
+  }
+
+  // Each path consumes a level, including a discarded association. A large
+  // draft must not evade the same bound by being unreachable after selection.
+  for (const auto levels : {depth_limit - 1, depth_limit}) {
+    const auto deep = std::string(levels, '!') + "1";
+    for (const auto& text : {"_Generic(" + deep + ", int: 7)",
+                             "_Generic(1, int: " + deep + ")",
+                             "_Generic(1, int: 7, default: " + deep + ")"}) {
+      const auto input = generic_input(text);
+      ast::Builder builder(in);
+      const auto result = parse(builder, input.region);
+      if (levels == depth_limit)
+        check(!result && result.error().problem == IntExpressionProblem::nested_too_deeply &&
+              result.error().token == begin, text);
+      else
+        check(result.has_value(), text);
+    }
+  }
   return unit::result("c23.int_expression");
 }

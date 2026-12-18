@@ -2718,6 +2718,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   that a valid zero retains the written message. A passing assertion contributes no native object or
   function (#3574).
 
+- **Test source form independently of token positions.** C generic selection
+  and ordinary parentheses can share a single sequenced child. Give both
+  nodes the same child, offset and width in the interner test so only the
+  form can distinguish their fingerprints. [#3566](https://github.com/yrashk/ycxx/issues/3566)
+
 ## Evidence and tests
 
 - **Make a mixed-language peer test prove both language modes.** A C23 companion can check

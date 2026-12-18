@@ -32,6 +32,16 @@ enum class IntExpressionProblem {
   unsupported_character_code_unit,
   unsupported_character_spelling,
   nested_too_deeply,
+  expected_generic_open_paren,
+  expected_generic_comma,
+  unsupported_generic_controller,
+  invalid_generic_type,
+  unsupported_generic_type,
+  expected_generic_colon,
+  duplicate_generic_type,
+  duplicate_generic_default,
+  unmatched_generic_type,
+  expected_generic_close_paren,
   unsupported_body_int_cast_type,
   unsupported_sizeof_operand,
   invalid_sizeof_type,
@@ -65,6 +75,8 @@ enum class DirectIntCallProblem {
 struct DirectIntCallError {
   ast::u32 token;
   DirectIntCallProblem problem;
+  // The standalone call API also retains the precise expression failure.
+  std::optional<IntExpressionProblem> argument = std::nullopt;
 };
 
 struct IntExpressionError {

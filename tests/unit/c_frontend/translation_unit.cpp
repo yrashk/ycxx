@@ -336,6 +336,53 @@ void direct_call_statements() {
     }
   }
 
+  // N3096 §6.5.1.1. The controller and skipped associations contribute
+  // no effects to an enclosing call, even when default precedes the match.
+  for (const bool selected_update : {false, true}) {
+    const auto text = std::format("int pair(int,int); int run(int x, int y) {{ "
+                                  "return pair(_Generic(x++, default: x=17, int: {}), y); }}",
+                                  selected_update ? "++x" : "9");
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto result = returned_expression(in, *tu->back().definition);
+    if (selected_update) {
+      check(in.ast.is<ast::UnsequencedCall>(result), text);
+      if (!in.ast.is<ast::UnsequencedCall>(result)) continue;
+      const auto args = in.ast.children(in.ast.get<ast::UnsequencedCall>(result).args);
+      if (args.size() != 2 || !in.ast.is<ast::Paren>(args.front().id)) {
+        check(false, "the selected update belongs to the first argument");
+        continue;
+      }
+      const auto selected = in.ast.get<ast::Paren>(args.front().id);
+      check(selected.form == ast::GroupingForm::generic_selection && selected.operand.at == 13 &&
+            in.ast.is<ast::Unary>(selected.operand.id) &&
+            in.ast.get<ast::Unary>(selected.operand.id).op == ast::UnaryOp::pre_inc,
+            "only the selected prefix update survives under the grouping node");
+    } else {
+      check(in.ast.is<ast::Call>(result), "discarded updates leave the ordinary effect-free argument path");
+    }
+  }
+  {
+    const auto text = "int run(const unsigned char kind, int x, int y) { "
+                      "return _Generic(kind, int: x, unsigned char: y) = 7; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto result = returned_expression(in, *tu->front().definition);
+      check(in.ast.is<ast::ScalarAssign>(result), "the selected lvalue is a modifiable assignment target");
+      if (in.ast.is<ast::ScalarAssign>(result)) {
+        const auto lhs = in.ast.get<ast::ScalarAssign>(result).lhs;
+        const auto group = in.ast.get<ast::Paren>(lhs.id);
+        check(group.info.category == ast::ValueCategory::lvalue && group.operand.at == 11 &&
+              in.ast.get<ast::LocalRef>(group.operand.id).local == 2,
+              "controller conversion drops const without promoting the narrow integer");
+      }
+    }
+  }
+
   // N3096 §§6.5/2, 6.5.2.2, 6.5.3.4. Inspect the conflicting
   // arguments only as AST. There is no defined execution result to test.
   for (const bool evaluated : {true, false}) {
@@ -366,6 +413,13 @@ void direct_call_statements() {
           input.region.locs[parsed.error().at.offset].offset == offset, text);
   };
   {
+    // N3096 §6.5.1.1/2. A call must preserve the nested association diagnostic.
+    constexpr std::string_view duplicate =
+        "int take(int); int f(void) { return take(_Generic(1, int: 2, signed int: 3)); }";
+    reject(duplicate, c23::IntExpressionProblem::duplicate_generic_type, duplicate.find("signed"));
+    constexpr std::string_view discarded =
+        "int take(int); void f(void) { take(_Generic(1, int: 2, signed int: 3)); }";
+    reject(discarded, c23::IntExpressionProblem::duplicate_generic_type, discarded.find("signed"));
     constexpr std::string_view frozen = "int f(const unsigned short n) { return n=1; }";
     reject(frozen, c23::IntExpressionProblem::invalid_assignment_target, frozen.find('='));
     constexpr std::string_view arity = "bool check(bool); int f(void) { return check(); }";
@@ -374,6 +428,7 @@ void direct_call_statements() {
   // N3096 §§6.5.2.4, 6.5.3.1 and 6.5.3.4. Both updates are
   // values in C, even when the operand is a grouped designator.
   for (const auto text : {"int f(int *p) { return *p++; }", "int f(int *p) { return ++*p; }",
+                          "int f(int x, int y) { x += _Generic(y++, default: y=2, int: 1); return x; }",
                           "int f(int n) { return 3 * ++(n); }",
                           "int f(void) { short b=1; b++; return --b; }",
                           "int f(void) { bool b=true; return ++b; }",
@@ -575,6 +630,7 @@ void direct_call_statements() {
                                       "int f(int n) { return &(n+1) != 0; }"})
     reject(text, c23::IntExpressionProblem::unsupported_address_operand, text.find('&') + 1);
   for (const std::string_view text : {
+           "int f(int x) { return _Generic(1, default: x, int: x+1)=2; }",
            "int f(int x) { return (x=1)=2; }",
            "int f(const int x) { return x=1; }",
            "int f(int *p) { return p[0]=1; }",
@@ -584,6 +640,7 @@ void direct_call_statements() {
     reject(text, c23::IntExpressionProblem::invalid_assignment_target, text.rfind('='));
   }
   for (const std::string_view text : {
+           "int f(int x, int y) { x += _Generic(1, default: 0, int: y=2); return x; }",
            "int f(int x, int y) { x += (y=2); return x; }",
            "int f(int *p, int y) { p[0] = (y=2); return y; }",
            "int f(int *p, int y) { p[y=0] = 2; return y; }"}) {

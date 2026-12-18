@@ -35,7 +35,11 @@ std::expected<ast::NodeId, DirectIntCallError> analyze_direct_int_call(
     return analyze_int_expression(in, builder, target, region, begin, end, resolve, &calls,
                                   ExpressionUse::integer_call);
   });
-  if (!result) return failure(result.error().call.value_or(unsupported_argument), result.error().token);
+  if (!result) {
+    const auto& error = result.error();
+    if (error.call) return failure(*error.call, error.token);
+    return std::unexpected(DirectIntCallError{error.token, unsupported_argument, error.problem});
+  }
   return result->node;
 }
 

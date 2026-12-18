@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 305 C23 cases
-(13 preprocessing, 17 acceptance, 132 rejection and 143 execution) and 11
+The [standalone runner][#3502] discovers 317 C23 cases
+(13 preprocessing, 17 acceptance, 137 rejection and 150 execution) and 12
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 303 distinct fixtures to 97 clause entries. These include
-301 standalone C cases and two multi-source directories,
+The inventory maps 315 distinct fixtures to 97 clause entries. These include
+313 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -279,6 +279,11 @@ File-scope static assertions (#3574) cover both keyword spellings, an
 optional message and ordinary integer constant expressions. The overflow
 check assumes a 32-bit int. Unevaluated division remains valid while
 an undeclared name in a skipped operand still requires a diagnostic.
+
+The generic selection fixtures (#3566) check compatible integer types,
+duplicate associations, default selection and diagnostics in unselected
+expressions. Call counters distinguish evaluation from type checking.
+A selected lvalue retains the identity of its object.
 
 ## Procedural C workloads
 

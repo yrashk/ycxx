@@ -34,6 +34,23 @@ ast::u32 body_end(std::span<const lex::Tok> tokens, ast::u32 open) {
   return pos;
 }
 
+std::string_view generic_diagnostic(IntExpressionProblem problem) {
+  using enum IntExpressionProblem;
+  switch (problem) {
+    case expected_generic_open_paren: return "expected '(' after C _Generic";
+    case expected_generic_comma: return "expected ',' after C _Generic controlling expression";
+    case unsupported_generic_controller: return "C _Generic currently requires an ordinary integer controller";
+    case invalid_generic_type: return "invalid C _Generic association type";
+    case unsupported_generic_type: return "C _Generic currently supports only unqualified ordinary integer association types";
+    case expected_generic_colon: return "expected ':' after C _Generic association type or default";
+    case duplicate_generic_type: return "duplicate compatible association type in C _Generic";
+    case duplicate_generic_default: return "duplicate default association in C _Generic";
+    case unmatched_generic_type: return "C _Generic controlling type matches no association and has no default";
+    case expected_generic_close_paren: return "expected ')' after C _Generic associations";
+    default: return {};
+  }
+}
+
 std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_static_assertion(
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::ItemId item,
     const pp::Region& region, ast::u32 begin, std::pmr::memory_resource* arena) {
@@ -85,6 +102,14 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
     const auto error = condition.error();
     const auto category = [&] {
       switch (error.problem) {
+        case expected_generic_open_paren:
+        case expected_generic_comma:
+        case invalid_generic_type:
+        case expected_generic_colon:
+        case duplicate_generic_type:
+        case duplicate_generic_default:
+        case unmatched_generic_type:
+        case expected_generic_close_paren:
         case unresolved_identifier:
         case invalid_integer_constant:
         case invalid_character_constant:
@@ -97,7 +122,10 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
         default: return Kind::unsupported;
       }
     }();
-    return fail(error.token, StaticAssertionError{category, {}});
+    std::string detail;
+    if (const auto reason = generic_diagnostic(error.problem); !reason.empty())
+      detail = std::format(": {}", reason);
+    return fail(error.token, StaticAssertionError{category, std::move(detail)});
   }
   const auto predicate = int_truth_value(builder, *condition, ast::builtin(in, ast::Builtin::bool_));
 
@@ -387,8 +415,8 @@ std::string describe(const TranslationUnitFailure& failure) {
   if (const auto* assertion = std::get_if<StaticAssertionError>(&failure)) {
     using enum StaticAssertionError::Kind;
     switch (assertion->kind) {
-      case ineligible: return "invalid C integer constant expression in static assertion";
-      case unsupported: return "unsupported C integer constant expression in static assertion";
+      case ineligible: return "invalid C integer constant expression in static assertion" + assertion->detail;
+      case unsupported: return "unsupported C integer constant expression in static assertion" + assertion->detail;
       case evaluation: return "C static assertion is not an integer constant expression: " + assertion->detail;
       case failed: return "static assertion failed" + diagnostics::display_diagnostic_text(assertion->detail);
     }
@@ -515,6 +543,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     }
   }
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
+    if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
     if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;
     if (*problem == IntExpressionProblem::nonzero_pointer_comparison)
       return "nonzero C integer literal is not a null pointer constant";

@@ -47,10 +47,15 @@ struct EnclosingLocal {
   bool local_class;
 };
 
-// Parentheses change meaning (`decltype((x))`, `(f)(x)`), so they are a kind (§3.4).
+// Both forms preserve a single operand's type and value category. C++ observes
+// written parentheses (`decltype((x))`, `(f)(x)`, §3.4). C generic selection
+// evaluates only the chosen association (N3096 §6.5.1.1).
+enum class GroupingForm : u8 { parenthesized, generic_selection };
+
 struct Paren {
   ExprInfo info;
   [[=sequenced]] Child operand;
+  GroupingForm form = GroupingForm::parenthesized;
 };
 
 enum class UnaryOp : u8 { plus, minus, not_, compl_, deref, address_of, pre_inc, pre_dec, post_inc, post_dec, real_part, imag_part };
