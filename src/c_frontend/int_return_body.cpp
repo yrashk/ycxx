@@ -16,6 +16,24 @@ import ycxx.stack;
 
 namespace ycxx::c23 {
 
+bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 image_bytes_per_element) {
+  const auto cost = 2 * sizeof(ast::ConstId) + image_bytes_per_element;
+  if (!ast::array_size_fits(cost, count, remaining)) return false;
+  remaining -= cost * count;
+  return true;
+}
+
+ast::ConstId complete_static_integer_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
+                                           std::vector<ast::ConstId>& elements) {
+  // VAggregate contains every element. The array retains its qualifiers,
+  // while individual values have the unqualified element type.
+  sema::Types types(in, target);
+  const auto array = types.rec(type);
+  const auto zero = ast::int_value(in, target, ast::without_cv(array.inner), 0);
+  elements.resize(array.bound, zero);
+  return sema::Values(in, types).aggregate(type, elements);
+}
+
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
@@ -194,10 +212,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto bytes = target[*ast::builtin_of(in, element)].size;
       if (size.hi || !ast::array_size_fits(bytes, size.lo, ast::max_array_bytes(target, statics->compatibility)))
         return failure(static_array_bound_too_large, bound_at);
-      const auto cost = 2 * sizeof(ast::ConstId) + bytes;
-      if (!ast::array_size_fits(cost, size.lo, statics->remaining_table_bytes))
+      if (!charge_dense_initializer(statics->remaining_table_bytes, size.lo, bytes))
         return failure(dense_static_array_initializer_too_large, bound_at);
-      statics->remaining_table_bytes -= cost * size.lo;
       count = u32(size.lo);
     } else if (kind(pos) != r_square) {
       const auto bound = array_bound_literal(target, region, begin + pos);
@@ -227,12 +243,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
       if (is_static) {
         ++pos;  // Closing brace of a checked positional list.
-        sema::Types types(in, target);
-        const auto type = types.array(element, count);
-        const auto zero = ast::int_value(in, target, value_type, 0);
-        constants.resize(count, zero);
-        sema::Values values(in, types);
-        return Initializer{.type = type, .constant = values.aggregate(type, constants)};
+        const auto type = sema::Types(in, target).array(element, count);
+        return Initializer{.type = type, .constant = complete_static_integer_array(in, target, type, constants)};
       }
       if (!count) count = u32(elements.size());
       if (!count) return failure(unsupported_local_initializer, pos);

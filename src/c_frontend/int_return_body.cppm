@@ -81,6 +81,14 @@ struct IntReturnBodyError {
   std::string detail{};
 };
 
+// Charge two dense handle sequences and any target bytes not already
+// accounted for by the declaration. Check before collecting the prefix.
+bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 image_bytes_per_element);
+
+// Complete a checked positional prefix with typed zeros after list validation.
+ast::ConstId complete_static_integer_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
+                                           std::vector<ast::ConstId>& elements);
+
 // A TU supplies the enclosing function identity and the same constant
 // initializer analysis as file scope. All token offsets are region-relative.
 struct StaticLocalContext {
