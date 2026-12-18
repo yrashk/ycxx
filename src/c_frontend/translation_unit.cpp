@@ -183,9 +183,19 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     }
   }
   if (const auto* problem = std::get_if<PrototypeError>(&failure)) {
-    if (problem->problem == PrototypeProblem::repeated_parameter_name) return "duplicate C parameter name";
-    if (problem->problem == PrototypeProblem::invalid_void_parameter) return "invalid void parameter";
-    return "invalid or unsupported C function prototype";
+    using enum PrototypeProblem;
+    switch (problem->problem) {
+      case repeated_parameter_name: return "duplicate C parameter name";
+      case invalid_void_parameter: return "invalid void parameter";
+      case invalid_array_element_type: return "invalid C array parameter element type";
+      case unsupported_array_bound: return "unsupported C prototype array bound or qualifier";
+      case unknown_array_bound_parameter: return "C array bound must name an earlier parameter in this prototype";
+      case unsupported_array_bound_parameter_type: return "C array bound parameter requires plain int in this subset";
+      case expected_array_close_bracket: return "expected ']' after C array parameter bound";
+      case unsupported_array_parameter_definition: return "unsupported array parameter in C function definition";
+      case star_array_parameter_definition: return "C '[*]' array parameter is only allowed in a prototype";
+      default: return "invalid or unsupported C function prototype";
+    }
   }
   const auto& body = std::get<IntReturnBodyError>(failure);
   if (const auto* call = std::get_if<DirectIntCallProblem>(&body.problem)) {
