@@ -310,6 +310,8 @@ The `internal-objects` cases check file-scope `static`, inherited linkage,
 multiple tentative definitions and persistent storage. The address checks
 also require pointer results. Two rejection cases require support for
 qualified file-scope objects before they can reach the annotated line.
+The initialized case also requires an unsigned initializer and a file-scope
+`const int` definition.
 
 ## Procedural C workloads
 
