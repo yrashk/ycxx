@@ -965,6 +965,96 @@ void sizeof_typedef_names() {
   reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "[", unsupported_sizeof_operand);
 }
 
+// N3096 §§6.2.1, 6.5.4 and 6.7.7–8. A visible typedef introduces
+// a type name. A nearer object leaves the same tokens grouped.
+void integer_typedef_casts() {
+  constexpr auto file = "/c23-unit/cast.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  HeaderHost host;
+  ast::Interners in;
+  const auto integer = ast::builtin(in, ast::Builtin::int_);
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, region, &arena);
+    };
+    using B = ast::Builtin;
+    using K = ast::ConversionKind;
+    struct Cast { std::string_view base, written; B kind; ast::u32 prefix; };
+    for (const auto& [base, written, kind, prefix] : std::array{
+             Cast{"unsigned char", "T", B::unsigned_char, 3},
+             Cast{"const unsigned char", "T volatile", B::unsigned_char, 4},
+             Cast{"volatile short", "const T", B::short_, 4},
+             Cast{"_Bool", "const T", B::bool_, 4},
+             Cast{"int", "T", B::int_, 3}}) {
+      const auto text = std::format("typedef {} Base; typedef Base T; int f(int n) {{ return (int)({})n * 3; }}",
+                                    base, written);
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+      if (!unit || unit->functions.size() != 1 || !unit->functions.front().definition) continue;
+      const auto id = returned_expression(in, *unit->functions.front().definition);
+      if (!in.ast.is<ast::Binary>(id)) { check(false, text); continue; }
+      const auto product = in.ast.get<ast::Binary>(id);
+      const auto outer = in.ast.get<ast::ImplicitConversion>(product.lhs.id);
+      const auto cast = in.ast.get<ast::ImplicitConversion>(outer.operand.id);
+      const auto read = in.ast.get<ast::ImplicitConversion>(cast.operand.id);
+      check(product.op == ast::BinaryOp::mul && product.rhs.at == prefix + 5 &&
+            in.ast.width(product.lhs.id) == prefix + 4 && outer.info.type == integer && outer.operand.at == 3 &&
+            cast.info.type == ast::builtin(in, kind) && cast.info.category == ast::ValueCategory::prvalue &&
+            cast.conversion == (kind == B::bool_ ? K::boolean : K::integral) && cast.operand.at == prefix &&
+            in.ast.width(outer.operand.id) == prefix + 1 && read.conversion == K::lvalue_to_rvalue &&
+            read.info.type == integer && in.ast.width(cast.operand.id) == 1, text);
+    }
+
+    constexpr std::string_view scopes =
+        "typedef unsigned char T; int param(int T) { return (T) + 7; } "
+        "int local(void) { { int T = 4; int x = (T) + 7; } return (T) + 7; }";
+    const auto input = pp::preprocess(session, scopes, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->functions.size() == 2 &&
+          unit->functions[0].definition && unit->functions[1].definition, scopes);
+    if (unit && unit->functions.size() == 2 && unit->functions[0].definition && unit->functions[1].definition) {
+      const auto grouped = [&](ast::NodeId id) {
+        if (!in.ast.is<ast::Binary>(id)) return false;
+        const auto add = in.ast.get<ast::Binary>(id);
+        return add.op == ast::BinaryOp::add && add.rhs.at == 4 && in.ast.is<ast::ImplicitConversion>(add.lhs.id) &&
+               in.ast.is<ast::Paren>(in.ast.get<ast::ImplicitConversion>(add.lhs.id).operand.id);
+      };
+      const auto& local = *unit->functions[1].definition;
+      const auto slots = in.seqs.elements(local.body.locals);
+      check(grouped(returned_expression(in, *unit->functions[0].definition)) && slots.size() == 2 &&
+            grouped(in.ast.get<ast::LocalVar>(slots.back().decl).init.id), "a hidden alias denotes an object");
+      const auto result = returned_expression(in, local);
+      if (!in.ast.is<ast::ImplicitConversion>(result)) { check(false, scopes); continue; }
+      const auto inner = in.ast.get<ast::ImplicitConversion>(result).operand.id;
+      check(in.ast.is<ast::ImplicitConversion>(inner) &&
+            in.ast.get<ast::ImplicitConversion>(inner).info.type == ast::builtin(in, B::unsigned_char) &&
+            in.ast.is<ast::Unary>(in.ast.get<ast::ImplicitConversion>(inner).operand.id),
+            "leaving the block restores the cast of unary plus");
+    }
+
+    const auto reject = [&](std::string_view text, std::string_view token) {
+      const auto source = pp::preprocess(session, text, file);
+      const auto invalid = analyze(source.region);
+      const auto* error = invalid ? nullptr : std::get_if<c23::IntReturnBodyError>(&invalid.error().failure);
+      check(source.diags.empty() && error &&
+            has_return_problem(*error, c23::IntExpressionProblem::unsupported_body_int_cast_type) &&
+            invalid.error().at.item == item && error->token == invalid.error().at.offset &&
+            source.region.site(error->token).offset == text.rfind(token), text);
+    };
+    reject("typedef int *P; int f(void) { return (P)0; }", "P");
+    reject("typedef float Real; int f(void) { return (Real)1; }", "Real");
+    reject("typedef short T; int f(void) { return (T int)1; }", "int");
+  }
+}
+
 // N3096 §§6.7.6.1, 6.7.6.3, 6.5.2.2 and 6.8.6.4. Written
 // aliases survive declaration processing. The call uses the canonical result.
 void pointer_results() {
@@ -1648,6 +1738,7 @@ int main() {
   file_scope_assertions();
   direct_call_statements();
   sizeof_typedef_names();
+  integer_typedef_casts();
   static_table_initializers();
   automatic_array_designators();
   file_scope_tentative_int_arrays();
