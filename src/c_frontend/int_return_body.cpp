@@ -100,7 +100,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
-      if (*index < params.size() ? integer_parameter(type) : local_integer(type)) return *index;
+      if (admitted_call_pointer(in, type) ||
+          (*index < params.size() ? integer_parameter(type) : local_integer(type))) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (lookup(operand)) return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
@@ -148,7 +149,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto starts_declaration = [&](u32 at) {
     return kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_signed || kind(at) == kw_unsigned ||
-           kind(at) == kw_char || kind(at) == kw_short || kind(at) == kw_bool || kind(at) == kw_const;
+           kind(at) == kw_char || kind(at) == kw_short || kind(at) == kw_bool || kind(at) == kw_const ||
+           kind(at) == kw_void;
   };
   u32 remaining_elements = max_array_elements;
   // A single token can generate a literal node per decoded byte.
@@ -272,26 +274,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (pos == init) return failure(missing_local_initializer, init);
     if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
 
-    if (ast::is_pointer(in, type)) {
-      // N3096 §§6.2.1/7, 6.3.2.1, 6.5.16.1. Copy the value into a new
-      // automatic object. The pointer's own qualifiers do not propagate
-      // through the read, but the pointed-to qualifiers must be preserved.
-      if (kind(init) != identifier || pos != init + 1) return failure(unsupported_local_initializer, init);
-      const auto source = find_local(name_at(init));
-      if (!source || !ast::is_pointer(in, locals[*source].type)) return failure(unsupported_local_initializer, init);
-      if (*source >= params.size() && locals[*source].decl == ast::NodeId::none) return failure(self_initializer, init);
-      const auto from = ast::without_cv(locals[*source].type);
-      const auto to = ast::without_cv(type);
-      const auto src = ast::pointee_of(in, from);
-      const auto dst = ast::pointee_of(in, to);
-      if (ast::without_cv(src) != ast::without_cv(dst) || !sema::Sema::cv_within(ast::cv_of(src), ast::cv_of(dst)))
-        return failure(unsupported_local_initializer, init);
-      const auto object = int_local_designator(builder, locals[*source].type, *source);
-      auto value = builder.add(ast::builtin_conversion(object.node, ast::ConversionKind::lvalue_to_rvalue, from), 1);
-      if (from != to) value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::qualification, to), 1);
-      return Initializer{type, value, init};
-    }
-
     bool self = false;
     const auto read = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
       if (operand == name) {
@@ -300,20 +282,23 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       return resolve(operand);
     };
-    const auto calls = call_context();
+    auto calls = call_context();
+    if (ast::is_pointer(in, type)) calls.pointer_destination = type;
     const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
                                               ResolveIntLocal{read}, &calls);
     if (!value) {
       const auto error = value.error();
       if (self) return failure(self_initializer, error.token - begin);
-      if (!error.call && (error.problem == IntExpressionProblem::unresolved_identifier ||
+      if (!error.call && (error.problem == IntExpressionProblem::unsupported_pointer_assignment ||
+                          error.problem == IntExpressionProblem::unresolved_identifier ||
                           error.problem == IntExpressionProblem::unsupported_identifier_operand))
         return failure(unsupported_local_initializer, error.token - begin);
       return std::unexpected(expression_error(error));
     }
     // Each initializer is a full expression, converted as for assignment
     // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
-    return Initializer{type, integer_store_value(in, builder, *value, type), init};
+    const auto converted = calls.pointer_destination ? value->node : integer_store_value(in, builder, *value, type);
+    return Initializer{type, converted, init};
   };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
@@ -329,11 +314,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       auto type = **resolved;
       const bool pointer = kind(pos) == star;
       if (pointer) {
-        if (!admitted_array_element(in, type)) return failure(unsupported_local_declarator, pos);
-        ++pos;
-        const auto cv = kind(pos) == kw_const ? ast::Cv::const_ : ast::Cv::none;
-        while (kind(pos) == kw_const) ++pos;
-        type = ast::pointer_to(in, type, cv);
+        const auto star_at = pos++;
+        type = pointer_after_star(in, type, tokens, pos);
+        if (!admitted_call_pointer(in, type)) return failure(unsupported_local_declarator, star_at);
       }
       if (kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
       const auto name = name_at(pos);
@@ -492,10 +475,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // pointer object must be modifiable, its element need not be
       // (N3096 §§6.5.2.4, 6.5.3.1, 6.5.6).
       const bool offset = kind(after) == plusequal || kind(after) == minusequal;
-      const bool pointer_step = (step || offset) && admitted_call_pointer(in, type) &&
-                                ast::cv_of(type) == ast::Cv::none && !ast::is_void(in, ast::pointee_of(in, type));
       const bool simple = !step && kind(after) == equal;
-      if (!pointer_step && !(simple ? modifiable_local_integer(in, type) : admitted_call_integer(in, type)))
+      const bool pointer = admitted_call_pointer(in, type) && ast::cv_of(type) == ast::Cv::none;
+      const bool pointer_step = pointer && (step || offset) && !ast::is_void(in, ast::pointee_of(in, type));
+      if (!(simple ? pointer || modifiable_local_integer(in, type) : pointer_step || admitted_call_integer(in, type)))
         return failure(problem, target_at);
       object = int_local_designator(builder, type, *slot);
     }
@@ -533,6 +516,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // read. Let the parser distinguish calls in unevaluated sizeof operands.
       auto calls = call_context();
       calls.allow_evaluated_effects = !compound && !indexed;
+      if (!compound && ast::is_pointer(in, slot_type)) calls.pointer_destination = slot_type;
       const auto rhs = analyze_comma_operand(in, builder, target, region, begin + rhs_at, begin + rhs_end,
                                              ResolveIntLocal{resolve}, calls, ExpressionUse::integer_value);
       if (!rhs) {
@@ -545,7 +529,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     const u32 assignment_width = rhs_end - at;
     if (!compound) {
-      const auto store = assign_integer(in, builder, object, value, rhs_at - at, assignment_width);
+      const auto store = assign_scalar(in, builder, object, value, rhs_at - at, assignment_width);
       return std::pair{discard(store.node, assignment_width), rhs_end};
     }
     // Non-shift integer compounds compute in the common type and convert
