@@ -35,4 +35,9 @@ private:
   std::optional<BuiltinSpecifierError> error_;
 };
 
+// Consume the cv qualifiers following one '*' and retain the written
+// pointee type, including any typedef and its own cv qualifiers.
+ast::QualType pointer_after_star(ast::Interners& in, ast::QualType pointee,
+                                std::span<const lex::Tok> tokens, ast::u32& pos);
+
 }  // namespace ycxx::c23

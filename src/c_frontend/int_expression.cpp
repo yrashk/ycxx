@@ -483,11 +483,10 @@ private:
     const auto type = specs.resolve(in_);
     if (!type) return failure_at(type.error().token, invalid_sizeof_type);
     if (!*type) return failure(invalid_sizeof_type);
-    const bool pointer = kind() == Tk::star;
-    if (pointer) {
+    auto operand = **type;
+    if (kind() == Tk::star) {
       ++pos_;
-      // Top-level qualifiers on the pointer cannot affect its size.
-      while (kind() == Tk::kw_const || kind() == Tk::kw_volatile) ++pos_;
+      operand = pointer_after_star(in_, operand, std::span(region_.tokens).first(end_), pos_);
     }
     if (kind() == Tk::eof) return failure(expected_close_paren);
     if (kind() != Tk::r_paren) return failure(unsupported_sizeof_operand);
@@ -496,7 +495,7 @@ private:
     const auto base = *ast::builtin_of(in_, **type);
     if (base != ast::Builtin::void_ && !ast::is_integral(base))
       return failure_at(type_at, unsupported_sizeof_operand);
-    return sizeof_value(pointer ? ast::pointer_to(in_, **type) : **type, begin, type_at);
+    return sizeof_value(operand, begin, type_at);
   }
 
   Expression unary(u32& depth) {

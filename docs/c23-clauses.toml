@@ -798,6 +798,7 @@ scope = "leaf"
 owner = 3421
 tests = [
   "first-native/pointer-roundtrip.run.c",
+  "pointer-typedef/read-through-alias.run.c",
   "procedural/array-sum.run.c",
   "string-length/exact-and-padded.run.c",
   "string-length/integer-stride.run.c",
@@ -1083,6 +1084,10 @@ owner = 3420
 tags = ["implementation-defined"]
 tests = [
   "loop-scope/same-block-redeclaration.reject.c",
+  "pointer-typedef/changed-pointee.reject.c",
+  "pointer-typedef/dropped-pointer-qualifier.reject.c",
+  "pointer-typedef/moved-qualifier.reject.c",
+  "pointer-typedef/repeated-aliases.accept.c",
   "typedef-chain/alias-after-function.reject.c",
   "typedef-chain/changed-qualification.reject.c",
   "typedef-chain/changed-signedness.reject.c",
@@ -1218,6 +1223,12 @@ scope = "leaf"
 owner = 3420
 tests = [
   "expressions/sizeof/direct-pointer-types.run.c",
+  "pointer-typedef/changed-pointee.reject.c",
+  "pointer-typedef/dropped-pointer-qualifier.reject.c",
+  "pointer-typedef/moved-qualifier.reject.c",
+  "pointer-typedef/read-through-alias.run.c",
+  "pointer-typedef/repeated-aliases.accept.c",
+  "pointer-typedef/void-prototype.run.c",
 ]
 
 [[clauses]]
@@ -1242,6 +1253,9 @@ scope = "leaf"
 owner = 3420
 tests = [
   "first-native/empty-parameter-list.reject.c",
+  "pointer-typedef/changed-prototype.reject.c",
+  "pointer-typedef/qualified-prototypes.accept.c",
+  "pointer-typedef/void-prototype.run.c",
   "procedural/histogram.run.c",
   "procedural/insertion-sort.run.c",
   "typedef-chain/qualified-parameter.run.c",
@@ -1268,6 +1282,8 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "pointer-typedef/read-through-alias.run.c",
+  "pointer-typedef/repeated-aliases.accept.c",
   "typedef-chain/changed-qualification.reject.c",
   "typedef-chain/changed-signedness.reject.c",
   "typedef-chain/const-parameter-store.reject.c",

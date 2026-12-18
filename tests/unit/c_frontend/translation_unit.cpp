@@ -1304,6 +1304,53 @@ int main() {
           "the adjusted parameter retains the written alias and uses its canonical pointer in the body");
   }
 
+  // N3096 §§6.7.6.1, 6.7.6.3 and 6.7.8. Pointer and pointee
+  // qualifiers participate differently in function compatibility.
+  const auto pointer_typedef_input = pp::preprocess(
+      "typedef void *Timer; int inspect(Timer); int inspect(void *); "
+      "typedef const int Base; typedef Base *volatile const Address; "
+      "typedef const int *const volatile Address; typedef Address Address; "
+      "int read(Address source); int read(const int *);",
+      "pointer-typedef.c");
+  const auto pointer_typedefs = analyze(pointer_typedef_input.region, owner);
+  check(pointer_typedef_input.diags.empty() && pointer_typedefs && pointer_typedefs->size() == 4,
+        "single pointer typedefs of void and builtin aliases support compatible explicit-pointer prototypes");
+  if (pointer_typedefs && pointer_typedefs->size() == 4) {
+    check((*pointer_typedefs)[0].declaration.type == (*pointer_typedefs)[1].declaration.type &&
+          (*pointer_typedefs)[0].group.identity == (*pointer_typedefs)[1].group.identity &&
+          (*pointer_typedefs)[2].declaration.type == (*pointer_typedefs)[3].declaration.type &&
+          (*pointer_typedefs)[2].group.identity == (*pointer_typedefs)[3].group.identity,
+          "adjust a qualified pointer parameter without changing its pointee qualification or function identity");
+    const auto params = in.seqs.elements((*pointer_typedefs)[2].declaration.params);
+    check(params.size() == 1 && in.types.is<ast::STypedef>(params[0].type),
+          "retain the pointer typedef as the parameter's written type");
+    if (params.size() == 1 && in.types.is<ast::STypedef>(params[0].type)) {
+      const auto written = in.types.get<ast::STypedef>(params[0].type).type;
+      check(in.types.is<ast::TPointer>(written) && ast::cv_of(written) == ast::Cv::const_volatile,
+            "post-star qualifiers apply to the new pointer");
+      if (in.types.is<ast::TPointer>(written)) {
+        const auto pointee = in.types.get<ast::TPointer>(written).pointee;
+        check(in.types.is<ast::STypedef>(pointee) &&
+              in.canonical(pointee) == ast::builtin(in, ast::Builtin::int_, ast::Cv::const_),
+              "the pointed-to type retains its builtin alias and qualification");
+      }
+    }
+  }
+
+  const auto alias_definition = pp::preprocess(
+      "typedef int *P; typedef P Link; int first(int *); int first(const Link start) { return start[0]; }",
+      "pointer-typedef-definition.c");
+  const auto alias_function = analyze(alias_definition.region, owner);
+  check(alias_definition.diags.empty() && alias_function && alias_function->size() == 2 &&
+        alias_function->back().definition &&
+        alias_function->front().declaration.type == alias_function->back().declaration.type,
+        "a const-qualified pointer synonym matches the unqualified pointer prototype");
+  if (alias_function && alias_function->size() == 2 && alias_function->back().definition) {
+    const auto slots = in.seqs.elements(alias_function->back().definition->body.locals);
+    check(slots.size() == 1 && slots[0].type == ast::with_cv(ast::pointer_to(in, int_type), ast::Cv::const_),
+          "qualifying the alias makes the pointer slot const without qualifying the int");
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem,
                                                     std::optional<ast::u32> primary_token = std::nullopt) {
@@ -1351,16 +1398,46 @@ int main() {
     return problem == c23::TranslationUnitProblem::missing_type_specifier;
   }, 1);
   reject.operator()<c23::TranslationUnitProblem>(
-      "typedef int Base; typedef Base *Alias;", "*", {}, [](auto problem) {
+      "typedef int Base; typedef Base **Alias;", "*", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
-  }, 6);
+  }, 7);
   reject.operator()<c23::BuiltinSpecifierError>(
       "typedef int Base; typedef Base unsigned Alias;", "unsigned", {}, [](auto problem) {
     return problem.problem == c23::BuiltinSpecifierProblem::incompatible;
   }, 6);
-  reject.operator()<c23::TranslationUnitProblem>("typedef int *Pointer;", "*", {}, [](auto problem) {
+  reject.operator()<c23::TranslationUnitProblem>("typedef int **Pointer;", "*", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 3);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *Base; typedef Base *Alias;", "*", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 7);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *Alias[2];", "[", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 4);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int (*Alias)(int);", "(", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
   }, 2);
+  reject.operator()<c23::TranslationUnitProblem>("int Clash(void); typedef int *Clash;", "Clash", 4, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
+  }, 9);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *P; typedef const int *P;", "P", 13, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+  }, 9);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *const P; typedef int *P;", "P", 19, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+  }, 9);
+  reject.operator()<c23::FunctionDeclarationError>(
+      "typedef const int *P; int inspect(P); int inspect(int*);", "inspect", 26, [](auto problem) {
+    return problem.problem == c23::FunctionDeclarationProblem::incompatible_type;
+  }, 13);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef int *P; int f(const P p) { p++; return 0; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_for_step_target);
+  }, 13);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef const int *P; int f(P p) { p[0]=2; return 0; }", "[", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
+  }, 14);
   reject.operator()<c23::TranslationUnitProblem>("typedef int Alias, Other;", ",", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
   }, 3);
