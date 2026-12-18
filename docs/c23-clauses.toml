@@ -514,6 +514,7 @@ tests = [
   "narrow-locals/character-promotion.run.c",
   "narrow-locals/short-promotion.run.c",
   "string-compare/automatic-promotion.run.c",
+  "switch-ice/converted-duplicate.reject.c",
   "switch/unsigned-case.run.c",
   "update-values/narrow-wrap.run.c",
 ]
@@ -824,6 +825,7 @@ tests = [
   "sizeof-alias/later-name.reject.c",
   "sizeof-alias/missing-name.reject.c",
   "static-assertions/skipped-undeclared.reject.c",
+  "switch-ice/skipped-name.reject.c",
 ]
 
 [[clauses]]
@@ -1078,6 +1080,7 @@ tests = [
   "sizeof-alias/local-shadow.run.c",
   "sizeof-alias/missing-name.reject.c",
   "sizeof-alias/parameter-shadow.run.c",
+  "switch-ice/arithmetic.run.c",
   "update-values/unevaluated-update.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "variably-modified/typedef-bound-evaluation.run.c",
@@ -1101,6 +1104,7 @@ tests = [
   "pointer-stores/macro-arguments.run.c",
   "pointer-stores/replaced-local.run.c",
   "procedural/string-compare.run.c",
+  "switch-ice/arithmetic.run.c",
 ]
 
 [[clauses]]
@@ -1114,6 +1118,7 @@ tests = [
   "procedural/binary-search.run.c",
   "procedural/factorial.run.c",
   "procedural/gcd.run.c",
+  "switch-ice/arithmetic.run.c",
 ]
 
 [[clauses]]
@@ -1139,6 +1144,7 @@ tests = [
   "string-length/integer-stride.run.c",
   "string-length/mutable-copies.run.c",
   "string-length/void-difference.reject.c",
+  "switch-ice/arithmetic.run.c",
   "unary-address/one-past.run.c",
   "update-values/pointer-results.run.c",
 ]
@@ -1162,6 +1168,7 @@ tests = [
   "expressions/shifts/wide-count-in-ice.reject.c",
   "expressions/shifts/width-count-in-ice.reject.c",
   "procedural/crc32.run.c",
+  "switch-ice/arithmetic.run.c",
 ]
 
 [[clauses]]
@@ -1241,6 +1248,7 @@ tests = [
   "procedural/binary-search.run.c",
   "procedural/insertion-sort.run.c",
   "static-assertions/skipped-operands.accept.c",
+  "switch-ice/skipped.run.c",
   "update-values/sequenced-updates.run.c",
 ]
 
@@ -1258,6 +1266,7 @@ tests = [
   "static-assertions/evaluated-division.reject.c",
   "static-assertions/skipped-operands.accept.c",
   "static-assertions/skipped-undeclared.reject.c",
+  "switch-ice/skipped.run.c",
   "update-values/sequenced-updates.run.c",
 ]
 
@@ -1283,6 +1292,10 @@ tests = [
   "procedural/crc32.run.c",
   "procedural/string-compare.run.c",
   "static-assertions/skipped-operands.accept.c",
+  "switch-ice/evaluated.reject.c",
+  "switch-ice/nested.run.c",
+  "switch-ice/skipped-name.reject.c",
+  "switch-ice/skipped.run.c",
 ]
 
 [[clauses]]
@@ -1441,6 +1454,13 @@ tests = [
   "static-locals/call.reject.c",
   "static-locals/parameter.reject.c",
   "static-locals/typed.run.c",
+  "switch-ice/arithmetic.run.c",
+  "switch-ice/call.reject.c",
+  "switch-ice/converted-duplicate.reject.c",
+  "switch-ice/evaluated.reject.c",
+  "switch-ice/nested.run.c",
+  "switch-ice/parameter.reject.c",
+  "switch-ice/skipped.run.c",
 ]
 
 [[clauses]]
@@ -1937,6 +1957,14 @@ owner = 3419
 tests = [
   "expressions/pointer-return-guards/switch.reject.c",
   "first-native/control-flow.run.c",
+  "switch-ice/arithmetic.run.c",
+  "switch-ice/call.reject.c",
+  "switch-ice/converted-duplicate.reject.c",
+  "switch-ice/evaluated.reject.c",
+  "switch-ice/nested.run.c",
+  "switch-ice/parameter.reject.c",
+  "switch-ice/skipped-name.reject.c",
+  "switch-ice/skipped.run.c",
   "switch/converted-duplicate.reject.c",
   "switch/dispatch.run.c",
   "switch/duplicate-default.reject.c",
