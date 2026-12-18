@@ -117,6 +117,7 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
         case expected_close_paren:
         case expected_conditional_colon:
         case invalid_assignment_target:
+        case invalid_pointer_compound:
         case invalid_update_target:
         case incomplete_sizeof_type: return Kind::ineligible;
         default: return Kind::unsupported;
@@ -537,7 +538,6 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_while_assignment: return "expected a C assignment operator";
       case unsupported_compound_assignment_operand:
         return "C compound assignment currently requires an ordinary integer right operand";
-      case unsupported_loop_shift_assignment: return "C shift assignments are unsupported";
       case missing_comma_operand: return "expected a C expression after ','";
       case too_many_comma_operands: return "C expression exceeds 128 comma operands";
       case missing_assignment_value: return "expected a value after C assignment operator";
@@ -551,6 +551,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "nonzero C integer literal is not a null pointer constant";
     if (*problem == IntExpressionProblem::invalid_update_target)
       return "C increment or decrement requires a supported modifiable integer or object pointer";
+    if (*problem == IntExpressionProblem::invalid_pointer_compound)
+      return "C pointer compound assignment requires += or -= with an integer offset";
     if (*problem == IntExpressionProblem::invalid_assignment_target)
       return "C assignment requires a supported modifiable integer or pointer lvalue";
     if (*problem == IntExpressionProblem::nonzero_null_pointer_cast)
@@ -559,8 +561,6 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "nonzero C integer literal does not convert implicitly to a pointer";
     if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
       return "C pointer assignment requires a compatible pointer or null pointer constant";
-    if (*problem == IntExpressionProblem::unsupported_assignment_effect)
-      return "C assignments and updates in compound stores are unsupported";
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
     if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)
