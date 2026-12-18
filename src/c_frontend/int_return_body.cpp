@@ -64,13 +64,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // Parameter objects retain top-level const even though the function
   // type and the result of an lvalue conversion omit it (N3096 §§6.3.2.1/2,
   // 6.7.6.3/14, N3220 §§6.3.2.1/2, 6.7.7.4/14). Stores check the slot type.
-  const auto integer_object = [&](ast::QualType type) {
-    return sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
-           admitted_integer_value(in, ast::without_cv(type));
-  };
   for (const auto& param : prototype.parameters) {
     const auto type = in.canonical(param.object_type);
-    if (!integer_object(type) && !admitted_call_pointer(in, type)) {
+    if (!admitted_integer_object(in, type) && !admitted_call_pointer(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }
@@ -93,7 +89,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
-      if (admitted_call_pointer(in, type) || integer_object(type)) return *index;
+      if (admitted_call_pointer(in, type) || admitted_integer_object(in, type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (lookup(operand)) return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
@@ -136,7 +132,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto integer_alias = [&](u32 offset) -> std::optional<ast::QualType> {
     const auto alias = visible_typedef(begin + offset);
-    if (!alias || !integer_object(in.canonical(*alias))) return std::nullopt;
+    if (!alias || !admitted_integer_object(in, in.canonical(*alias))) return std::nullopt;
     return alias;
   };
   const auto starts_declaration = [&](u32 at) {
@@ -326,7 +322,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (prior && *prior >= scope.first) return failure(duplicate_local_name, pos);
       ++pos;
       const bool array = kind(pos) == l_square;
-      if (array ? !admitted_array_element(in, type) : !pointer && !integer_object(type))
+      if (array ? !admitted_array_element(in, type) : !pointer && !admitted_integer_object(in, type))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.

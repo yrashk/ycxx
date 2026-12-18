@@ -951,6 +951,75 @@ void pointer_results() {
   }
 }
 
+// N3096 §§6.3.1, 6.6, 6.7.10 and 6.9.2. The initializer is
+// evaluated in its own types before conversion to the declared object.
+void file_scope_initializers() {
+  using B = ast::Builtin;
+  struct Case {
+    std::string_view type;
+    B kind;
+    std::string_view expression;
+    std::int64_t expected;
+  };
+  constexpr std::array cases{
+      Case{"bool", B::bool_, "1ULL << 40", 1},
+      Case{"_Bool", B::bool_, "0 && (1 / 0)", 0},
+      Case{"char", B::char_, "'A' + 1", 66},
+      Case{"unsigned char", B::unsigned_char, "0x102U", 2},
+      Case{"signed char", B::signed_char, "255U", -1},
+      Case{"short", B::short_, "{}", 0},
+      Case{"unsigned short", B::unsigned_short, "-2", 65534},
+      Case{"int", B::int_, "0 ? 2147483647 + 1 : -17", -17},
+      Case{"unsigned", B::unsigned_int, "0xffffffffU + 2U", 1},
+      Case{"long", B::long_, "sizeof(7 / 0) + sizeof(long)", 12},
+      Case{"unsigned long", B::unsigned_long, "(1UL << 40) + 5", 1099511627781LL},
+      Case{"long long", B::long_long, "1 || (1LL << 64)", 1},
+      Case{"unsigned long long", B::unsigned_long_long, "_Generic(1U, unsigned: 9, default: 9 / 0)", 9}};
+  constexpr auto file = "/c23-unit/initializers.c";
+  const auto& target = ast::x86_64_linux;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  for (const auto& [type, kind, expression, expected] : cases) {
+    const auto text = std::format("typedef const {} T; T public_value; extern T public_value = {}; "
+                                  "T public_value; static {} private_value = {};", type, expression, type, expression);
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->objects.size() == 2, text);
+    if (!unit || unit->objects.size() != 2) continue;
+    const auto& visible = unit->objects.front();
+    const auto& local = unit->objects.back();
+    const auto value = ast::int_value(in, target, kind, expected);
+    check(visible.linkage == ast::Linkage::external && in.types.is<ast::STypedef>(visible.type) &&
+          in.canonical(visible.type) == ast::builtin(in, kind, ast::Cv::const_) &&
+          visible.first_tentative == visible.first_token && visible.initializer &&
+          input.region.site(visible.initializer->definition_token).offset == text.find("public_value =") &&
+          visible.initializer->value == value, text);
+    check(local.linkage == ast::Linkage::internal && local.type == ast::builtin(in, kind) &&
+          !local.first_tentative && local.initializer && local.initializer->value == value, text);
+  }
+  for (const auto& [expression, anchor, message] : std::array{
+           std::tuple{"1 && (7 / 0)", "7", "division by zero"},
+           std::tuple{"0 ? 4 : 2147483647 + 1", "2147483647", "signed integer overflow"},
+           std::tuple{"1U << 4294967296ULL", "1U", "shift count"},
+           std::tuple{"_Generic(1, default: 3, int: 2 / 0)", "2", "division by zero"}}) {
+    const auto text = std::format("static const unsigned char byte = {};", expression);
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    const auto* error = unit ? nullptr : std::get_if<c23::ObjectInitializerError>(&unit.error().failure);
+    check(input.diags.empty() && error && error->detail.contains(message) &&
+          input.region.site(unit.error().at.offset).offset == text.find(anchor), text);
+  }
+}
+
 // N3096 §§6.2.5, 6.2.7, 6.3.2.1 and 6.9.2. Compatible declarations
 // describe one object. Reading it preserves its exact type before promotion.
 void typed_file_objects() {
@@ -1035,6 +1104,7 @@ int main() {
   direct_call_statements();
   sizeof_typedef_names();
   typed_file_objects();
+  file_scope_initializers();
   pointer_results();
   ast::Interners in;
   const auto& target = ast::x86_64_linux;
@@ -2666,14 +2736,34 @@ int main() {
       duplicate_init, "value", duplicate_init.find("value = 2"), [](auto problem) {
     return problem == c23::TranslationUnitProblem::duplicate_initialized_object;
   });
-  for (const auto text : {"unsigned char value = 1;", "short value = 0;", "static long value = 1;"})
-    reject.operator()<c23::TranslationUnitProblem>(text, "value", {}, [](auto problem) {
-      return problem == c23::TranslationUnitProblem::unsupported_object_declaration;
+  for (const auto& [text, token] : std::array{
+           std::pair{"int value = {3};", "{"},
+           std::pair{"int value = 3.5;", "3.5"},
+           std::pair{"int get(void); int value = get();", "get"},
+           std::pair{"int value = 2, other = 3;", ","}}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_object_initializer;
     });
-  for (const auto text : {"extern const unsigned char value;", "volatile short value;"})
-    reject.operator()<c23::TranslationUnitProblem>(text, ";", {}, [](auto problem) {
-      return problem == c23::TranslationUnitProblem::unsupported_declarator;
+  }
+  for (const auto& [text, token] : std::array{
+           std::pair{"int value = ;", ";"},
+           std::pair{"const int limit = 3; int value = limit;", "limit"},
+           std::pair{"int value = 1 || missing;", "missing"}}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::invalid_object_initializer;
     });
+  }
+  reject.operator()<c23::TranslationUnitProblem>("volatile short value;", ";", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_declarator;
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "const int value = 3; int f(void) { return value = 2; }", "=", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::invalid_assignment_target);
+  }, 14);
+  reject.operator()<c23::IntReturnBodyError>(
+      "static const int value = 3; void f(void) { value += 1; }", "value", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
+  }, 13);
   reject.operator()<c23::TranslationUnitProblem>("float value;", ";", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_declarator;
   });

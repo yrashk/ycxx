@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 369 C23 cases
-(13 preprocessing, 19 acceptance, 162 rejection and 175 execution) and 15
+The [standalone runner][#3502] discovers 377 C23 cases
+(13 preprocessing, 19 acceptance, 165 rejection and 180 execution) and 16
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 367 distinct fixtures to 97 clause entries. These include
-365 standalone C cases and two multi-source directories,
+The inventory maps 375 distinct fixtures to 97 clause entries. These include
+373 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -316,6 +316,10 @@ The initialized case also requires an unsigned initializer and a file-scope
 The `pointer-results` cases check declaration compatibility, pointer conversions
 on return, qualifier loss and object identity. A C++ peer checks a pointer
 passed in both directions across a C function call.
+
+The `integer-initializers` cases exercise constant evaluation, skipped operands,
+typed conversions, zero initialization and C linkage for file-scope `const`.
+Numeric cases assume eight-bit bytes, 16-bit shorts and 32-bit `unsigned int`.
 
 ## Procedural C workloads
 

@@ -128,6 +128,8 @@ bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
 bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
 // Unqualified integer values shared by parameters, results and scalar locals.
 bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
+// Ordinary integer storage can also carry const, but no volatile accesses.
+bool admitted_integer_object(const ast::Interners& in, ast::QualType type);
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 
 // Only the outermost call in an expression statement can discard a void result.
