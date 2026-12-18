@@ -565,8 +565,23 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // Bound recursive statement consumers as well as descent. The outer
   // function body is level zero and siblings do not consume depth.
   constexpr u32 max_nesting = 128;
-  const auto statement = [&](this auto&& parse, u32 at, u32 nesting) -> ParsedNode {
+  struct Loop {
+    bool has_break = false;
+  };
+  std::optional<u32> terminal_for;
+  const auto statement = [&](this auto&& parse, u32 at, u32 nesting, Loop* enclosing) -> ParsedNode {
     const auto token = kind(at);
+    if (token == semi) return std::pair{builder.add(ast::ExprStmt{}, 1), at + 1};
+    if (token == kw_break || token == kw_continue) {
+      // N3096 §§6.8.6.2–3. Blocks and selections propagate the nearest
+      // loop. Shared lowering supplies its exit and continuation targets.
+      const bool exits = token == kw_break;
+      if (!enclosing) return failure(exits ? misplaced_break : misplaced_continue, at);
+      if (kind(at + 1) != semi) return failure(expected_semicolon, at + 1);
+      if (exits) enclosing->has_break = true;
+      const auto jump = exits ? builder.add(ast::Break{}, 2) : builder.add(ast::Continue{}, 2);
+      return std::pair{jump, at + 2};
+    }
     if (token == identifier && kind(at + 1) == l_paren) {
       const auto end_at = expression_end(at + 2);
       if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
@@ -591,7 +606,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!result) return std::unexpected(result.error());
       return success(std::pair{*result, *semicolon + 1});
     }
-    if (token != l_brace && token != kw_if && token != kw_while && token != kw_for)
+    if (token != l_brace && token != kw_if && token != kw_while && token != kw_for && token != kw_do)
       return failure(unsupported_statement, at);
     if (nesting > max_nesting || stack::deep()) return failure(statement_nesting_too_deep, at);
 
@@ -606,13 +621,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (kind(next) == eof) return failure(expected_close_brace, next);
         if (final_return) return failure(unsupported_statement, next);
         final_return = outer && !returns_void && kind(next) == kw_return;
-        const auto item = starts_declaration(next) ? declaration(next, scope) : parse(next, nesting + 1);
+        const auto item = starts_declaration(next) ? declaration(next, scope) : parse(next, nesting + 1, enclosing);
         if (!item) return std::unexpected(item.error());
-        // N3096 §6.8.5.3/2. An omitted control is a nonzero constant.
-        // Until break and goto are admitted, the only exit from this
-        // loop is a return. Check only the last direct block item.
-        final_unbounded_for = outer && kind(next) == kw_for &&
-                              builder.get<ast::For>(item->first).condition.id == ast::NodeId::none;
+        final_unbounded_for = outer && terminal_for == next;
         children.push_back({item->first, next - at});
         next = item->second;
       }
@@ -625,6 +636,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return success(std::pair{builder.add(ast::Compound{builder.list(children)}, next - at), next});
     }
 
+    Loop loop_context;
     if (token == kw_for) {
       // Clause 1 runs once and introduces a scope containing both later
       // clauses and the body (N3096 §6.8.5.3, N3220 §6.8.6.4). The shared
@@ -657,24 +669,44 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!value) return std::unexpected(value.error());
         increment = {*value, step_at - at};
       }
-      const auto body = parse(close + 1, nesting + 1);
+      const auto body = parse(close + 1, nesting + 1, &loop_context);
       if (!body) return std::unexpected(body.error());
       leave_scope(scope);
+      // N3096 §6.8.5.3/2. An omitted control is a nonzero constant.
+      // A break in a nested loop cannot make this loop fall through.
+      if (nesting == 1 && truth.id == ast::NodeId::none && !loop_context.has_break)
+        terminal_for = at;
       const ast::For loop{{initializer->first, init_at - at}, truth, increment, {body->first, close + 1 - at}};
       return success(std::pair{builder.add(loop, body->second - at), body->second});
     }
 
-    const bool looping = token == kw_while;
-    if (kind(at + 1) != l_paren)
-      return failure(looping ? expected_while_open_paren : expected_if_open_paren, at + 1);
-    const u32 close = clause_end(at + 2);
+    // N3096 §6.8.5.2. Parse the do body before its test so block
+    // bindings have left scope. The shared Do node retests on continue.
+    const bool post_test = token == kw_do;
+    const bool looping = token == kw_while || post_test;
+    ast::Child do_body;
+    u32 control = at;
+    if (post_test) {
+      const auto body = parse(at + 1, nesting + 1, &loop_context);
+      if (!body) return std::unexpected(body.error());
+      do_body = {body->first, 1};
+      control = body->second;
+      if (kind(control) != kw_while) return failure(expected_do_while, control);
+    }
+    if (kind(control + 1) != l_paren)
+      return failure(looping ? expected_while_open_paren : expected_if_open_paren, control + 1);
+    const u32 close = clause_end(control + 2);
     if (kind(close) == l_brace)
       return std::unexpected(IntReturnBodyError{begin + close, IntExpressionProblem::unsupported_token});
     if (kind(close) != r_paren) return failure(looping ? expected_while_close_paren : expected_if_close_paren, close);
-    const auto test = condition(at + 2, close);
+    const auto test = condition(control + 2, close);
     if (!test) return std::unexpected(test.error());
-    const ast::Child truth{*test, 2};
-    const auto body = parse(close + 1, nesting + 1);
+    const ast::Child truth{*test, control + 2 - at};
+    if (post_test) {
+      if (kind(close + 1) != semi) return failure(expected_semicolon, close + 1);
+      return std::pair{builder.add(ast::Do{do_body, truth}, close + 2 - at), close + 2};
+    }
+    const auto body = parse(close + 1, nesting + 1, looping ? &loop_context : enclosing);
     if (!body) return std::unexpected(body.error());
     const ast::Child controlled{body->first, close + 1 - at};
     u32 next = body->second;
@@ -687,7 +719,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Child alternative;
     if (kind(next) == kw_else) {
       const u32 start = next + 1;
-      const auto other = parse(start, nesting + 1);
+      const auto other = parse(start, nesting + 1, enclosing);
       if (!other) return std::unexpected(other.error());
       alternative = {other->first, start - at};
       next = other->second;
@@ -695,7 +727,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return success(std::pair{builder.add(ast::If{{}, truth, controlled, alternative}, next - at), next});
   };
 
-  const auto body = statement(0, 0);
+  const auto body = statement(0, 0, nullptr);
   if (!body) return std::unexpected(body.error());
   if (tokens.size() != body->second) return failure(unexpected_token_after_body, body->second);
   return builder.commit(ast::BodySema{.tree = body->first,

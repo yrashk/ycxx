@@ -119,6 +119,11 @@ int main(int argc, char** argv) {
                     "n -= 4; n &= 14; n ^= 3; n |= 2; } return n; }");
     equivalent_loop("unsigned int l1_wide(void) { unsigned int n = 9U; for (int i = 2; i; --i) { n *= 3UL; "
                     "n /= 4294967298UL; n %= 4UL; n -= 4UL; n &= 14UL; n ^= 3UL; n |= 2UL; } return n; }");
+    // N3096 §§6.8.5, 6.8.6 and [stmt.do], [stmt.break], [stmt.cont].
+    equivalent_loop("int l1_do(void) { int n = 5; do { --n; if (n) continue; break; } while (n); return n; }");
+    equivalent_loop("int l1_jumps(void) { int n = 0; for (int i = 4; i; --i) { if (i) { while (i) break; "
+                    "++n; continue; } break; } return n; }");
+    equivalent_loop("int l1_null(void) { int n = 2; do ; while (0); for (; n; --n) ; return n; }");
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
   }
   return ycxx::unit::result("pipeline.c23_while_assignment");

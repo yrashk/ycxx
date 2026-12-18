@@ -1336,6 +1336,7 @@ title = "General"
 scope = "leaf"
 owner = 3419
 tests = [
+  "loop-jumps/do-scope.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
   "loop-scope/while-shadow-order.run.c",
 ]
@@ -1357,6 +1358,9 @@ id = "6.8.4"
 title = "Expression and null statements"
 scope = "leaf"
 owner = 3419
+tests = [
+  "loop-jumps/null-body.run.c",
+]
 
 [[clauses]]
 id = "6.8.5.1"
@@ -1388,6 +1392,10 @@ id = "6.8.6.1"
 title = "General"
 scope = "leaf"
 owner = 3419
+tests = [
+  "loop-jumps/do-missing-close.reject.c",
+  "loop-jumps/do-missing-semicolon.reject.c",
+]
 
 [[clauses]]
 id = "6.8.6.2"
@@ -1397,6 +1405,8 @@ owner = 3419
 tests = [
   "first-native/control-flow.run.c",
   "for-loops/while-for-updates.run.c",
+  "loop-jumps/nearest-loop.run.c",
+  "loop-jumps/while-retest.run.c",
   "procedural/binary-search.run.c",
   "procedural/gcd.run.c",
   "procedural/insertion-sort.run.c",
@@ -1410,6 +1420,11 @@ id = "6.8.6.3"
 title = "The do statement"
 scope = "leaf"
 owner = 3419
+tests = [
+  "loop-jumps/do-retest.run.c",
+  "loop-jumps/do-scope.reject.c",
+  "loop-jumps/nearest-loop.run.c",
+]
 
 [[clauses]]
 id = "6.8.6.4"
@@ -1424,6 +1439,10 @@ tests = [
   "for-loops/nested-for-shadow.run.c",
   "for-loops/unsigned-for-wrap.run.c",
   "for-loops/while-for-updates.run.c",
+  "loop-jumps/for-step.run.c",
+  "loop-jumps/inner-break.run.c",
+  "loop-jumps/nearest-loop.run.c",
+  "loop-jumps/null-body.run.c",
   "procedural/insertion-sort.run.c",
   "procedural/mixed",
   "string-compare/guarded-terminal-loop.run.c",
@@ -1454,6 +1473,11 @@ scope = "leaf"
 owner = 3419
 tests = [
   "first-native/control-flow.run.c",
+  "loop-jumps/do-retest.run.c",
+  "loop-jumps/for-step.run.c",
+  "loop-jumps/nearest-loop.run.c",
+  "loop-jumps/stray-continue.reject.c",
+  "loop-jumps/while-retest.run.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
 ]
 
@@ -1464,6 +1488,10 @@ scope = "leaf"
 owner = 3419
 tests = [
   "first-native/control-flow.run.c",
+  "loop-jumps/for-step.run.c",
+  "loop-jumps/inner-break.run.c",
+  "loop-jumps/nearest-loop.run.c",
+  "loop-jumps/stray-break.reject.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
 ]
 
