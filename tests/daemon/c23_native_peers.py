@@ -33,6 +33,10 @@ from process import Env, failures
 # N3096 §§6.5.2.1, 6.5.2.4, 6.5.3.1, 6.5.16 and 6.8.5 (#4092).
 # Both algorithms write only an interior range. Reverse the sort order
 # and start the histogram from nonzero counts to test additive updates.
+#
+# N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.1, 6.5.6 and 6.7.10 (#3978, #4094).
+# Pack bytes in source order so a signed read, a word-scaled address or
+# a misplaced zero in the omitted tail changes the result.
 CALLER = """int relay(int, int, int, int, int, int, int);
 long long accumulate(unsigned int, long long, unsigned int);
 long long advance(long long, long long, unsigned int);
@@ -47,6 +51,17 @@ void forward_const(const void *);
 int same_addresses(int *, const int *);
 void descending(int *, int);
 void histogram(const unsigned int *, int, unsigned int *);
+int leading_byte(unsigned char *);
+unsigned long byte_word(const unsigned char *, unsigned int);
+int check_bytes(void) {
+    unsigned char packet[] = {23, 128, 0, 255, 17};
+    const unsigned char padded[7] = {3, 255, 128, 1};
+    if (leading_byte(packet + 3) != 255) return 1;
+    if (byte_word(packet + 5, 0) != 0) return 2;
+    if (byte_word(packet + 1, 3) != 0x8000ffUL) return 3;
+    if (byte_word(padded + 1, 6) != 0xff8001000000UL) return 4;
+    return 0;
+}
 int check_sort(void) {
     int items[] = {-99, 3, 5, -1, 3, 12, 99};
     int expected[] = {-99, 12, 5, 3, 3, -1, 99};
@@ -89,6 +104,7 @@ int inspect(const int *p) { return *p; }
 int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
     int keys[] = {-15, -3, -3, -3, -3, 18, 99};
+    if (check_bytes() != 0) return 24;
     if (check_sort() != 0) return 22;
     if (check_bins() != 0) return 23;
     if (check_ticks() != 12345) return 20;
@@ -122,6 +138,13 @@ void save_mutable(void *);
 void save_const(const void *);
 void restore_mutable(int *);
 void restore_const(const int *);
+int leading_byte(unsigned char *p) { return p[0]; }
+unsigned long byte_word(const unsigned char *bytes, unsigned int length) {
+    unsigned long word = 0;
+    for (unsigned int i = 0; i < length; ++i)
+        word = (word << 8) | bytes[i];
+    return word;
+}
 void descending(int *items, int count) {
     for (int next = 1; next < count; ++next) {
         int saved = items[next];
@@ -244,7 +267,8 @@ def native(work, *args):
 def symbols(work, readelf, owner):
     caller = ('inspect', 'previous')
     provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
-                'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram')
+                'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram',
+                'leading_byte', 'byte_word')
     for part, defined, imported in (
         ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses')),
         ('provider', provider, (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',

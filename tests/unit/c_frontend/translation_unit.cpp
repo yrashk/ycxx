@@ -452,6 +452,41 @@ int main() {
           "both orders of addition use the same array and preserve the three-token span");
   }
 
+  // N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.1, 6.5.15. The conditional reads
+  // the selected element before promoting the unsigned byte to int.
+  for (const auto cv : {ast::Cv::none, ast::Cv::const_}) {
+    const auto text = std::format("int pick(int flag, {}unsigned char *data) {{ return flag ? data[1] : 7; }}",
+                                  cv == ast::Cv::none ? "" : "const ");
+    const auto input = pp::preprocess(session, text, "/c23-unit/byte.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto& fn = *tu->front().definition;
+    const auto root = returned_expression(in, fn);
+    check(in.ast.is<ast::Conditional>(root), "selection retains both arms in a shared conditional");
+    if (!in.ast.is<ast::Conditional>(root)) continue;
+    const auto choice = in.ast.get<ast::Conditional>(root);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+    const auto element = ast::with_cv(byte, cv);
+    const auto expr = fn.begin + 2;  // skip opening brace and return
+    check(choice.info.type == integer && choice.info.category == ast::ValueCategory::prvalue &&
+          input.region.locs[expr + choice.then_.at].offset == text.find("data[") &&
+          input.region.locs[expr + choice.else_.at].offset == text.find('7') &&
+          in.ast.width(choice.then_.id) == 4, "the promoted subscript spans only the selected operand");
+    const auto promoted = in.ast.get<ast::ImplicitConversion>(choice.then_.id);
+    const auto read = in.ast.get<ast::ImplicitConversion>(promoted.operand.id);
+    const auto designated = in.ast.get<ast::Unary>(read.operand.id);
+    const auto add = in.ast.get<ast::Binary>(designated.operand.id);
+    check(promoted.info.type == integer && promoted.conversion == ast::ConversionKind::integral &&
+          read.info.type == byte && read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          designated.op == ast::UnaryOp::deref && designated.info.type == element &&
+          designated.info.category == ast::ValueCategory::lvalue && add.op == ast::BinaryOp::add &&
+          add.info.type == ast::pointer_to(in, element) && add.lhs.at == 0 && add.rhs.at == 2 &&
+          input.region.locs[expr + choice.then_.at + add.rhs.at].offset == text.find('1'),
+          "the address and lvalue retain pointee qualifiers until the unqualified byte read");
+  }
+
   const auto self = pp::preprocess(session, "int self(void) { return self(); }\n", "/c23-unit/self.c");
   const auto self_tu = analyze(self.region, ast::seed("/c23-unit/self.c"));
   check(self_tu && self_tu->size() == 1 && self_tu->front().definition,
@@ -921,6 +956,12 @@ int main() {
            "int read(const unsigned int *p) { return p[0] == 42U; } "
            "int f(void) { unsigned int a[] = {42U}; return read(a); }",
            "void set(unsigned int *const p) { p[0] = 1; }",
+           "int f(int *p) { for (; 0; p++) {} return 0; }",
+           "int f(const unsigned char *p) { ++p; p--; p++; --p; return p[0]; }",
+           "int f(const unsigned int *p, int n) { for (; n; --p) --n; return p[0]; }",
+           "int read(const unsigned char *p) { return 0[p]; } "
+           "int f(void) { const unsigned char a[] = {0,255}; return read(a + 1); }",
+           "int f(void) { const int a[2] = {9}; return a[1]; }",
            "void f(int *p, int *q) { p[0] *= *q; 1[p] ^= 3UL; }",
            "int f(int n, const int *p) { n *= *p++; return n; }",
            "int f(int n) { for (n |= 1; n; n /= 2) n &= 15; return n; }",
@@ -948,6 +989,32 @@ int main() {
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
   using enum c23::IntReturnBodyProblem;
+  // The byte object path does not yet admit by-value byte calls or stores.
+  reject.operator()<c23::IntReturnBodyError>("unsigned char f(void) { return 1; }", "{", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_function_type);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(unsigned char b) { return b; }", "unsigned", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_parameter_type);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(void) { unsigned char b = 1; return b; }", "unsigned", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_declarator);
+  });
+  for (const auto text : {"int use(unsigned char); int f(void) { return use(7); }",
+                          "unsigned char use(void); int f(void) { return use(); }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "use", {}, [](auto error) {
+      return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
+    });
+  }
+  for (const auto text : {"void f(unsigned char *p) { p[1] = 1; }", "void f(const unsigned char *p) { p[1]++; }",
+                          "void f(void) { const int a[] = {1}; a[0] = 2; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "void use(unsigned char *); void f(void) { const unsigned char a[] = {1}; use(a); }", "a", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  });
   struct BadArray {
     std::string_view declaration;
     std::string_view token;
@@ -1194,10 +1261,12 @@ int main() {
       "int target(void); int f(void) { int target = target; return 1; }", "target", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
   });
-  reject.operator()<c23::IntReturnBodyError>(
-      "int f(int *p) { for (; 0; p++) {} return 0; }", "p", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_for_step_target);
-  });
+  for (const auto text : {"void f(void *p) { for (; 0; p++) {} }", "void f(const void *p) { --p; }",
+                          "void f(int *const p) { ++p; }", "void f(const unsigned char *const p) { p--; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_for_step_target);
+    });
+  }
   for (const auto text : {"void f(const int *p) { p[0] = 1; }", "void f(const unsigned int *p) { ++p[0]; }",
                           "void f(const int *p) { 0[p]--; }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {

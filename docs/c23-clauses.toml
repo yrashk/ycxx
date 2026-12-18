@@ -369,6 +369,7 @@ tags = ["implementation-defined"]
 tests = [
   "bit-precise/advertised-limit.accept.c",
   "bit-precise/promotions-and-conversions.run.c",
+  "byte-range/literal-walk.run.c",
 ]
 
 [[clauses]]
@@ -388,6 +389,7 @@ owner = 3421
 tags = ["implementation-defined"]
 tests = [
   "bit-precise/promotions-and-conversions.run.c",
+  "byte-range/byte-conversion.run.c",
 ]
 
 [[clauses]]
@@ -443,6 +445,9 @@ tests = [
   "array-range/partial-array-range.run.c",
   "atomic/atomic-types.accept.c",
   "atomic/core-operations.run.c",
+  "byte-range/discard-byte-const.reject.c",
+  "byte-range/partial-dynamic.run.c",
+  "byte-range/write-const-byte.reject.c",
   "index-update/const-index-store.reject.c",
   "index-update/const-unsigned-update.reject.c",
 ]
@@ -656,6 +661,10 @@ title = "Array subscripting"
 scope = "leaf"
 owner = 3421
 tests = [
+  "byte-range/byte-conversion.run.c",
+  "byte-range/literal-walk.run.c",
+  "byte-range/partial-dynamic.run.c",
+  "byte-range/write-const-byte.reject.c",
   "index-update/const-index-store.reject.c",
   "index-update/const-unsigned-update.reject.c",
   "index-update/nested-index-stores.run.c",
@@ -682,6 +691,7 @@ scope = "leaf"
 owner = 3419
 related = [3421, 3424]
 tests = [
+  "byte-range/discard-byte-const.reject.c",
   "first-native/empty-parameter-list.reject.c",
   "first-native/scalar-call.run.c",
   "index-update/signed-index-stores.run.c",
@@ -707,6 +717,7 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
+  "byte-range/literal-walk.run.c",
   "for-loops/consecutive-for.run.c",
   "for-loops/nested-for-shadow.run.c",
   "for-loops/unsigned-for-wrap.run.c",
@@ -806,6 +817,7 @@ tags = ["implementation-defined"]
 tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
+  "byte-range/literal-walk.run.c",
   "first-native/scalar-call.run.c",
   "procedural/array-sum.run.c",
   "procedural/fibonacci.run.c",
@@ -900,6 +912,7 @@ title = "Conditional operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "byte-range/partial-dynamic.run.c",
   "expressions/conditional/conditional-integer-ice.accept.c",
   "expressions/conditional/conditional-missing-colon-semicolon.reject.c",
   "expressions/conditional/conditional-missing-colon-token.reject.c",
@@ -918,6 +931,7 @@ title = "General"
 scope = "leaf"
 owner = 3421
 tests = [
+  "byte-range/write-const-byte.reject.c",
   "index-update/const-index-store.reject.c",
   "search/const-reversed-subscript.reject.c",
   "search/nested-assignment.run.c",
@@ -930,6 +944,7 @@ scope = "leaf"
 owner = 3421
 tests = [
   "atomic/core-operations.run.c",
+  "byte-range/discard-byte-const.reject.c",
   "first-native/pointer-qualifier-loss.reject.c",
   "first-native/pointer-roundtrip.run.c",
   "index-update/nested-index-stores.run.c",
@@ -1170,6 +1185,8 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
+  "byte-range/byte-conversion.run.c",
+  "byte-range/partial-dynamic.run.c",
   "first-native/pointer-roundtrip.run.c",
   "index-update/signed-index-stores.run.c",
   "index-update/unsigned-index-updates.run.c",

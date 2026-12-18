@@ -230,7 +230,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case expected_for_header_semicolon: return "expected ';' in C for header";
       case expected_for_close_paren: return "expected ')' after C for clauses";
       case expected_for_step_target: return "expected a named C assignment or increment/decrement target";
-      case unsupported_for_step_target: return "C increment or decrement needs an initialized integer target";
+      case unsupported_for_step_target: return "C increment or decrement requires a supported modifiable integer or object pointer";
       case unexpected_for_step_tail: return "unexpected token after C increment or decrement";
       case expected_while_open_paren: return "expected '(' after C while";
       case expected_while_close_paren: return "expected ')' after C while condition";

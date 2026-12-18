@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 109 C23 cases
-(13 preprocessing, 9 acceptance, 44 rejection and 43 execution) and one
+The [standalone runner][#3502] discovers 114 C23 cases
+(13 preprocessing, 9 acceptance, 46 rejection and 46 execution) and one
 C++26 control. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 107 distinct fixtures to 85 clause entries. These include
-105 standalone C cases and two multi-source directories,
+The inventory maps 112 distinct fixtures to 85 clause entries. These include
+110 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -154,6 +154,13 @@ The [compound assignment case](../tests/own/c23/expressions/loop-integer-compoun
 checks signed, unsigned and mixed-width loop updates. Arithmetic takes
 place in the common type before conversion back to the destination
 (N3096 §§6.3.1.8 and 6.5.16.2, N3220 §§6.3.1.8 and 6.5.17.3).
+
+The [unsigned byte cases](../tests/own/c23/byte-range) check conversions
+to eight-bit unsigned elements, partial array initialization, high-byte
+reads and one-past pointers on a zero-trip path. The constraints cover
+both dropping a qualifier at a call and writing a const element (N3096
+§§6.3.1.3, 6.5.2.1–2, 6.5.16 and 6.7.10, N3220 §§6.3.1.3, 6.5.3.2–3,
+6.5.17 and 6.7.11).
 
 ## Procedural C workloads
 
