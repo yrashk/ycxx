@@ -95,6 +95,54 @@ void resident_null() {
   check(first && restored == first && image(cold) == first, "repair restores the same native image as a cold build");
 }
 
+// N3096 §6.5.3.2/3. Neither &* nor &[] evaluates the implied
+// indirection. Require the same L1 as the equivalent pointer value.
+void address_cancellation() {
+  constexpr auto file = "/c23-address/cancellation.c";
+  pl::Session session;
+  const auto lower = [&](std::string body) {
+    source(session, file, "int main(void) { " + body + " }");
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.functions.size() != 1) return std::string{};
+    const auto& ir = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    return ir.body && ycxx::ir::verify(*ir.body) ? pl::FunctionIr::show(ir) : std::string{};
+  };
+  const auto null = lower("int *p = nullptr; return &*p == 0;");
+  check(!null.empty() && null == lower("int *p = nullptr; return p == 0;"),
+        "taking the address through a null pointer performs no pointee load");
+  const auto end = lower("int a[2] = {1, 2}; return &a[2] == a + 2;");
+  check(!end.empty() && end == lower("int a[2] = {1, 2}; return a + 2 == a + 2;"),
+        "a one-past address computes the pointer without reading an element");
+}
+
+void resident_address() {
+  constexpr auto file = "/c23-address/lvalue.c";
+  const std::string global = "int value = 17; int read(int *p) { return *p; } "
+                             "int main(void) { return read(&(value)); }";
+  const std::string local = "int value = 17; int read(int *p) { return *p; } "
+                            "int main(void) { int value = 31; return read(&(value)); }";
+  pl::Session warm;
+  source(warm, file, global);
+  const auto initial = image(warm);
+  source(warm, file, local);
+  const auto shadowed = image(warm);
+  check(initial && shadowed && initial != shadowed, "a new local hides the external address");
+  auto invalid = local;
+  invalid.insert(invalid.find("int value = 31"), "const ");
+  source(warm, file, invalid);
+  const auto& front = warm.get<pl::TuFront>(tu);
+  check(front.has_errors() && front.messages.size() == 1 &&
+        front.messages.front().offset == invalid.find('&') && !image(warm),
+        "a const edit rejects the address at the argument without stale native output");
+  source(warm, file, local);
+  check(shadowed && image(warm) == shadowed, "removing const restores the local address");
+  source(warm, file, global);
+  pl::Session cold;
+  source(cold, file, global);
+  check(initial && image(warm) == initial && image(cold) == initial,
+        "removing the local restores the external address and matches a cold build");
+}
+
 void resident_null_header() {
   constexpr auto file = "/c23-address/store.c";
   constexpr auto text = "#include \"null.h\"\n"
@@ -475,6 +523,8 @@ int main(int argc, char** argv) {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     resident_null();
     resident_null_header();
+    address_cancellation();
+    resident_address();
     discarded_call_results();
     assignment_arguments();
     void_definitions();

@@ -562,7 +562,7 @@ int main() {
   expect_failure("2 ^ 1.0", IntExpressionProblem::unsupported_literal_type, 2);
   expect_failure("1 < 2.0", IntExpressionProblem::unsupported_literal_type, 2);
   expect_failure("1 <", IntExpressionProblem::expected_expression, 2);
-  expect_failure("&2", IntExpressionProblem::unsupported_unary_operator, 0);
+  expect_failure("&2", IntExpressionProblem::unsupported_address_operand, 1);
   expect_failure("2- -", IntExpressionProblem::expected_expression, 3);
   expect_failure("!++x", IntExpressionProblem::unsupported_unary_operator, 1);
   expect_failure("1.0", IntExpressionProblem::unsupported_literal_type, 0);

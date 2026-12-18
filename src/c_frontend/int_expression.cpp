@@ -259,8 +259,6 @@ private:
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (!discarded_void && !admitted_call_integer(in_, fn.ret)))
       return fail(begin, unsupported_prototype);
-    const auto int_type = ast::builtin(in_, ast::Builtin::int_);
-    const auto pointer = ast::pointer_to(in_, int_type);
     const auto params = in_.seqs.elements(fn.params);
     const auto prior_effects = effect_count_;
     std::vector<ast::Child> args;
@@ -272,39 +270,26 @@ private:
         if (args.size() == params.size()) return fail(pos_, wrong_argument_count);
         const auto param = params[args.size()];
         const auto at = pos_;
-        IntExpression argument;
         // A null constant converts to any declared pointer type without
         // accessing its pointee (both drafts §6.3.2.3/3). Passing an address
         // or an existing pointer value still needs the supported subset.
         const bool pointer_param = ast::is_pointer(in_, param);
         const bool null_only = pointer_param && !admitted_call_pointer(in_, param);
-        if (pointer_param && kind() == Tk::amp) {
-          if (null_only) return fail(begin, unsupported_prototype);
-          ++pos_;
-          if (kind() != Tk::identifier || !calls_->address) return fail(pos_, unsupported_address_operand);
-          const auto slot = (*calls_->address)(in_.names.intern(region_.name(region_.tokens[pos_])));
-          if (!slot) return fail(pos_, unsupported_address_operand);
-          ++pos_;
-          // Preserve the lvalue for & before pointer conversion (N3096 §§6.5.3.2, 6.3.2.3).
-          const auto object = int_local_designator(builder_, int_type, *slot);
-          const ast::ExprInfo info{pointer, ast::ValueCategory::prvalue, 0};
-          argument = {builder_.add(ast::Unary{info, ast::UnaryOp::address_of, {object.node, 1}}, 2), pointer};
-        } else {
-          if (!pointer_param && !admitted_call_integer(in_, param)) return fail(begin, unsupported_prototype);
-          if (kind() == Tk::amp) return fail(pos_, incompatible_address_argument);
-          u32 arg_depth = 0;
-          const auto arg = assignment(arg_depth);
-          if (!arg) {
-            const auto error = arg.error();
-            if (error.call || error.problem == IntExpressionProblem::nested_too_deeply) return arg;
-            if (error.problem == IntExpressionProblem::nonzero_null_pointer_cast)
-              return fail(error.token, nonzero_pointer_argument);
-            return fail(error.token, error.problem == IntExpressionProblem::invalid_integer_constant
-                                         ? invalid_integer_constant : unsupported_argument);
-          }
-          depth = std::max(depth, arg_depth);
-          argument = pointer_value(*arg);
+        if (!pointer_param && !admitted_call_integer(in_, param)) return fail(begin, unsupported_prototype);
+        u32 arg_depth = 0;
+        const auto arg = assignment(arg_depth);
+        if (!arg) {
+          const auto error = arg.error();
+          if (error.call || error.problem == IntExpressionProblem::nested_too_deeply) return arg;
+          if (error.problem == IntExpressionProblem::nonzero_null_pointer_cast)
+            return fail(error.token, nonzero_pointer_argument);
+          if (error.problem == IntExpressionProblem::unsupported_address_operand)
+            return fail(error.token, unsupported_address_operand);
+          return fail(error.token, error.problem == IntExpressionProblem::invalid_integer_constant
+                                       ? invalid_integer_constant : unsupported_argument);
         }
+        depth = std::max(depth, arg_depth);
+        const auto argument = pointer_value(*arg);
         // Prototype arguments convert as if by assignment (N3096 §6.5.2.2/2,6).
         ast::NodeId value;
         if (pointer_param && argument.literal_token) {
@@ -322,7 +307,8 @@ private:
           value = convert_pointer(argument, param);
         } else {
           if (is_nullptr(argument)) return fail(*argument.literal_token, nullptr_requires_pointer);
-          if (ast::is_pointer(in_, argument.type)) return fail(at, unsupported_argument);
+          if (ast::is_pointer(in_, argument.type))
+            return fail(at, region_.tokens[at].kind == Tk::amp ? incompatible_address_argument : unsupported_argument);
           value = convert_int_expression(builder_, argument, param);
         }
         args.push_back({value, at - begin});
@@ -461,7 +447,6 @@ private:
       }
       case Tk::float_lit: return failure(unsupported_literal_type);
       case Tk::star:
-      case Tk::amp:
       case Tk::plusplus:
       case Tk::minusminus:
       case Tk::kw_alignof: return failure(unsupported_unary_operator);
@@ -587,7 +572,7 @@ private:
 
   Expression unary(u32& depth) {
     const u32 begin = pos_;
-    // C cast-expressions and prefix arithmetic operators associate to the
+    // C cast-expressions and unary prefix operators associate to the
     // right (N3096 §§6.5.3, 6.5.4). A parenthesis without a type specifier
     // still begins an ordinary grouped expression. Only casts need storage.
     struct Cast {
@@ -633,7 +618,7 @@ private:
         }
         casts.push_back({pos_, next + 1, destination});
         pos_ = next + 1;
-      } else if (kind() == Tk::star || sema::arithmetic_prefix_operator(kind())) {
+      } else if (kind() == Tk::star || kind() == Tk::amp || sema::arithmetic_prefix_operator(kind())) {
         ++pos_;
       } else {
         break;
@@ -645,6 +630,9 @@ private:
     unevaluated_ = saved || sizeof_operand;
     auto operand = kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs) : postfix(depth);
     unevaluated_ = saved;
+    if (!operand && operand.error().token == at && at != begin && region_.tokens[at - 1].kind == Tk::amp &&
+        operand.error().problem == IntExpressionProblem::unresolved_identifier)
+      return failure_at(operand.error().token, IntExpressionProblem::unsupported_address_operand);
     if (!operand) return operand;
     // Fold prefixes from the inside out without recursing per token. A
     // parenthesized operand has already consumed part of the depth budget.
@@ -653,6 +641,18 @@ private:
       const bool cast = !casts.empty() && casts.back().operand == at;
       at = cast ? casts.back().begin : at - 1;
       if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
+      if (!cast && region_.tokens[at].kind == Tk::amp) {
+        // N3096 §6.5.3.2/1,3. Keep the qualified lvalue under &. Shared
+        // address lowering of *p returns p, so neither &*p nor &a[i]
+        // accesses storage, even for null p or a one-past subscript.
+        if (operand->category != ast::ValueCategory::lvalue || !admitted_array_element(in_, operand->type))
+          return failure_at(operand_at, IntExpressionProblem::unsupported_address_operand);
+        const auto type = ast::pointer_to(in_, operand->type);
+        const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+        const ast::Unary address{info, ast::UnaryOp::address_of, {operand->node, operand_at - at}};
+        operand = IntExpression{builder_.add(address, pos_ - at), type};
+        continue;
+      }
       if (is_nullptr(*operand))
         return failure_at(*operand->literal_token, IntExpressionProblem::unsupported_literal_type);
       if (!cast && region_.tokens[at].kind == Tk::kw_sizeof) {

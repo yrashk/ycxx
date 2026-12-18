@@ -335,12 +335,13 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     }
   }
   const auto& body = std::get<IntReturnBodyError>(failure);
+  constexpr std::string_view address_error = "C address-of requires a supported object lvalue";
   if (const auto* call = std::get_if<DirectIntCallProblem>(&body.problem)) {
     using enum DirectIntCallProblem;
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case wrong_argument_count: return "incorrect number of C function arguments";
-      case unsupported_address_operand: return "C address argument needs an initialized automatic int local";
+      case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
       case discarded_pointer_qualifiers: return "C argument discards pointed-to qualifiers";
       case pointer_argument_requires_address: return "expected a C pointer, nullptr or a zero integer literal";
@@ -399,6 +400,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     }
   }
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
+    if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;
     if (*problem == IntExpressionProblem::nonzero_pointer_comparison)
       return "nonzero C integer literal is not a null pointer constant";
     if (*problem == IntExpressionProblem::invalid_assignment_target)

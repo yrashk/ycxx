@@ -15,6 +15,7 @@ enum class IntExpressionProblem {
   expected_conditional_colon,
   unsupported_token,
   unsupported_unary_operator,
+  unsupported_address_operand,
   unsupported_infix_operator,
   invalid_assignment_target,
   unsupported_assignment_effect,
@@ -96,7 +97,6 @@ using NoteFunctionUse = std::function_ref<void(ast::NameId, ast::u32, ast::Linka
 struct IntCallContext {
   LookupReturnFunction lookup;
   std::optional<NoteFunctionUse> note_use;
-  std::optional<ResolveIntLocal> address;
   std::span<const ast::LocalRec> locals;
   std::function_ref<bool(ast::NameId)> hidden;
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;

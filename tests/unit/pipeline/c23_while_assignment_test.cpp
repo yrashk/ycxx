@@ -167,6 +167,8 @@ void write_fixture(const char* input, const char* output) {
 int main(int argc, char** argv) {
   if (argc == 3) write_fixture(argv[1], argv[2]);
   else {
+    // N3096 §6.5.3.2 and [expr.unary.op]. Grouping preserves the parameter lvalue.
+    equivalent_loop("int l1_address(int n) { int *p = &(n); return *p; }");
     equivalent_loop("int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }");
     // N3096 §§6.5.16, 6.5.16.1 and [expr.assign]. The slot is inert,
     // so narrowing and storing the RHS should produce the same L1.
