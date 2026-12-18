@@ -412,19 +412,48 @@ void write_{side}(int value) {{ counter = value; }}
 """)
     for declaration, status in (('static int counter;', 42), ('static int counter = 7;', 49)):
         (work / 'counter.h').write_text(declaration + '\n')
-        for side in ('left', 'right'):
-            source = f'{side}.c'
-            native(work, compiler, standard, '-pedantic-errors', '-fPIE', *flags,
-                   '-c', source, '-o', f'peer-{side}.o')
-            compile_c_object(world, side)
-        for owner in ('ycxx', 'peer'):
-            inputs = [f'{owner}-left.o', f'{owner}-right.o']
-            for obj in inputs:
-                rows = native(work, readelf, '-Ws', obj).splitlines()
-                entry, = [row.split() for row in rows if row.split()[-1:] == ['counter']]
-                assert entry[4] == 'LOCAL' and entry[6].isdigit(), (obj, entry)
-            driver_image(world, work, 'spec', ['-nostdlib', *inputs, 'consumer.o'], work / 'internal')
-            execute(work / 'internal', status)
+        check_counters(world, compiler, standard, flags, readelf, status, block=False)
+
+    # N3096 §§6.2.2p6, 6.2.4p3 (#4117). One block declaration at the
+    # same header location supplies distinct storage in each C unit.
+    for side in ('left', 'right'):
+        (work / f'{side}.c').write_text(f"""#define ACCESS access_{side}
+#define SAVE save_{side}
+#include "counter.h"
+int read_{side}(void) {{ return ACCESS(0, 0); }}
+void write_{side}(int value) {{ ACCESS(1, value); }}
+""")
+    for initializer, status in (('', 42), (' = 3 * 5', 57), ('', 42)):
+        (work / 'counter.h').write_text(f"""void SAVE(int *);
+int ACCESS(int write, int value) {{
+    static int counter{initializer};
+    if (write) counter = value;
+    SAVE(&counter);
+    return counter;
+}}
+""")
+        check_counters(world, compiler, standard, flags, readelf, status, block=True)
+
+
+def check_counters(world, compiler, standard, flags, readelf, status, *, block):
+    work = world.scope
+    for side in ('left', 'right'):
+        source = f'{side}.c'
+        native(work, compiler, standard, '-pedantic-errors', '-fPIE', *flags,
+               '-c', source, '-o', f'peer-{side}.o')
+        compile_c_object(world, side)
+    for owner in ('ycxx', 'peer'):
+        inputs = [f'{owner}-left.o', f'{owner}-right.o']
+        for obj in inputs:
+            rows = native(work, readelf, '-Ws', obj).splitlines()
+            # Each input defines only one object. Block statics have no
+            # portable symbol spelling, unlike the file-scope control.
+            entry, = [row.split() for row in rows if row.split()[3:4] == ['OBJECT']]
+            if not block:
+                assert entry[-1] == 'counter', (obj, entry)
+            assert entry[4] == 'LOCAL' and entry[6].isdigit(), (obj, entry)
+        driver_image(world, work, 'spec', ['-nostdlib', *inputs, 'consumer.o'], work / 'internal')
+        execute(work / 'internal', status)
 
 
 def check(world, host, readelf):
