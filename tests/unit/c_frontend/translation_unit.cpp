@@ -1147,6 +1147,81 @@ void static_local_objects() {
 }
 
 // N3096 §6.9.2/2,5 and N3220 §6.9.3/2,5. A tentative bound is completed only at the end of the TU.
+// N3096 §§6.3.1.3, 6.5.3.3 and 6.7.10. Reduction to unsigned short
+// can hide a wrong operand type. Check the typed operation separately.
+void short_table_initializers() {
+  using Problem = c23::TranslationUnitProblem;
+  using B = ast::Builtin;
+  const auto& target = ast::x86_64_linux;
+  constexpr auto file = "/c23-unit/short-table.c";
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), ast::ItemId{1},
+                                         region, &arena);
+  };
+  struct Operand { std::string_view text; B builtin; ast::u64 magnitude; };
+  for (const auto& [text, builtin, magnitude] : std::array{
+           Operand{"-1", B::int_, 1}, Operand{"-1U", B::unsigned_int, 1},
+           Operand{"+0x10001UL", B::unsigned_long, 65537},
+           Operand{"-18446744073709551615ULL", B::unsigned_long_long, std::numeric_limits<ast::u64>::max()}}) {
+    const auto input = pp::preprocess(session, text, file);
+    ast::Builder builder(in);
+    const auto expr = c23::analyze_int_expression(in, builder, target, input.region, 0, 2, std::nullopt, nullptr,
+                                                  c23::ExpressionUse::integer_constant);
+    const auto type = ast::builtin(in, builtin);
+    const auto node = expr ? builder.commit(expr->node) : ast::NodeId::none;
+    const bool valid = input.diags.empty() && expr && expr->type == type && in.ast.is<ast::Unary>(node);
+    check(valid, text);
+    if (!valid) continue;
+    const auto unary = in.ast.get<ast::Unary>(node);
+    const auto op = text.front() == '-' ? ast::UnaryOp::minus : ast::UnaryOp::plus;
+    check(unary.op == op && unary.info.type == type && unary.operand.at == 1 &&
+          in.ast.is<ast::Literal>(unary.operand.id) &&
+          ast::int_bits(in, in.ast.get<ast::Literal>(unary.operand.id).value) == ast::Bits128{magnitude, 0}, text);
+  }
+
+  // The shared budget includes target bytes once per object plus two
+  // ConstId copies per initialized element. Keep the dense list tiny.
+  const auto near_limit = [](unsigned count) {
+    return std::format("static const unsigned short space[{}]; typedef unsigned short Word; "
+                       "static const Word a[1]; static const Word a[1] = {{-1U,}}; static const Word a[1];", count);
+  };
+  const auto exact = near_limit(134217723);
+  const auto input = pp::preprocess(session, exact, file);
+  const auto result = analyze(input.region);
+  check(input.diags.empty() && result && result->objects.size() == 2, exact);
+  if (result && result->objects.size() == 2) {
+    const auto& object = result->objects.back();
+    check(object.first_tentative == object.first_token && object.first_bound == object.first_token &&
+          input.region.site(object.first_token).offset == exact.find("a[1]") && object.initializer &&
+          input.region.site(object.initializer->definition_token).offset == exact.find("a[1] ="),
+          "retain the tentative site and the separate initialized definition at the budget limit");
+  }
+  const auto reject = [&](std::string_view text, std::string_view token, Problem problem) {
+    const auto source = pp::preprocess(session, text, file);
+    const auto unit = analyze(source.region);
+    const auto* reason = unit ? nullptr : std::get_if<Problem>(&unit.error().failure);
+    check(source.diags.empty() && reason && *reason == problem &&
+          source.region.site(unit.error().at.offset).offset == text.find(token), text);
+  };
+  reject(near_limit(134217724), "{", Problem::dense_array_initializer_too_large);
+  reject("static const unsigned short a[] = {1};", "[", Problem::omitted_static_const_array_initializer_bound);
+  reject("static const unsigned short a[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
+  reject("static const unsigned short a[1] = {,1};", ",", Problem::expected_array_initializer_element);
+  reject("static const unsigned short a[1] = {1} int b;", "int b", Problem::expected_array_initializer_end);
+  constexpr auto deferred = Problem::unsupported_static_const_array_initializer;
+  reject("static const unsigned short a[1] = {};", "}", deferred);
+  reject("static const unsigned short a[1] = {{1}};", "{1", deferred);
+  reject("static const unsigned short a[1] = {1+2};", "+", deferred);
+  reject("static const unsigned short a[1] = {1.0};", "1.0", deferred);
+}
+
 void file_scope_tentative_int_arrays() {
   using Problem = c23::TranslationUnitProblem;
   const auto& target = ast::x86_64_linux;
@@ -1465,6 +1540,7 @@ int main() {
   file_scope_assertions();
   direct_call_statements();
   sizeof_typedef_names();
+  short_table_initializers();
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();

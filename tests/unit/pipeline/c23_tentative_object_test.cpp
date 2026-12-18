@@ -1336,10 +1336,6 @@ void static_short_array_tentatives(const ast::Target& target, ast::Compatibility
   check(rejects(complete_then_omitted, complete_then_omitted.rfind('['),
                 "C static const array currently requires a written bound"),
         "the supported written-bound slice explicitly defers an otherwise complete omitted-bound repeat");
-  constexpr std::string_view initialized = "static const unsigned short held[7] = {1, 2};\n";
-  check(rejects(initialized, initialized.find('='),
-                "initializers for C static const unsigned short arrays are currently unsupported"),
-        "the first initializer is reached and explicitly deferred");
 
   install(warm, primary, file, aliases);
   const auto& removed = warm.get<pl::Tu>({primary});
@@ -1349,6 +1345,202 @@ void static_short_array_tentatives(const ast::Target& target, ast::Compatibility
   install(warm, primary, file, original);
   check(first && inspect(warm, primary, original, 256) == first,
         "repair restores the original local array, first site and zero bytes");
+}
+
+void static_short_array_initializers(const ast::Target& target, ast::Compatibility mode) {
+  namespace obj = ycxx::obj;
+  constexpr pl::TuId first{0}, second{1};
+  constexpr auto left = "/c23-static-initializer/left.c";
+  constexpr auto right = "/c23-static-initializer/right.c";
+  constexpr auto header_path = "/c23-static-initializer/payload.h";
+  const std::string aliases = "typedef unsigned short Code;\ntypedef Code Slot;\n";
+  const std::string tentative = "static const Slot table[8];\n";
+  const std::string definition = "static const unsigned short table[8] = { PAYLOAD };\n";
+  const std::string original = aliases + tentative + definition;
+  const std::string reversed = "\n" + aliases + definition + tentative;
+  constexpr auto partial = "-1, -1U, +0x10001UL, -18446744073709551615ULL, 0x1234, 65536,";
+  constexpr auto precise = "65535U, 65535, 1, +1LL, 0x1234, 0, 0, 0";
+  constexpr auto changed = "-1U, +2UL, -18446744073709551615ULL";
+  using Elements = std::array<std::uint16_t, 8>;
+  constexpr Elements expected{65535, 65535, 1, 1, 0x1234, 0, 0, 0};
+  constexpr Elements changed_values{65535, 2, 1, 0, 0, 0, 0, 0};
+  constexpr Elements zeros{};
+  const bool elf = target.object_format == ast::ObjectFormat::elf;
+  const bool amd64 = elf && target.architecture == ast::Architecture::x86_64;
+  const auto install = [&](pl::Session& session, pl::TuId unit, std::string_view path, std::string text,
+                           ycxx::lex::SourceStandard standard = ycxx::lex::SourceStandard::c23) {
+    pp::Config config;
+    config.standard = standard;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(unit, std::string(path), std::move(text), std::string(path) + ".o", {}, std::move(config));
+  };
+  const auto root = [](std::string_view values) {
+    return std::format("#define PAYLOAD {}\n#include \"payload.h\"\n", values);
+  };
+  const auto header = [&](pl::Session& session, const std::string& contents) {
+    session.db().set<pp::FileContent>(pp::path_id(header_path), contents);
+  };
+  const auto bytes_match = [&](const obj::object& object, const Elements& words) {
+    if (object.symbols.size() != 1) return false;
+    const auto& symbol = object.symbols.front();
+    if (!symbol.section || *symbol.section >= object.sections.size()) return false;
+    const auto& section = object.sections[*symbol.section];
+    // All three selected ABIs are little-endian with two-byte unsigned short.
+    std::vector<std::uint8_t> bytes;
+    for (const auto word : words) {
+      bytes.push_back(static_cast<std::uint8_t>(word));
+      bytes.push_back(static_cast<std::uint8_t>(word >> 8));
+    }
+    return symbol.name_view() == (elf ? "table" : "_table") && symbol.bind == obj::binding::local &&
+        !symbol.weak && symbol.offset == 0 &&
+        section.segment == "__TEXT" && section.name == "__const" && !section.is_zerofill() &&
+        section.bytes == bytes && section.relocs.empty() && section.align_log2 >= (amd64 ? 4 : 1);
+  };
+  struct Snapshot {
+    ast::Fp128 entity, value;
+    std::uint32_t first_site, definition_site;
+    obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, pl::TuId unit, std::string_view text, const Elements& words)
+      -> std::optional<Snapshot> {
+    const auto& sema = session.get<pl::TuSema>(unit);
+    const auto& native = session.get<pl::Tu>({unit});
+    // Ordinary ELF imports preserve the section extent. The symbol size is a writer input (#422).
+    if (sema.has_errors() || sema.unit.variables.size() != 1 || !native.errors.empty() || !native.object ||
+        !bytes_match(*native.object, words) ||
+        (elf && native.object->symbols.front().object_size != words.size() * sizeof(Elements::value_type)))
+      return std::nullopt;
+    const auto& variable = sema.unit.variables.front();
+    const auto entity = std::ranges::find(sema.unit.entities, variable.entity, &pl::Entity::id);
+    if (entity == sema.unit.entities.end() || entity->name != "table" || entity->lang != ast::LangLinkage::c ||
+        entity->linkage != ast::Linkage::internal || !variable.at || variable.init == ast::ConstId::none)
+      return std::nullopt;
+    const auto found = std::ranges::find_if(sema.declared, [&](const auto& symbol) {
+      return symbol.first == variable.entity;
+    });
+    if (found == sema.declared.end()) return std::nullopt;
+    const auto first_site = session.byte_offset(unit, found->second);
+    const auto definition_site = session.byte_offset(unit, *variable.at);
+    if (first_site != text.find("table") || definition_site != text.find("table[8] =")) return std::nullopt;
+    auto& in = session.interners();
+    const auto type = in.canonical(entity->type);
+    if (!in.types.is<ast::TArray>(type) || !in.same_type(type, variable.type) ||
+        !in.values.is<ast::VAggregate>(variable.init)) return std::nullopt;
+    const auto array = in.types.get<ast::TArray>(type);
+    const auto value = in.values.get<ast::VAggregate>(variable.init);
+    const auto element_type = ast::builtin(in, ast::Builtin::unsigned_short);
+    if (value.type != type || array.elem != ast::with_cv(element_type, ast::Cv::const_) ||
+        array.bound == ast::ConstId::none || ast::int_bits(in, array.bound) != ast::Bits128{words.size(), 0} ||
+        in.seqs.size(value.elems) != words.size()) return std::nullopt;
+    for (std::uint32_t i = 0; i != words.size(); ++i) {
+      const auto element = in.seqs.at(value.elems, i);
+      if (element == ast::ConstId::none || !in.values.is<ast::VInt>(element)) return std::nullopt;
+      const auto integer = in.values.get<ast::VInt>(element);
+      if (integer.type != element_type || ast::int_bits(in, element) != ast::Bits128{words[i], 0})
+        return std::nullopt;
+    }
+    return Snapshot{in.entities.fp(variable.entity), in.values.fp(variable.init), first_site, definition_site, *native.object};
+  };
+
+  pl::Session warm;
+  header(warm, original);
+  install(warm, first, left, root(partial));
+  install(warm, second, right, root(partial));
+  const auto initial = inspect(warm, first, original, expected);
+  const auto sibling = inspect(warm, second, original, expected);
+  check(initial && sibling && initial->entity != sibling->entity && initial->value == sibling->value,
+        "two roots retain separate internal objects while sharing the complete typed aggregate");
+  if (initial) {
+    const auto decode = [&]() -> std::expected<obj::object, std::string> {
+      if (!elf) return obj::macho::read_object(obj::macho::write_object(initial->object), initial->object.name);
+      const auto bytes = obj::elf::write_object(initial->object);
+      if (!bytes) return std::unexpected(bytes.error());
+      return obj::elf::read_object(*bytes, initial->object.name);
+    };
+    const auto decoded = decode();
+    check(decoded && bytes_match(*decoded, expected), "the object writer preserves the local read-only aggregate bytes");
+  }
+  install(warm, first, left, root(precise));
+  check(initial && inspect(warm, first, original, expected) == initial,
+        "an explicit zero tail and differently typed spellings normalize to the same aggregate");
+
+  install(warm, first, left, root(changed));
+  const auto edited = inspect(warm, first, original, changed_values);
+  pl::Session cold;
+  header(cold, original);
+  install(cold, first, left, root(changed));
+  check(initial && edited && edited->entity == initial->entity && edited->value != initial->value &&
+        edited->object != initial->object && edited == inspect(cold, first, original, changed_values) &&
+        sibling && inspect(warm, second, original, expected) == sibling,
+        "a shorter edited initializer recomputes the entire zero tail and leaves another root unchanged");
+
+  header(warm, reversed);
+  const auto reordered = inspect(warm, first, reversed, changed_values);
+  header(cold, reversed);
+  check(edited && reordered && reordered->entity == edited->entity && reordered->value == edited->value &&
+        reordered->object == edited->object && reordered->definition_site != edited->definition_site &&
+        reordered->first_site == reordered->definition_site && reordered == inspect(cold, first, reversed, changed_values),
+        "putting the definition before the tentative keeps storage and selects the moved definition site");
+
+  header(warm, original);
+  install(warm, first, left, root("0"));
+  const auto zero_value = inspect(warm, first, original, zeros);
+  check(initial && zero_value && zero_value->entity == initial->entity &&
+        zero_value->definition_site == initial->definition_site,
+        "an explicit all-zero list keeps its distinct definition site and full aggregate");
+
+  const auto rejects = [&](std::string_view text, std::size_t offset, std::string_view reason,
+                           unsigned earlier_line = 0, unsigned earlier_column = 0) {
+    install(warm, first, left, std::string(text));
+    const auto& front = warm.get<pl::TuFront>(first);
+    if (!front.has_errors() || front.messages.size() != 1 || warm.get<pl::Tu>({first}).object) return false;
+    const auto& message = front.messages.front();
+    return message.text == reason && message.offset == offset &&
+        (earlier_line == 0 || (message.notes.size() == 1 && message.notes.front().source &&
+            message.notes.front().source->file == left && message.notes.front().source->first.line == earlier_line &&
+            message.notes.front().source->first.column == earlier_column));
+  };
+  constexpr std::string_view declarator = "static const unsigned short table";
+  const auto array_failure = [&](std::string_view suffix, std::string_view token, std::string_view reason) {
+    return rejects(std::string(declarator) + std::string(suffix), declarator.size() + suffix.find(token), reason);
+  };
+  check(array_failure("[2] = {1, 2, -3};\n", "-3", "excess elements in C array initializer"),
+        "report the sign of the first excess initializer");
+  check(array_failure("[2] = {1,,2};\n", ",2", "expected a C array initializer element") &&
+        array_failure("[2] = {1 2};\n", "2}", "expected ',' or '}' after C array initializer element"),
+        "diagnose malformed separators at the unexpected token");
+  check(array_failure("[1] = {1, [0] = 7};\n", "[0]",
+                      "C static const unsigned short array initializer currently needs a nonempty braced list of ordinary integer literals"),
+        "a later valid designator is explicitly deferred even after all positional elements");
+  check(array_failure("[1] = {-18446744073709551615};\n", "184467",
+                      "unsupported C integer literal in array initializer"),
+        "an unsupported signed decimal magnitude cannot gain a candidate type from its minus sign");
+
+  const auto repeated = std::string(declarator) + "[2];\n" + std::string(declarator) + "[2] = {1};\n" +
+      std::string(declarator) + "[2];\n" + std::string(declarator) + "[2] = {2};\n";
+  const auto name_column = static_cast<unsigned>(declarator.find("table") + 1);
+  check(rejects(repeated, repeated.rfind("table"), "redefinition of initialized C object", 2, name_column),
+        "a duplicate definition identifies the prior initializer through an intervening tentative");
+  const auto type_conflict = std::string(declarator) + "[2];\nstatic unsigned short table[2] = {1};\n";
+  const auto bound_conflict = std::string(declarator) + "[2];\n" + std::string(declarator) + "[3] = {1};\n";
+  constexpr auto incompatible = "incompatible declarations of C object";
+  check(rejects(type_conflict, type_conflict.rfind("table"), incompatible, 1, name_column) &&
+        rejects(bound_conflict, bound_conflict.rfind("table"), incompatible, 1, name_column),
+        "qualification and extent conflicts report the previous written declaration before normalization");
+
+  install(warm, first, left, root(partial));
+  check(initial && inspect(warm, first, original, expected) == initial,
+        "repair restores the previous source sites, aggregate and native data");
+
+  install(warm, first, "/c23-static-initializer/narrowing.cpp", "static const unsigned short table[2] = {-1};\n",
+          ycxx::lex::SourceStandard::cxx26);
+  const auto& narrowed = warm.get<pl::TuFront>(first);
+  check(narrowed.has_errors() && std::ranges::any_of(narrowed.messages, [](const auto& message) {
+          return message.text.contains("narrowing");
+        }) && !warm.get<pl::Tu>({first}).object,
+        "C++ list initialization still rejects the narrowing conversion accepted by C");
 }
 
 void static_block_uint_arrays(const ast::Target& target, ast::Compatibility mode) {
@@ -1539,6 +1731,7 @@ int main() {
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
       static_short_array_tentatives(*target, mode);
+      static_short_array_initializers(*target, mode);
       static_block_uint_arrays(*target, mode);
     }
   source_order_of_definitions();
