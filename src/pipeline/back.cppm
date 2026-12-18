@@ -4505,8 +4505,8 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
       symbol.section = index;
       symbol.offset = base;
       symbol.weak = weak;
+      symbol.object_size = kind == K::bss ? d.size : d.bytes.size();
       if (grouped) {
-        symbol.object_size = kind == K::bss ? d.size : d.bytes.size();
         o.comdat_groups.push_back({std::string(symbol.name_view()), {index}});
       }
       if (kind == K::bss) sec.reserve_zerofill(d.size);
