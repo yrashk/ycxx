@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 456 C23 cases under `tests/own/c23`
-(13 preprocessing, 36 acceptance, 206 rejection and 201 execution) and 23
+The [standalone runner][#3502] discovers 467 C23 cases under `tests/own/c23`
+(13 preprocessing, 40 acceptance, 213 rejection and 201 execution) and 24
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 454 distinct fixtures to 97 clause entries. These include
-452 standalone C cases and two multi-source directories,
+The inventory maps 465 distinct fixtures to 97 clause entries. These include
+463 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -362,6 +362,13 @@ unsigned operands converted to `unsigned short` (N3096 §6.7.10 and N3220
 §6.7.11). The rejection cases locate malformed separators, excess entries,
 incompatible declarations and a second definition after an intervening
 tentative declaration. A C++ control checks list-initialization narrowing.
+
+The [byte table cases](../tests/own/c23/initialization/byte-tables)
+cover conversion to `unsigned char` at the eight-bit boundary, omitted
+tails and repeated declarations (N3096 §§6.3.1.3, 6.7.10, 6.9.2 and
+N3220 §§6.3.1.3, 6.7.11, 6.9.3). Redeclarations with plain `char` or
+`unsigned short` elements are incompatible. The C++ control checks
+that 256 narrows for an eight-bit byte but fits an unsigned short.
 
 ## Procedural C workloads
 
