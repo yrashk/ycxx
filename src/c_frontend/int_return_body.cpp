@@ -398,18 +398,21 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     using A = sema::Sema::AsgOp;
     const auto op = sema::assignment_operator(kind(after));
-    if (op != A::assign && op != A::add) return failure(expected_while_assignment, after);
+    if (!op) return failure(expected_while_assignment, after);
+    // Shift assignments need independent promotions and C shift preconditions.
+    if (*op == A::shl || *op == A::shr) return failure(unsupported_loop_shift_assignment, after);
+    const bool compound = *op != A::assign;
     const u32 rhs_at = after + 1;
     if (rhs_at == rhs_end) return failure(missing_assignment_value, rhs_at);
     IntExpression value;
-    if (op == A::add && kind(rhs_at) == star) {
+    if (compound && kind(rhs_at) == star) {
       const auto read = read_indirect(rhs_at, rhs_end, !indexed);
       if (!read) return std::unexpected(read.error());
       value = *read;
     } else {
-      // A call could observe or modify the destination. Keep it out of +=
-      // until its ordering relative to the old-value read is represented.
-      if (op == A::add && !indexed) {
+      // A call could observe or modify the destination before its implicit
+      // read. Indexed stores already excluded calls in both operands above.
+      if (compound && !indexed) {
         for (u32 i = rhs_at; i + 1 < rhs_end; ++i)
           if (kind(i) == identifier && kind(i + 1) == l_paren)
             return std::unexpected(IntReturnBodyError{begin + i, IntExpressionProblem::unsupported_nested_call});
@@ -417,12 +420,22 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto calls = call_context();
       const auto rhs = analyze_int_expression(in, builder, target, region, begin + rhs_at, begin + rhs_end,
                                               ResolveIntLocal{resolve}, &calls);
-      if (!rhs) return std::unexpected(expression_error(rhs.error()));
+      if (!rhs) {
+        if (compound && rhs.error().problem == IntExpressionProblem::unsupported_literal_type)
+          return failure(unsupported_compound_assignment_operand, rhs.error().token - begin);
+        return std::unexpected(expression_error(rhs.error()));
+      }
       value = *rhs;
     }
-    // Compute += in the common type and convert back once at the store
-    // (N3096 §§6.3.1.8, 6.5.16.2/3). Only the distinct pointer slot can advance.
-    const auto computation = op == A::add ? *ast::usual_arithmetic(in, target, slot_type, value.type) : slot_type;
+    // Non-shift integer compounds compute in the common type and convert
+    // back once at the store (N3096 §§6.3.1.8, 6.5.16.2/3). Only a distinct
+    // pointer slot can advance during evaluation of the right operand.
+    auto computation = slot_type;
+    if (compound) {
+      const auto common = ast::usual_arithmetic(in, target, slot_type, value.type);
+      if (!common) return failure(unsupported_compound_assignment_operand, rhs_at);
+      computation = *common;
+    }
     const auto converted = convert_int_expression(builder, value, computation);
     const u32 assignment_width = rhs_end - at;
     // In C the assignment result is a non-lvalue and this grammar discards it.

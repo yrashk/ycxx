@@ -69,14 +69,23 @@ void resident(const std::optional<std::filesystem::path>& output) {
   source(cold, file, changed);
   check(updated && image(cold) == updated, "the zero-trip input yields identical cold and resident executables");
 
-  auto invalid = initial;
-  invalid.replace(invalid.find("count = count - step"), std::string_view("count = count - step").size(), "count -= step");
+  auto compound = initial;
+  compound.replace(compound.find("count = count - step"), std::string_view("count = count - step").size(), "count -= step");
+  source(warm, file, compound);
+  const auto subtraction = image(warm);
+  pl::Session fresh;
+  source(fresh, file, compound);
+  check(subtraction && image(fresh) == subtraction, "compound subtraction produces identical cold and resident images");
+  auto invalid = compound;
+  invalid.replace(invalid.find("count -= step"), std::string_view("count -= step").size(), "count <<= step");
   source(warm, file, invalid);
   const auto& diagnosed = warm.get<pl::TuFront>(tu);
   check(diagnosed.has_errors() && diagnosed.messages.size() == 1 &&
-        diagnosed.messages.front().text == "C assignment requires '=' or '+='" &&
-        diagnosed.messages.front().offset == invalid.find("-=") && !image(warm),
-        "the loop reports unsupported subtraction assignment before object emission");
+        diagnosed.messages.front().text == "C shift assignments are unsupported" &&
+        diagnosed.messages.front().offset == invalid.find("<<=") && !image(warm),
+        "the loop reports unsupported shift assignment before object emission");
+  source(warm, file, compound);
+  check(subtraction && image(warm) == subtraction, "repair restores the compound subtraction image");
   source(warm, file, initial);
   const auto restored = image(warm);
   check(first && restored == first, "repair restores the original native image");
@@ -106,6 +115,10 @@ int main(int argc, char** argv) {
   else {
     equivalent_loop("int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }");
     equivalent_loop("int l1_for(void) { int sum = 0; for (int i = 5; i; --i) sum += i; return sum; }");
+    equivalent_loop("int l1_signed(void) { int n = -11; for (int i = 2; i; --i) { n *= 3; n /= 5; n %= 4; "
+                    "n -= 4; n &= 14; n ^= 3; n |= 2; } return n; }");
+    equivalent_loop("unsigned int l1_wide(void) { unsigned int n = 9U; for (int i = 2; i; --i) { n *= 3UL; "
+                    "n /= 4294967298UL; n %= 4UL; n -= 4UL; n &= 14UL; n ^= 3UL; n |= 2UL; } return n; }");
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
   }
   return ycxx::unit::result("pipeline.c23_while_assignment");
