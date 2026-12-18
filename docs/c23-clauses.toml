@@ -409,6 +409,13 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "declarations/fixed-tentative-array/after-completion.accept.c",
+  "declarations/fixed-tentative-array/after-tentative.accept.c",
+  "declarations/fixed-tentative-array/before-completion.reject.c",
+  "declarations/fixed-tentative-array/conflict-after-omission.reject.c",
+  "declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c",
+  "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
+  "declarations/fixed-tentative-array/shared.run.c",
   "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
@@ -1044,6 +1051,9 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "declarations/fixed-tentative-array/after-completion.accept.c",
+  "declarations/fixed-tentative-array/after-tentative.accept.c",
+  "declarations/fixed-tentative-array/before-completion.reject.c",
   "declarations/tentative-array/incomplete-size.reject.c",
   "expressions/assignment-values/unevaluated-byte.run.c",
   "expressions/sizeof/direct-pointer-types.run.c",
@@ -1441,6 +1451,8 @@ owner = 3420
 tags = ["implementation-defined"]
 tests = [
   "auto-storage/trailing-comma.reject.c",
+  "declarations/fixed-tentative-array/conflict-after-omission.reject.c",
+  "declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c",
   "declarations/tentative-array/function-after-omitted-bound-array.reject.c",
   "declarations/tentative-array/function-before-omitted-bound-array.reject.c",
   "declarations/tentative-array/scalar-after-omitted-bound-array.reject.c",
@@ -1624,6 +1636,14 @@ related = [3420]
 tags = ["unspecified", "conditional"]
 note = "Automatic-storage VLA objects are conditional. Variably modified types and parameter declarations adjusted to pointers remain required. See 6.10.10.4."
 tests = [
+  "declarations/fixed-tentative-array/after-completion.accept.c",
+  "declarations/fixed-tentative-array/after-tentative.accept.c",
+  "declarations/fixed-tentative-array/before-completion.reject.c",
+  "declarations/fixed-tentative-array/conflict-after-omission.reject.c",
+  "declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c",
+  "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
+  "declarations/fixed-tentative-array/shared.run.c",
+  "declarations/fixed-tentative-array/zero-bound.reject.c",
   "declarations/tentative-array/incomplete-size.reject.c",
   "declarations/tentative-array/omitted-bound-array-declaration-only.accept.c",
   "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
@@ -2099,6 +2119,9 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "declarations/fixed-tentative-array/after-tentative.accept.c",
+  "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
+  "declarations/fixed-tentative-array/shared.run.c",
   "declarations/tentative-array/cpp-peer.run.c",
   "declarations/tentative-array/incomplete-size.reject.c",
   "declarations/tentative-array/omitted-bound-array-c-peer.run.c",
