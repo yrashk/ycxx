@@ -312,6 +312,35 @@ void fixed_tentative_arrays(const ast::Target& target, ast::Compatibility mode) 
         failed.messages.front().notes.front().source->first.line == 2,
         "a conflicting bound diagnoses the later declaration and points to the earlier complete bound");
 
+  // Multiple tentative groups share the zero-fill section. Use odd
+  // extents to expose both overlap and lost inter-object padding (#4120).
+  const std::string several =
+      "int grid[]; extern int grid[65537]; extern int absent[65537];\n"
+      "int samples[65537]; int samples[]; extern int tail[65537]; int tail[];\n";
+  install(warm, several);
+  const auto& many = warm.get<pl::Tu>({tu});
+  check(many.object && many.object->symbols.size() == 3, several);
+  if (many.object && many.object->symbols.size() == 3) {
+    const auto& object = *many.object;
+    constexpr std::uint64_t extent = 65537 * 4;
+    const auto alignment = target.architecture == ast::Architecture::x86_64 ? 16u : 4u;
+    const auto stride = (extent + alignment - 1) / alignment * alignment;
+    std::vector<std::uint64_t> offsets;
+    const auto section = object.symbols.front().section;
+    for (const auto name : {"grid", "samples", "tail"}) {
+      const auto spelling = target.object_format == ast::ObjectFormat::macho ? std::format("_{}", name) : std::string(name);
+      const auto sym = std::ranges::find(object.symbols, std::string_view(spelling), &ycxx::obj::symbol::name_view);
+      check(sym != object.symbols.end() && sym->section == section && !sym->weak &&
+            (target.object_format != ast::ObjectFormat::elf || sym->object_size == extent), name);
+      if (sym != object.symbols.end()) offsets.push_back(sym->offset);
+    }
+    std::ranges::sort(offsets);
+    check(section && offsets == std::vector<std::uint64_t>{0, stride, 2 * stride} &&
+          object.sections[*section].is_zerofill() && object.sections[*section].bytes.empty() &&
+          object.sections[*section].zerofill_size == 2 * stride + extent,
+          "the three completed definitions occupy distinct aligned ranges without payload or trailing padding");
+  }
+
   // Type formation succeeds here. The 256 MiB native data budget
   // applies only when the group supplies a definition.
   const std::string oversized = "extern int grid[67108865];\n";
