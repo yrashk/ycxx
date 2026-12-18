@@ -80,6 +80,13 @@ int leading_byte(unsigned char *);
 unsigned long byte_word(const unsigned char *, unsigned int);
 void retain_text(char *, const char *);
 int check_retained(void);
+int check_guards(void);
+unsigned long guarded_byte(const unsigned char *, unsigned long);
+int test_guards(const unsigned char *p) {
+    if (guarded_byte(0, 0x100000001UL) != 1) return 32;
+    if (!p || guarded_byte(p, 0x100000001UL) != 0x100000008UL) return 33;
+    return 0;
+}
 void publish_text(void) { retain_text("A\\0B", ""); }
 int check_narrow(int high) {
     if (narrow_args(-97, -128, high + 255, -32768, high + 65535, high,
@@ -144,6 +151,8 @@ int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
     int keys[] = {-15, -3, -3, -3, -3, 18, 99};
     int narrow = check_narrow(65536);
+    int guards = check_guards();
+    if (guards) return guards;
     if (narrow) return narrow;
     publish_text();
     if (check_bytes() != 0) return 24;
@@ -182,6 +191,11 @@ void save_const(const void *);
 void restore_mutable(int *);
 void restore_const(const int *);
 void save_text(char *, const char *);
+unsigned long guarded_byte(const unsigned char *p, unsigned long base) {
+    unsigned long fallback = base % 2;
+    if (!p) return ((fallback));
+    return base + p[0];
+}
 int narrow_args(char a, signed char b, unsigned char c, short d, unsigned short e, _Bool reg_flag,
                 char g, signed char h, unsigned char i, short j, unsigned short k, NarrowBool stack_flag) {
     if (a != -97 || b != -128 || c != 255 || d != -32768 || e != 65535) return -1;
@@ -281,7 +295,36 @@ int relay(int a, int b, int c, int d, int e, int f, int g) {
 # Keep the observation in a separate peer object. Every full expression
 # in check_ticks contributes digits even for a discarded integer result.
 # N3096 §6.3.2.3. Compare both forwarded pointers to distinct live elements.
-HOOKS = """static unsigned int ticks;
+# N3096 §§6.5.3.3, 6.8.4.1 and 6.8.6.4 (#3928). In the system-linked
+# executable, exercise both sides of the ABI with a live nonnull pointer
+# whose low 32 bits are zero. The native freestanding link needs no libc.
+HOOKS = """#ifdef HIGH_ADDRESS
+#define _GNU_SOURCE
+#include <sys/mman.h>
+#endif
+int test_guards(const unsigned char *);
+int check_guards(void) {
+#ifdef HIGH_ADDRESS
+    // Give Linux a hint only. Never replace an existing mapping.
+    for (unsigned long page = 1; page <= 16; ++page) {
+        unsigned char *p = mmap((void *)(page << 32), 4096, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) continue;
+        if (p && ((unsigned long)p & 0xffffffffUL) == 0) {
+            *p = 7;
+            int result = test_guards(p);
+            munmap(p, 4096);
+            return result;
+        }
+        munmap(p, 4096);
+    }
+    return 34;
+#else
+    unsigned char byte = 7;
+    return test_guards(&byte);
+#endif
+}
+static unsigned int ticks;
 void void_tick(int digit) { ticks = ticks * 10 + digit; }
 int value_tick(int digit) {
     ticks = ticks * 10 + digit;
@@ -339,9 +382,10 @@ def symbols(work, readelf, owner):
     provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
                 'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram',
                 'leading_byte', 'byte_word', 'retain_text', 'narrow_args', 'as_char', 'as_signed_byte',
-                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth')
+                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth', 'guarded_byte')
     for part, defined, imported in (
-        ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained')),
+        ('caller', (*caller, 'test_guards'),
+         (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained', 'check_guards')),
         ('provider', (*provider, 'verify_text'), (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',
                                                       'restore_mutable', 'restore_const', 'save_text')),
     ):
@@ -472,16 +516,17 @@ def check(world, host, readelf):
         flags = ['-fno-addrsig'] if 'clang' in version.lower() else []
         internal_objects(world, compiler, standard, flags, readelf)
         for level in ('-O0', '-O2'):
+            cc = [compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags]
             for part in ('caller', 'provider', 'hooks'):
-                native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags,
-                       '-c', f'{part}.c', '-o', f'peer-{part}.o')
+                native(work, *cc, '-c', f'{part}.c', '-o', f'peer-{part}.o')
+            native(work, *cc, '-DHIGH_ADDRESS', '-c', 'hooks.c', '-o', 'mapped-hooks.o')
             symbols(work, readelf, 'peer')
             for caller, provider in (('ycxx', 'peer'), ('peer', 'ycxx')):
-                inputs = [f'{caller}-caller.o', f'{provider}-provider.o', 'peer-hooks.o']
+                inputs = [f'{caller}-caller.o', f'{provider}-provider.o']
                 print(level, *inputs, flush=True)
-                native(work, compiler, '-no-pie', *inputs, '-o', 'system')
+                native(work, compiler, '-no-pie', *inputs, 'mapped-hooks.o', '-o', 'system')
                 execute(work / 'system', 42)
-                driver_image(world, work, 'spec', ['-nostdlib', *inputs], work / 'native')
+                driver_image(world, work, 'spec', ['-nostdlib', *inputs, 'peer-hooks.o'], work / 'native')
                 execute(work / 'native', 42)
     world.same_daemon('C23 native peer objects', pid)
 
