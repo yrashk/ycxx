@@ -33,7 +33,7 @@ using lex::Tk;
 using sema::BinaryPrecedence;
 
 constexpr auto unsupported_infix_operators = std::array{
-    Tk::question, Tk::equal, Tk::plusequal, Tk::minusequal, Tk::starequal, Tk::slashequal, Tk::percentequal,
+    Tk::equal, Tk::plusequal, Tk::minusequal, Tk::starequal, Tk::slashequal, Tk::percentequal,
     Tk::lesslessequal, Tk::greatergreaterequal, Tk::ampequal, Tk::caretequal, Tk::pipeequal, Tk::comma,
 };
 
@@ -72,7 +72,7 @@ public:
                           DirectIntCallProblem::unexpected_token_after_call);
       return result;
     }
-    auto expr = binary(depth);
+    auto expr = expression(depth);
     if (expr && pos_ != end_) return invalid_continuation();
     if (expr && ast::is_pointer(in_, expr->type))
       return failure_at(root_, IntExpressionProblem::unsupported_identifier_operand);
@@ -90,11 +90,11 @@ private:
     return failure_at(pos_, problem);
   }
 
-  Expression invalid_continuation() const {
+  Expression invalid_continuation(IntExpressionProblem fallback = IntExpressionProblem::unsupported_token) const {
     using enum IntExpressionProblem;
     if (sema::common_binary_operator(kind()) || std::ranges::contains(unsupported_infix_operators, kind()))
       return failure(unsupported_infix_operator);
-    return failure(unsupported_token);
+    return failure(fallback);
   }
 
   IntExpression integer_value(ast::Builtin builtin, ast::u64 value) {
@@ -192,7 +192,7 @@ private:
           if (!pointer_param && !admitted_call_integer(in_, param)) return fail(begin, unsupported_prototype);
           if (kind() == Tk::amp) return fail(pos_, incompatible_address_argument);
           u32 arg_depth = 0;
-          const auto arg = binary(arg_depth);
+          const auto arg = expression(arg_depth);
           if (!arg) {
             const auto error = arg.error();
             if (error.call || error.problem == IntExpressionProblem::nested_too_deeply) return arg;
@@ -290,7 +290,7 @@ private:
       }
       case Tk::l_paren: {
         const u32 begin = pos_++;
-        auto inner = binary(depth);
+        auto inner = expression(depth);
         if (!inner) return inner;
         if (kind() == Tk::eof) return failure(expected_close_paren);
         if (kind() != Tk::r_paren) return invalid_continuation();
@@ -315,6 +315,7 @@ private:
       case Tk::kw_sizeof:
       case Tk::kw_alignof: return failure(unsupported_unary_operator);
       case Tk::eof:
+      case Tk::colon:
       case Tk::r_paren: return failure(expected_expression);
       default: return failure(unsupported_token);
     }
@@ -356,7 +357,7 @@ private:
       if (kind() == Tk::r_square) return failure(IntExpressionProblem::expected_expression);
       const auto right_at = pos_;
       u32 right_depth = 0;
-      const auto right = binary(right_depth);
+      const auto right = expression(right_depth);
       if (!right) return right;
       if (kind() != Tk::r_square) return invalid_continuation();
       ++pos_;
@@ -406,18 +407,51 @@ private:
     return operand;
   }
 
-  Expression binary(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
+  Expression expression(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
     // Bound descent even on threads without discoverable stack bounds. A
-    // recursive edge enters an argument, parentheses, a subscript or a right operand.
+    // recursive edge enters an argument, parentheses, a subscript, a conditional arm or a right operand.
     // The post-order checks also count iteratively parsed left and unary chains.
     if (frames_ == 0) root_ = pos_;
     // Allow one excess level so the post-order diagnostic can name the offending operator.
     if (frames_ > max_depth + 1 || stack::deep())
       return failure_at(root_, IntExpressionProblem::nested_too_deeply);
     ++frames_;
+    const u32 begin = pos_;
     auto result = binary_operands(depth, minimum_precedence);
+    if (result && minimum_precedence == std::to_underlying(BinaryPrecedence::logical_or) && kind() == Tk::question)
+      result = conditional(*result, begin, depth);
     --frames_;
     return result;
+  }
+
+  // N3096 §6.5.15, N3220 §6.5.16. Both arms are analyzed. The shared
+  // Conditional evaluates the truth conversion before only the selected
+  // arm, including its lvalue conversion. C produces a value even for
+  // identically typed lvalues. Pointer results need separate composition.
+  Expression conditional(IntExpression condition, u32 begin, u32& depth) {
+    using enum IntExpressionProblem;
+    const u32 question = pos_++;
+    const u32 then_at = pos_;
+    u32 then_depth = 0, else_depth = 0;
+    auto then_expr = expression(then_depth);
+    if (!then_expr) return then_expr;
+    if (kind() != Tk::colon) return invalid_continuation(expected_conditional_colon);
+    const u32 else_at = ++pos_;
+    auto else_expr = expression(else_depth);
+    if (!else_expr) return else_expr;
+    depth = 1 + std::max({depth, then_depth, else_depth});
+    if (depth > max_depth) return failure_at(question, nested_too_deeply);
+    if (ast::is_pointer(in_, condition.type)) return failure_at(begin, unsupported_identifier_operand);
+    if (ast::is_pointer(in_, then_expr->type)) return failure_at(then_at, unsupported_identifier_operand);
+    if (ast::is_pointer(in_, else_expr->type)) return failure_at(else_at, unsupported_identifier_operand);
+    const auto type = *ast::usual_arithmetic(in_, target_, then_expr->type, else_expr->type);
+    const auto test = int_truth_value(builder_, condition, ast::builtin(in_, ast::Builtin::bool_));
+    const auto true_value = convert_int_expression(builder_, *then_expr, type);
+    const auto false_value = convert_int_expression(builder_, *else_expr, type);
+    const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+    const auto node = builder_.add(ast::Conditional{info, {test, 0}, {true_value, then_at - begin},
+                                                   {false_value, else_at - begin}}, pos_ - begin);
+    return IntExpression{node, type};
   }
 
   // Equal precedence groups on the left (N3096 §§6.5.5–6, 6.5.8–14).
@@ -430,7 +464,7 @@ private:
       if (precedence < minimum_precedence) break;
       const u32 right_at = ++pos_;
       u32 right_depth = 0;
-      auto right = binary(right_depth, precedence + 1);
+      auto right = expression(right_depth, precedence + 1);
       if (!right) return right;
       depth = 1 + std::max(depth, right_depth);
       if (depth > max_depth)

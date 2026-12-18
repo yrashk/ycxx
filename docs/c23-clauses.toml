@@ -898,6 +898,14 @@ title = "Conditional operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/conditional/conditional-integer-ice.accept.c",
+  "expressions/conditional/conditional-missing-colon-semicolon.reject.c",
+  "expressions/conditional/conditional-missing-colon-token.reject.c",
+  "expressions/conditional/conditional-mixed-unsigned.run.c",
+  "expressions/conditional/conditional-precedence-nesting.run.c",
+  "expressions/conditional/conditional-short-circuit.run.c",
+  "expressions/conditional/conditional-unselected-malformed.reject.c",
+  "expressions/conditional/conditional-unselected-unresolved.reject.c",
   "procedural/crc32.run.c",
   "procedural/string-compare.run.c",
 ]
@@ -956,6 +964,7 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "expressions/conditional/conditional-integer-ice.accept.c",
   "expressions/shifts/negative-left-in-ice.reject.c",
   "expressions/shifts/shift-ice.accept.c",
   "expressions/shifts/shift-unevaluated.accept.c",
