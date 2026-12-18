@@ -3,6 +3,7 @@ export module ycxx.c23.int_expression;
 
 import std;
 import ycxx.ast;
+import ycxx.c23.builtin_specifiers;
 import ycxx.pp;
 
 export namespace ycxx::c23 {
@@ -85,6 +86,7 @@ struct IntCallContext {
   std::span<const ast::LocalRec> locals;
   std::function_ref<bool(ast::NameId)> hidden;
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
+  std::optional<LookupTypedef> lookup_typedef = std::nullopt;
   bool allow_evaluated_calls = true;
 };
 

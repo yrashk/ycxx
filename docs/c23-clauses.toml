@@ -265,6 +265,9 @@ tests = [
   "loop-scope/same-block-redeclaration.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
   "loop-scope/while-shadow-order.run.c",
+  "sizeof-alias/later-name.reject.c",
+  "sizeof-alias/local-shadow.run.c",
+  "sizeof-alias/parameter-shadow.run.c",
   "string-compare/byte-out-of-scope.reject.c",
   "typedef-chain/hidden-parameter-type.reject.c",
   "typedef-chain/parameter-scope.run.c",
@@ -667,6 +670,8 @@ tests = [
   "for-loops/body-local-in-step.reject.c",
   "for-loops/expired-for-index.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
+  "sizeof-alias/later-name.reject.c",
+  "sizeof-alias/missing-name.reject.c",
 ]
 
 [[clauses]]
@@ -839,6 +844,11 @@ tests = [
   "expressions/sizeof/sizeof-undeclared-operand.reject.c",
   "expressions/sizeof/sizeof-unevaluated-division.run.c",
   "expressions/sizeof/string-bounds.run.c",
+  "sizeof-alias/earlier-chain.run.c",
+  "sizeof-alias/inherited-qualification.run.c",
+  "sizeof-alias/local-shadow.run.c",
+  "sizeof-alias/missing-name.reject.c",
+  "sizeof-alias/parameter-shadow.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "variably-modified/typedef-bound-evaluation.run.c",
 ]
@@ -1284,6 +1294,8 @@ tags = ["implementation-defined"]
 tests = [
   "pointer-typedef/read-through-alias.run.c",
   "pointer-typedef/repeated-aliases.accept.c",
+  "sizeof-alias/earlier-chain.run.c",
+  "sizeof-alias/inherited-qualification.run.c",
   "typedef-chain/changed-qualification.reject.c",
   "typedef-chain/changed-signedness.reject.c",
   "typedef-chain/const-parameter-store.reject.c",

@@ -185,7 +185,7 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
     if (definition) {
       const u32 end = body_end(tokens, pos);
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
-                                          NoteFunctionUse{note_function_use});
+                                          NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef});
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos};
       pos = end;

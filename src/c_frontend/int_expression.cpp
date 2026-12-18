@@ -473,18 +473,18 @@ private:
     return integer_literal(target_.size_type, layout->size, pos_ - begin);
   }
 
-  Expression sizeof_type(u32& depth) {
+  Expression sizeof_type(u32& depth, BuiltinSpecifiers& specs) {
     using enum IntExpressionProblem;
     const u32 begin = pos_;
-    pos_ += 2;  // sizeof (
-    const u32 type_at = pos_;
-    BuiltinSpecifiers specs;
-    while (specs.add(kind(), pos_)) ++pos_;
+    const u32 type_at = begin + 2;
+    pos_ = type_at + 1;  // The lookahead already consumed the first specifier.
+    while (specs.add(kind(), pos_, calls_ ? calls_->lookup_typedef : std::nullopt)) ++pos_;
     const auto type = specs.resolve(in_);
     if (!type) return failure_at(type.error().token, invalid_sizeof_type);
     if (!*type) return failure(invalid_sizeof_type);
-    auto operand = **type;
+    auto operand = in_.canonical(**type);
     if (kind() == Tk::star) {
+      if (ast::is_pointer(in_, operand)) return failure(unsupported_sizeof_operand);
       ++pos_;
       operand = pointer_after_star(in_, operand, std::span(region_.tokens).first(end_), pos_);
     }
@@ -492,8 +492,9 @@ private:
     if (kind() != Tk::r_paren) return failure(unsupported_sizeof_operand);
     ++pos_;
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
-    const auto base = *ast::builtin_of(in_, **type);
-    if (base != ast::Builtin::void_ && !ast::is_integral(base))
+    const auto element = ast::is_pointer(in_, operand) ? ast::pointee_of(in_, operand) : operand;
+    const auto base = ast::builtin_of(in_, element);
+    if (!base || (*base != ast::Builtin::void_ && !ast::is_integral(*base)))
       return failure_at(type_at, unsupported_sizeof_operand);
     return sizeof_value(operand, begin, type_at);
   }
@@ -509,12 +510,14 @@ private:
     };
     std::vector<Cast> casts;
     bool sizeof_operand = false;
+    BuiltinSpecifiers size_specs;
     for (u32 count = 0;; ++count) {
       if (kind() == Tk::kw_sizeof) {
-        // A parenthesized type-name completes this operator. Otherwise
-        // sizeof takes the next unary expression, including postfix operators.
+        // A visible typedef can start the type-name (N3096 §§6.7.7, 6.7.8/3,
+        // N3220 §§6.7.8, 6.7.9/3). A nearer object leaves the parentheses
+        // for ordinary expression parsing, including postfix operators.
         if (end_ - pos_ > 2 && region_.tokens[pos_ + 1].kind == Tk::l_paren &&
-            BuiltinSpecifiers{}.add(region_.tokens[pos_ + 2].kind, pos_ + 2))
+            size_specs.add(region_.tokens[pos_ + 2].kind, pos_ + 2, calls_ ? calls_->lookup_typedef : std::nullopt))
           break;
         sizeof_operand = true;
         ++pos_;
@@ -548,7 +551,7 @@ private:
     u32 at = pos_;
     const bool saved = unevaluated_;
     unevaluated_ = saved || sizeof_operand;
-    auto operand = kind() == Tk::kw_sizeof ? sizeof_type(depth) : postfix(depth);
+    auto operand = kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs) : postfix(depth);
     unevaluated_ = saved;
     if (!operand) return operand;
     // Fold prefixes from the inside out without recursing per token. A

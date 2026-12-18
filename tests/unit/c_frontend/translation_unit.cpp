@@ -29,6 +29,8 @@ public:
     if (path == "/c23-unit/types.h")
       return "typedef int Alias;\n#define DELTA_TYPE long\ntypedef DELTA_TYPE Delta;\n"
              "int accept(Alias, Delta);\n";
+    if (path == "/c23-unit/sizeof-types.h")
+      return "typedef unsigned long Size;\ntypedef Size Capacity;\n";
     if (path == internal_header) return std::string(internal_prototypes);
     return std::nullopt;
   }
@@ -221,10 +223,95 @@ void direct_call_statements() {
         "the discarded call still requires the used internal function's definition");
 }
 
+// N3096 §§6.2.1, 6.5.3.4, 6.7.7 and 6.7.8. A nearer ordinary
+// identifier changes which grammar applies to the parenthesized operand.
+void sizeof_typedef_names() {
+  const auto& target = ast::x86_64_linux;
+  constexpr auto file = "/c23-unit/sizeof-names.c";
+  constexpr ast::ItemId item{1};
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  const auto input = pp::preprocess(session,
+      "#include \"sizeof-types.h\"\n"
+      "int direct(void) { return sizeof(Capacity); }\n"
+      "int parameter(int Capacity) { return sizeof(Capacity); }\n"
+      "int local(void) { int Capacity = 3; return sizeof((Capacity)); }\n"
+      "int restored(void) { { int Capacity = 1; } return sizeof(Capacity); }\n"
+      "int stores(void) { int result=0; result=sizeof(Capacity); if (sizeof(Capacity)==8) return result; return 0; }\n"
+      "int self(void) { int Capacity = sizeof(Capacity); return Capacity; }\n",
+      file);
+  const auto result = analyze(input.region);
+  check(input.diags.empty() && result && result->size() == 6,
+        "read a header alias in returns, assignments, conditions and initializers");
+  if (result && result->size() == 6) {
+    const auto size_type = ast::builtin(in, target.size_type);
+    constexpr std::array<std::pair<ast::u64, ast::u32>, 4> sizes{{{8, 4}, {4, 4}, {4, 6}, {8, 4}}};
+    for (std::size_t index = 0; index < sizes.size(); ++index) {
+      const auto& fn = (*result)[index];
+      if (!fn.definition) {
+        check(false, "retain the function definition with the sized expression");
+        continue;
+      }
+      const auto expression = returned_expression(in, *fn.definition);
+      const bool converted = in.ast.is<ast::ImplicitConversion>(expression);
+      check(converted, "the int return converts the original size_t constant");
+      if (!converted) continue;
+      const auto literal = in.ast.get<ast::ImplicitConversion>(expression).operand.id;
+      const auto [size, width] = sizes[index];
+      const auto expected = ast::int_value(in, target, size_type, ast::Bits128{size, 0});
+      check(in.ast.is<ast::Literal>(literal) && in.ast.width(literal) == width &&
+            in.ast.get<ast::Literal>(literal).info.type == size_type &&
+            in.ast.get<ast::Literal>(literal).value == expected,
+            "read the typedef size only when no nearer object owns the name");
+    }
+    const auto& self = result->back().definition;
+    check(self.has_value(), "the parameterless function has a body");
+    if (self) {
+      const auto locals = in.seqs.elements(self->body.locals);
+      check(locals.size() == 1, "the nearer object is in scope in its own initializer");
+      if (locals.size() == 1) {
+        const auto init = in.ast.get<ast::LocalVar>(locals.front().decl).init.id;
+        const auto operand = in.ast.get<ast::ImplicitConversion>(init).operand.id;
+        check(in.ast.is<ast::Literal>(operand) &&
+              in.ast.get<ast::Literal>(operand).value == ast::int_value(in, target, size_type, 4),
+              "sizeof in an initializer sees the new int and does not read its value");
+      }
+    }
+  }
+
+  using enum c23::IntExpressionProblem;
+  const auto reject = [&](std::string_view source, std::string_view token, c23::IntExpressionProblem expected) {
+    const auto invalid = pp::preprocess(session, source, file);
+    const auto rejected = analyze(invalid.region);
+    const auto* problem = rejected ? nullptr : std::get_if<c23::IntReturnBodyError>(&rejected.error().failure);
+    check(invalid.diags.empty() && problem && has_return_problem(*problem, expected) &&
+          rejected.error().at.offset < invalid.region.tokens.size() &&
+          invalid.region.spelling(invalid.region.tokens[rejected.error().at.offset]) == token &&
+          invalid.region.locs[rejected.error().at.offset].offset == source.find(token, source.find("sizeof")), source);
+  };
+  reject("int probe(void) { return sizeof(Later); } typedef long Later;", "Later", unresolved_identifier);
+  reject("typedef long Capacity; int probe(void) { return sizeof Capacity; }", "Capacity", unresolved_identifier);
+  reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", "Capacity", unresolved_identifier);
+  reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
+  reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
+  reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
+  reject("typedef int *P; int probe(void) { return sizeof(P *); }", "*", unsupported_sizeof_operand);
+  reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "[", unsupported_sizeof_operand);
+}
+
 }  // namespace
 
 int main() {
   direct_call_statements();
+  sizeof_typedef_names();
   ast::Interners in;
   const auto& target = ast::x86_64_linux;
   const ast::ItemId item{1};
@@ -578,6 +665,13 @@ int main() {
     };
     const auto type = ast::builtin(in, target.size_type);
     for (const auto& [text, bytes, width] : std::array{
+             SizeCase{"typedef short T; unsigned long f(int *T) { return sizeof(T); }", 8, 4},
+             SizeCase{"typedef const int T; unsigned long f(void) { return sizeof(T); }", 4, 4},
+             SizeCase{"typedef short T; unsigned long f(void) { return sizeof(const T); }", 2, 5},
+             SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T volatile); }", 2, 5},
+             SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
+             SizeCase{"typedef void T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
+             SizeCase{"typedef const int *P; unsigned long f(void) { return sizeof(P); }", 8, 4},
              SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof ((a)); }", 12, 6},
              SizeCase{"unsigned long f(int a[]) { return sizeof a; }", 8, 2},
              SizeCase{"unsigned long f(const int *p) { return sizeof *p; }", 4, 3},
