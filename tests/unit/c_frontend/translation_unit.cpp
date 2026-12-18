@@ -2788,6 +2788,18 @@ int main() {
       return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
     });
   }
+  // An update inside the RHS does not make the whole statement a step.
+  for (const auto text : {"void f(int *p) { *p = 1 2; }",
+                          "void f(int *p) { (*p) = 1 2; }",
+                          "void f(int *p) { p[0] += 1 2; }",
+                          "void f(int *p, int i) { (*p) += i++ 2; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "2", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_token);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("void f(int *p) { (*p)++ 2; }", "2", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unexpected_for_step_tail);
+  });
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return p[]; }", "]", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
   });
