@@ -41,6 +41,11 @@ bool admitted_integer_value(const ast::Interners& in, ast::QualType type) {
           ast::is_standard_signed(*b) || ast::is_standard_unsigned(*b));
 }
 
+bool admitted_integer_object(const ast::Interners& in, ast::QualType type) {
+  return sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
+         admitted_integer_value(in, ast::without_cv(type));
+}
+
 // N3096 §§6.3.2.1, 6.5.16. Check the object designated by the
 // expression, independently of how the lvalue was formed.
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object) {

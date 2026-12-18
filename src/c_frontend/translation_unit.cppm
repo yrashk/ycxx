@@ -19,13 +19,11 @@ enum class TranslationUnitProblem {
   unsupported_declarator,
   expected_function_name,
   expected_declaration_end,
-  unsupported_object_declaration,
   object_name_conflict,
   incompatible_object_type,
   unsupported_mixed_object_linkage,
   unsupported_object_initializer,
-  invalid_object_initializer_literal,
-  object_initializer_out_of_range,
+  invalid_object_initializer,
   duplicate_initialized_object,
   missing_internal_function_definition,
   expected_typedef_name,
@@ -38,6 +36,10 @@ enum class TranslationUnitProblem {
   unsupported_assertion_message,
 };
 
+struct ObjectInitializerError {
+  std::string detail;
+};
+
 struct StaticAssertionError {
   enum class Kind { ineligible, unsupported, evaluation, failed };
   Kind kind;
@@ -45,7 +47,8 @@ struct StaticAssertionError {
 };
 
 using TranslationUnitFailure = std::variant<TranslationUnitProblem, BuiltinSpecifierError, PrototypeError,
-                                            FunctionDeclarationError, IntReturnBodyError, StaticAssertionError>;
+                                            FunctionDeclarationError, IntReturnBodyError, StaticAssertionError,
+                                            ObjectInitializerError>;
 
 struct TranslationUnitError {
   ast::Loc at;
