@@ -212,6 +212,51 @@ void direct_call_statements() {
     check(error && has_return_problem(*error, reason) && parsed.error().at.item == item &&
           input.region.locs[parsed.error().at.offset].offset == offset, text);
   };
+  // N3096 §§6.5.2.4, 6.5.3.1 and 6.5.3.4. Both updates are
+  // values in C, even when the operand is a grouped designator.
+  for (const auto text : {"int f(int *p) { return *p++; }", "int f(int *p) { return ++*p; }",
+                          "int f(int n) { return 3 * ++(n); }",
+                          "int f(void) { short b=1; b++; return --b; }",
+                          "int f(void) { bool b=true; return ++b; }",
+                          "int f(unsigned char *p) { return p[0]++; }",
+                          "int f(int *p) { ++*p; (*p)++; return *p; }",
+                          "int next(void); void f(int *p) { ++p[next()]; }",
+                          "int f(int *p, int i) { p[i++]++; return i; }",
+                          "int g(int *, int); int f(void) { int n = 3; int m = 4; return g(&n, ++m); }"}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+  }
+  {
+    constexpr std::string_view text = "int f(int *p) { return (*p)++; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto result = returned_expression(in, *tu->front().definition);
+      const auto update = in.ast.get<ast::Unary>(result);
+      const auto group = in.ast.get<ast::Paren>(update.operand.id);
+      const auto element = in.ast.get<ast::Unary>(group.operand.id);
+      check(in.ast.width(result) == 5 && update.op == ast::UnaryOp::post_inc &&
+            update.info.category == ast::ValueCategory::prvalue && update.operand.at == 0 &&
+            group.info.category == ast::ValueCategory::lvalue && group.operand.at == 1 &&
+            element.op == ast::UnaryOp::deref && element.info.category == ast::ValueCategory::lvalue,
+            "postfix applies to the grouped pointee, preserving its lvalue until the update");
+    }
+  }
+  for (const std::string_view text : {"int f(const int n) { return n++; }",
+                                      "int f(int n) { return (n=1)++; }",
+                                      "int f(int n) { return ++(n,n); }",
+                                      "int f(int n) { return ++n++; }",
+                                      "int f(const int *p) { return ++*p; }",
+                                      "int f(void *p) { return sizeof(p++); }"})
+    reject(text, c23::IntExpressionProblem::invalid_update_target, text.find("++"));
+  for (const std::string_view text : {"int f(int n) { return (++n) = 3; }",
+                                      "int f(int n) { return n++ = 3; }"})
+    reject(text, c23::IntExpressionProblem::invalid_assignment_target, text.find('='));
+  for (const std::string_view text : {"void f(int *p, int i) { p[i++] = 1; }",
+                                      "void f(int n, int m) { n += ++m; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_assignment_effect, text.find("++"));
   // N3096 §§6.3.2.3 and 6.5.9. Preserve the source order and convert
   // just the null operand to the other operand's exact pointer type.
   for (const bool left : {false, true}) {
@@ -1682,6 +1727,7 @@ int main() {
         const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
         const auto step = in.ast.get<ast::Unary>(in.ast.get<ast::ImplicitConversion>(expr.expr.id).operand.id);
         check(step.op == ast::UnaryOp::pre_inc && step.info.type == pointer &&
+              step.info.category == ast::ValueCategory::prvalue &&
               in.ast.get<ast::LocalRef>(step.operand.id).local == 1 &&
               input.region.site(fn.begin + statements[1].at + loop.condition.at).offset == text.find("*end)"),
               "test the pointed-to byte and advance the local copy");
@@ -2027,9 +2073,9 @@ int main() {
     return has_return_problem(error, c23::IntExpressionProblem::invalid_assignment_target);
   }, 14);
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(void) { short b=1; b++; return b; }", "b", {}, [](auto error) {
+      "int f(void) { const short b=1; b++; return b; }", "b", {}, [](auto error) {
     return has_return_problem(error, unsupported_for_step_target);
-  }, 11);
+  }, 12);
   reject.operator()<c23::IntReturnBodyError>(
       "int f(bool b) { return b; }", "bool", {}, [](auto error) {
     return has_return_problem(error, unsupported_parameter_type);
@@ -2185,8 +2231,8 @@ int main() {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int *, int); int f(void) { int n = 3; int m = 4; return g(&n, ++m); }", "++", {}, [](auto error) {
-    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+      "int g(int *, int); int f(void) { int n = 3; const int m = 4; return g(&n, ++m); }", "++", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::invalid_update_target);
   });
   // N3096 §§6.3.2.1, 6.7.6.3, 6.7.8. Top-level const belongs to
   // the parameter object, not the function type or the value read from it.
@@ -2265,14 +2311,14 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *; }", ";", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::missing_indirection_operand);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *p++; }", "++", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
+  reject.operator()<c23::IntReturnBodyError>("int f(int *const p) { return *p++; }", "++", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::invalid_update_target);
   });
   for (const auto& [text, token] : std::array{
            std::pair{"void f(int *p, int n) { n += *p++ + 1; }", "++"},
            std::pair{"void f(int *p, int n) { n += *p--; }", "--"}}) {
     reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
-      return has_return_problem(error, c23::IntExpressionProblem::unsupported_token);
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_assignment_effect);
     });
   }
   reject.operator()<c23::IntReturnBodyError>("void f(int n) { n += *; }", ";", {}, [](auto error) {
@@ -2385,7 +2431,7 @@ int main() {
     });
   }
   for (const auto text : {"int next(void); void f(int *p) { p[next()] = 1; }",
-                          "int next(void); void f(int *p) { ++p[next()]; }"}) {
+                          "int next(void); void f(int *p) { p[next()] += 1; }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "next", {}, [](auto error) {
       return has_return_problem(error, c23::IntExpressionProblem::unsupported_nested_call);
     });

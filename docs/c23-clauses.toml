@@ -421,6 +421,7 @@ tests = [
   "expressions/integer-casts/scalar-conversions.run.c",
   "first-native/boolean-short-circuit.run.c",
   "narrow-locals/boolean-width.run.c",
+  "update-values/boolean-update.run.c",
 ]
 
 [[clauses]]
@@ -439,6 +440,7 @@ tests = [
   "narrow-locals/short-promotion.run.c",
   "string-compare/automatic-promotion.run.c",
   "switch/unsigned-case.run.c",
+  "update-values/narrow-wrap.run.c",
 ]
 
 [[clauses]]
@@ -843,6 +845,13 @@ tests = [
   "index-update/unsigned-index-updates.run.c",
   "procedural/array-sum.run.c",
   "string-length/byte-cursor.run.c",
+  "update-values/boolean-update.run.c",
+  "update-values/const-postfix.reject.c",
+  "update-values/integer-results.run.c",
+  "update-values/narrow-wrap.run.c",
+  "update-values/pointer-results.run.c",
+  "update-values/sequenced-updates.run.c",
+  "update-values/unevaluated-update.run.c",
 ]
 
 [[clauses]]
@@ -869,6 +878,14 @@ tests = [
   "for-loops/while-for-updates.run.c",
   "index-update/unsigned-index-updates.run.c",
   "procedural/histogram.run.c",
+  "update-values/boolean-update.run.c",
+  "update-values/const-prefix.reject.c",
+  "update-values/integer-results.run.c",
+  "update-values/narrow-wrap.run.c",
+  "update-values/pointer-results.run.c",
+  "update-values/prefix-address.reject.c",
+  "update-values/sequenced-updates.run.c",
+  "update-values/unevaluated-update.run.c",
 ]
 
 [[clauses]]
@@ -894,6 +911,8 @@ tests = [
   "unary-address/one-past.run.c",
   "unary-address/qualified-objects.run.c",
   "unary-address/single-index.run.c",
+  "update-values/pointer-results.run.c",
+  "update-values/prefix-address.reject.c",
 ]
 
 [[clauses]]
@@ -937,6 +956,7 @@ tests = [
   "sizeof-alias/local-shadow.run.c",
   "sizeof-alias/missing-name.reject.c",
   "sizeof-alias/parameter-shadow.run.c",
+  "update-values/unevaluated-update.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "variably-modified/typedef-bound-evaluation.run.c",
 ]
@@ -994,6 +1014,7 @@ tests = [
   "string-length/mutable-copies.run.c",
   "string-length/void-difference.reject.c",
   "unary-address/one-past.run.c",
+  "update-values/pointer-results.run.c",
 ]
 
 [[clauses]]
@@ -1080,6 +1101,7 @@ tests = [
   "first-native/boolean-short-circuit.run.c",
   "procedural/binary-search.run.c",
   "procedural/insertion-sort.run.c",
+  "update-values/sequenced-updates.run.c",
 ]
 
 [[clauses]]
@@ -1091,6 +1113,7 @@ tests = [
   "expressions/assignment-values/short-circuit.run.c",
   "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
+  "update-values/sequenced-updates.run.c",
 ]
 
 [[clauses]]
@@ -1182,6 +1205,8 @@ tests = [
   "expressions/loop-integer-compound/loop-integer-compound.run.c",
   "procedural/array-sum.run.c",
   "procedural/crc32.run.c",
+  "update-values/boolean-update.run.c",
+  "update-values/narrow-wrap.run.c",
 ]
 
 [[clauses]]
@@ -1207,6 +1232,7 @@ tests = [
   "expressions/value-comma/ordered-return.run.c",
   "expressions/value-comma/short-circuit.run.c",
   "expressions/value-comma/sizeof-decay.run.c",
+  "update-values/sequenced-updates.run.c",
 ]
 
 [[clauses]]

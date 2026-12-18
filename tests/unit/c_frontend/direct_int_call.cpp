@@ -334,7 +334,7 @@ int main() {
   reject("callee(4,)", decl, expected_argument, 4);
   reject("callee(4)", decl, wrong_argument_count, 3);
   reject("callee(4,7,1)", decl, wrong_argument_count, 6);
-  reject("callee(4,++x)", decl, unsupported_argument, 4);
+  reject("callee(4,++x)", decl, unsupported_argument, 5);
   reject("callee(4,g())", decl, unresolved_function, 4);
   reject("callee(4,saved)", decl, unsupported_argument, 4);
   reject("callee(4,missing)", decl, unsupported_argument, 4, c23::ResolveIntLocal{resolve});

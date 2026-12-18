@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 279 C23 cases
-(13 preprocessing, 14 acceptance, 118 rejection and 134 execution) and 9
+The [standalone runner][#3502] discovers 288 C23 cases
+(13 preprocessing, 14 acceptance, 121 rejection and 140 execution) and 10
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 277 distinct fixtures to 97 clause entries. These include
-275 standalone C cases and two multi-source directories,
+The inventory maps 286 distinct fixtures to 97 clause entries. These include
+284 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -263,6 +263,12 @@ The unary address group (#4105) checks that `&*p` can preserve a null
 pointer and that taking the address of an indexed element evaluates
 the index once without loading the element. The one-past case only
 forms the address. A separate C++ observer checks object identity.
+
+Prefix and postfix updates (#4106) compare the result and the stored
+value in separate evaluations. Narrow wrap cases assume 8-bit bytes and
+16-bit shorts. The boolean cases require nonzero conversion of both
+−1 and 2. Taking the address of a prefix result distinguishes the C
+constraint from the C++ lvalue control.
 
 ## Procedural C workloads
 

@@ -564,7 +564,9 @@ int main() {
   expect_failure("1 <", IntExpressionProblem::expected_expression, 2);
   expect_failure("&2", IntExpressionProblem::unsupported_address_operand, 1);
   expect_failure("2- -", IntExpressionProblem::expected_expression, 3);
-  expect_failure("!++x", IntExpressionProblem::unsupported_unary_operator, 1);
+  expect_failure("!++x", IntExpressionProblem::unresolved_identifier, 2);
+  expect_failure("++2", IntExpressionProblem::invalid_update_target, 0);
+  expect_failure("1--", IntExpressionProblem::invalid_update_target, 1);
   expect_failure("1.0", IntExpressionProblem::unsupported_literal_type, 0);
   expect_failure("2 3", IntExpressionProblem::unsupported_token, 1);
   expect_failure("2 + absent", IntExpressionProblem::unresolved_identifier, 2);
