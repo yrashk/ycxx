@@ -274,6 +274,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++pos;
       continue;
     }
+    if (kind(pos) == star && ast::builtin_of(in, **type)) {
+      // N3096 §6.7.6.1/1–2, N3220 §6.7.7.2/1–2. The specifiers qualify
+      // the pointee. Admit one unqualified pointer layer on the result.
+      *type = ast::pointer_to(in, **type);
+      ++pos;
+      if (kind(pos) != identifier) return failure(pos, unsupported_declarator);
+    }
     if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
       return failure(pos, unsupported_declarator);
     if (kind(pos) != identifier) return failure(pos, expected_function_name);
@@ -411,7 +418,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     } else {
       ++pos;
     }
-    result.functions.push_back({name, declaration, *group, begin, pos, body});
+    result.functions.push_back({name, declaration, *group, begin, pos, body, **type});
   }
   // A called internal function needs a definition in this translation unit.
   // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).

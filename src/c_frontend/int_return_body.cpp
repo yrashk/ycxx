@@ -52,7 +52,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const bool returns_void = ast::is_void(in, function.ret);
   if (function.linkage != ast::LangLinkage::c || function.variadic ||
       params.size() != prototype.parameters.size() ||
-      (!returns_void && !admitted_integer_value(in, ast::without_cv(function.ret))))
+      (!returns_void && !admitted_integer_value(in, ast::without_cv(function.ret)) &&
+       !admitted_call_pointer(in, function.ret)))
     return failure(unsupported_function_type, 0);
   std::vector<ast::LocalRec> locals;
   locals.reserve(params.size());
@@ -285,7 +286,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return resolve(operand);
     };
     auto calls = call_context();
-    if (ast::is_pointer(in, type)) calls.pointer_destination = type;
+    calls.destination = type;
     const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
                                               ResolveIntLocal{read}, &calls);
     if (!value) {
@@ -299,8 +300,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     // Each initializer is a full expression, converted as for assignment
     // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
-    const auto converted = calls.pointer_destination ? value->node : integer_store_value(in, builder, *value, type);
-    return Initializer{type, converted, init};
+    return Initializer{type, value->node, init};
   };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
@@ -369,7 +369,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const u32 expression_at = at + 1;
     if (kind(expression_at) == star && expression_at + 1 == semicolon_at)
       return failure(missing_indirection_operand, semicolon_at);
-    const auto calls = call_context();
+    // Return converts as for assignment (N3096 §6.8.6.4/3, N3220 §6.8.7.5/3).
+    // A matching pointer call is already a prvalue of the destination type.
+    auto calls = call_context();
+    calls.destination = function.ret;
     const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
                                               ResolveIntLocal{resolve}, &calls);
     if (!value) {
@@ -384,12 +387,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       return std::unexpected(expression_error(value.error()));
     }
-    // Return applies assignment conversion (N3096 §6.8.6.4/3, N3220 §6.8.7.5/3).
-    // For an unrepresentable conversion to a signed type, current x86-64 Linux,
-    // AArch64 Linux and AArch64 Darwin use the low bits at the destination
-    // width interpreted as two's complement (both drafts §6.3.1.3/3).
-    const auto expression = integer_store_value(in, builder, *value, function.ret);
-    return success(builder.add(ast::Return{{expression, 1}}, semicolon_at + 1 - at));
+    return success(builder.add(ast::Return{{value->node, 1}}, semicolon_at + 1 - at));
   };
 
   using ParsedNode = std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError>;

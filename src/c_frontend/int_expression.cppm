@@ -118,8 +118,8 @@ struct IntCallContext {
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
   std::optional<LookupTypedef> lookup_typedef = std::nullopt;
   std::optional<LookupIntObject> lookup_object = std::nullopt;
-  // Apply assignment conversion to the complete pointer initializer.
-  std::optional<ast::QualType> pointer_destination = std::nullopt;
+  // Apply assignment conversion to the complete scalar initializer or return operand.
+  std::optional<ast::QualType> destination = std::nullopt;
 };
 
 // Element types shared by local arrays and adjusted object pointers.
