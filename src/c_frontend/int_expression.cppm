@@ -140,11 +140,11 @@ bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 // Only the outermost call in an expression statement can discard a void result.
 // A scalar condition requests a bool prvalue, including for an object pointer.
 enum class ExpressionUse {
-  integer_value, integer_constant, case_constant, scalar_condition, integer_call, discarded_call, discarded_operation
+  integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_call, discarded_operation
 };
 
-// Analyze [begin, end) before region EOF. A case constant consumes just the
-// expression prefix, leaving the label colon at begin + node width. Node widths and
+// Analyze [begin, end) before region EOF. A constant prefix consumes just the
+// expression, leaving its delimiter at begin + node width. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,
 // which uses the same interners as in. Failures carry region token indices.
 std::expected<IntExpression, IntExpressionError> analyze_int_expression(

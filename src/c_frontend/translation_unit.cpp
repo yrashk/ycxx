@@ -729,6 +729,13 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C block static initializer requires an integer constant expression" +
                (body.detail.empty() ? std::string{} : ": " + body.detail);
       case unsupported_local_declarator: return "unsupported C local declarator";
+      case expected_array_designator_index:
+        return "expected an integer constant expression in a C array designator" +
+               (body.detail.empty() ? std::string{} : ": " + body.detail);
+      case expected_array_designator_close: return "expected ']' after C array designator index";
+      case expected_array_designator_equal: return "expected '=' after C array designator";
+      case negative_array_designator: return "C array designator index must be nonnegative";
+      case array_designator_out_of_bounds: return "C array designator index exceeds the last array index";
       case unsupported_local_initializer: return "unsupported C local initializer";
       case unsupported_statement: return "unsupported C statement";
       case body_too_large: return "C function body exceeds the syntax tree size limit";
