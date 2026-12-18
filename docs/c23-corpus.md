@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 251 C23 cases
-(13 preprocessing, 13 acceptance, 108 rejection and 117 execution) and seven
+The [standalone runner][#3502] discovers 258 C23 cases
+(13 preprocessing, 14 acceptance, 112 rejection and 119 execution) and seven
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 249 distinct fixtures to 95 clause entries. These include
-247 standalone C cases and two multi-source directories,
+The inventory maps 256 distinct fixtures to 97 clause entries. These include
+254 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -243,6 +243,12 @@ zero and `nullptr` in initializers, assignments, comparisons and calls.
 The `<stddef.h>` case checks the platform definition of `NULL` (N3096
 §7.21). Separate C++ controls accept zero and `nullptr` and reject an
 implicit conversion from `void *` to `int *`.
+
+The external integer group (#3547, #3553) links C providers to C++
+consumers to test zero initialization, compatible repeated declarations
+and the effect of a single initializer. A second external definition
+violates N3096 §6.9p5. Its rejection is a YCXX diagnostic check and
+does not count as a required C23 diagnostic.
 
 ## Procedural C workloads
 
