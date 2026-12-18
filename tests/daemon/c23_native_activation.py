@@ -29,6 +29,20 @@ int evaluate(int x, int y) {
 }
 int main(void) { return evaluate(THRESHOLD, 13); }
 """
+# N3096 §§6.5.16, 6.8.5.1. Two parameter updates for a threshold of 3 and
+# none for 9. Truncating the condition call to int would skip the first loop.
+LOOP = """#include "values.h"
+unsigned long long more(int count) { return 0x100000000ULL * (count > THRESHOLD); }
+long long decrease(int count, int step) { return count - step; }
+int count_down(int count) {
+    int step = 2;
+    if (count < 0) return 98;
+    while (more(count)) count = decrease(count, step);
+    if (count > THRESHOLD) return 99;
+    return count + 40;
+}
+int main(void) { return count_down(7); }
+"""
 CALLER = """int inspect(const int *);
 int bias(int value) { return value + 9; }
 int main(void) { int stored = STORED; return inspect(&stored); }
@@ -82,6 +96,7 @@ def check_driver(world, pid):
         work.mkdir()
         (work / 'main.c').write_text(PURE)
         (work / 'operators.c').write_text(OPERATORS)
+        (work / 'loop.c').write_text(LOOP)
         (work / 'caller.c').write_text('#include "values.h"\n' + CALLER)
         (work / 'provider.cpp').write_text(PROVIDER)
         header = work / 'values.h'
@@ -96,6 +111,7 @@ def check_driver(world, pid):
         # selects its standard per operand, including in the peer profiles.
         cases = ((['-std=c23', 'main.c'], work / 'pure', 42, 8),
                  (['-std=c23', 'operators.c'], work / 'operators', 10, 14),
+                 (['-std=c23', 'loop.c'], work / 'loop', 43, 47),
                  (['caller.c', 'provider.cpp'], work / 'mixed', 42, 51))
         edit(3, 33)
         originals = []

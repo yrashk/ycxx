@@ -3322,6 +3322,24 @@ auto Sema::ranked_three_way(BinOp op, Ex l, Ex r, u32 begin, u32 end, u32 op_at)
   return apply_three_way_rewrite(op, compared, selected->reversed, begin, end, op_at);
 }
 
+ast::AssignOp Sema::assignment_node_operator(AsgOp op) {
+  // The AST also represents internal class copies. Map only written operators.
+  switch (op) {
+    case AsgOp::assign: return ast::AssignOp::assign;
+    case AsgOp::mul: return ast::AssignOp::mul;
+    case AsgOp::div: return ast::AssignOp::div;
+    case AsgOp::rem: return ast::AssignOp::rem;
+    case AsgOp::add: return ast::AssignOp::add;
+    case AsgOp::sub: return ast::AssignOp::sub;
+    case AsgOp::shl: return ast::AssignOp::shl;
+    case AsgOp::shr: return ast::AssignOp::shr;
+    case AsgOp::bit_and: return ast::AssignOp::bit_and;
+    case AsgOp::bit_xor: return ast::AssignOp::bit_xor;
+    case AsgOp::bit_or: return ast::AssignOp::bit_or;
+  }
+  std::unreachable();
+}
+
 auto Sema::assign(AsgOp op, Ex l, Ex r, u32 op_at) -> Ex {
   u32 begin = l.begin, end = r.end;
   if (!l.ok() || !r.ok()) return {NodeId::none, begin, end};
@@ -3391,7 +3409,7 @@ auto Sema::assign(AsgOp op, Ex l, Ex r, u32 op_at) -> Ex {
   }
   if (!c.ok()) return {NodeId::none, begin, end};
   ExprInfo info{lt, ValueCategory::lvalue, 0, l.info.bit_width};
-  return node(ast::Assign{info, ast::AssignOp(std::to_underlying(op)), at(l, begin), at(c, begin), computation}, begin,
+  return node(ast::Assign{info, assignment_node_operator(op), at(l, begin), at(c, begin), computation}, begin,
               end, info);
 }
 

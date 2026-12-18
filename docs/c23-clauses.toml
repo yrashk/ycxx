@@ -258,6 +258,14 @@ id = "6.2.1"
 title = "Scopes of identifiers, type names, and compound literals"
 scope = "leaf"
 owner = 3420
+tests = [
+  "for-loops/body-local-in-step.reject.c",
+  "for-loops/expired-for-index.reject.c",
+  "for-loops/nested-for-shadow.run.c",
+  "loop-scope/same-block-redeclaration.reject.c",
+  "loop-scope/while-local-out-of-scope.reject.c",
+  "loop-scope/while-shadow-order.run.c",
+]
 
 [[clauses]]
 id = "6.2.2"
@@ -283,6 +291,7 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "loop-scope/while-shadow-order.run.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
 ]
 
@@ -300,6 +309,8 @@ tests = [
   "bit-precise/promotions-and-conversions.run.c",
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
   "first-native/scalar-call.run.c",
+  "for-loops/unsigned-for-wrap.run.c",
+  "index-update/unsigned-index-updates.run.c",
 ]
 
 [[clauses]]
@@ -426,8 +437,13 @@ title = "Lvalues, arrays, and function designators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-range/const-pointer-parameter.reject.c",
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "atomic/atomic-types.accept.c",
   "atomic/core-operations.run.c",
+  "index-update/const-index-store.reject.c",
+  "index-update/const-unsigned-update.reject.c",
 ]
 
 [[clauses]]
@@ -610,6 +626,11 @@ id = "6.5.2"
 title = "Primary expressions"
 scope = "preamble"
 owner = 3421
+tests = [
+  "for-loops/body-local-in-step.reject.c",
+  "for-loops/expired-for-index.reject.c",
+  "loop-scope/while-local-out-of-scope.reject.c",
+]
 
 [[clauses]]
 id = "6.5.2.1"
@@ -634,11 +655,22 @@ title = "Array subscripting"
 scope = "leaf"
 owner = 3421
 tests = [
+  "index-update/const-index-store.reject.c",
+  "index-update/const-unsigned-update.reject.c",
+  "index-update/nested-index-stores.run.c",
+  "index-update/signed-index-stores.run.c",
+  "index-update/unsigned-index-updates.run.c",
   "procedural/binary-search.run.c",
   "procedural/histogram.run.c",
   "procedural/insertion-sort.run.c",
   "procedural/mixed",
   "procedural/string-compare.run.c",
+  "search/const-reversed-subscript.reject.c",
+  "search/nearest-else.run.c",
+  "search/nested-assignment.run.c",
+  "search/subscript-orders.run.c",
+  "search/two-integer-subscript.reject.c",
+  "search/two-pointer-subscript.reject.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
 ]
 
@@ -651,6 +683,9 @@ related = [3421, 3424]
 tests = [
   "first-native/empty-parameter-list.reject.c",
   "first-native/scalar-call.run.c",
+  "index-update/signed-index-stores.run.c",
+  "index-update/signed-to-unsigned-argument.reject.c",
+  "index-update/unsigned-to-signed-argument.reject.c",
   "procedural/factorial.run.c",
   "procedural/fibonacci.run.c",
 ]
@@ -667,7 +702,17 @@ title = "Postfix increment and decrement operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-range/const-pointer-parameter.reject.c",
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
+  "for-loops/consecutive-for.run.c",
+  "for-loops/nested-for-shadow.run.c",
+  "for-loops/unsigned-for-wrap.run.c",
+  "for-loops/while-for-updates.run.c",
+  "index-update/const-unsigned-update.reject.c",
+  "index-update/nested-index-stores.run.c",
+  "index-update/unsigned-index-updates.run.c",
   "procedural/array-sum.run.c",
 ]
 
@@ -689,6 +734,11 @@ title = "Prefix increment and decrement operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "for-loops/consecutive-for.run.c",
+  "for-loops/nested-for-shadow.run.c",
+  "for-loops/unsigned-for-wrap.run.c",
+  "for-loops/while-for-updates.run.c",
+  "index-update/unsigned-index-updates.run.c",
   "procedural/histogram.run.c",
 ]
 
@@ -752,6 +802,8 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "first-native/scalar-call.run.c",
   "procedural/array-sum.run.c",
   "procedural/fibonacci.run.c",
@@ -785,6 +837,8 @@ title = "Equality operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "first-native/pointer-roundtrip.run.c",
 ]
 
@@ -847,6 +901,11 @@ id = "6.5.17.1"
 title = "General"
 scope = "leaf"
 owner = 3421
+tests = [
+  "index-update/const-index-store.reject.c",
+  "search/const-reversed-subscript.reject.c",
+  "search/nested-assignment.run.c",
+]
 
 [[clauses]]
 id = "6.5.17.2"
@@ -857,6 +916,11 @@ tests = [
   "atomic/core-operations.run.c",
   "first-native/pointer-qualifier-loss.reject.c",
   "first-native/pointer-roundtrip.run.c",
+  "index-update/nested-index-stores.run.c",
+  "index-update/signed-index-stores.run.c",
+  "index-update/signed-to-unsigned-argument.reject.c",
+  "index-update/unsigned-index-updates.run.c",
+  "index-update/unsigned-to-signed-argument.reject.c",
   "procedural/insertion-sort.run.c",
 ]
 
@@ -866,6 +930,8 @@ title = "Compound assignment"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
   "procedural/array-sum.run.c",
   "procedural/crc32.run.c",
@@ -893,6 +959,9 @@ title = "General"
 scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
+tests = [
+  "loop-scope/same-block-redeclaration.reject.c",
+]
 
 [[clauses]]
 id = "6.7.2"
@@ -1074,8 +1143,13 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "array-range/excess-array-element.reject.c",
+  "array-range/inferred-array-range.run.c",
+  "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
   "first-native/pointer-roundtrip.run.c",
+  "index-update/signed-index-stores.run.c",
+  "index-update/unsigned-index-updates.run.c",
   "initialization/aggregate-designators.run.c",
   "initialization/array-designators.run.c",
   "initialization/empty-incomplete-array.reject.c",
@@ -1163,6 +1237,10 @@ id = "6.8.1"
 title = "General"
 scope = "leaf"
 owner = 3419
+tests = [
+  "loop-scope/while-local-out-of-scope.reject.c",
+  "loop-scope/while-shadow-order.run.c",
+]
 
 [[clauses]]
 id = "6.8.2"
@@ -1195,6 +1273,7 @@ scope = "leaf"
 owner = 3419
 tests = [
   "first-native/control-flow.run.c",
+  "search/nearest-else.run.c",
 ]
 
 [[clauses]]
@@ -1219,9 +1298,13 @@ scope = "leaf"
 owner = 3419
 tests = [
   "first-native/control-flow.run.c",
+  "for-loops/while-for-updates.run.c",
   "procedural/binary-search.run.c",
   "procedural/gcd.run.c",
   "procedural/insertion-sort.run.c",
+  "search/nearest-else.run.c",
+  "search/nested-assignment.run.c",
+  "search/subscript-orders.run.c",
 ]
 
 [[clauses]]
@@ -1237,6 +1320,12 @@ scope = "leaf"
 owner = 3419
 tests = [
   "first-native/control-flow.run.c",
+  "for-loops/body-local-in-step.reject.c",
+  "for-loops/consecutive-for.run.c",
+  "for-loops/expired-for-index.reject.c",
+  "for-loops/nested-for-shadow.run.c",
+  "for-loops/unsigned-for-wrap.run.c",
+  "for-loops/while-for-updates.run.c",
   "procedural/insertion-sort.run.c",
   "procedural/mixed",
 ]

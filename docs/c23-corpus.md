@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-At `c95daa8f7`, the [standalone runner][#3502] discovers 68 C23 cases
-(13 preprocessing, 6 acceptance, 24 rejection and 25 execution) and one
+The [standalone runner][#3502] discovers 94 C23 cases
+(13 preprocessing, 6 acceptance, 37 rejection and 38 execution) and one
 C++26 control. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 66 distinct fixtures to 79 clause entries. These include
-64 standalone C cases and two multi-source directories,
+The inventory maps 92 distinct fixtures to 84 clause entries. These include
+90 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -104,6 +104,36 @@ compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+The [loop scope fixtures](../tests/own/c23/loop-scope) check shadowing,
+initialization on each iteration and visibility between declarators. The
+rejection controls cover duplicate declarations in one block and a name used
+after its block ends (N3096 §§6.2.1, 6.2.4, 6.5.1, 6.7 and 6.8, N3220
+§§6.2.1, 6.2.4, 6.5.2, 6.7.1 and 6.8.1).
+
+The [array range fixtures](../tests/own/c23/array-range) check inferred
+bounds, omitted elements, both orders of pointer addition and the value
+read through a postincremented pointer. The rejection controls cover excess
+elements and modification of a const pointer (N3096 §§6.3.2.1, 6.5.2.4,
+6.5.6, 6.5.9, 6.5.16.2 and 6.7.10, N3220 §§6.3.2.1, 6.5.3.5, 6.5.7,
+6.5.10, 6.5.17.3 and 6.7.11).
+
+The [search controls](../tests/own/c23/search) exercise both subscript
+orders, binding of an unbraced else and nested assignment (N3096 §§6.5.2.1,
+6.5.16, 6.8.4.1 and 6.8.5.1, N3220 §§6.5.3.2, 6.5.17.1, 6.8.5.2 and
+6.8.6.2). Nested assignment and writes to subscripted objects need their
+own positive implementation evidence.
+
+The [for-loop controls](../tests/own/c23/for-loops) exercise successive
+loops, zero trips, shadowing, scope errors, unsigned wrap and discarded
+steps (N3096 §§6.2.1, 6.2.5, 6.5.2.4, 6.5.3.1 and 6.8.5.3, N3220
+§§6.2.1, 6.2.5, 6.5.3.5, 6.5.4.1 and 6.8.6.4).
+
+The [element update fixtures](../tests/own/c23/index-update) check nested
+indices, signed and unsigned elements, zero initialization, reversed
+subscripts and modification through qualified pointers. Two rejection
+controls distinguish incompatible signed and unsigned pointer arguments
+(N3096 §§6.5.2.1–2, 6.5.16.1, N3220 §§6.5.3.2–3, 6.5.17.2).
 
 ## Procedural C workloads
 

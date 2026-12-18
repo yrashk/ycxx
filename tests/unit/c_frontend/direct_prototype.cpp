@@ -59,6 +59,53 @@ int main() {
         void_pointer->parameters[0].object_type == pointer_to(in, builtin(in, Builtin::void_)),
         "pointer to void is an ordinary parameter");
 
+  // N3096 §6.7.6.3. Keep the written brackets and any earlier parameter
+  // reference even though the adjusted type participates in compatibility.
+  const auto count_array = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::comma},
+      {Tk::kw_const}, {Tk::kw_int}, {Tk::identifier, 0, 4}, {Tk::l_square}, {Tk::identifier, 0, 3},
+      {Tk::r_square}, {Tk::r_paren}, {Tk::semi}});
+  const auto count_pointer = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::comma},
+      {Tk::kw_const}, {Tk::kw_int}, {Tk::star}, {Tk::identifier, 0, 4}, {Tk::r_paren}, {Tk::semi}});
+  check(count_array && count_pointer && count_array->function_type == count_pointer->function_type,
+        "a named prototype bound adjusts to the same canonical qualified-element pointer type");
+  if (count_array && count_array->parameters.size() == 2) {
+    const auto& values = count_array->parameters[1];
+    check(values.begin == 14 && values.end == 20 && values.name == 16 && values.array &&
+          values.array->open == 17 && values.array->bound_parameter == 12,
+          "retain the parameter declaration, brackets and earlier named bound's declaration token");
+  }
+
+  const auto omitted = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}, {Tk::semi}});
+  const auto star = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 1}, {Tk::l_square},
+      {Tk::star}, {Tk::r_square}, {Tk::r_paren}, {Tk::semi}});
+  check(omitted && star && omitted->function_type == star->function_type &&
+        omitted->parameters.front().object_type == pointer_to(in, int_type) && !omitted->parameters.front().name &&
+        star->parameters.front().name == 12 && star->parameters.front().array &&
+        !star->parameters.front().array->bound_parameter,
+        "omitted and star bounds adjust without a size declaration, preserving written names");
+  const auto omitted_definition = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 1},
+      {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
+  check(omitted_definition && omitted && omitted_definition->function_type == omitted->function_type,
+        "an omitted bound adjusts the same way in a definition and a prototype");
+
+  const auto pointer_array = parse({{Tk::l_paren}, {Tk::kw_const}, {Tk::kw_char}, {Tk::star},
+      {Tk::kw_const}, {Tk::identifier, 0, 4}, {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
+  check(pointer_array && pointer_array->parameters.size() == 1, "parse an omitted-bound pointer-element definition");
+  if (pointer_array && pointer_array->parameters.size() == 1) {
+    const auto& parameter = pointer_array->parameters.front();
+    const auto qualified_element = with_cv(pointer_to(in, builtin(in, Builtin::char_, Cv::const_)), Cv::const_);
+    check(parameter.object_type == pointer_to(in, qualified_element) && parameter.name == 15 &&
+          parameter.array && parameter.array->open == 16 && parameter.end == 18 &&
+          !parameter.array->bound_parameter, "keep both levels of element cv and the written name and brackets");
+  }
+
+  const auto pointer_bound = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::comma},
+      {Tk::kw_char}, {Tk::star}, {Tk::identifier, 0, 4}, {Tk::l_square}, {Tk::identifier, 0, 3},
+      {Tk::r_square}, {Tk::r_paren}, {Tk::semi}});
+  check(pointer_bound && pointer_bound->parameters.size() == 2 && pointer_bound->parameters[1].array &&
+        pointer_bound->parameters[1].array->bound_parameter == 12,
+        "a pointer element uses the existing earlier-parameter provenance in a prototype");
+
   for (auto cv : {Cv::const_, Cv::volatile_}) {
     for (auto mode : {Compatibility::spec, Compatibility::gcc, Compatibility::clang}) {
       const Tok tokens[] = {{Tk::l_paren}, {Tk::r_paren}};
@@ -92,8 +139,28 @@ int main() {
                  PrototypeProblem::invalid_void_parameter, 11);
   expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::comma}, {Tk::r_paren}},
                  PrototypeProblem::expected_parameter_type, 13);
-  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}},
-                 PrototypeProblem::unsupported_parameter_declarator, 12);
+  expect_failure({{Tk::l_paren}, {Tk::kw_void}, {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}},
+                 PrototypeProblem::invalid_array_element_type, 12);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::l_square},
+                  {Tk::identifier, 0, 3}, {Tk::r_square}, {Tk::r_paren}},
+                 PrototypeProblem::unknown_array_bound_parameter, 14);
+  expect_failure({{Tk::l_paren}, {Tk::kw_double}, {Tk::identifier, 0, 3}, {Tk::comma},
+                  {Tk::kw_int}, {Tk::l_square}, {Tk::identifier, 0, 3}, {Tk::r_square}, {Tk::r_paren}},
+                 PrototypeProblem::unsupported_array_bound_parameter_type, 16, 12);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::r_paren}},
+                 PrototypeProblem::expected_array_close_bracket, 13);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::kw_static}, {Tk::r_square}, {Tk::r_paren}},
+                 PrototypeProblem::unsupported_parameter_declarator, 13);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::star}, {Tk::r_square},
+                  {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}},
+                 PrototypeProblem::unsupported_parameter_declarator, 15);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::l_square}, {Tk::star},
+                  {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}}, PrototypeProblem::star_array_parameter_definition, 14);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::comma}, {Tk::kw_char}, {Tk::star},
+                  {Tk::identifier, 0, 4}, {Tk::l_square}, {Tk::identifier, 0, 3},
+                  {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}}, PrototypeProblem::unsupported_array_parameter_definition, 17);
+  expect_failure({{Tk::l_paren}, {Tk::kw_char}, {Tk::star}, {Tk::star}, {Tk::identifier, 0, 4},
+                  {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}}, PrototypeProblem::unsupported_parameter_declarator, 15);
   expect_failure({{Tk::l_paren}, {Tk::kw_void}, {Tk::identifier, 0, 1}, {Tk::l_paren},
                   {Tk::kw_int}, {Tk::r_paren}, {Tk::r_paren}},
                  PrototypeProblem::unsupported_parameter_declarator, 13);

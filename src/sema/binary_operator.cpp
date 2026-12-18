@@ -41,4 +41,24 @@ std::optional<CommonBinaryOperator> common_binary_operator(lex::Tk kind) {
   }
 }
 
+std::optional<Sema::AsgOp> assignment_operator(lex::Tk kind) {
+  using lex::Tk;
+  using A = Sema::AsgOp;
+  // N3096 §6.5.16, N3220 §6.5.17.1, and C++ [expr.assign].
+  switch (kind) {
+    case Tk::equal: return A::assign;
+    case Tk::starequal: return A::mul;
+    case Tk::slashequal: return A::div;
+    case Tk::percentequal: return A::rem;
+    case Tk::plusequal: return A::add;
+    case Tk::minusequal: return A::sub;
+    case Tk::lesslessequal: return A::shl;
+    case Tk::greatergreaterequal: return A::shr;
+    case Tk::ampequal: return A::bit_and;
+    case Tk::caretequal: return A::bit_xor;
+    case Tk::pipeequal: return A::bit_or;
+    default: return std::nullopt;
+  }
+}
+
 }  // namespace ycxx::sema

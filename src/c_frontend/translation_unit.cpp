@@ -183,9 +183,19 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     }
   }
   if (const auto* problem = std::get_if<PrototypeError>(&failure)) {
-    if (problem->problem == PrototypeProblem::repeated_parameter_name) return "duplicate C parameter name";
-    if (problem->problem == PrototypeProblem::invalid_void_parameter) return "invalid void parameter";
-    return "invalid or unsupported C function prototype";
+    using enum PrototypeProblem;
+    switch (problem->problem) {
+      case repeated_parameter_name: return "duplicate C parameter name";
+      case invalid_void_parameter: return "invalid void parameter";
+      case invalid_array_element_type: return "invalid C array parameter element type";
+      case unsupported_array_bound: return "unsupported C prototype array bound or qualifier";
+      case unknown_array_bound_parameter: return "C array bound must name an earlier parameter in this prototype";
+      case unsupported_array_bound_parameter_type: return "C array bound parameter requires plain int in this subset";
+      case expected_array_close_bracket: return "expected ']' after C array parameter bound";
+      case unsupported_array_parameter_definition: return "unsupported array parameter in C function definition";
+      case star_array_parameter_definition: return "C '[*]' array parameter is only allowed in a prototype";
+      default: return "invalid or unsupported C function prototype";
+    }
   }
   const auto& body = std::get<IntReturnBodyError>(failure);
   if (const auto* call = std::get_if<DirectIntCallProblem>(&body.problem)) {
@@ -195,6 +205,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return "C address argument needs an initialized automatic int local";
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
+      case discarded_pointer_qualifiers: return "C argument discards pointed-to qualifiers";
       case pointer_argument_requires_address: return "unsupported C pointer argument; use the address of an int local";
       default: return "invalid or unsupported C function call";
     }
@@ -202,12 +213,32 @@ std::string_view describe(const TranslationUnitFailure& failure) {
   if (const auto* problem = std::get_if<IntReturnBodyProblem>(&body.problem)) {
     using enum IntReturnBodyProblem;
     switch (*problem) {
+      case duplicate_local_name: return "duplicate name in the same C block";
+      case self_initializer: return "reading a C object in its own initializer is unsupported";
+      case value_in_void_return: return "a void C function cannot return a value";
+      case missing_local_initializer: return "expected an initializer for this C local";
+      case unsupported_local_initializer: return "unsupported C local initializer";
       case unsupported_statement: return "unsupported C statement";
       case body_too_large: return "C function body exceeds the syntax tree size limit";
       case unsupported_pointer_parameter: return "unsupported C pointer parameter in this function body";
       case missing_indirection_operand: return "expected an operand after C indirection operator";
       case unsupported_indirection: return "unsupported C indirection expression";
+      case unmodifiable_indexed_target: return "C element update requires a modifiable indexed lvalue";
+      case unmodifiable_pointer_increment: return "C pointer increment requires a modifiable pointer";
       case indirection_requires_pointer: return "C indirection requires a pointer operand";
+      case expected_for_open_paren: return "expected '(' after C for";
+      case expected_for_header_semicolon: return "expected ';' in C for header";
+      case expected_for_close_paren: return "expected ')' after C for clauses";
+      case expected_for_step_target: return "expected a named C assignment or increment/decrement target";
+      case unsupported_for_step_target: return "C increment or decrement needs an initialized integer target";
+      case unexpected_for_step_tail: return "unexpected token after C increment or decrement";
+      case expected_while_open_paren: return "expected '(' after C while";
+      case expected_while_close_paren: return "expected ')' after C while condition";
+      case statement_nesting_too_deep: return "C statement nested too deeply";
+      case expected_close_brace: return "expected '}' after C block";
+      case unsupported_while_assignment_target: return "C assignment needs an initialized integer target";
+      case expected_while_assignment: return "C assignment requires '=' or '+='";
+      case missing_assignment_value: return "expected a value after C assignment operator";
       default: break;
     }
   }
