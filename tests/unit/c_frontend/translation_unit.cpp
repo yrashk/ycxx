@@ -1407,6 +1407,10 @@ void file_scope_tentative_int_arrays() {
           "a later fixed declaration cannot retroactively complete a sizeof operand");
 
     for (const auto& [text, expected] : std::array{
+             std::pair{std::string_view{"static const unsigned char rows[1]; static void rows[1];"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef void V; static const unsigned short rows[1]; static const V rows[1];"},
+                       Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows[]; int rows;"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows; int rows[];"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows[]; int rows(void);"}, Problem::object_name_conflict},
