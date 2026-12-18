@@ -326,8 +326,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (array) {
       // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
       // magnitude before conversion to size_t or native data allocation.
-      if (storage == ast::Storage::static_ || **type != ast::builtin(in, ast::Builtin::int_))
+      const bool internal = storage == ast::Storage::static_;
+      const auto element = in.canonical(**type);
+      const auto base = internal ? ast::Builtin::unsigned_short : ast::Builtin::int_;
+      const auto* previous = find_object(name);
+      if (internal) {
+        // Parse a changed qualifier on a redeclaration so the common
+        // compatibility check below can identify both declaration sites.
+        if (element != ast::builtin(in, base, ast::Cv::const_) &&
+            !(previous && previous->linkage == ast::Linkage::internal &&
+              in.types.is<ast::TArray>(previous->type) && ast::without_cv(element) == ast::builtin(in, base)))
+          return failure(pos, unsupported_declarator);
+        // N3096 §6.9.2/3. Internal tentative definitions must be complete.
+        if (kind(pos + 1) == r_square)
+          return failure(pos, previous && previous->first_bound ? omitted_static_const_array_bound
+                                                                : incomplete_internal_tentative_array);
+      } else if (**type != ast::builtin(in, base)) {
         return failure(pos, unsupported_declarator);
+      }
       ++pos;
       if (kind(pos) == r_square) {
         *type = types.array_unknown(**type);
@@ -336,12 +352,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!bound) return failure(pos, unsupported_object_array_bound);
         if (kind(pos + 1) != r_square) return failure(pos + 1, unsupported_object_array_bound);
         if (!*bound) return failure(pos, invalid_object_array_bound);
-        if (!ast::array_size_fits(target[ast::Builtin::int_].size, *bound, ast::max_array_bytes(target, compatibility)))
+        const auto width = target[base].size;
+        if (!ast::array_size_fits(width, *bound, ast::max_array_bytes(target, compatibility)))
           return failure(pos, object_array_bound_too_large);
-        *type = types.array(**type, *bound);
+        // Read-only data needs real bytes. Charge each definition once,
+        // sharing the TU storage budget with initialized block statics.
+        if (internal && !previous) {
+          if (!ast::array_size_fits(width, *bound, remaining_table_bytes))
+            return failure(pos, static_array_budget_exceeded);
+          remaining_table_bytes -= width * *bound;
+        }
+        *type = types.array(element, *bound);
         ++pos;
       }
       ++pos;
+      if (internal && kind(pos) == equal) return failure(pos, unsupported_static_const_array_initializer);
       if (kind(pos) != semi) return failure(pos, unsupported_declarator);
     }
     if (kind(pos) == semi || kind(pos) == equal) {
@@ -554,6 +579,12 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "mixed internal and external linkage for a C object is unsupported";
       case incompatible_object_type: return "incompatible declarations of C object";
       case unsupported_object_array_bound: return "C object arrays currently require one integer literal bound";
+      case incomplete_internal_tentative_array:
+        return "C static const array tentative definition requires a complete type";
+      case omitted_static_const_array_bound: return "C static const array currently requires a written bound";
+      case unsupported_static_const_array_initializer:
+        return "initializers for C static const unsigned short arrays are currently unsupported";
+      case static_array_budget_exceeded: return "C static array exceeds the remaining translation-unit storage budget";
       case invalid_object_array_bound: return "a C array bound must be positive";
       case object_array_bound_too_large: return "C array exceeds the target object-size limit";
       case unsupported_object_initializer: return "unsupported C file-scope integer initializer";
