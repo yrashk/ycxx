@@ -1,4 +1,4 @@
-// [expr.ass] Built-in compound assignment yields the left operand as an lvalue.
+// [expr.assign] Built-in compound assignment yields the left operand as an lvalue.
 int main() {
     int x = 4;
     int &alias = (x *= 3);
