@@ -306,7 +306,7 @@ void vague_linkage(TranslationUnit& tu, const std::set<EntityId>& inline_declara
   // An inline function's statics are one object in every unit (Itanium C++ ABI §5.1.6).
   std::set<EntityId> statics;
   for (Entity& e : tu.entities) {
-    if (e.local_function == EntityId::none) continue;
+    if (e.local_function == EntityId::none || e.lang != ast::LangLinkage::cxx) continue;
     const auto function = functions.find(e.local_function);
     if (function == functions.end()) continue;
     e.linkage = ast::Linkage::external;
@@ -625,6 +625,23 @@ struct Runtime {
   }
 };
 
+// Publish a checked static local's storage. The C++ caller separately adds any guard machinery.
+inline bool publish_static_local_storage(sema::World& world, TranslationUnit& tu, EntityId function,
+                                         const ast::LocalRec& slot, const ast::StaticVar& declaration,
+                                         std::optional<ast::Loc> at = std::nullopt) {
+  const auto& record = world.entities.rec(slot.entity);
+  // Even in an extern "C" function a C++ static local has a C++ record.
+  const bool cxx = record.lang == ast::LangLinkage::cxx;
+  const bool dynamic = cxx && (declaration.destructor != EntityId::none ||
+      (declaration.value == ast::ConstId::none && declaration.init.id != ast::NodeId::none));
+  tu.entities.push_back({.id = slot.entity, .name = std::string(world.ins.names.spelling(record.name)),
+      .type = slot.type, .lang = record.lang, .linkage = cxx ? ast::Linkage::internal : record.linkage,
+      .at = at, .local_function = function, .discriminator = record.ordinal});
+  tu.variables.push_back({.entity = slot.entity, .type = slot.type, .init = declaration.value, .at = at,
+                          .dynamic = dynamic, .guarded = cxx});
+  return dynamic;
+}
+
 // A function's static locals ([stmt.dcl]/3): each a variable of the unit, initialized with its
 // constant if it has one, else zero; one initialized by code, or with a destructor, also gets a
 // guard variable, and the function the runtime entry points its initialization calls.
@@ -635,26 +652,17 @@ void static_locals(sema::World& world, TranslationUnit& tu, std::size_t fn_index
   for (const ast::LocalRec& l : locals) {
     if (l.entity == EntityId::none || l.decl == ast::NodeId::none || !ins.ast.is<ast::StaticVar>(l.decl)) continue;
     auto s = ins.ast.get<ast::StaticVar>(l.decl);
-    bool code = s.destructor != EntityId::none || (s.value == ast::ConstId::none && s.init.id != ast::NodeId::none);
     const sema::EntityRec& r = world.entities.rec(l.entity);
     const EntityId fn_entity = tu.functions[fn_index].entity;
     const ast::ItemId fn_item = tu.functions[fn_index].item;
-    auto local = [&](EntityId e, QualType t, bool guard) {
-      tu.entities.push_back({e, std::string(ins.names.spelling(r.name)), t, false, ast::LangLinkage::cxx, ast::Linkage::internal,
-                             false, std::nullopt, EntityId::none, Special::none});
-      tu.entities.back().local_function = fn_entity;
-      tu.entities.back().discriminator = r.ordinal;
-      tu.entities.back().guard = guard;
-    };
-    local(l.entity, l.type, false);
-    tu.variables.push_back({l.entity, l.type, s.value, std::nullopt, code});
-    tu.variables.back().guarded = true;
-    if (!code) continue;
+    if (!publish_static_local_storage(world, tu, fn_entity, l, s)) continue;
     QualType gt = runtime.guard_word();
     sema::EntityRec gr{sema::EntityKind::variable, r.name, gt, ast::LangLinkage::cxx, ast::Linkage::none, {}, l.entity};
     gr.head = ast::seed("ycxx.pipeline.static-guard");
     EntityId g = world.entities.entity(std::move(gr));
-    local(g, gt, true);
+    tu.entities.push_back({.id = g, .name = std::string(ins.names.spelling(r.name)), .type = gt,
+                           .linkage = ast::Linkage::internal, .at = std::nullopt,
+                           .local_function = fn_entity, .discriminator = r.ordinal, .guard = true});
     tu.variables.push_back({g, gt, ast::ConstId::none, std::nullopt, true});
     tu.variables.back().guarded = true;
     EntityId dtor_cb = EntityId::none;

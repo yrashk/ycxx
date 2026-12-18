@@ -155,7 +155,10 @@ struct Entity {
   std::string import_module{};     // __attribute__((import_module("...")))
   std::string import_name{};       // __attribute__((import_name("...")))
 
-  bool has_local_binding() const { return linkage == ast::Linkage::internal || local_parameter_binding; }
+  bool has_local_binding() const {
+    return linkage == ast::Linkage::internal || local_parameter_binding ||
+           (linkage == ast::Linkage::none && local_function != EntityId::none);
+  }
 };
 void hash_into(Hasher& h, const Entity& e) noexcept {
   hash_append(h, e.id);
@@ -5840,6 +5843,13 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     auto f = mangled.find(ir::raw(e->local_function));
     if (f == mangled.end()) {
       errors.push_back({e->at, std::format("the name of the static local '{}': its function has no symbol", e->name)});
+      continue;
+    }
+    if (e->lang == ast::LangLinkage::c) {
+      // A nested C declaration can hide a static of the same name (N3096 §6.2.1).
+      auto name = std::format("{}.{}", f->second, e->name);
+      if (e->discriminator) name += std::format(".{}", e->discriminator);
+      symbols.push_back({e->id, std::move(name), obj::binding::local});
       continue;
     }
     const std::string encoding = encoding_of(f->second);
