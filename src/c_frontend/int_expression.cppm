@@ -127,6 +127,8 @@ struct IntCallContext {
 bool admitted_array_element(const ast::Interners& in, ast::QualType element);
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
 bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
+// Parse the magnitude before checking positivity and the object-size limit.
+std::optional<ast::u64> array_bound_literal(const ast::Target& target, const pp::Region& region, ast::u32 at);
 // Unqualified integer values shared by parameters, results and scalar locals.
 bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
 // Ordinary integer storage can also carry const, but no volatile accesses.

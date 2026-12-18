@@ -20,6 +20,14 @@ bool ordinary_string_literal(const pp::Region& region, ast::u32 at) {
          literal.ud_suffix == lex::no_name;
 }
 
+std::optional<ast::u64> array_bound_literal(const ast::Target& target, const pp::Region& region, ast::u32 at) {
+  if (at >= region.tokens.size() || region.tokens[at].kind != lex::Tk::int_lit) return std::nullopt;
+  const auto& literal = region.literal(region.tokens[at]);
+  if (literal.bad || literal.ud_suffix != lex::no_name || !sema::select_integer_literal_type(target, literal))
+    return std::nullopt;
+  return literal.value;
+}
+
 bool admitted_array_element(const ast::Interners& in, ast::QualType element) {
   const auto b = ast::builtin_of(in, element);
   return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
