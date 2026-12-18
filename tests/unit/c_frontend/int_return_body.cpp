@@ -1084,6 +1084,64 @@ int main() {
   };
   check_pointer_negation();
 
+  // N3096 §§6.7.10/11, 6.5.13/4. In both cases the declaration leaves p
+  // indeterminate. Either store before the first read or skip it entirely.
+  for (const bool assigned : {true, false}) {
+    const auto text = assigned ? "int f(int *q) { int *p; p = q; return !p; }"
+                               : "int f(int *q) { int *p; return 0 && !p; }";
+    const auto input = pp::preprocess(text, "pointer-first-store.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, text);
+    if (!parsed) continue;
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(body.has_value(), text);
+    if (!body) continue;
+    const auto locals = in.seqs.elements(body->locals);
+    check(locals.size() == 2 && locals[1].type == ast::pointer_to(in, int_type) &&
+          (locals[1].flags & ast::local_flag::indeterminate) &&
+          in.ast.get<ast::LocalVar>(locals[1].decl).init == ast::Child{}, text);
+    if (locals.size() != 2) continue;
+    auto declaration = decl;
+    declaration.type = parsed->function_type;
+    const std::array parameters{ast::ParamSema{ast::EntityId::none, locals[0].type, locals[0].name,
+                                               ast::NodeId::none, 0}};
+    declaration.params = in.intern_seq(std::span<const ast::ParamSema>(parameters));
+    const auto lowered = irgen::function_ir(in, irgen::FunctionInput{entity, declaration, *body, item, start}, facts);
+    check(lowered && ir::verify(lowered->body), text);
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    const auto entry = ir::BlockId{0};
+    std::vector<ir::NodeId> slots, stores, loads;
+    for (auto id : graph.nodes_of(entry)) {
+      if (graph.node(id).op == ir::Op::alloc) slots.push_back(id);
+      if (graph.node(id).op == ir::Op::store) stores.push_back(id);
+      if (graph.node(id).op == ir::Op::load) loads.push_back(id);
+    }
+    check(slots.size() == 2 && graph.imms_of(slots.back())[2] == std::to_underlying(ir::Init::indeterminate),
+          "the pointer slot receives no implicit zero fill");
+    if (slots.size() != 2) continue;
+    const auto q = graph.results_of(slots.front()).back();
+    const auto p = graph.results_of(slots.back()).back();
+    if (assigned) {
+      check(stores.size() == 2 && loads.size() == 2 && graph.operands_of(stores[0])[1] == q &&
+            graph.operands_of(loads[0]).back() == q && graph.operands_of(stores[1])[1] == p &&
+            graph.operands_of(stores[1]).back() == graph.results_of(loads[0]).back() &&
+            graph.operands_of(loads[1]).back() == p &&
+            graph.operands_of(loads[1]).front() == graph.results_of(stores[1]).front(),
+            "the read for !p follows the store of q to p in the state chain");
+    } else {
+      const auto edges = graph.succs_of(graph.terminator(entry));
+      check(stores.size() == 1 && graph.operands_of(stores.front())[1] == q && loads.empty() &&
+            edges.size() == 2 && std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) == 1 &&
+            std::ranges::any_of(graph.nodes_of(edges.front().target), [&](auto id) {
+              return graph.node(id).op == ir::Op::load && graph.operands_of(id).back() == p;
+            }), "only the untaken true edge of 0 && !p contains a read of p");
+    }
+  }
+
   // N3096 §§6.5.2.4, 6.5.3.2, 6.5.9 and 6.5.16.2. Only the
   // pointer changes. The dereference uses its previous value.
   for (const auto relation : {ast::BinaryOp::ne, ast::BinaryOp::eq}) {
