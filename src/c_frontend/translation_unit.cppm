@@ -22,6 +22,7 @@ enum class TranslationUnitProblem {
   unsupported_object_declaration,
   object_name_conflict,
   incompatible_object_type,
+  unsupported_mixed_object_linkage,
   unsupported_object_initializer,
   invalid_object_initializer_literal,
   object_initializer_out_of_range,
@@ -75,6 +76,7 @@ struct FileScopeIntInitializer {
 struct FileScopeIntObject {
   ast::NameId name;
   ast::EntityId entity;
+  ast::Linkage linkage;
   ast::QualType type;  // First declaration, preserving any written typedef.
   ast::u32 first_token;
   std::optional<ast::u32> first_tentative;
@@ -92,8 +94,8 @@ struct FileScopeDeclarations {
 // the body refers to it. The source-level group and its compatibility rules are C's.
 using BindFileFunction = std::function_ref<ast::EntityId(ast::NameId, const FunctionDeclarationGroup&)>;
 
-// Bind the external object with its canonical type for both the body and native unit.
-using BindFileIntObject = std::function_ref<ast::EntityId(ast::NameId, ast::QualType)>;
+// Bind the object with its canonical type and resolved linkage before body analysis.
+using BindFileIntObject = std::function_ref<ast::EntityId(ast::NameId, ast::QualType, ast::Linkage)>;
 
 // The supported entry signature is common to hosted and native startup.
 bool supported_main_signature(ast::Interners& in, const ast::TFunction& function);

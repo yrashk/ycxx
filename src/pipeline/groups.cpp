@@ -584,9 +584,12 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
                                   .lang = ast::LangLinkage::c, .linkage = group.linkage,
                                   .first = {item ? item_id(*item) : unit_item, ast::DeclOrd{}}});
   };
-  const auto bind_object = [&](ast::NameId spelling, ast::QualType type) {
+  const auto bind_object = [&](ast::NameId spelling, ast::QualType type, ast::Linkage linkage) {
+    // Internal identity includes the owning TU even when the same header
+    // supplies the declaration. External identity ignores the first site.
     return world.entities.entity({.kind = sema::EntityKind::variable, .name = spelling, .type = type,
-                                  .lang = ast::LangLinkage::c, .linkage = ast::Linkage::external});
+                                  .lang = ast::LangLinkage::c, .linkage = linkage,
+                                  .first = {unit_item, ast::DeclOrd{}}});
   };
   const auto error = [&](std::uint32_t token, std::string_view text,
                          std::optional<ast::Loc> previous = std::nullopt) {
@@ -633,12 +636,12 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     const auto first = anchor(object.first_token);
     if (!first) return false;
     const auto entity = object.entity;
-    // The external name identifies the entity across edits. Use this TU's
-    // type for both its declaration and the defining storage.
+    // Variable identity excludes type. Use this TU's current type for
+    // both its declaration and the defining storage.
     const auto type = in.canonical(object.type);
     out.declared.emplace_back(entity, *first);
     out.unit.entities.push_back({.id = entity, .name = std::string(spelling), .type = type,
-                                 .lang = ast::LangLinkage::c, .linkage = ast::Linkage::external, .at = *first});
+                                 .lang = ast::LangLinkage::c, .linkage = object.linkage, .at = *first});
     if (definition_token) {
       const auto definition = anchor(*definition_token);
       if (!definition) return false;

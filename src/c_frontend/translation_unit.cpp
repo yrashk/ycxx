@@ -283,12 +283,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // For ordinary integer objects compatibility requires the same type,
       // including qualification, through typedefs (N3096 §§6.2.7, 6.7/4).
       // Check the prior declaration even for a currently unsupported scalar.
-      if (const auto* prior = find_object(name);
-          prior && !ast::is_void(in, **type) && !in.same_type(prior->type, **type))
+      const auto* prior = find_object(name);
+      if (prior && !ast::is_void(in, **type) && !in.same_type(prior->type, **type))
         return failure(name_token, incompatible_object_type, ast::Loc{source_item, prior->first_token});
       const auto canonical = in.canonical(**type);
       if (!admitted_integer_value(in, canonical)) return failure(pos, unsupported_declarator);
-      if (storage == ast::Storage::static_ || (kind(pos) == equal && canonical != int_type))
+      const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
+                                              prior ? prior->linkage : ast::Linkage::external);
+      // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
+      if (prior && prior->linkage != linkage)
+        return failure(name_token, unsupported_mixed_object_linkage, ast::Loc{source_item, prior->first_token});
+      if (kind(pos) == equal && canonical != int_type)
         return failure(name_token, unsupported_object_declaration);
       if (const auto alias = typedefs.find(name); alias != typedefs.end())
         return failure(name_token, object_name_conflict, alias->second.at);
@@ -296,13 +301,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(name_token, object_name_conflict, function->first.at);
       const auto [object, fresh] = object_names.emplace(name, result.objects.size());
       if (fresh) {
-        const auto entity = bind_object ? (*bind_object)(name, canonical) : in.entities.add<ast::EntityId>(
-            ast::mix(ast::seed("ycxx.c23.ordinary.external_int_object"), in.names.fp(name)));
-        result.objects.push_back({name, entity, **type, name_token, std::nullopt, std::nullopt});
+        const auto scope = linkage == ast::Linkage::internal
+            ? ast::mix(ast::seed("ycxx.c23.ordinary.internal_int_object"), owner)
+            : ast::seed("ycxx.c23.ordinary.external_int_object");
+        const auto entity = bind_object ? (*bind_object)(name, canonical, linkage)
+            : in.entities.add<ast::EntityId>(ast::mix(scope, in.names.fp(name)));
+        result.objects.push_back({name, entity, linkage, **type, name_token, std::nullopt, std::nullopt});
       }
       auto& declared = result.objects[object->second];
-      // An initializer defines the object, including with extern. A declaration
-      // without either is tentative (N3096 §6.9.2/1–2, N3220 §6.9.3/1–2).
+      // An initializer defines the object, including with extern. Otherwise
+      // only extern is non-tentative (N3096 §6.9.2/1–2, N3220 §6.9.3/1–2).
       if (kind(pos) == equal) {
         if (declared.initializer)
           return failure(name_token, duplicate_initialized_object,
@@ -325,7 +333,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(initializer, object_initializer_out_of_range);
         declared.initializer = FileScopeIntInitializer{name_token, ast::int_value(in, target, int_type, value)};
         ++pos;
-      } else if (!declared.first_tentative && storage == ast::Storage::none) {
+      } else if (!declared.first_tentative && storage != ast::Storage::extern_) {
         declared.first_tentative = name_token;
       }
       ++pos;
@@ -445,6 +453,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_declaration_end: return "expected ';' or a C function body";
       case unsupported_object_declaration: return "unsupported C file-scope object declaration";
       case object_name_conflict: return "C object and a different ordinary declaration use the same name";
+      case unsupported_mixed_object_linkage:
+        return "mixed internal and external linkage for a C object is unsupported";
       case incompatible_object_type: return "incompatible declarations of C object";
       case unsupported_object_initializer: return "C file-scope int initializer needs a supported signed integer literal";
       case invalid_object_initializer_literal: return "invalid C integer literal in file-scope initializer";
