@@ -2,5 +2,8 @@
 static const int limit = 10;
 extern const int limit;
 void update(void) {
-    limit = 11; //! error@5:11
+    limit = 11;
 }
+//! error[gcc]@5:11
+//! error[clang]@5:11
+//! error[ycxx]@5:5
