@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 220 C23 cases
-(13 preprocessing, 13 acceptance, 94 rejection and 100 execution) and five
+The [standalone runner][#3502] discovers 228 C23 cases
+(13 preprocessing, 13 acceptance, 97 rejection and 105 execution) and five
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 218 distinct fixtures to 95 clause entries. These include
-216 standalone C cases and two multi-source directories,
+The inventory maps 226 distinct fixtures to 95 clause entries. These include
+224 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -225,6 +225,10 @@ inside sizeof. A separate C++ control takes the address of a comma result.
 The C non-lvalue rejection is pending until unary address-of can distinguish
 a non-lvalue from an unsupported operand. A rejection at the operator
 alone does not establish coverage.
+
+Assignment values (#4102) exercise converted results, right association,
+short circuiting, unevaluated operands and the non-lvalue requirement.
+These cases avoid unsequenced changes to the same object.
 
 ## Procedural C workloads
 

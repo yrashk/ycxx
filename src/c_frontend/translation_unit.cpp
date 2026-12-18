@@ -312,6 +312,10 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     }
   }
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
+    if (*problem == IntExpressionProblem::invalid_assignment_target)
+      return "C assignment expression requires a modifiable integer variable in this subset";
+    if (*problem == IntExpressionProblem::unsupported_assignment_effect)
+      return "C assignment effects in indexed or compound updates are unsupported";
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
     if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)

@@ -108,7 +108,7 @@ public:
                           DirectIntCallProblem::unexpected_token_after_call);
       return result;
     }
-    auto expr = stop_at_comma ? expression(depth) : comma_expression(depth);
+    auto expr = stop_at_comma ? assignment(depth) : comma_expression(depth);
     if (expr && !complete()) return invalid_continuation();
     if (expr && ast::is_pointer(in_, expr->type))
       return failure_at(root_, IntExpressionProblem::unsupported_identifier_operand);
@@ -189,7 +189,7 @@ private:
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
     };
     const u32 begin = pos_;
-    if (!calls_ || (!unevaluated_ && !calls_->allow_evaluated_calls))
+    if (!calls_ || (!unevaluated_ && !calls_->allow_evaluated_effects))
       return failure(IntExpressionProblem::unsupported_nested_call);
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
     if (calls_->hidden(name)) return fail(begin, unsupported_designator);
@@ -209,7 +209,7 @@ private:
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
     const auto pointer = ast::pointer_to(in_, int_type);
     const auto params = in_.seqs.elements(fn.params);
-    const auto prior_calls = call_count_;
+    const auto prior_effects = effect_count_;
     std::vector<ast::Child> args;
     pos_ += 2;
     if (kind() != Tk::r_paren) {
@@ -235,7 +235,7 @@ private:
           if (!pointer_param && !admitted_call_integer(in_, param)) return fail(begin, unsupported_prototype);
           if (kind() == Tk::amp) return fail(pos_, incompatible_address_argument);
           u32 arg_depth = 0;
-          const auto arg = expression(arg_depth);
+          const auto arg = assignment(arg_depth);
           if (!arg) {
             const auto error = arg.error();
             if (error.call || error.problem == IntExpressionProblem::nested_too_deeply) return arg;
@@ -278,11 +278,10 @@ private:
     const auto callee = builder_.add(ast::builtin_conversion(ref, ast::ConversionKind::function_to_pointer,
                                                               ast::pointer_to(in_, type)), 1);
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
-    // A direct designator is inert. Without nested calls the admitted arguments
-    // read nonvolatile values only. With siblings a nested call can change a
-    // value read by another argument (N3096 §§6.5/3, 6.5.2.2/8).
-    const bool interleaved = args.size() > 1 && call_count_ != prior_calls;
-    if (!unevaluated_) ++call_count_;
+    // A nested call or assignment can change a value read by another
+    // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
+    const bool interleaved = args.size() > 1 && effect_count_ != prior_effects;
+    if (!unevaluated_) ++effect_count_;
     const auto make = [&]<class Node>() {
       return builder_.add(Node{info, decl->entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
     };
@@ -598,17 +597,56 @@ private:
     return operand;
   }
 
+  // N3096 §§6.5.16, 6.5.16.1, N3220 §§6.5.17.1–2. Parse the
+  // right-associative chain iteratively. Each store consumes the converted
+  // result of the inner assignment. No operand is evaluated twice.
+  Expression assignment(u32& depth) {
+    using enum IntExpressionProblem;
+    struct Destination {
+      IntExpression object;
+      u32 start, equal, depth;
+    };
+    std::vector<Destination> stores;
+    u32 start = pos_;
+    auto value = expression(depth);
+    while (value && kind() == Tk::equal) {
+      if (!unevaluated_ && calls_ && !calls_->allow_evaluated_effects)
+        return failure(unsupported_assignment_effect);
+      auto node = value->node;
+      while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
+        node = builder_.get<ast::Paren>(node).operand.id;
+      if (ast::kind_of(node) != ast::Nodes::index_of<ast::LocalRef>() ||
+          value->category != ast::ValueCategory::lvalue ||
+          (!admitted_call_integer(in_, value->type) && value->type != ast::builtin(in_, ast::Builtin::unsigned_char)))
+        return failure(invalid_assignment_target);
+      if (stores.size() == max_depth) return failure_at(stores.front().equal, nested_too_deeply);
+      stores.push_back({*value, start, pos_, depth});
+      start = ++pos_;
+      depth = 0;
+      value = expression(depth);
+    }
+    if (!value || stores.empty()) return value;
+    if (ast::is_pointer(in_, value->type)) return failure_at(start, unsupported_identifier_operand);
+    if (!unevaluated_) ++effect_count_;
+    for (const auto& target : stores | std::views::reverse) {
+      depth = 1 + std::max(depth, target.depth);
+      if (depth > max_depth) return failure_at(target.equal, nested_too_deeply);
+      value = assign_integer(builder_, target.object, *value, target.equal + 1 - target.start, pos_ - target.start);
+    }
+    return value;
+  }
+
   // N3096 §§6.3.2.1, 6.5.17, N3220 §§6.3.2.1, 6.5.18. Only an
   // expression production consumes comma. Call arguments, assignment
   // operands and the final arm of ?: stop before their enclosing separator.
   Expression comma_expression(u32& depth) {
     const auto begin = pos_;
-    auto left = expression(depth);
+    auto left = assignment(depth);
     while (left && kind() == Tk::comma) {
       const auto comma = pos_++;
       if (kind() == Tk::comma) return failure(IntExpressionProblem::expected_expression);
       u32 right_depth = 0;
-      const auto right = expression(right_depth);
+      const auto right = assignment(right_depth);
       if (!right) return right;
       depth = 1 + std::max(depth, right_depth);
       if (depth > max_depth) return failure_at(comma, IntExpressionProblem::nested_too_deeply);
@@ -748,7 +786,7 @@ private:
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
   bool unevaluated_ = false;
-  u32 call_count_ = 0;
+  u32 effect_count_ = 0;
   u32 frames_ = 0;
   u32 root_ = 0;
 };

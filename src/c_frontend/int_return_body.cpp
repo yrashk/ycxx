@@ -473,7 +473,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         ++after;
       } while (after < rhs_end && kind(after) == l_square);
       auto calls = call_context();
-      calls.allow_evaluated_calls = false;
+      calls.allow_evaluated_effects = false;
       const auto lhs = analyze_int_expression(in, builder, target, region, begin + target_at, begin + after,
                                               ResolveIntLocal{resolve}, &calls);
       if (!lhs) return std::unexpected(expression_error(lhs.error()));
@@ -493,7 +493,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool offset = kind(after) == plusequal || kind(after) == minusequal;
       const bool pointer_step = (step || offset) && admitted_call_pointer(in, type) &&
                                 ast::cv_of(type) == ast::Cv::none && !ast::is_void(in, ast::pointee_of(in, type));
-      if (!pointer_step && !admitted_call_integer(in, type)) return failure(problem, target_at);
+      const bool simple = !step && kind(after) == equal;
+      if (!pointer_step && !(simple ? local_integer(type) : admitted_call_integer(in, type)))
+        return failure(problem, target_at);
       object = int_local_designator(builder, type, *slot);
     }
     const auto slot_type = object.type;
@@ -529,7 +531,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // A call could observe or modify the destination before its implicit
       // read. Let the parser distinguish calls in unevaluated sizeof operands.
       auto calls = call_context();
-      calls.allow_evaluated_calls = !compound && !indexed;
+      calls.allow_evaluated_effects = !compound && !indexed;
       const auto rhs = analyze_comma_operand(in, builder, target, region, begin + rhs_at, begin + rhs_end,
                                              ResolveIntLocal{resolve}, calls, ExpressionUse::integer_value);
       if (!rhs) {

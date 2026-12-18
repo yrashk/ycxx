@@ -405,6 +405,7 @@ tags = ["implementation-defined"]
 tests = [
   "bit-precise/promotions-and-conversions.run.c",
   "byte-range/byte-conversion.run.c",
+  "expressions/assignment-values/converted-chain.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
   "string-compare/automatic-promotion.run.c",
@@ -467,6 +468,7 @@ tests = [
   "byte-range/discard-byte-const.reject.c",
   "byte-range/partial-dynamic.run.c",
   "byte-range/write-const-byte.reject.c",
+  "expressions/assignment-values/const-target.reject.c",
   "expressions/fixed-string-arguments/embedded-units.run.c",
   "expressions/fixed-string-arguments/integer-pointer.reject.c",
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
@@ -832,6 +834,7 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "expressions/assignment-values/unevaluated-byte.run.c",
   "expressions/sizeof/direct-pointer-types.run.c",
   "expressions/sizeof/fixed-arrays.run.c",
   "expressions/sizeof/incompatible-specifiers.reject.c",
@@ -977,6 +980,7 @@ title = "Logical AND operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/assignment-values/short-circuit.run.c",
   "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
   "procedural/binary-search.run.c",
@@ -989,6 +993,7 @@ title = "Logical OR operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/assignment-values/short-circuit.run.c",
   "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
 ]
@@ -1000,6 +1005,7 @@ scope = "leaf"
 owner = 3421
 tests = [
   "byte-range/partial-dynamic.run.c",
+  "expressions/assignment-values/conditional-middle.run.c",
   "expressions/conditional/conditional-integer-ice.accept.c",
   "expressions/conditional/conditional-missing-colon-semicolon.reject.c",
   "expressions/conditional/conditional-missing-colon-token.reject.c",
@@ -1021,6 +1027,14 @@ scope = "leaf"
 owner = 3421
 tests = [
   "byte-range/write-const-byte.reject.c",
+  "expressions/assignment-values/arithmetic-target.reject.c",
+  "expressions/assignment-values/assignment-target.reject.c",
+  "expressions/assignment-values/comma-order.run.c",
+  "expressions/assignment-values/conditional-middle.run.c",
+  "expressions/assignment-values/const-target.reject.c",
+  "expressions/assignment-values/converted-chain.run.c",
+  "expressions/assignment-values/short-circuit.run.c",
+  "expressions/assignment-values/unevaluated-byte.run.c",
   "expressions/loop-comma/missing-body-value.reject.c",
   "expressions/loop-comma/nonmodifiable-later-target.reject.c",
   "index-update/const-index-store.reject.c",
@@ -1038,6 +1052,7 @@ owner = 3421
 tests = [
   "atomic/core-operations.run.c",
   "byte-range/discard-byte-const.reject.c",
+  "expressions/assignment-values/converted-chain.run.c",
   "first-native/pointer-qualifier-loss.reject.c",
   "first-native/pointer-roundtrip.run.c",
   "index-update/nested-index-stores.run.c",
@@ -1069,6 +1084,7 @@ title = "Comma operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/assignment-values/comma-order.run.c",
   "expressions/loop-comma/call-separators.run.c",
   "expressions/loop-comma/continue-step.run.c",
   "expressions/loop-comma/loop-comma.run.c",
