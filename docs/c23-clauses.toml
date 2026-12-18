@@ -278,6 +278,7 @@ tests = [
   "sizeof-alias/later-name.reject.c",
   "sizeof-alias/local-shadow.run.c",
   "sizeof-alias/parameter-shadow.run.c",
+  "static-locals/nested.run.c",
   "string-compare/byte-out-of-scope.reject.c",
   "typedef-chain/hidden-parameter-type.reject.c",
   "typedef-chain/parameter-scope.run.c",
@@ -302,6 +303,9 @@ tests = [
   "object-reads/external-reader.run.c",
   "object-reads/prior-extern.run.c",
   "procedural/mixed",
+  "static-locals/distinct.run.c",
+  "static-locals/duplicate.reject.c",
+  "static-locals/nested.run.c",
   "typed-objects/extern-only.accept.c",
   "typed-objects/shared-storage.run.c",
   "unary-address/global-identity.run.c",
@@ -330,6 +334,10 @@ tests = [
   "internal-objects/tentative.run.c",
   "loop-scope/while-shadow-order.run.c",
   "pointer-results/storage.run.c",
+  "static-locals/distinct.run.c",
+  "static-locals/nested.run.c",
+  "static-locals/persistent.run.c",
+  "static-locals/typed.run.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
 ]
 
@@ -1372,6 +1380,9 @@ tests = [
   "static-assertions/skipped-operands.accept.c",
   "static-assertions/spellings.accept.c",
   "static-assertions/unsigned-wrap.accept.c",
+  "static-locals/call.reject.c",
+  "static-locals/parameter.reject.c",
+  "static-locals/typed.run.c",
 ]
 
 [[clauses]]
@@ -1673,6 +1684,10 @@ tests = [
   "pointer-stores/stddef-null.run.c",
   "procedural/histogram.run.c",
   "procedural/string-length.run.c",
+  "static-locals/call.reject.c",
+  "static-locals/parameter.reject.c",
+  "static-locals/persistent.run.c",
+  "static-locals/typed.run.c",
   "string-compare/automatic-promotion.run.c",
   "string-length/byte-cursor.run.c",
   "string-length/drop-const.reject.c",
