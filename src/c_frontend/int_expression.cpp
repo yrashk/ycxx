@@ -103,17 +103,21 @@ public:
       root_ = begin;
       auto result = assignment(depth, true);
       if (!result) return result;
-      if (!complete()) return failure(IntExpressionProblem::unsupported_token);
-      // A complete parenthesized assignment or update retains its grouping.
+      // A parenthesized assignment or update retains its grouping.
       auto node = result->node;
       while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
         node = builder_.get<ast::Paren>(node).operand.id;
-      if (ast::kind_of(node) == ast::Nodes::index_of<ast::ScalarAssign>()) return result;
       if (ast::kind_of(node) == ast::Nodes::index_of<ast::Unary>()) {
         using enum ast::UnaryOp;
         const auto op = builder_.get<ast::Unary>(node).op;
-        if (op == pre_inc || op == pre_dec || op == post_inc || op == post_dec) return result;
+        if (op == pre_inc || op == pre_dec || op == post_inc || op == post_dec) {
+          if (!complete())
+            return std::unexpected(IntExpressionError{pos_, IntExpressionProblem::unsupported_token, std::nullopt, begin});
+          return result;
+        }
       }
+      if (!complete()) return failure(IntExpressionProblem::unsupported_token);
+      if (ast::kind_of(node) == ast::Nodes::index_of<ast::ScalarAssign>()) return result;
       return failure_at(begin, IntExpressionProblem::invalid_update_target);
     }
     constant_ = use == ExpressionUse::integer_constant;

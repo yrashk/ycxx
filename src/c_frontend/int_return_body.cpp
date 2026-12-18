@@ -446,7 +446,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (error.problem == E::expected_expression && token > at && (token == rhs_end || kind(token) == comma) &&
         sema::assignment_operator(kind(token - 1)))
       return failure(missing_assignment_value, token);
-    if (error.problem == E::unsupported_token && !named_store)
+    if (error.problem == E::unsupported_token && error.update_begin == begin + at)
       return failure(unexpected_for_step_tail, token);
     if (!grouped && error.problem == E::invalid_update_target && error.update_begin == begin + at &&
         (token == (prefix ? at : after) || (indexed && token > after && kind(token - 1) == r_square)))
