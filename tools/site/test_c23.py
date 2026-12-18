@@ -8,6 +8,7 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import zipfile
 from unittest.mock import patch
 
@@ -61,7 +62,7 @@ with patch.object(c23_reports, 'api', side_effect=OSError('offline')), redirect_
 pp = 'own/c23/new.pp.c'
 reject = 'wg14/c23/constraint.reject.c'
 run = 'own/c23/new.run.c'
-expected = {pp: 'preprocess', reject: 'reject', run: 'run'}
+expected = {pp: ('preprocess', ()), reject: ('reject', ()), run: ('run', ())}
 x86 = 'test-logs-linux-x86_64'
 arm = 'test-logs-linux-arm64'
 mac1 = 'test-logs-macos-arm64-shard-1'
@@ -73,7 +74,7 @@ unsafe = '<script>alert(1)</script>'
 def report(host, rows):
     meta = {'compiler under test': 'ycxx', 'revision': checkout, 'dirty': False, 'target host': host,
             'ycxx': version, 'ycxx (c23)': version}
-    return dict(meta=meta, tests=[dict(name=name, standard='c23', kind=expected[name], steps=steps,
+    return dict(meta=meta, tests=[dict(name=name, standard='c23', kind=expected[name][0], steps=steps,
                                        code=code, output=unsafe) for name, code, steps in rows])
 
 
@@ -152,7 +153,64 @@ for name in ('own/c23/../outside.pp.c', 'own/c23/<img>.pp.c'):
         for row in shard['tests']:
             if row['name'] == pp:
                 row['name'] = name
-    invalid(bad, {name: 'preprocess', reject: 'reject', run: 'run'})
+    invalid(bad, {name: expected[pp], reject: expected[reject], run: expected[run]})
+
+# The checkout decides the compiler, count and order of peer compilations.
+with TemporaryDirectory() as directory:
+    repo = Path(directory)
+    for name in expected:
+        path = repo / 'tests' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    assert c23_reports.inventory(repo) == expected
+    case = repo / 'tests' / run
+    case.with_name('provider.cpp').touch()
+    case.with_name('other.c').touch()
+    sources = '// PEER: provider.cpp\n// PEER: other.c\n'
+    case.write_text(sources)
+    paired = c23_reports.inventory(repo)
+    first = 'clang -c provider.cpp exit 0 0.01s'
+    second = 'clang -c other.c exit 0 0.05s'
+    terminal = fixtures()[x86]['tests'][2]['steps']
+    good = fixtures()
+    good[x86]['tests'][2]['steps'] = [first, second, *terminal]
+    assert c23_reports.collect(paired, checkout, good) == observed
+    invalid(good)  # Standalone runs cannot claim peer steps.
+    for steps in (terminal, [first, *terminal], [second, first, *terminal], [first, first, *terminal],
+                  [first, second, second, *terminal], [first, second], [first, second, terminal[1]],
+                  [first, second, terminal[0]], [first, second, *reversed(terminal)],
+                  [first, second, 'build exit 1 0.01s', terminal[1]]):
+        bad = fixtures()
+        bad[x86]['tests'][2]['steps'] = steps
+        invalid(bad, paired)
+    for wrong in ('apple-clang -c provider.cpp', 'clang -c ../provider.cpp', 'clang -c providerXcpp',
+                  'clang -c missing.cpp', 'clang -c provider.cpp -o extra.o'):
+        bad = fixtures()
+        bad[x86]['tests'][2]['steps'] = [f'{wrong} exit 0 0.01s', second, *terminal]
+        invalid(bad, paired)
+    for status in ('exit 1 0.01s', 'exit 0 0.01s extra', 'exit 0'):
+        bad = fixtures()
+        bad[x86]['tests'][2].update(code='XPASS', steps=[first, f'clang -c other.c {status}', *terminal])
+        invalid(bad, paired)
+    case.write_text('// PEER-WITH: apple-clang\n' + sources)
+    apple = c23_reports.inventory(repo)
+    invalid(good, apple)
+    good[x86]['tests'][2]['steps'] = ['apple-' + first, 'apple-' + second, *terminal]
+    invalid(good, apple)  # The driver can only select Apple Clang on Darwin.
+    good[mac1]['tests'][1].update(code='PASS', steps=good[x86]['tests'][2]['steps'])
+    good[x86]['tests'][2].update(code='UNSUPPORTED', steps=[])
+    assert c23_reports.collect(apple, checkout, good) == observed | {
+        'linux-x86_64': common, 'darwin-arm64': common | {run: 'PASS'}}
+    case.with_name('alias.cpp').symlink_to('provider.cpp')
+    for malformed in ('// PEER: alias.cpp\n', '// PEER: ../provider.cpp\n', '// PEER: /provider.cpp\n', '// PEER: absent.c\n',
+                      '// PEER-WITH: gcc\n' + sources, '// PEER-WITH: clang\n' * 2 + sources):
+        case.write_text(malformed)
+        try:
+            c23_reports.inventory(repo)
+        except ValueError:
+            continue
+        raise AssertionError('accepted invalid checkout peer directives')
+
 
 # Exercise the network boundary with synthetic GitHub responses. An unrelated
 # run, a swapped archive or a corrupt member leaves the historical page intact.
