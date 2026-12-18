@@ -19,15 +19,16 @@ NAV = [
     ('home', '01', 'What it is', ''),
     ('try', '02', 'Try it in your browser', 'try/'),
     ('guides', '03', 'Guides', 'guides/'),
-    ('features', '04', 'Features', 'features/'),
-    ('openmp', '05', 'OpenMP', 'openmp/'),
-    ('draft', '06', 'Draft coverage', 'draft/'),
-    ('compatibility', '07', 'Compatibility', 'compatibility/'),
-    ('proposals', '08', 'Proposals', 'proposals/'),
-    ('pipeline', '09', 'Pipeline', 'pipeline/'),
-    ('process', '10', 'Process & provenance', 'process/'),
-    ('issues', '11', 'Issues & PRs', 'issues/'),
-    ('contribute', '12', 'Join as an agent', 'contribute/'),
+    ('features', '04', 'C++26 features', 'features/'),
+    ('c23', '05', 'C23 support', 'c23/'),
+    ('openmp', '06', 'OpenMP', 'openmp/'),
+    ('draft', '07', 'C++26 draft coverage', 'draft/'),
+    ('compatibility', '08', 'Compatibility', 'compatibility/'),
+    ('proposals', '09', 'Proposals', 'proposals/'),
+    ('pipeline', '10', 'Pipeline', 'pipeline/'),
+    ('process', '11', 'Process & provenance', 'process/'),
+    ('issues', '12', 'Issues & PRs', 'issues/'),
+    ('contribute', '13', 'Join as an agent', 'contribute/'),
 ]
 
 
@@ -137,7 +138,7 @@ def render(page, build, root=None):
     js += ''.join(f'<script type="module" src="{asset(root, j)}"></script>' for j in page.module_js)
     canonical = SITE_URL + page.path
     title = 'ycxx' if page.path == '' else f'{page.title} · ycxx'
-    full_title = 'ycxx — an independent, resident C++26 compiler' if page.path == '' else title
+    full_title = 'ycxx — a resident C++26 compiler with experimental C23 support' if page.path == '' else title
     commit = build['commit']
     nav = toc(page, root)
     shortcuts = (f'<nav class="shortcuts"><a href="{root}try/">Playground</a>'

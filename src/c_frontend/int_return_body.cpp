@@ -26,6 +26,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const u32 eof_at = region.tokens.empty() ? 0 : u32(region.tokens.size() - 1);
   if (region.tokens.empty() || begin > end || end > eof_at)
     return std::unexpected(IntReturnBodyError{std::min(begin, eof_at), expected_compound_statement});
+  const auto success = []<typename T> (T value) { return std::expected<T, IntReturnBodyError>(value); };
   const auto tokens = std::span(region.tokens).subspan(begin, end - begin);
   auto kind = [&](u32 offset) { return offset < tokens.size() ? tokens[offset].kind : eof; };
   auto failure = [&](IntReturnBodyProblem problem, u32 offset) {
@@ -337,7 +338,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       vars.push_back({var, first - at});
       if (kind(pos++) == semi) break;
     }
-    return std::pair{builder.add(ast::DeclStmt{builder.list(vars)}, pos - at), pos};
+    return success(std::pair{builder.add(ast::DeclStmt{builder.list(vars)}, pos - at), pos});
   };
 
   const auto expression_end = [&](u32 semicolon_at) {
@@ -350,7 +351,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!returns_void && kind(at + 1) == semi) return failure(missing_return_value, at + 1);
     const auto end_at = expression_end(at + 1);
     if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
-    return end_at;
+    return success(end_at);
   };
   // Only the exact *p++ operand of a scalar compound store may
   // advance a pointer here. Ordinary indirection uses the expression parser.
@@ -381,7 +382,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return IntExpression{referent, pointee, lvalue};
   };
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
-    if (returns_void) return builder.add(ast::Return{}, 2);
+    if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
     if (kind(expression_at) == star) {
       if (expression_at + 1 == semicolon_at) return failure(missing_indirection_operand, semicolon_at);
@@ -406,7 +407,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // AArch64 Linux and AArch64 Darwin use the low bits at the destination
     // width interpreted as two's complement (both drafts §6.3.1.3/3).
     const auto expression = convert_int_expression(builder, *value, ast::without_cv(function.ret));
-    return builder.add(ast::Return{{expression, 1}}, semicolon_at + 1 - at);
+    return success(builder.add(ast::Return{{expression, 1}}, semicolon_at + 1 - at));
   };
 
   using ParsedNode = std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError>;
@@ -534,7 +535,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto value = operation(at, semicolon);
     if (!value) return std::unexpected(value.error());
     const auto statement = builder.add(ast::ExprStmt{{*value, 0}}, semicolon + 1 - at);
-    return std::pair{statement, semicolon + 1};
+    return success(std::pair{statement, semicolon + 1});
   };
 
   // An unmatched ')' closes the header; parentheses within a clause
@@ -558,7 +559,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // Convert the controlling full expression by comparing its value with zero in its
     // own type (N3096 §§6.8, 6.8.4.1, 6.8.5; N3220 §§6.8.1, 6.8.5.2, 6.8.6.1).
     const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
-    return int_truth_value(builder, *test, bool_type);
+    return success(int_truth_value(builder, *test, bool_type));
   };
 
   // Bound recursive statement consumers as well as descent. The outer
@@ -591,7 +592,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Each statement discards the result of one full expression. Preserve
       // the true call type for ABI lowering (N3096 §§6.3.2.2/1, 6.8.3/2).
       const auto stmt = builder.add(ast::ExprStmt{{value->node, 0}}, end_at + 1 - at);
-      return std::pair{stmt, end_at + 1};
+      return success(std::pair{stmt, end_at + 1});
     }
     if (token == identifier || step_token(token) || (token == int_lit && kind(at + 1) == l_square)) {
       const auto semicolon = expression_end(at + 1);
@@ -603,7 +604,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!semicolon) return std::unexpected(semicolon.error());
       const auto result = build_return(at, *semicolon);
       if (!result) return std::unexpected(result.error());
-      return std::pair{*result, *semicolon + 1};
+      return success(std::pair{*result, *semicolon + 1});
     }
     if (token != l_brace && token != kw_if && token != kw_while && token != kw_for && token != kw_do)
       return failure(unsupported_statement, at);
@@ -632,7 +633,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // local's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).
       leave_scope(scope);
       ++next;
-      return std::pair{builder.add(ast::Compound{builder.list(children)}, next - at), next};
+      return success(std::pair{builder.add(ast::Compound{builder.list(children)}, next - at), next});
     }
 
     Loop loop_context;
@@ -647,7 +648,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (starts_declaration(init_at)) return declaration(init_at, scope);
         const auto end_at = clause_end(init_at);
         if (kind(end_at) != semi) return failure(expected_for_header_semicolon, end_at);
-        if (init_at == end_at) return std::pair{builder.add(ast::ExprStmt{}, 1), end_at + 1};
+        if (init_at == end_at) return success(std::pair{builder.add(ast::ExprStmt{}, 1), end_at + 1});
         return operation_statement(init_at, end_at);
       }();
       if (!initializer) return std::unexpected(initializer.error());
@@ -676,7 +677,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (nesting == 1 && truth.id == ast::NodeId::none && !loop_context.has_break)
         terminal_for = at;
       const ast::For loop{{initializer->first, init_at - at}, truth, increment, {body->first, close + 1 - at}};
-      return std::pair{builder.add(loop, body->second - at), body->second};
+      return success(std::pair{builder.add(loop, body->second - at), body->second});
     }
 
     // N3096 §6.8.5.2. Parse the do body before its test so block
@@ -711,7 +712,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     u32 next = body->second;
     if (looping) {
       // The shared loop retests before every execution (N3096 §6.8.5.1).
-      return std::pair{builder.add(ast::While{truth, controlled}, next - at), next};
+      return success(std::pair{builder.add(ast::While{truth, controlled}, next - at), next});
     }
     // The recursive call has consumed any else belonging to a nearer if
     // (N3096 §6.8.4.1/3, N3220 §6.8.5.2/3).
@@ -723,7 +724,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       alternative = {other->first, start - at};
       next = other->second;
     }
-    return std::pair{builder.add(ast::If{{}, truth, controlled, alternative}, next - at), next};
+    return success(std::pair{builder.add(ast::If{{}, truth, controlled, alternative}, next - at), next});
   };
 
   const auto body = statement(0, 0, nullptr);

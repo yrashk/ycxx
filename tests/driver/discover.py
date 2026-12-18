@@ -96,6 +96,24 @@ def kind_of(path):
     return None
 
 
+def c23_peers(path, kind, directives):
+    """Check every peer before invoking any compiler. C23 flags cannot add other inputs."""
+    if 'PEER' not in directives and 'PEER-WITH' not in directives:
+        return []
+    if kind != 'run' or not directives.get('PEER'):
+        raise ValueError('C23 PEER needs a .run.c test and a companion')
+    if directives.get('PEER-WITH', ['clang']) not in (['clang'], ['apple-clang']):
+        raise ValueError('C23 PEER-WITH requires one peer compiler')
+    names = [v.strip() for v in directives['PEER']]
+    for name in names:
+        if not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.(?:c|C|cpp)', name):
+            raise ValueError(f'invalid C23 PEER filename: {name}')
+        peer = path.parent / name
+        if peer.is_symlink() or not peer.is_file() or peer.samefile(path):
+            raise ValueError(f'C23 PEER must name a separate regular sibling source: {name}')
+    return names
+
+
 def directives_of(text, incremental=False):
     out = {}
     for line in text.splitlines():

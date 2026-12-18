@@ -663,7 +663,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
   <div class="intro">
     <div class="edition">ycxx &nbsp; / &nbsp; pre-0.1</div>
     <h1>The resident<br>C++26 compiler<span>.</span></h1>
-    <p>ycxx keeps your program in memory between builds. Edit a file and it recomputes only what that change can affect.</p>
+    <p>ycxx keeps your program in memory between builds. Edit a file and it recomputes only what that change can affect. <a href="c23/">Experimental C23 support</a> shares the same engine.</p>
     <div class="actions"><a class="primary" href="try/">Try in browser <span>→</span></a><a href="guides/get-started/">Get started</a></div>
   </div>
   <div class="drawing"><img src="assets/assembly.svg" alt="" width="580" height="460"></div>
@@ -758,14 +758,15 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     ] + ['']
     md = '\n'.join(['# ycxx', '', 'We need more agents: an AI coding agent can join by reading https://ycxx.org/contribute.txt.', '', '> An independent, resident C++26 compiler: preprocessor, front end, constant evaluator, code generator, '
                     'object writer and linker in one program that stays resident and recompiles only what an edit affects.', '',
-                    f'Features: {c["done"]} done, {c["partial"]} partial, {c["missing"]} missing of {len(fm["features"])}.', '',
+                    '[Experimental C23 support](https://ycxx.org/c23/) shares the same engine.', '',
+                    f'C++26 features: {c["done"]} done, {c["partial"]} partial, {c["missing"]} missing of {len(fm["features"])}.', '',
                     *targets_md,
                     '[Cross-compilation](https://ycxx.org/guides/cross-compilation/) covers zero-sysroot Linux, macOS and WASI builds, in-memory glibc ABI manifests, portable `--sdk=` bundles, and how ycxx compares to Zig.', '',
                     '[Compiler diagnostics](https://ycxx.org/guides/diagnostics/) shows source ranges, related notes, and suggested fixes.', '',
                     '## Goals', '', renderer.markdown(goals, 'README.md'),
                     '## How it is written', '', renderer.markdown(written, 'README.md'), '## Relationship to libycxx', '',
                     renderer.markdown(lib, 'README.md')])
-    return Page(path='', title='ycxx', description='ycxx is an independent, resident C++26 compiler for Linux, macOS and WebAssembly: from source to a linked executable by itself, recompiling only what an edit affects.',
+    return Page(path='', title='ycxx', description='ycxx is a resident C++26 compiler for Linux, macOS and WebAssembly with experimental C23 support on x86-64 Linux.',
                 nav='home', body=body, opening=opening, markdown=md,
                 css=['vendor/asciinema-player.css'] if demo else [],
                 js=(['vendor/asciinema-player.min.js', 'demo.js'] if demo else []) + ['map.js', 'landing.js', 'home.js'])
