@@ -75,6 +75,7 @@ struct FileScopeIntInitializer {
 struct FileScopeIntObject {
   ast::NameId name;
   ast::EntityId entity;
+  ast::QualType type;  // First declaration, preserving any written typedef.
   ast::u32 first_token;
   std::optional<ast::u32> first_tentative;
   std::optional<FileScopeIntInitializer> initializer;
@@ -91,8 +92,8 @@ struct FileScopeDeclarations {
 // the body refers to it. The source-level group and its compatibility rules are C's.
 using BindFileFunction = std::function_ref<ast::EntityId(ast::NameId, const FunctionDeclarationGroup&)>;
 
-// Bind the same external int for the C body and the native unit.
-using BindFileIntObject = std::function_ref<ast::EntityId(ast::NameId)>;
+// Bind the external object with its canonical type for both the body and native unit.
+using BindFileIntObject = std::function_ref<ast::EntityId(ast::NameId, ast::QualType)>;
 
 // The supported entry signature is common to hosted and native startup.
 bool supported_main_signature(ast::Interners& in, const ast::TFunction& function);

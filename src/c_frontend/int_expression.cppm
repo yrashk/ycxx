@@ -99,8 +99,8 @@ struct IntExpression {
 // Resolve a name to the body slot of a scoped scalar object.
 using ResolveIntLocal = std::function_ref<std::expected<ast::u32, IntExpressionProblem>(ast::NameId)>;
 
-// Resolve the visible file-scope plain int object, or EntityId::none.
-using LookupIntObject = std::function_ref<ast::EntityId(ast::NameId)>;
+// Resolve the visible file-scope integer object with its declared lvalue type.
+using LookupIntObject = std::function_ref<std::optional<ast::DeclRef>(ast::NameId)>;
 
 using LookupReturnFunction = std::function_ref<const ast::DeclSema*(ast::NameId)>;
 

@@ -505,14 +505,11 @@ private:
           // An unsupported local or self-reference still hides an outer object.
           if (index.error() != unresolved_identifier || !calls_ || !calls_->lookup_object)
             return failure(index.error());
-          const auto entity = (*calls_->lookup_object)(name);
-          if (entity == ast::EntityId::none) return failure(unresolved_identifier);
+          const auto object = (*calls_->lookup_object)(name);
+          if (!object) return failure(unresolved_identifier);
           ++pos_;
           // Keep the lvalue until its context applies conversion (N3096 §§6.5.1/3, 6.3.2.1/2).
-          const auto type = ast::builtin(in_, ast::Builtin::int_);
-          constexpr auto lvalue = ast::ValueCategory::lvalue;
-          const auto node = builder_.add(ast::DeclRef{{type, lvalue, 0}, entity}, 1);
-          return IntExpression{node, type, lvalue};
+          return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};
         }
         ++pos_;
         const auto type = calls_ && !calls_->locals.empty() ? calls_->locals[*index].type

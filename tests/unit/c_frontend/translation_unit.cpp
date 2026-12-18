@@ -840,12 +840,60 @@ void sizeof_typedef_names() {
   reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "[", unsupported_sizeof_operand);
 }
 
+// N3096 §§6.2.5, 6.2.7, 6.3.2.1 and 6.9.2. Compatible declarations
+// describe one object. Reading it preserves its exact type before promotion.
+void typed_file_objects() {
+  using B = ast::Builtin;
+  const auto& target = ast::x86_64_linux;
+  constexpr auto file = "/c23-unit/typed-object.c";
+  constexpr ast::ItemId item{1};
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  for (const auto& [spelling, kind] : std::array{
+           std::pair{"bool", B::bool_}, std::pair{"_Bool", B::bool_}, std::pair{"char", B::char_},
+           std::pair{"signed char", B::signed_char}, std::pair{"unsigned char", B::unsigned_char},
+           std::pair{"signed short int", B::short_}, std::pair{"unsigned short", B::unsigned_short},
+           std::pair{"signed", B::int_}, std::pair{"unsigned", B::unsigned_int}, std::pair{"long", B::long_},
+           std::pair{"unsigned long", B::unsigned_long}, std::pair{"long long", B::long_long},
+           std::pair{"unsigned long long", B::unsigned_long_long}}) {
+    const auto text = std::format("typedef {} T; extern T sample; {} read(void) {{ return sample; }} "
+                                  "{} sample; T sample; extern {} sample;", spelling, spelling, spelling, spelling);
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item,
+                                                   input.region, &arena);
+    check(input.diags.empty() && tu && tu->objects.size() == 1 && tu->functions.size() == 1 &&
+          tu->functions.front().definition, text);
+    if (!tu || tu->objects.size() != 1 || tu->functions.size() != 1 || !tu->functions.front().definition) continue;
+    const auto& object = tu->objects.front();
+    const auto type = ast::builtin(in, kind);
+    check(in.same_type(object.type, type) && !object.initializer && object.first_tentative &&
+          input.region.site(object.first_token).offset == text.find("sample") &&
+          input.region.site(*object.first_tentative).offset == text.find("sample", text.find('}')), text);
+    const auto result = returned_expression(in, *tu->functions.front().definition);
+    check(in.ast.is<ast::ImplicitConversion>(result), text);
+    if (!in.ast.is<ast::ImplicitConversion>(result)) continue;
+    const auto load = in.ast.get<ast::ImplicitConversion>(result);
+    check(load.conversion == ast::ConversionKind::lvalue_to_rvalue && in.same_type(load.info.type, type) &&
+          in.ast.is<ast::DeclRef>(load.operand.id), text);
+    if (!in.ast.is<ast::DeclRef>(load.operand.id)) continue;
+    const auto ref = in.ast.get<ast::DeclRef>(load.operand.id);
+    check(ref.entity == object.entity && in.same_type(ref.info.type, type) &&
+          ref.info.category == ast::ValueCategory::lvalue, text);
+  }
+}
+
 }  // namespace
 
 int main() {
   file_scope_assertions();
   direct_call_statements();
   sizeof_typedef_names();
+  typed_file_objects();
   ast::Interners in;
   const auto& target = ast::x86_64_linux;
   const ast::ItemId item{1};
@@ -2415,6 +2463,14 @@ int main() {
   reject.operator()<c23::PrototypeError>("int f(int x, int x);", "x", 10, [](auto error) {
     return error.problem == c23::PrototypeProblem::repeated_parameter_name;
   });
+  for (const auto text : {"unsigned char value = 1;", "short value = 0;", "static long value;"})
+    reject.operator()<c23::TranslationUnitProblem>(text, "value", {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_object_declaration;
+    });
+  for (const auto text : {"extern const unsigned char value;", "volatile short value;"})
+    reject.operator()<c23::TranslationUnitProblem>(text, ";", {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_declarator;
+    });
   reject.operator()<c23::TranslationUnitProblem>("float value;", ";", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_declarator;
   });

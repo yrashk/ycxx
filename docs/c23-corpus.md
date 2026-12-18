@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 325 C23 cases
-(13 preprocessing, 17 acceptance, 140 rejection and 155 execution) and 13
+The [standalone runner][#3502] discovers 333 C23 cases
+(13 preprocessing, 18 acceptance, 145 rejection and 157 execution) and 13
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 323 distinct fixtures to 97 clause entries. These include
-321 standalone C cases and two multi-source directories,
+The inventory maps 331 distinct fixtures to 97 clause entries. These include
+329 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -289,6 +289,10 @@ The `auto-storage` cases distinguish omitted initializers from empty initializat
 They exercise first stores to scalars, pointers and array elements, including
 loop initializers that execute even when the body never runs. No case depends
 on the contents of indeterminate storage.
+
+The `typed-objects` cases check compatible declarations, tentative definitions
+and distinctions between integer types. A C++ consumer checks initial zeroes,
+writes the C objects and supplies the objects declared only with `extern`.
 
 ## Procedural C workloads
 

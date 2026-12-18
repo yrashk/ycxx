@@ -99,7 +99,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return std::unexpected(IntExpressionProblem::unresolved_identifier);
   };
   const auto file_object = [&](ast::NameId name) {
-    return lookup_object && (*lookup_object)(name) != ast::EntityId::none;
+    return lookup_object && (*lookup_object)(name).has_value();
   };
   const auto hidden = [&](ast::NameId name) { return find_local(name).has_value() || file_object(name); };
   const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
