@@ -5,6 +5,7 @@ import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
 import ycxx.pp;
+import ycxx.sema.closed_predicate;
 
 export namespace ycxx::c23 {
 
@@ -139,10 +140,11 @@ bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 // Only the outermost call in an expression statement can discard a void result.
 // A scalar condition requests a bool prvalue, including for an object pointer.
 enum class ExpressionUse {
-  integer_value, integer_constant, scalar_condition, integer_call, discarded_call, discarded_operation
+  integer_value, integer_constant, case_constant, scalar_condition, integer_call, discarded_call, discarded_operation
 };
 
-// Analyze the whole [begin, end) expression, before the region's EOF. Node widths and
+// Analyze [begin, end) before region EOF. A case constant consumes just the
+// expression prefix, leaving the label colon at begin + node width. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,
 // which uses the same interners as in. Failures carry region token indices.
 std::expected<IntExpression, IntExpressionError> analyze_int_expression(
@@ -160,6 +162,12 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target,
     const pp::Region& region, ast::u32 begin, ast::u32 end, ResolveIntLocal resolve,
     const IntCallContext& calls, ExpressionUse use);
+
+// Convert a checked integer constant expression to its destination before
+// evaluation. The location is the first token of the expression in its TU.
+std::expected<ast::ConstId, sema::PredicateError> integer_constant_value(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility,
+    ast::Builder& builder, IntExpression expression, ast::QualType destination, ast::Loc begin);
 
 // Initialization, assignment, prototype arguments and returns all convert
 // to the unqualified destination type, including bool normalization.

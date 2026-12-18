@@ -10,6 +10,7 @@ import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
 import ycxx.sema.binary_operator;
+import ycxx.sema.closed_predicate;
 import ycxx.sema.integer_literal;
 import ycxx.stack;
 
@@ -614,6 +615,32 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::unordered_set<ast::ConstId> values;
     bool has_default = false;
   };
+  // N3096 §§6.6, 6.8.4.2. Parse one constant expression and leave the
+  // label colon to the statement. Only its converted value enters the body.
+  const auto case_value = [&](u32& pos, ast::QualType type) -> std::expected<ast::ConstId, IntReturnBodyError> {
+    const auto start = begin + pos;
+    const auto scope = call_context();
+    std::pmr::monotonic_buffer_resource scratch;
+    ast::Builder drafts(in, &scratch);
+    const auto expression = analyze_int_expression(in, drafts, target, region, start, end, ResolveIntLocal{resolve},
+                                                    &scope, ExpressionUse::case_constant);
+    if (!expression) {
+      const auto error = expression.error();
+      const auto token = kind(error.token - begin);
+      if (error.problem == IntExpressionProblem::nested_too_deeply || token == int_lit || token == char_lit)
+        return std::unexpected(expression_error(error));
+      return failure(unsupported_case_value, error.token - begin);
+    }
+    pos += drafts.width(expression->node);
+    if (kind(pos) != colon) return failure(expected_case_colon, pos);
+    const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
+    const auto item = statics ? statics->source_item : ast::ItemId{};
+    auto value = integer_constant_value(in, target, mode, drafts, *expression, type, {item, start});
+    if (!value)
+      return std::unexpected(IntReturnBodyError{value.error().where.offset, unsupported_case_value,
+                                                 std::move(value.error().message)});
+    return *value;
+  };
   struct Control {
     Selection* selection;
     bool in_loop;
@@ -663,18 +690,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       u32 pos = at + 1;
       ast::ConstId value = ast::ConstId::none;
       if (is_case) {
-        const bool negative = kind(pos) == minus;
-        if (negative || kind(pos) == plus) ++pos;
-        if (kind(pos) != int_lit && kind(pos) != char_lit) return failure(unsupported_case_value, at + 1);
-        const auto literal = analyze_int_expression(in, builder, target, region, begin + pos, begin + pos + 1);
-        if (!literal) return std::unexpected(expression_error(literal.error()));
-        value = builder.get<ast::Literal>(literal->node).value;
-        // Apply unary minus at the literal width before converting to the
-        // promoted control type. In particular, -1u widens as UINT_MAX.
-        if (negative) value = ast::int_value(in, target, literal->type, ast::wide::neg(ast::int_bits(in, value)));
-        value = ast::convert_integral(in, target, value, selection->type);
+        const auto converted = case_value(pos, selection->type);
+        if (!converted) return std::unexpected(converted.error());
+        value = *converted;
         if (!selection->values.insert(value).second) return failure(duplicate_case, at);
-        ++pos;
       } else if (std::exchange(selection->has_default, true)) {
         return failure(duplicate_default, at);
       }

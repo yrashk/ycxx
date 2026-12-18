@@ -203,13 +203,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                    std::nullopt, nullptr, ExpressionUse::integer_constant);
     if (!expression)
       return std::unexpected(IntReturnBodyError{expression.error().token, expression.error().problem});
-    const auto type = ast::without_cv(destination.value_or(expression->type));
-    const auto converted = integer_store_value(in, builder, *expression, type);
-    // A literal already of the required type is its own checked constant.
-    if (ast::kind_of(converted) == ast::Nodes::index_of<ast::Literal>())
-      return builder.get<ast::Literal>(converted).value;
-    auto value = sema::evaluate_closed_integer(in, target, compatibility, type, builder.commit(converted),
-                                               {source_item, start});
+    auto value = integer_constant_value(in, target, compatibility, builder, *expression,
+                                        destination.value_or(expression->type), {source_item, start});
     if (!value)
       return std::unexpected(IntReturnBodyError{value.error().where.offset,
           IntReturnBodyProblem::nonconstant_static_initializer, std::move(value.error().message)});
@@ -497,7 +492,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
-                                          StaticLocalContext{bind_static, static_integer, compatibility, remaining_table_bytes});
+                                          StaticLocalContext{bind_static, static_integer, compatibility,
+                                                             remaining_table_bytes, source_item});
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos, std::move(static_locals)};
       pos = end;
@@ -655,7 +651,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case duplicate_case: return "duplicate converted C case value";
       case duplicate_default: return "duplicate C default label";
       case expected_case_colon: return "expected ':' after C switch label";
-      case unsupported_case_value: return "C case currently requires an integer or character literal with optional sign";
+      case unsupported_case_value:
+        return "C case requires an integer constant expression" +
+               (body.detail.empty() ? std::string{} : ": " + body.detail);
       case unsupported_case_entry: return "C switch entry past a local declaration is unsupported";
       case expected_do_while: return "expected while after C do body";
       case misplaced_break: return "C break requires an enclosing loop or switch";
