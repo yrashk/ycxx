@@ -1,5 +1,6 @@
 import std;
 import ycxx.ast;
+import ycxx.ir;
 import ycxx.lex;
 import ycxx.obj;
 import ycxx.pipeline;
@@ -208,6 +209,163 @@ void aliased_object() {
         object->symbols.front().defined(), "a tentative definition through an alias publishes one plain int object");
 }
 
+// N3096 §§6.2.1, 6.2.2, 6.3.2.1 and 6.5.1. Resolve each reference
+// at its point of use, including declarations contributed by a header.
+void visible_global_reads() {
+  constexpr pl::TuId cpp{1};
+  constexpr auto path = "/c23-global-read/consumer.c";
+  constexpr auto header = "/c23-global-read/settings.h";
+  const std::string header_text = "extern int ledger;\n";
+  const std::string c_text = "#include \"settings.h\"\nint read_ledger(void) { return ledger; }\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &ast::x86_64_linux;
+  pl::Session warm;
+  auto set_c = [&](std::string text) { warm.set_source(tu, path, std::move(text), "consumer.o", {}, config); };
+  warm.db().set<pp::FileContent>(pp::path_id(header), header_text);
+  set_c(c_text);
+  const auto& front = warm.get<pl::TuSema>(tu);
+  const auto& unit = front.unit;
+  if (front.has_errors() || unit.functions.size() != 1 || front.declared.size() != 2) {
+    check(false, "an earlier header declaration makes its external int readable in the return expression");
+    return;
+  }
+  const auto object = front.declared.front().first;
+  const auto fn = unit.functions.front().entity;
+  auto& in = warm.interners();
+  const auto tree = unit.functions.front().body.tree;
+  const auto statements = in.ast.children(in.ast.get<ast::Compound>(tree).stmts);
+  const auto returned = in.ast.get<ast::Return>(statements.front().id).value;
+  const auto load = in.ast.get<ast::ImplicitConversion>(returned.id);
+  const auto ref = in.ast.get<ast::DeclRef>(load.operand.id);
+  check(ref.entity == object && ref.info.category == ast::ValueCategory::lvalue && !ref.reference &&
+        load.conversion == ast::ConversionKind::lvalue_to_rvalue && load.operand.at == 0 &&
+        warm.byte_offset(tu, {unit.functions.front().item, unit.functions.front().body_offset +
+                              statements.front().at + returned.at}) == c_text.rfind("ledger"),
+        "the load names the published binding and uses the written identifier's token");
+  const auto native = warm.get<pl::Tu>({tu}).object;
+  check(native && std::ranges::any_of(native->symbols, [](const auto& symbol) {
+    return symbol.name_view() == "ledger" && !symbol.defined();
+  }), "the earlier extern produces a reference to the external object's ordinary symbol");
+  const auto target = warm.get<pl::DefinitionAt>({tu, pp::path_id(path),
+                                                static_cast<std::uint32_t>(c_text.rfind("ledger"))});
+  check(target && target->path == header && target->offset == header_text.find("ledger"),
+        "source navigation follows the same DeclRef to the earlier declaration in the header");
+
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  warm.set_source(cpp, "/c23-global-read/consumer.cpp",
+                  "extern \"C\" { extern int ledger; int read_ledger(void) { return ledger; } }\n",
+                  "consumer-cxx.o", {}, config);
+  config.standard = ycxx::lex::SourceStandard::c23;
+  const auto& cxx = warm.get<pl::TuUnit>(cpp);
+  const auto cpp_object = std::ranges::find_if(cxx.entities, [](const auto& entity) {
+    return !entity.is_function && entity.name == "ledger";
+  });
+  if (cxx.functions.size() == 1 && cpp_object != cxx.entities.end()) {
+    const auto& c_ir = warm.get<pl::FunctionIr>({tu, fn});
+    const auto& cpp_ir = warm.get<pl::FunctionIr>({cpp, cxx.functions.front().entity});
+    // Each frontend can intern its own entity. Normalize the verified operand
+    // to the external symbol used in the native object.
+    const auto normalized = [](const pl::FunctionIrValue& ir, ast::EntityId entity) -> std::optional<std::string> {
+      if (!ir.body || !ycxx::ir::verify(*ir.body)) return std::nullopt;
+      auto text = pl::FunctionIr::show(ir);
+      const auto symbol = std::format("global [@{}]", std::to_underlying(entity));
+      const auto position = text.find(symbol);
+      if (position == std::string::npos) return std::nullopt;
+      text.replace(position, symbol.size(), "global [ledger]");
+      return text;
+    };
+    const auto c_normalized = normalized(c_ir, object);
+    const auto& cpp_native = warm.get<pl::Tu>({cpp});
+    check(c_normalized && c_normalized == normalized(cpp_ir, cpp_object->id) && cpp_native.object &&
+          std::ranges::any_of(cpp_native.object->symbols, [](const auto& symbol) {
+            return symbol.name_view() == "ledger" && !symbol.defined();
+          }), "equivalent C and C++ use identical shared IR for the same external symbol");
+  } else {
+    check(false, "the equivalent C++ function and object are available for IR comparison");
+  }
+
+  warm.db().set<pp::FileContent>(pp::path_id(header), std::string{"extern int balance;\n"});
+  const auto& removed = warm.get<pl::TuFront>(tu);
+  check(removed.has_errors() && removed.messages.size() == 1 &&
+        removed.messages.front().offset == c_text.rfind("ledger") && !warm.get<pl::Tu>({tu}).object,
+        "a header-only rename invalidates the earlier binding and native consumer");
+  warm.db().set<pp::FileContent>(pp::path_id(header), header_text);
+  check(native && warm.get<pl::Tu>({tu}).object == native, "restoring the header repairs the caller");
+  set_c("int read_ledger(void) { return ledger; }\nint ledger;\n");
+  const auto& late = warm.get<pl::TuFront>(tu);
+  check(late.has_errors() && late.messages.size() == 1 && late.messages.front().where.ends_with(":1:32") &&
+        !warm.get<pl::Tu>({tu}).object, "neither the later declaration nor the other TU supplies a visible name");
+  set_c("int ledger;\nint read_ledger(int *ledger) { return ledger; }\n");
+  const auto& shadowed = warm.get<pl::TuFront>(tu);
+  check(shadowed.has_errors() && shadowed.messages.size() == 1 && shadowed.messages.front().where.ends_with(":2:39") &&
+        !warm.get<pl::Tu>({tu}).object, "a nearer pointer parameter still hides the file-scope int");
+  const std::string self = "int ledger;\nint read(void) { int ledger = ledger; return ledger; }\n";
+  set_c(self);
+  const auto& uninitialized = warm.get<pl::TuFront>(tu);
+  check(uninitialized.has_errors() && uninitialized.messages.size() == 1 &&
+        uninitialized.messages.front().offset == self.find("ledger; return") &&
+        uninitialized.messages.front().text == "reading a C object in its own initializer is unsupported" &&
+        !warm.get<pl::Tu>({tu}).object, "the new declaration hides ledger even within its own initializer");
+  for (const auto outside : {
+           "int ledger;\nint read(void) { return ledger = 2; }\n",
+           "int ledger;\nint read(void) { ledger = 2; return 0; }\n",
+           "int ledger;\nint read(void) { return ledger(); }\n",
+           "int ledger;\nint take(int *);\nint read(void) { return take(&ledger); }\n"}) {
+    set_c(outside);
+    check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object, outside);
+  }
+  set_c(c_text);
+  pl::Session cold;
+  cold.db().set<pp::FileContent>(pp::path_id(header), header_text);
+  cold.set_source(tu, path, c_text, "consumer.o", {}, config);
+  check(native && warm.get<pl::Tu>({tu}).object == native && cold.get<pl::Tu>({tu}).object == native,
+        "restoring the earlier declaration reproduces the initial and cold native object");
+}
+
+void nested_global_reads() {
+  pl::Session session;
+  source(session, "extern int ledger; int read(void) { int before = ledger; "
+                  "{ int ledger = 7; int inner = ledger; } int after = ledger; return before + after; }");
+  const auto& front = session.get<pl::TuSema>(tu);
+  if (front.has_errors() || front.unit.functions.size() != 1 || front.declared.size() != 2) {
+    check(false, "read a global on both sides of a hiding block");
+    return;
+  }
+  auto& in = session.interners();
+  const auto slots = in.seqs.elements(front.unit.functions.front().body.locals);
+  check(slots.size() == 4, "keep the nested locals distinct from file-scope objects");
+  if (slots.size() == 4) {
+    const auto read = [&](std::size_t index) {
+      const auto local = in.ast.get<ast::LocalVar>(slots[index].decl);
+      const auto conversion = in.ast.get<ast::ImplicitConversion>(local.init.id);
+      check(conversion.conversion == ast::ConversionKind::lvalue_to_rvalue, "initialization reads the selected object");
+      return conversion.operand.id;
+    };
+    const auto global = front.declared.front().first;
+    check(in.ast.get<ast::DeclRef>(read(0)).entity == global && in.ast.get<ast::LocalRef>(read(2)).local == 1 &&
+          in.ast.get<ast::DeclRef>(read(3)).entity == global,
+          "only the inner initializer names the block-scope ledger");
+  }
+  for (const auto body : {"return take(take(ledger));", "int n = 0; n = ledger; return n;",
+                          "if (ledger) return 2; return 1;",
+                          "switch (ledger) { case 0: return 1; } return 2;"}) {
+    source(session, std::format("extern int ledger; int take(int); int read(void) {{ {} }}", body));
+    const auto& native = session.get<pl::Tu>({tu}).object;
+    check(native && std::ranges::any_of(native->symbols, [](const auto& symbol) {
+      return symbol.name_view() == "ledger" && !symbol.defined();
+    }), body);
+  }
+  for (const auto text : {"extern int ledger; int read(void) { return sizeof ledger; }",
+                          "extern int ledger; int read(int ledger) { return ledger; }"}) {
+    source(session, text);
+    const auto& native = session.get<pl::Tu>({tu}).object;
+    check(native && std::ranges::none_of(native->symbols, [](const auto& symbol) {
+      return symbol.name_view() == "ledger";
+    }), "an unevaluated or shadowed external name requires no native reference");
+  }
+}
+
 void ordinary_namespace_conflicts() {
   for (const std::string_view text : {
            "int count;\nint count(void);\n",
@@ -299,6 +457,8 @@ int main() {
   tentative_definition();
   initialized_definition();
   initializer_subset();
+  visible_global_reads();
+  nested_global_reads();
   aliased_object();
   ordinary_namespace_conflicts();
   incompatible_object_types();

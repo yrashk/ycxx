@@ -269,6 +269,11 @@ tests = [
   "loop-scope/same-block-redeclaration.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
   "loop-scope/while-shadow-order.run.c",
+  "object-reads/external-reader.run.c",
+  "object-reads/later-definition.reject.c",
+  "object-reads/later-extern.reject.c",
+  "object-reads/prior-extern.run.c",
+  "object-reads/shadowing.run.c",
   "sizeof-alias/later-name.reject.c",
   "sizeof-alias/local-shadow.run.c",
   "sizeof-alias/parameter-shadow.run.c",
@@ -288,6 +293,8 @@ tests = [
   "external-int/initialized.run.c",
   "external-int/tentative.run.c",
   "first-native/link/c-to-c",
+  "object-reads/external-reader.run.c",
+  "object-reads/prior-extern.run.c",
   "procedural/mixed",
 ]
 
@@ -501,6 +508,11 @@ tests = [
   "narrow-locals/const-bool.reject.c",
   "narrow-locals/const-short.reject.c",
   "narrow-locals/qualified-casts.run.c",
+  "object-reads/condition.run.c",
+  "object-reads/external-reader.run.c",
+  "object-reads/initialized-return.run.c",
+  "object-reads/prior-extern.run.c",
+  "object-reads/shadowing.run.c",
   "typedef-chain/const-parameter-store.reject.c",
 ]
 
@@ -712,6 +724,13 @@ tests = [
   "for-loops/body-local-in-step.reject.c",
   "for-loops/expired-for-index.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
+  "object-reads/condition.run.c",
+  "object-reads/external-reader.run.c",
+  "object-reads/initialized-return.run.c",
+  "object-reads/later-definition.reject.c",
+  "object-reads/later-extern.reject.c",
+  "object-reads/prior-extern.run.c",
+  "object-reads/shadowing.run.c",
   "sizeof-alias/later-name.reject.c",
   "sizeof-alias/missing-name.reject.c",
 ]
@@ -1774,6 +1793,9 @@ tests = [
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
   "external-int/tentative.run.c",
+  "object-reads/condition.run.c",
+  "object-reads/initialized-return.run.c",
+  "object-reads/prior-extern.run.c",
 ]
 
 [[clauses]]

@@ -64,6 +64,7 @@ struct FileScopeIntInitializer {
 
 struct FileScopeIntObject {
   ast::NameId name;
+  ast::EntityId entity;
   ast::u32 first_token;
   std::optional<ast::u32> first_tentative;
   std::optional<FileScopeIntInitializer> initializer;
@@ -78,6 +79,9 @@ struct FileScopeDeclarations {
 // the body refers to it. The source-level group and its compatibility rules are C's.
 using BindFileFunction = std::function_ref<ast::EntityId(ast::NameId, const FunctionDeclarationGroup&)>;
 
+// Bind the same external int for the C body and the native unit.
+using BindFileIntObject = std::function_ref<ast::EntityId(ast::NameId)>;
+
 // The supported entry signature is common to hosted and native startup.
 bool supported_main_signature(ast::Interners& in, const ast::TFunction& function);
 
@@ -87,7 +91,8 @@ bool supported_main_signature(ast::Interners& in, const ast::TFunction& function
 std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_unit(
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
-    std::optional<BindFileFunction> bind = std::nullopt, bool hosted = false);
+    std::optional<BindFileFunction> bind = std::nullopt, bool hosted = false,
+    std::optional<BindFileIntObject> bind_object = std::nullopt);
 
 std::string_view describe(const TranslationUnitFailure& failure);
 

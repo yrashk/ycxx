@@ -43,7 +43,7 @@ bool supported_main_signature(ast::Interners& in, const ast::TFunction& function
 std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_unit(
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
-    std::optional<BindFileFunction> bind, bool hosted) {
+    std::optional<BindFileFunction> bind, bool hosted, std::optional<BindFileIntObject> bind_object) {
   using ast::u32;
   using enum lex::Tk;
   using enum TranslationUnitProblem;
@@ -63,10 +63,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   FileScopeDeclarations result;
   std::unordered_map<ast::NameId, std::size_t> object_names;
   const auto int_type = ast::builtin(in, ast::Builtin::int_);
-  const auto object_location = [&](ast::NameId name) -> std::optional<ast::Loc> {
+  // Bodies see only preceding declarations (N3096 §6.2.1/7).
+  const auto find_object = [&](ast::NameId name) -> const FileScopeIntObject* {
     const auto object = object_names.find(name);
-    if (object == object_names.end()) return std::nullopt;
-    return ast::Loc{source_item, result.objects[object->second].first_token};
+    return object == object_names.end() ? nullptr : &result.objects[object->second];
+  };
+  const auto object_location = [&](ast::NameId name) -> std::optional<ast::Loc> {
+    if (const auto* object = find_object(name)) return ast::Loc{source_item, object->first_token};
+    return std::nullopt;
+  };
+  const auto lookup_object = [&](ast::NameId name) {
+    if (const auto* object = find_object(name)) return object->entity;
+    return ast::EntityId::none;
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
@@ -154,7 +162,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (const auto function = functions.lookup(name))
         return failure(name_token, object_name_conflict, function->first.at);
       const auto [object, fresh] = object_names.emplace(name, result.objects.size());
-      if (fresh) result.objects.push_back({name, name_token, std::nullopt, std::nullopt});
+      if (fresh) {
+        const auto entity = bind_object ? (*bind_object)(name) : in.entities.add<ast::EntityId>(
+            ast::mix(ast::seed("ycxx.c23.ordinary.external_int_object"), in.names.fp(name)));
+        result.objects.push_back({name, entity, name_token, std::nullopt, std::nullopt});
+      }
       auto& declared = result.objects[object->second];
       // An initializer defines the object, including with extern. A declaration
       // without either is tentative (N3096 §6.9.2/1–2, N3220 §6.9.3/1–2).
@@ -250,7 +262,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const bool hosted_main = hosted && group->linkage == ast::Linkage::external &&
                                in.names.spelling(name) == "main" && supported_main_signature(in, function);
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
-                                          NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main);
+                                          NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
+                                          LookupIntObject{lookup_object});
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos};
       pos = end;

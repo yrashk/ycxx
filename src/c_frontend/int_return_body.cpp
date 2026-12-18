@@ -19,7 +19,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
     LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use,
-    std::optional<LookupTypedef> lookup_typedef, bool hosted_main) {
+    std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -115,7 +115,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     return index;
   };
-  const auto hidden = [&](ast::NameId name) { return find_local(name).has_value(); };
+  const auto file_object = [&](ast::NameId name) {
+    return lookup_object && (*lookup_object)(name) != ast::EntityId::none;
+  };
+  const auto hidden = [&](ast::NameId name) { return find_local(name).has_value() || file_object(name); };
   const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     // Parameters and in-scope locals hide file-scope typedefs, including
     // within their own initializers (both drafts §§6.2.1/4,7, 6.2.3/1).
@@ -126,7 +129,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // the duration of one expression.
   const auto call_context = [&] {
     return IntCallContext{lookup, note_function_use, ResolveIntLocal{resolve_address}, locals, hidden, find_local,
-                          LookupTypedef{visible_typedef}};
+                          LookupTypedef{visible_typedef}, lookup_object};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call};
@@ -366,6 +369,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto name = name_at(operand_at);
     const auto index = find_local(name);
     if (!index) {
+      if (file_object(name)) return failure(indirection_requires_pointer, expression_at);
       if (lookup(name)) return failure(unsupported_indirection, operand_at);
       return std::unexpected(IntReturnBodyError{begin + operand_at, IntExpressionProblem::unresolved_identifier});
     }
@@ -401,8 +405,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Preserve the specific diagnostics for a single named operand.
       if (kind(expression_at) == star && kind(expression_at + 1) == identifier && expression_at + 2 == semicolon_at &&
           value.error().problem == IntExpressionProblem::unsupported_identifier_operand) {
-        const auto slot = find_local(name_at(expression_at + 1));
-        if (slot && !ast::is_pointer(in, locals[*slot].type)) return failure(indirection_requires_pointer, expression_at);
+        const auto name = name_at(expression_at + 1);
+        const auto slot = find_local(name);
+        if (slot ? !ast::is_pointer(in, locals[*slot].type) : file_object(name))
+          return failure(indirection_requires_pointer, expression_at);
         return failure(unsupported_indirection, expression_at + 1);
       }
       return std::unexpected(expression_error(value.error()));

@@ -584,6 +584,11 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
                                   .lang = ast::LangLinkage::c, .linkage = group.linkage,
                                   .first = {item ? item_id(*item) : unit_item, ast::DeclOrd{}}});
   };
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto bind_object = [&](ast::NameId spelling) {
+    return world.entities.entity({.kind = sema::EntityKind::variable, .name = spelling, .type = int_type,
+                                  .lang = ast::LangLinkage::c, .linkage = ast::Linkage::external});
+  };
   const auto error = [&](std::uint32_t token, std::string_view text,
                          std::optional<ast::Loc> previous = std::nullopt) {
     SemaMessage message{true, std::string(text), token};
@@ -603,13 +608,12 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   std::pmr::monotonic_buffer_resource arena;
   const bool hosted = !source.config.freestanding;
   const auto analyzed = c23::analyze_translation_unit(in, world.target, source.config.compatibility, owner,
-                                                     unit_item, region, &arena, c23::BindFileFunction(bind), hosted);
+      unit_item, region, &arena, c23::BindFileFunction(bind), hosted, c23::BindFileIntObject(bind_object));
   if (!analyzed) {
     const auto& problem = analyzed.error();
     error(problem.at.offset, c23::describe(problem.failure), problem.previous);
     return out;
   }
-  const auto int_type = ast::builtin(in, ast::Builtin::int_);
   std::vector<std::pair<std::uint32_t, Variable>> object_definitions;
   const auto publish_int_object = [&](const c23::FileScopeIntObject& object) {
     const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {
@@ -628,8 +632,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     }
     const auto first = anchor(object.first_token);
     if (!first) return false;
-    const auto entity = world.entities.entity({.kind = sema::EntityKind::variable, .name = object.name,
-        .type = int_type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::external});
+    const auto entity = object.entity;
     out.declared.emplace_back(entity, *first);
     out.unit.entities.push_back({.id = entity, .name = std::string(spelling), .type = int_type,
                                  .lang = ast::LangLinkage::c, .linkage = ast::Linkage::external, .at = *first});

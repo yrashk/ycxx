@@ -2707,6 +2707,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   emitted definition. A later initialized definition supersedes a tentative
   one and retains its own source location. [#3547](https://github.com/yrashk/ycxx/issues/3547)
 
+- **Preserve a C object reference until lvalue conversion.** Use the same
+  entity for the written identifier, the earlier declaration, and the native
+  symbol. Include a nearer pointer parameter with the same name so the test
+  catches fallback to the outer int. [#3558](https://github.com/yrashk/ycxx/issues/3558)
+
 ## Evidence and tests
 
 - **Make a mixed-language peer test prove both language modes.** A C23 companion can check
