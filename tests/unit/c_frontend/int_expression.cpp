@@ -123,6 +123,21 @@ int main() {
   literal(normalize(R"('\n')"), 10);
   literal(normalize(R"('\x41')"), 65);
   literal(normalize(R"('\101')"), 65);
+  // N3096 §6.4.4.4/11. The ordinary character constant has type int
+  // after interpreting the numeric escape in the target's plain char.
+  for (const auto* machine : {&ast::x86_64_linux, &ast::aarch64_linux}) {
+    for (const auto& [text, byte] : std::array{std::pair{R"('\xFF')", 255}, std::pair{R"('\377')", 255},
+                                              std::pair{R"('\x80')", 128}, std::pair{R"('\177')", 127}}) {
+      const auto input = preprocessed(text);
+      ast::Builder builder(in);
+      const auto result = c23::analyze_int_expression(in, builder, *machine, input.region, begin, begin + 1);
+      check(input.diags.empty() && result && result->type == int_type, text);
+      if (!result) continue;
+      const auto node = in.ast.get<ast::Literal>(builder.commit(result->node));
+      const auto expected = machine->char_signed && byte >= 128 ? byte - 256 : byte;
+      check(node.info.type == int_type && node.value == ast::int_value(in, *machine, int_type, expected), text);
+    }
+  }
   literal(normalize(R"('\0')"), 0);
   const auto from_macro = pp::preprocess("#define LETTER 'A'\nreturn LETTER;", "character-macro.c");
   ast::Builder macro_builder(in);
@@ -434,7 +449,6 @@ int main() {
   expect_failure("u'A'", IntExpressionProblem::unsupported_character_prefix, 0);
   expect_failure("U'A'", IntExpressionProblem::unsupported_character_prefix, 0);
   expect_failure("'AB'", IntExpressionProblem::unsupported_multicharacter_constant, 0);
-  expect_failure(R"('\xFF')", IntExpressionProblem::unsupported_character_code_unit, 0);
   expect_failure("'é'", IntExpressionProblem::unsupported_character_code_unit, 0);
   expect_failure(R"('\x{41}')", IntExpressionProblem::unsupported_character_spelling, 0);
   expect_failure(R"('\u0041')", IntExpressionProblem::unsupported_character_spelling, 0);

@@ -968,10 +968,6 @@ int main() {
 
   for (const auto& [pointer, operand, problem, token] : std::array{
            std::tuple{"const int *const p", "*p++", IntReturnBodyProblem::unmodifiable_pointer_increment, "++"},
-           std::tuple{"int *p", "*p++ + 1", IntReturnBodyProblem::unsupported_indirection, "+ 1"},
-           std::tuple{"int *p", "*p", IntReturnBodyProblem::unsupported_indirection, "; return"},
-           std::tuple{"int *p", "*p--", IntReturnBodyProblem::unsupported_indirection, "--"},
-           std::tuple{"int *p", "*", IntReturnBodyProblem::missing_indirection_operand, "; return"},
            std::tuple{"int p", "*p++", IntReturnBodyProblem::indirection_requires_pointer, "*p++"}}) {
     const auto text = std::format("int f({}) {{ int n = 1; while (n) n += {}; return n; }}", pointer, operand);
     const auto input = pp::preprocess(text, "bad-increment.c");
@@ -1289,7 +1285,7 @@ int main() {
   expect_failure("int f(void) { int x = x; return 1; }", IntReturnBodyProblem::self_initializer, 4);
   expect_failure("int f(void) { int x = y; int y = 1; return 1; }", IntReturnBodyProblem::unsupported_local_initializer, 4);
   expect_failure("int f(void) { int x = 1; int x = 2; return x; }", IntReturnBodyProblem::duplicate_local_name, 7);
-  expect_failure("int f(void) { int *x = 0; return 1; }", IntReturnBodyProblem::unsupported_local_declarator, 2);
+  expect_failure("int f(void) { int *x = 0; return 1; }", IntReturnBodyProblem::unsupported_local_initializer, 5);
   expect_failure("int f(void) { int x = 1 + y; return x; }", IntReturnBodyProblem::unsupported_local_initializer, 6);
   expect_failure("int f(void) { int x = 1, x = 2; return x; }", IntReturnBodyProblem::duplicate_local_name, 6);
   expect_failure("int f(void) { int x = 1, y = x + y; return y; }", IntReturnBodyProblem::self_initializer, 10);

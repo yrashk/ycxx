@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 131 C23 cases
-(13 preprocessing, 10 acceptance, 53 rejection and 55 execution) and four
+The [standalone runner][#3502] discovers 140 C23 cases
+(13 preprocessing, 10 acceptance, 57 rejection and 60 execution) and four
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 129 distinct fixtures to 86 clause entries. These include
-127 standalone C cases and two multi-source directories,
+The inventory maps 138 distinct fixtures to 86 clause entries. These include
+136 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -182,6 +182,12 @@ and a terminal loop with no controlling expression (N3096 §§6.3.1.1,
 6.8.5.3 and 6.8.6.4, N3220 §§6.3.1.1, 6.8.6.4 and 6.8.7.5). A rejection
 of an unsupported local declaration alone does not establish the constraint
 on writing through a const-qualified lvalue.
+
+The [string length cases](../tests/own/c23/string-length) check automatic
+character array storage, exact bounds, terminators, zero padding, pointer
+copies and pointer differences. The integer stride check distinguishes
+element counts from byte offsets (N3096 §§6.4.5, 6.5.6 and 6.7.10,
+N3220 §§6.4.5, 6.5.7 and 6.7.11).
 
 ## Procedural C workloads
 
