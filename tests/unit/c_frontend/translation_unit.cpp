@@ -122,7 +122,7 @@ void direct_call_statements() {
               in.ast.width(child.id) == 4, "a void call needs no conversion");
       }
       const auto store = in.ast.get<ast::ImplicitConversion>(body.rhs.id);
-      check_pair(in.ast.get<ast::Assign>(store.operand.id).rhs.id);
+      check_pair(in.ast.get<ast::ScalarAssign>(store.operand.id).rhs.id);
       check(init.rhs.at == 7 && step.rhs.at == 3 && body.rhs.at == 5,
             "locate the next effect after the complete preceding expression");
     }
@@ -1012,9 +1012,10 @@ int main() {
               "the mask and the complete condition preserve bit 32");
         const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
         const auto discard = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
-        const auto store = in.ast.get<ast::Assign>(discard.operand.id);
+        const auto store = in.ast.get<ast::ScalarAssign>(discard.operand.id);
         const auto value = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
-        check(discard.conversion == ast::ConversionKind::to_void && store.computation == wide &&
+        check(discard.conversion == ast::ConversionKind::to_void && store.info.type == wide &&
+              store.info.category == ast::ValueCategory::prvalue &&
               value.conversion == ast::ConversionKind::integral && value.info.type == wide &&
               in.ast.get<ast::LocalRef>(store.lhs.id).local == 0 &&
               input.region.locs[fn.begin + stmts[0].at + loop.body.at].offset == text.find("n = 0"),
@@ -1190,18 +1191,22 @@ int main() {
         check(elems.size() == 2 && in.ast.get<ast::ImplicitConversion>(elems[0].id).info.type == unsigned_type &&
               in.ast.get<ast::ValueInit>(elems[1].id).info.type == unsigned_type,
               "convert the written initializer and zero-fill the tail in unsigned int");
-        const auto update = [&](ast::Child statement, ast::u32 base, std::string_view spelling,
-                                ast::u32 slot, bool reversed, ast::AssignOp op, ast::QualType computation) {
+        const auto update = [&]<class Store>(ast::Child statement, ast::u32 base, std::string_view spelling,
+                                             ast::u32 slot, bool reversed, ast::QualType expected) {
           const auto expr = in.ast.get<ast::ExprStmt>(statement.id).expr;
           const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
-          const auto store = in.ast.get<ast::Assign>(discard.operand.id);
+          const auto store = in.ast.get<Store>(discard.operand.id);
+          if constexpr (std::same_as<Store, ast::ScalarAssign>) {
+            check(store.info.type == expected && store.info.category == ast::ValueCategory::prvalue, spelling);
+          } else {
+            check(store.op == ast::AssignOp::add && store.computation == expected, spelling);
+          }
           const auto element = in.ast.get<ast::Unary>(store.lhs.id);
           const auto add = in.ast.get<ast::Binary>(element.operand.id);
           const auto array = reversed ? add.rhs : add.lhs;
           const auto decay = in.ast.get<ast::ImplicitConversion>(array.id);
           const auto begin = base + statement.at + expr.at + discard.operand.at;
-          check(discard.conversion == ast::ConversionKind::to_void && store.op == op &&
-                store.computation == computation && element.op == ast::UnaryOp::deref &&
+          check(discard.conversion == ast::ConversionKind::to_void && element.op == ast::UnaryOp::deref &&
                 element.info.category == ast::ValueCategory::lvalue && element.info.type == (slot == 1 ? integer : unsigned_type) &&
                 add.op == ast::BinaryOp::add && decay.conversion == ast::ConversionKind::array_to_pointer &&
                 in.ast.get<ast::LocalRef>(decay.operand.id).local == slot &&
@@ -1212,11 +1217,11 @@ int main() {
         const auto block = in.ast.children(in.ast.get<ast::Compound>(stmts[1].id).stmts);
         check(block.size() == 3, "the inner array declaration precedes both indexed operations");
         if (block.size() == 3) {
-          update(block[1], fn.begin + stmts[1].at, "i[bins] = -1", 2, true, ast::AssignOp::assign, unsigned_type);
-          update(block[2], fn.begin + stmts[1].at, "bins[i] += 1UL", 2, false, ast::AssignOp::add,
-                 ast::builtin(in, ast::Builtin::unsigned_long));
+          update.operator()<ast::ScalarAssign>(block[1], fn.begin + stmts[1].at, "i[bins] = -1", 2, true, unsigned_type);
+          update.operator()<ast::Assign>(block[2], fn.begin + stmts[1].at, "bins[i] += 1UL", 2, false,
+                                         ast::builtin(in, ast::Builtin::unsigned_long));
         }
-        update(stmts[2], fn.begin, "0[bins] = 4", 1, true, ast::AssignOp::assign, integer);
+        update.operator()<ast::ScalarAssign>(stmts[2], fn.begin, "0[bins] = 4", 1, true, integer);
       }
     }
   }
@@ -1287,8 +1292,9 @@ int main() {
     const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
     const auto expr = in.ast.get<ast::ExprStmt>(stmts[1].id);
     const auto discard = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
-    const auto store = in.ast.get<ast::Assign>(discard.operand.id);
-    check(store.op == ast::AssignOp::assign && store.computation == character &&
+    const auto store = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+    check(discard.conversion == ast::ConversionKind::to_void && store.info.type == character &&
+          store.info.category == ast::ValueCategory::prvalue &&
           in.ast.get<ast::ImplicitConversion>(store.rhs.id).info.type == character,
           "convert the character constant to the mutable array's element type before storing");
   }

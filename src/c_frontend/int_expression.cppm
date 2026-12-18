@@ -119,6 +119,11 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
     const pp::Region& region, ast::u32 begin, ast::u32 end, ResolveIntLocal resolve,
     const IntCallContext& calls, ExpressionUse use);
 
+// For a checked, modifiable nonvolatile integer destination. The stored
+// value has the destination type and no longer designates the object.
+IntExpression assign_integer(ast::Builder& builder, IntExpression object, IntExpression value,
+                             ast::u32 rhs_at, ast::u32 width);
+
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
 
 // Convert an admitted integer expression to a prvalue of the given type, preserving its span.

@@ -594,14 +594,16 @@ int main() {
       const auto truth = in.ast.get<ast::ImplicitConversion>(loop.condition.id);
       const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
       const auto ignored = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
-      const auto assign = in.ast.get<ast::Assign>(ignored.operand.id);
+      const auto assign = in.ast.get<ast::ScalarAssign>(ignored.operand.id);
       const auto lhs = in.ast.get<ast::LocalRef>(assign.lhs.id);
       const auto rhs = in.ast.get<ast::Binary>(assign.rhs.id);
       const auto lhs_read = in.ast.get<ast::ImplicitConversion>(rhs.lhs.id);
       const auto anchor = start + statements[1].at;
       const auto& locs = loop_input.region.locs;
       check(truth.conversion == ast::ConversionKind::boolean && ignored.conversion == ast::ConversionKind::to_void &&
-            ast::is_void(in, ignored.info.type) && assign.op == ast::AssignOp::assign &&
+            ast::is_void(in, ignored.info.type) && ignored.operand.at == 0 &&
+            assign.info.category == ast::ValueCategory::prvalue && assign.info.type == int_type &&
+            assign.lhs.at == 0 && assign.rhs.at == 2 && in.ast.width(ignored.operand.id) == 5 &&
             lhs.local == 0 && lhs.info.category == ast::ValueCategory::lvalue && rhs.op == ast::BinaryOp::sub &&
             lhs_read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
             in.ast.get<ast::LocalRef>(lhs_read.operand.id).local == lhs.local &&
@@ -615,6 +617,25 @@ int main() {
     check(lowered && ir::verify(lowered->body).has_value(), "the loop and assignment lower to verified shared L1");
     if (lowered) {
       const auto& ir_body = lowered->body;
+      // Source relocation changes only the debug anchor, including
+      // the store itself. The assignment tree and L1 stay identical.
+      const auto shifted = pp::preprocess(std::format("extern int before; {}", loop_source), "relocated.c");
+      const auto shifted_start = body_begin(shifted.region);
+      const auto shifted_body = analyze(shifted.region);
+      check(shifted.diags.empty() && shifted_body && shifted_body->tree == loop_body->tree && shifted_start != start,
+            "a moved scalar assignment interns to the same body");
+      if (shifted_body) {
+        const auto moved_ir = generate(*shifted_body, shifted_start);
+        check(moved_ir && moved_ir->body == ir_body, "scalar assignment relocation preserves L1");
+        if (moved_ir) {
+          const auto store = std::ranges::find_last(ir_body.nodes, ir::Op::store, &ir::Node::op);
+          const auto index = std::size_t(store.begin() - ir_body.nodes.begin());
+          check(!store.empty() && index < lowered->debug.loc.size() && index < moved_ir->debug.loc.size() &&
+                lowered->debug.loc[index] == ast::Loc{item, start + 10} &&
+                moved_ir->debug.loc[index] == ast::Loc{item, shifted_start + 10},
+                "the loop store follows the written target when the source moves");
+        }
+      }
       const auto entry_edges = ir_body.succs_of(ir_body.terminator(ir::BlockId{0}));
       check(entry_edges.size() == 1, "enter through the condition block");
       if (entry_edges.size() == 1) {
@@ -680,12 +701,13 @@ int main() {
     for (std::size_t i = 0; i < parts.size(); ++i) {
       const auto expr = in.ast.get<ast::ExprStmt>(parts[i].id).expr;
       const auto ignored = in.ast.get<ast::ImplicitConversion>(expr.id);
-      const auto store = in.ast.get<ast::Assign>(ignored.operand.id);
+      const auto store = in.ast.get<ast::ScalarAssign>(ignored.operand.id);
       const auto lhs = in.ast.get<ast::LocalRef>(store.lhs.id);
       const auto value = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
       const auto at = parts[i].at + expr.at + ignored.operand.at;
       const auto pos = text.find(written[i]);
       check(ignored.conversion == ast::ConversionKind::to_void && lhs.local == (i == 0 ? 1u : 0u) &&
+            store.info.category == ast::ValueCategory::prvalue && store.info.type == destinations[i] &&
             lhs.info.type == destinations[i] && value.conversion == ast::ConversionKind::integral &&
             value.info.type == destinations[i] && offset(at + store.lhs.at) == pos &&
             offset(at + store.rhs.at) == pos + written[i].find("= ") + 2 &&
@@ -1267,10 +1289,13 @@ int main() {
     const auto truth = in.ast.get<ast::ImplicitConversion>(loop.condition.id);
     const auto store = [&](ast::NodeId id) {
       const auto discarded = in.ast.get<ast::ImplicitConversion>(id);
-      return in.ast.get<ast::Assign>(discarded.operand.id);
+      check(discarded.conversion == ast::ConversionKind::to_void, "the loop discards both updates");
+      return discarded.operand.id;
     };
-    const auto step = store(loop.increment.id);
-    const auto update = store(in.ast.get<ast::ExprStmt>(loop.body.id).expr.id);
+    const auto step = in.ast.get<ast::ScalarAssign>(store(loop.increment.id));
+    const auto update = in.ast.get<ast::Assign>(store(in.ast.get<ast::ExprStmt>(loop.body.id).expr.id));
+    check(step.info.category == ast::ValueCategory::prvalue && update.op == ast::AssignOp::add,
+          "distinguish the simple iteration assignment from the compound body update");
     check(truth.conversion == ast::ConversionKind::boolean && read_slot(truth.operand.id) == slot &&
           in.ast.get<ast::LocalRef>(step.lhs.id).local == slot && read_slot(update.rhs.id) == slot &&
           read_slot(in.ast.get<ast::Return>(stmts.back().id).value.id) == 0,
@@ -1340,7 +1365,7 @@ int main() {
             input.region.locs[at + loop.body.at + inner.rhs.at].offset == text.rfind("n+=i") &&
             input.region.locs[at + loop.body.at + outer.rhs.at].offset == text.find("++n"),
             "preserve each right operand position in a left-associated chain");
-      check(in.ast.is<ast::Assign>(effect(init.lhs)) && in.ast.is<ast::Assign>(effect(init.rhs)) &&
+      check(in.ast.is<ast::ScalarAssign>(effect(init.lhs)) && in.ast.is<ast::ScalarAssign>(effect(init.rhs)) &&
             in.ast.get<ast::Unary>(effect(step.lhs)).op == ast::UnaryOp::pre_dec &&
             in.ast.get<ast::Assign>(effect(step.rhs)).op == ast::AssignOp::add &&
             in.ast.get<ast::Unary>(effect(inner.lhs)).op == ast::UnaryOp::post_inc &&

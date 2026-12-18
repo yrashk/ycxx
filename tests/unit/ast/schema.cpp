@@ -16,6 +16,11 @@ static_assert(is_expression(^^Binary) && is_expression(^^Call) && !is_expression
 static_assert(operands<Binary>.size() == 2 && relation<Binary>(0, 1) == Relation::unsequenced);
 // [expr.assign]: the right operand is sequenced before the left.
 static_assert(relation<Assign>(0, 1) == Relation::after && relation<Assign>(1, 0) == Relation::before);
+// N3096 §6.5.16/3. The C store follows the value computations, but
+// neither operand is sequenced before the other.
+static_assert(is_expression(^^ScalarAssign) && operands<ScalarAssign>.size() == 2);
+static_assert(relation<ScalarAssign>(0, 1) == Relation::unsequenced);
+static_assert(relation<ScalarAssign>(1, 0) == Relation::unsequenced);
 // [expr.shift], [expr.log.and], [expr.comma]: left before right.
 static_assert(relation<OrderedBinary>(0, 1) == Relation::before);
 static_assert(relation<Subscript>(0, 1) == Relation::before);
