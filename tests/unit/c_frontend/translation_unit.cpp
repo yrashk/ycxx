@@ -526,6 +526,62 @@ void direct_call_statements() {
   for (const std::string_view text : {"int f(int n) { return (++n) = 3; }",
                                       "int f(int n) { return n++ = 3; }"})
     reject(text, c23::IntExpressionProblem::invalid_assignment_target, text.find('='));
+  // N3096 §6.5.8, N3220 §6.5.9. The common pointer type keeps
+  // pointee qualifiers. Only the C predicate result converts to int.
+  for (const auto& [op, kind] : std::array{
+           std::pair{"<", ast::BinaryOp::lt}, std::pair{"<=", ast::BinaryOp::le},
+           std::pair{">", ast::BinaryOp::gt}, std::pair{">=", ast::BinaryOp::ge}}) {
+    for (const bool reverse : {false, true}) {
+      const auto text = std::format("int order(int *const a, const int *b) {{ return {} {} {}; }}",
+                                    reverse ? "b" : "a", op, reverse ? "a" : "b");
+      const auto input = pp::preprocess(session, text, file);
+      const auto tu = analyze(input.region);
+      check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+      if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+      const auto& fn = *tu->front().definition;
+      const auto result = in.ast.get<ast::ImplicitConversion>(returned_expression(in, fn));
+      const auto cmp = in.ast.get<ast::Binary>(result.operand.id);
+      const auto qualify = in.ast.get<ast::ImplicitConversion>((reverse ? cmp.rhs : cmp.lhs).id);
+      const auto a = in.ast.get<ast::ImplicitConversion>(qualify.operand.id);
+      const auto b = in.ast.get<ast::ImplicitConversion>((reverse ? cmp.lhs : cmp.rhs).id);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto common = ast::pointer_to(in, ast::with_cv(integer, ast::Cv::const_));
+      const auto first = fn.begin + 2;
+      check(result.conversion == ast::ConversionKind::integral && result.info.type == integer &&
+            result.info.category == ast::ValueCategory::prvalue && cmp.op == kind &&
+            cmp.info.type == ast::builtin(in, ast::Builtin::bool_) && in.ast.width(result.operand.id) == 3 &&
+            cmp.lhs.at == 0 && cmp.rhs.at == 2 && input.region.site(first + 1).offset == text.find(op) &&
+            input.region.site(first + cmp.lhs.at).offset == text.find("return ") + 7 &&
+            input.region.site(first + cmp.rhs.at).offset == text.find(';') - 1, text);
+      check(qualify.conversion == ast::ConversionKind::qualification && qualify.info.type == common &&
+            a.conversion == ast::ConversionKind::lvalue_to_rvalue && a.info.type == ast::pointer_to(in, integer) &&
+            b.conversion == ast::ConversionKind::lvalue_to_rvalue && b.info.type == common &&
+            in.ast.get<ast::LocalRef>(a.operand.id).local == 0 && in.ast.get<ast::LocalRef>(b.operand.id).local == 1,
+            text);
+    }
+  }
+  for (const auto text : {"int f(void *a, const void *b) { return a <= b; }",
+                          "int f(const void *a, void *b) { return a > b; }",
+                          "int f(const int *a, void *b) { return a == b; }",
+                          "int f(int *a) { return _Generic(a >= a, int: 1); }",
+                          "int f(void) { int a[2]; return a < a + 2 && &a[1] <= &a[2]; }"}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+  }
+  for (const std::string_view text : {"int f(int *a, unsigned int *b) { return a < b; }",
+                                      "int f(char *a, int *b) { return a >= b; }",
+                                      "int f(void *a, const int *b) { return a <= b; }",
+                                      "int f(int *a, void *b) { return a > b; }",
+                                      "int f(int *a) { return a < 0; }",
+                                      "int take(int); int f(int *p) { return take(p < 0); }",
+                                      "int take(int); int f(int *p) { return take(take(p <= 0)); }",
+                                      "int f(int *a) { return (0UL) >= a; }",
+                                      "int f(int *a) { return a > (void *)0; }",
+                                      "int f(int *a, int n) { return n <= a + 1; }",
+                                      "int f(int *a, int *b) { return a < b < a; }"})
+    reject(text, c23::IntExpressionProblem::invalid_pointer_order, text.find_last_of("<>"));
+
   // N3096 §§6.3.2.3 and 6.5.9. Preserve the source order and convert
   // just the null operand to the other operand's exact pointer type.
   for (const bool left : {false, true}) {
