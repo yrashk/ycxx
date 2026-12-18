@@ -381,8 +381,9 @@ int main() {
   reject("callee(4,1U)", with_pointer, nonzero_pointer_argument, 4);
   reject("callee(4,(1ULL))", with_pointer, nonzero_pointer_argument, 5);
   reject("callee((nullptr),7)", decl, nullptr_requires_pointer, 3);
+  // N3096 §6.4.4.1 permits the bit-precise uwb suffix. The C++ size suffix z is invalid in C.
   reject("callee(4,0uwb)", with_pointer, unsupported_argument, 4);
-  reject("callee(4,0z)", with_pointer, unsupported_argument, 4);
+  reject("callee(4,0z)", with_pointer, invalid_integer_constant, 4);
   reject("callee(4,nullptr+1)", with_pointer, unsupported_argument, 5);
   // More general integer constant expressions are deferred.
   reject("callee(4,5-5)", with_pointer, pointer_argument_requires_address, 4);
