@@ -91,6 +91,11 @@ void file_scope_assertions() {
       RejectedAssertion{"static_assert(0 || (7U >> 4294967296ULL));", Kind::evaluation, "shift count", "7U"},
       RejectedAssertion{"static_assert(9U << 32ULL);", Kind::evaluation, "shift count", "9U"},
       RejectedAssertion{"static_assert((1, 2));", Kind::unsupported, "constant expression", ","},
+      RejectedAssertion{"int rows[]; static_assert(sizeof rows == 12); extern int rows[3];",
+                        Kind::ineligible, "constant expression", "rows"},
+      RejectedAssertion{"extern int rows[]; static_assert(sizeof (rows) == 12); int rows[3];",
+                        Kind::ineligible, "constant expression", "(rows)"},
+      RejectedAssertion{"int rows[3]; static_assert(rows[0]);", Kind::ineligible, "constant expression", "rows"},
       RejectedAssertion{"int value = 2; static_assert(1 || value);", Kind::ineligible, "constant expression", "value"}};
   for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
     pp::Config config;
@@ -120,6 +125,17 @@ void file_scope_assertions() {
         check(std::ranges::equal(in.seqs.elements(value.units), expected),
               "preserve the decoded ordinary string and its terminator as a shared VString");
       }
+    }
+
+    // The complete bound is visible to an assertion even when it came
+    // from an extern following the first tentative declaration (#3789).
+    for (const std::string_view input : {
+             "int rows[]; extern int rows[3]; static_assert(sizeof rows == 12);",
+             "extern int rows[3]; int rows[]; static_assert(sizeof ((rows)) == 3 * sizeof(int));",
+             "extern int rows[]; extern int rows[3]; static_assert(sizeof(rows) == 12);"}) {
+      const auto asserted = pp::preprocess(session, input, file);
+      const auto result = analyze(asserted.region);
+      check(asserted.diags.empty() && result && result->static_assertions.size() == 1, input);
     }
 
     // Clang accepts a product that fits the corresponding unsigned type
