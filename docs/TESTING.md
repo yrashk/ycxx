@@ -137,7 +137,7 @@ Mixed-input, ABI and incremental cases are tracked in the
 
 ### Procedural C workloads
 
-Run both checks from the repository root on x86-64 Linux with at least four
+Run the two YCXX checks from the repository root on x86-64 Linux with at least four
 available CPUs (#4082). Keep the JSON Lines output even when a check fails.
 
 ```sh
@@ -160,9 +160,22 @@ rebuild after a header edit and its reversal, with exit codes 41, 43 and 41.
 The mixed case renames both C functions through the shared header. The final
 build must reproduce the original image on the same daemon.
 
-These checks exercise YCXX compatibility profiles. Run the pinned peer and
-cross-compiler ABI checks separately. A missing input or failed baseline
-remains a failed row. Absent later stages provide no evidence for those edits.
+Run the peer and reciprocal ABI checks separately with GCC 16.2.0 and
+Clang 23.1.6. The defaults are `gcc-16`, `g++-16`, `clang-23` and
+`clang++-23`. Set `YCXX_GCC`, `YCXX_GXX`, `YCXX_CLANG` and `YCXX_CLANGXX`
+to select other paths to those compilers.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_procedural_peers.py build/bin/ycxx
+```
+
+The 44 peer results cover all 11 workloads at `-O0` and `-O2` with both
+compilers. The 48 ABI results exchange the mixed workload's C objects and
+C++ consumer in both directions, with the same four peer settings and all
+three YCXX profiles cold and resident. The C++ compiler links the program.
+A resident result requires matching cold object and executable hashes.
+Each JSON record includes the input hashes and compiler versions available
+for that attempt. Missing tools and failed baselines remain failed rows.
 
 ### Published OpenMP examples
 

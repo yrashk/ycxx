@@ -45,7 +45,7 @@ def peer_driver(peer, cpp, row):
         raise ValueError(f'{variable}={name} is not executable')
     banner = version(exe)
     row['versions']['c++' if cpp else 'c'] = banner
-    pattern = r'clang version 23\.' if peer == 'clang' else r'(gcc|g\+\+).*\b16\.2\.'
+    pattern = r'clang version 23\.1\.6\b' if peer == 'clang' else r'(gcc|g\+\+).*\b16\.2\.0\b'
     if not re.search(pattern, banner, re.IGNORECASE):
         raise ValueError(f'expected {default}, got {banner}')
     return os.path.abspath(exe)
