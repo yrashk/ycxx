@@ -357,6 +357,7 @@ tests = [
   "bit-precise/minimum-widths.run.c",
   "bit-precise/promotions-and-conversions.run.c",
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
+  "expressions/pointer-order/qualified-void.run.c",
   "first-native/scalar-call.run.c",
   "for-loops/unsigned-for-wrap.run.c",
   "index-update/unsigned-index-updates.run.c",
@@ -1099,6 +1100,7 @@ tests = [
   "compound-values/difference.reject.c",
   "compound-values/offset.reject.c",
   "compound-values/pointer.run.c",
+  "expressions/pointer-order/relations.run.c",
   "first-native/scalar-call.run.c",
   "procedural/array-sum.run.c",
   "procedural/fibonacci.run.c",
@@ -1139,6 +1141,13 @@ title = "Relational operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/pointer-order/counted.run.c",
+  "expressions/pointer-order/incompatible.reject.c",
+  "expressions/pointer-order/mixed-void.reject.c",
+  "expressions/pointer-order/qualified-void.run.c",
+  "expressions/pointer-order/relations.run.c",
+  "expressions/pointer-order/result.run.c",
+  "expressions/pointer-order/zero.reject.c",
   "first-native/scalar-call.run.c",
   "procedural/string-compare.run.c",
 ]
@@ -1151,6 +1160,7 @@ owner = 3421
 tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
+  "expressions/pointer-order/qualified-void.run.c",
   "first-native/pointer-roundtrip.run.c",
   "null-values/character-guard.run.c",
   "null-values/comparison-orders.run.c",
