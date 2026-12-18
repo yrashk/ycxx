@@ -633,6 +633,8 @@ std::string describe(const TranslationUnitFailure& failure) {
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
     if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
     if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;
+    if (*problem == IntExpressionProblem::invalid_pointer_order)
+      return "C relational comparison requires pointers to compatible object types";
     if (*problem == IntExpressionProblem::nonzero_pointer_comparison)
       return "nonzero C integer literal is not a null pointer constant";
     if (*problem == IntExpressionProblem::invalid_update_target)
