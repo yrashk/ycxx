@@ -187,18 +187,27 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto failure = [&](u32 token, TranslationUnitFailure problem, std::optional<ast::Loc> previous = {}) {
     return std::unexpected(TranslationUnitError{ast::Loc{source_item, token}, previous, std::move(problem)});
   };
+  // Budget temporary and interned element handles plus native storage
+  // across this TU, using the same 256 MiB ceiling as native placement.
+  ast::u64 remaining_table_bytes = ast::u64{1} << 28;
   // Both file and block statics require constant initialization. Check
   // the whole closed subset before evaluating only selected operands
   // (§6.6). Convert once as for assignment (§6.7.10/12).
-  const auto static_initializer = [&](ast::QualType type, u32 start, u32 end)
+  const auto static_integer = [&](std::optional<ast::QualType> destination, u32 start, u32 end)
       -> std::expected<ast::ConstId, IntReturnBodyError> {
-    ast::Builder builder(in, arena);
+    // Reclaim each element's drafts immediately, even for a long table.
+    std::pmr::monotonic_buffer_resource scratch;
+    ast::Builder builder(in, &scratch);
     const auto expression = analyze_int_expression(in, builder, target, region, start, end,
                                                    std::nullopt, nullptr, ExpressionUse::integer_constant);
     if (!expression)
       return std::unexpected(IntReturnBodyError{expression.error().token, expression.error().problem});
-    const auto converted = builder.commit(integer_store_value(in, builder, *expression, type));
-    auto value = sema::evaluate_closed_integer(in, target, compatibility, ast::without_cv(type), converted,
+    const auto type = ast::without_cv(destination.value_or(expression->type));
+    const auto converted = integer_store_value(in, builder, *expression, type);
+    // A literal already of the required type is its own checked constant.
+    if (ast::kind_of(converted) == ast::Nodes::index_of<ast::Literal>())
+      return builder.get<ast::Literal>(converted).value;
+    auto value = sema::evaluate_closed_integer(in, target, compatibility, type, builder.commit(converted),
                                                {source_item, start});
     if (!value)
       return std::unexpected(IntReturnBodyError{value.error().where.offset,
@@ -360,7 +369,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           pos = constant_expression_end(region, initializer);
           if (kind(pos) != semi) return failure(pos, unsupported_object_initializer);
           if (pos - initializer > ast::max_node_index / 8) return failure(initializer, unsupported_object_initializer);
-          auto value = static_initializer(canonical, initializer, pos);
+          auto value = static_integer(canonical, initializer, pos);
           if (!value) {
             auto& error = value.error();
             if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
@@ -453,7 +462,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
-                                          LookupIntObject{lookup_object}, StaticLocalContext{bind_static, static_initializer});
+                                          LookupIntObject{lookup_object},
+                                          StaticLocalContext{bind_static, static_integer, compatibility, remaining_table_bytes});
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos, std::move(static_locals)};
       pos = end;
@@ -562,6 +572,19 @@ std::string describe(const TranslationUnitFailure& failure) {
       case self_initializer: return "reading a C object in its own initializer is unsupported";
       case value_in_void_return: return "a void C function cannot return a value";
       case missing_local_initializer: return "expected an initializer for this C local";
+      case unsupported_static_array_type: return "C block static array currently requires const unsigned int elements";
+      case expected_static_array_bound:
+        return "C block static array requires an explicit integer constant bound" +
+               (body.detail.empty() ? std::string{} : ": " + body.detail);
+      case expected_static_array_bound_close: return "expected ']' after C block static array bound";
+      case nonpositive_static_array_bound: return "C block static array bound must be positive";
+      case static_array_bound_too_large: return "C block static array bound exceeds the target object size limit";
+      case dense_static_array_initializer_too_large: return "C block static array initializer exceeds the dense storage limit";
+      case expected_static_array_initializer: return "C block static array currently requires a braced initializer";
+      case excess_static_array_initializer_elements: return "excess elements in C block static array initializer";
+      case nonconstant_static_array_initializer:
+        return "C block static array requires integer constant initializer elements" +
+               (body.detail.empty() ? std::string{} : ": " + body.detail);
       case nonconstant_static_initializer:
         return "C block static initializer requires an integer constant expression" +
                (body.detail.empty() ? std::string{} : ": " + body.detail);
