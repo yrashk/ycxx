@@ -115,6 +115,9 @@ int main(int argc, char** argv) {
   else {
     equivalent_loop("int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }");
     equivalent_loop("int l1_for(void) { int sum = 0; for (int i = 5; i; --i) sum += i; return sum; }");
+    // N3096 §6.5.17 and [expr.comma]. All operands are discarded in these positions.
+    equivalent_loop("int l1_comma(void) { int i=1; int n=0; for (i=2, n=i; i; --i, n+=i) "
+                    "n++, n+=i, ++n; return n; }");
     equivalent_loop("int l1_signed(void) { int n = -11; for (int i = 2; i; --i) { n *= 3; n /= 5; n %= 4; "
                     "n -= 4; n &= 14; n ^= 3; n |= 2; } return n; }");
     equivalent_loop("unsigned int l1_wide(void) { unsigned int n = 9U; for (int i = 2; i; --i) { n *= 3UL; "

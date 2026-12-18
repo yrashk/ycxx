@@ -58,6 +58,8 @@ enum class IntReturnBodyProblem {
   statement_nesting_too_deep,
   unsupported_while_assignment_target,
   expected_while_assignment,
+  missing_comma_operand,
+  too_many_comma_operands,
   missing_assignment_value,
   unsupported_compound_assignment_operand,
   unsupported_loop_shift_assignment,

@@ -421,7 +421,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto void_type = ast::builtin(in, ast::Builtin::void_);
     return builder.add(ast::builtin_conversion(value, ast::ConversionKind::to_void, void_type), width);
   };
-  const auto operation = [&](u32 at, u32 rhs_end) -> std::expected<ast::NodeId, IntReturnBodyError> {
+  const auto operation_operand = [&](u32 at, u32 rhs_end, bool first) -> ParsedNode {
+    if (kind(at) == identifier && kind(at + 1) == l_paren) {
+      const auto calls = call_context();
+      const auto call = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
+                                              ResolveIntLocal{resolve}, calls, ExpressionUse::discarded_call);
+      if (!call) return std::unexpected(expression_error(call.error()));
+      const auto next = call->next - begin;
+      auto node = call->expression.node;
+      // Preserve the true call type for ABI lowering. Only a nonvoid
+      // operand in a chain needs an explicit discarded-value conversion.
+      if ((!first || next != rhs_end) && !ast::is_void(in, call->expression.type))
+        node = discard(node, next - at);
+      return std::pair{node, next};
+    }
     const bool prefix = step_token(kind(at));
     const u32 target_at = at + prefix;
     u32 after = target_at + 1;
@@ -468,14 +481,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto slot_type = object.type;
     if (prefix || step_token(kind(after))) {
       const u32 end_at = after + !prefix;
-      if (end_at != rhs_end) return failure(unexpected_for_step_tail, end_at);
+      if (end_at != rhs_end && kind(end_at) != comma) return failure(unexpected_for_step_tail, end_at);
       // N3096 §§6.5.2.4, 6.5.3.1 (N3220 §§6.5.3.5, 6.5.4.1).
       using U = ast::UnaryOp;
       const auto op = prefix ? (kind(at) == plusplus ? U::pre_inc : U::pre_dec)
                              : (kind(after) == plusplus ? U::post_inc : U::post_dec);
       const auto category = prefix ? ast::ValueCategory::lvalue : ast::ValueCategory::prvalue;
       const auto update = builder.add(ast::Unary{{slot_type, category, 0}, op, {object.node, target_at - at}}, end_at - at);
-      return discard(update, end_at - at);
+      return std::pair{discard(update, end_at - at), end_at};
     }
     using A = sema::Sema::AsgOp;
     const auto op = sema::assignment_operator(kind(after));
@@ -484,27 +497,30 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (*op == A::shl || *op == A::shr) return failure(unsupported_loop_shift_assignment, after);
     const bool compound = *op != A::assign;
     const u32 rhs_at = after + 1;
-    if (rhs_at == rhs_end) return failure(missing_assignment_value, rhs_at);
+    if (rhs_at == rhs_end || kind(rhs_at) == comma) return failure(missing_assignment_value, rhs_at);
     IntExpression value;
-    if (compound && rhs_end == rhs_at + 3 && kind(rhs_at) == star &&
+    if (compound && rhs_end >= rhs_at + 3 && (rhs_at + 3 == rhs_end || kind(rhs_at + 3) == comma) &&
+        kind(rhs_at) == star &&
         kind(rhs_at + 1) == identifier && kind(rhs_at + 2) == plusplus) {
       if (indexed || ast::is_pointer(in, slot_type)) return failure(unsupported_indirection, rhs_at + 2);
       const auto read = read_and_advance(rhs_at);
       if (!read) return std::unexpected(read.error());
       value = *read;
+      rhs_end = rhs_at + 3;
     } else {
       // A call could observe or modify the destination before its implicit
       // read. Let the parser distinguish calls in unevaluated sizeof operands.
       auto calls = call_context();
       calls.allow_evaluated_calls = !compound && !indexed;
-      const auto rhs = analyze_int_expression(in, builder, target, region, begin + rhs_at, begin + rhs_end,
-                                              ResolveIntLocal{resolve}, &calls);
+      const auto rhs = analyze_comma_operand(in, builder, target, region, begin + rhs_at, begin + rhs_end,
+                                             ResolveIntLocal{resolve}, calls, ExpressionUse::integer_value);
       if (!rhs) {
         if (compound && rhs.error().problem == IntExpressionProblem::unsupported_literal_type)
           return failure(unsupported_compound_assignment_operand, rhs.error().token - begin);
         return std::unexpected(expression_error(rhs.error()));
       }
-      value = *rhs;
+      value = rhs->expression;
+      rhs_end = rhs->next - begin;
     }
     // Non-shift integer compounds compute in the common type and convert
     // back once at the store (N3096 §§6.3.1.8, 6.5.16.2/3). Only a distinct
@@ -526,7 +542,28 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // effect (N3096 §§6.5.16/3, 6.5.16.1/2; N3220 §§6.5.17.1/3, 6.5.17.2/2).
     const auto store = builder.add(ast::Assign{{slot_type, ast::ValueCategory::lvalue, 0},
         sema::Sema::assignment_node_operator(*op), {object.node, 0}, {converted, rhs_at - at}, computation}, assignment_width);
-    return discard(store, assignment_width);
+    return std::pair{discard(store, assignment_width), rhs_end};
+  };
+  // N3096 §6.5.17, N3220 §6.5.18. Each comma sequences two discarded
+  // operations within one full expression. Parse once, so commas nested
+  // inside calls cannot split the chain or duplicate dependency recording.
+  const auto operation = [&](u32 at, u32 end_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
+    const auto first = operation_operand(at, end_at, true);
+    if (!first) return std::unexpected(first.error());
+    auto [chain, pos] = *first;
+    const ast::ExprInfo info{ast::builtin(in, ast::Builtin::void_), ast::ValueCategory::prvalue, 0};
+    for (u32 count = 1; pos < end_at; ++count) {
+      // Bound the left spine for recursive consumers of the shared AST.
+      if (count == 128) return failure(too_many_comma_operands, pos);
+      const auto right = pos + 1;
+      if (right == end_at || kind(right) == comma) return failure(missing_comma_operand, right);
+      const auto next = operation_operand(right, end_at, false);
+      if (!next) return std::unexpected(next.error());
+      pos = next->second;
+      chain = builder.add(ast::OrderedBinary{info, ast::OrderedOp::comma, {chain, 0}, {next->first, right - at}},
+                          pos - at);
+    }
+    return chain;
   };
   const auto operation_statement = [&](u32 at, u32 semicolon) -> ParsedNode {
     const auto value = operation(at, semicolon);
@@ -586,18 +623,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (exits) enclosing->has_break = true;
       const auto jump = exits ? builder.add(ast::Break{}, 2) : builder.add(ast::Continue{}, 2);
       return std::pair{jump, at + 2};
-    }
-    if (token == identifier && kind(at + 1) == l_paren) {
-      const auto end_at = expression_end(at + 2);
-      if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
-      const auto calls = call_context();
-      const auto value = analyze_int_expression(in, builder, target, region, begin + at, begin + end_at,
-                                                ResolveIntLocal{resolve}, &calls, ExpressionUse::discarded_call);
-      if (!value) return std::unexpected(expression_error(value.error()));
-      // Each statement discards the result of one full expression. Preserve
-      // the true call type for ABI lowering (N3096 §§6.3.2.2/1, 6.8.3/2).
-      const auto stmt = builder.add(ast::ExprStmt{{value->node, 0}}, end_at + 1 - at);
-      return success(std::pair{stmt, end_at + 1});
     }
     if (token == identifier || step_token(token) || (token == int_lit && kind(at + 1) == l_square)) {
       const auto semicolon = expression_end(at + 1);

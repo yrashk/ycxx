@@ -253,6 +253,8 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case unsupported_compound_assignment_operand:
         return "C compound assignment currently requires an ordinary integer right operand";
       case unsupported_loop_shift_assignment: return "C shift assignments are unsupported";
+      case missing_comma_operand: return "expected a C expression after ','";
+      case too_many_comma_operands: return "C expression exceeds 128 comma operands";
       case missing_assignment_value: return "expected a value after C assignment operator";
       default: break;
     }

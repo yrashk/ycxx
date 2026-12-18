@@ -106,6 +106,17 @@ std::expected<IntExpression, IntExpressionError> analyze_int_expression(
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::optional<ResolveIntLocal> resolve = std::nullopt,
     const IntCallContext* calls = nullptr, ExpressionUse use = ExpressionUse::integer_value);
 
+// Consume a complete assignment RHS or direct call, stopping only at the
+// enclosing comma or end. Both next and diagnostics are region token indices.
+struct CommaOperand {
+  IntExpression expression;
+  ast::u32 next;
+};
+std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
+    ast::Interners& in, ast::Builder& builder, const ast::Target& target,
+    const pp::Region& region, ast::u32 begin, ast::u32 end, ResolveIntLocal resolve,
+    const IntCallContext& calls, ExpressionUse use);
+
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
 
 // Convert an admitted integer expression to a prvalue of the given type, preserving its span.
