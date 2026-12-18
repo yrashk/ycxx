@@ -1156,7 +1156,7 @@ int main() {
     return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
   });
   for (const auto text : {"int f(int *p) { return 2 * p; }", "int f(int *p) { return p << 2; }",
-                          "int f(int *p) { return 2 >> p; }"}) {
+                          "int f(int *p) { return 2 >> p; }", "int f(int *p) { return (int)p; }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
       return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
     });

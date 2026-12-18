@@ -213,6 +213,58 @@ void conditional_byte_load() {
   }
 }
 
+// N3096 §§6.3.1.2–3, 6.5.4, 6.7.10 and [conv.integral], [conv.bool].
+// Trace the initializer from wide arithmetic through the explicit cast
+// and the implicit conversion to the local's int type in both languages.
+void integer_casts() {
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  using T = l2::Type;
+  using Op = l2::Op;
+  struct Case {
+    std::string_view spelling;
+    T intermediate;
+    Op extension;
+  };
+  const auto matches = [](const l2::Function& f, Case test) {
+    for (std::uint32_t i = 0; i < f.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      if (f.node(id).op != test.extension || f.type(f.result(id)) != T::i32) continue;
+      const auto narrow = f.operands_of(id).front();
+      if (f.type(narrow) != test.intermediate || f.value(narrow).param) continue;
+      const auto conversion = ir::NodeId(f.value(narrow).def);
+      if (test.intermediate == T::i1) {
+        if (f.node(conversion).op != Op::icmp || f.imms_of(conversion).empty() ||
+            f.imms_of(conversion).front() != std::to_underlying(ir::Pred::ne)) continue;
+      } else if (f.node(conversion).op != Op::trunc) continue;
+      const auto source = f.operands_of(conversion).front();
+      if (f.type(source) == T::i64 && !f.value(source).param && f.nodes[f.value(source).def].op == Op::add)
+        return true;
+    }
+    return false;
+  };
+  for (const auto test : {Case{"signed char", T::i8, Op::sext}, Case{"unsigned char", T::i8, Op::zext},
+                          Case{"short", T::i16, Op::sext}, Case{"unsigned short", T::i16, Op::zext},
+                          Case{"bool", T::i1, Op::zext}}) {
+    for (const bool cpp : {false, true}) {
+      pl::Session session;
+      pp::Config config;
+      config.target = &ycxx::ast::x86_64_linux;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      const auto text = std::format("{}int probe(unsigned long x) {{ int n = ({})(x + 4294967296UL); return n; }}",
+                                    cpp ? "extern \"C\" " : "", test.spelling);
+      session.set_source(tu, cpp ? "cast.cpp" : "cast.c", text, "cast.o", {}, config);
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      check(unit.functions.size() == 1, text);
+      if (unit.functions.size() != 1) continue;
+      const pl::FnKey key{tu, unit.functions.front().entity};
+      const auto& generated = session.get<pl::FunctionIr>(key);
+      const auto& lowered = session.get<pl::Lower>(key);
+      check(generated.body && ir::verify(*generated.body) && lowered.body && matches(lowered.body->f, test), text);
+    }
+  }
+}
+
 void write_fixture_object(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -236,6 +288,7 @@ int main(int argc, char** argv) {
     discarded_call_results();
     void_definitions();
     conditional_byte_load();
+    integer_casts();
   }
   return ycxx::unit::result("pipeline.c23_address_call");
 }

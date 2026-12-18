@@ -378,6 +378,7 @@ title = "Boolean type"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/integer-casts/scalar-conversions.run.c",
   "first-native/boolean-short-circuit.run.c",
 ]
 
@@ -390,6 +391,8 @@ tags = ["implementation-defined"]
 tests = [
   "bit-precise/promotions-and-conversions.run.c",
   "byte-range/byte-conversion.run.c",
+  "expressions/integer-casts/scalar-conversions.run.c",
+  "expressions/integer-casts/unsigned-precedence.run.c",
 ]
 
 [[clauses]]
@@ -802,6 +805,13 @@ title = "Cast operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/integer-casts/indexed-character.run.c",
+  "expressions/integer-casts/missing-cast-close.reject.c",
+  "expressions/integer-casts/missing-cast-operand.reject.c",
+  "expressions/integer-casts/scalar-conversions.run.c",
+  "expressions/integer-casts/shift-before-narrow.run.c",
+  "expressions/integer-casts/split-unsigned-long.run.c",
+  "expressions/integer-casts/unsigned-precedence.run.c",
   "procedural/string-compare.run.c",
 ]
 
@@ -842,13 +852,15 @@ owner = 3421
 tags = ["implementation-defined"]
 tests = [
   "bit-precise/promotions-and-conversions.run.c",
-  "procedural/crc32.run.c",
+  "expressions/integer-casts/shift-before-narrow.run.c",
+  "expressions/integer-casts/split-unsigned-long.run.c",
   "expressions/shifts/negative-left-in-ice.reject.c",
   "expressions/shifts/shift-ice.accept.c",
   "expressions/shifts/shift-unevaluated.accept.c",
   "expressions/shifts/shift-widths.run.c",
   "expressions/shifts/wide-count-in-ice.reject.c",
   "expressions/shifts/width-count-in-ice.reject.c",
+  "procedural/crc32.run.c",
 ]
 
 [[clauses]]
