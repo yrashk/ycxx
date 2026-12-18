@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 343 C23 cases
-(13 preprocessing, 18 acceptance, 149 rejection and 163 execution) and 14
+The [standalone runner][#3502] discovers 353 C23 cases
+(13 preprocessing, 18 acceptance, 154 rejection and 168 execution) and 15
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 341 distinct fixtures to 97 clause entries. These include
-339 standalone C cases and two multi-source directories,
+The inventory maps 351 distinct fixtures to 97 clause entries. These include
+349 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -301,6 +301,10 @@ eight-bit bytes. A C++ control checks the value category of an assignment.
 
 `simple-counted.run.c` also checks a function call in the destination
 subscript when the stored value is used as an expression.
+
+The `compound-values` cases check every integer compound operator, pointer
+steps, converted results and one evaluation of each operand. The numeric
+controls assume eight-bit bytes and 32-bit `int`.
 
 ## Procedural C workloads
 
