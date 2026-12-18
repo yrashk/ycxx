@@ -91,10 +91,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return slot->second;
   };
   // N3096 §§6.8.2 and 6.8.6.4 (N3220 §§6.8.3 and 6.8.7.5).
-  // A byte local is initialized and read at its declared width before
-  // integer promotion. This does not change narrow parameter or return ABI.
+  // Keep the object's width and qualifiers until a value is requested.
+  // Parameter and return ABI restrictions are checked separately.
   const auto local_integer = [&](ast::QualType type) {
-    return admitted_call_integer(in, type) || type == ast::builtin(in, ast::Builtin::unsigned_char);
+    return sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
+           modifiable_local_integer(in, ast::without_cv(type));
   };
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
@@ -147,7 +148,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto starts_declaration = [&](u32 at) {
     return kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_signed || kind(at) == kw_unsigned ||
-           kind(at) == kw_char || kind(at) == kw_const;
+           kind(at) == kw_char || kind(at) == kw_short || kind(at) == kw_bool || kind(at) == kw_const;
   };
   u32 remaining_elements = max_array_elements;
   // A single token can generate a literal node per decoded byte.
@@ -312,7 +313,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     // Each initializer is a full expression, converted as for assignment
     // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
-    return Initializer{type, convert_int_expression(builder, *value, type), init};
+    return Initializer{type, integer_store_value(in, builder, *value, type), init};
   };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
@@ -494,7 +495,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool pointer_step = (step || offset) && admitted_call_pointer(in, type) &&
                                 ast::cv_of(type) == ast::Cv::none && !ast::is_void(in, ast::pointee_of(in, type));
       const bool simple = !step && kind(after) == equal;
-      if (!pointer_step && !(simple ? local_integer(type) : admitted_call_integer(in, type)))
+      if (!pointer_step && !(simple ? modifiable_local_integer(in, type) : admitted_call_integer(in, type)))
         return failure(problem, target_at);
       object = int_local_designator(builder, type, *slot);
     }
@@ -544,7 +545,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     const u32 assignment_width = rhs_end - at;
     if (!compound) {
-      const auto store = assign_integer(builder, object, value, rhs_at - at, assignment_width);
+      const auto store = assign_integer(in, builder, object, value, rhs_at - at, assignment_width);
       return std::pair{discard(store.node, assignment_width), rhs_end};
     }
     // Non-shift integer compounds compute in the common type and convert

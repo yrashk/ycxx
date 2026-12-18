@@ -197,6 +197,8 @@ int main() {
       ast::u32 width;
     };
     for (const auto& [expression, bytes, width] : std::array{
+             SizeCase{"sizeof true", 1, 2}, SizeCase{"sizeof false", 1, 2},
+             SizeCase{"sizeof(char)", 1, 4}, SizeCase{"sizeof(unsigned short)", 2, 5},
              SizeCase{"sizeof(const _Bool)", 1, 5}, SizeCase{"sizeof(long)", word, 4},
              SizeCase{"sizeof(void *)", word, 5}, SizeCase{"sizeof(long long)", 8, 5},
              SizeCase{R"(sizeof "")", 1, 2}, SizeCase{R"(sizeof (("A\0" "B")))", 4, 7},

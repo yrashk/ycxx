@@ -381,6 +381,9 @@ tests = [
   "bit-precise/advertised-limit.accept.c",
   "bit-precise/promotions-and-conversions.run.c",
   "byte-range/literal-walk.run.c",
+  "narrow-locals/character-promotion.run.c",
+  "narrow-locals/qualified-casts.run.c",
+  "narrow-locals/short-promotion.run.c",
   "string-compare/automatic-promotion.run.c",
   "string-compare/terminal-byte-difference.run.c",
   "switch/promoted-byte.run.c",
@@ -394,6 +397,7 @@ owner = 3421
 tests = [
   "expressions/integer-casts/scalar-conversions.run.c",
   "first-native/boolean-short-circuit.run.c",
+  "narrow-locals/boolean-width.run.c",
 ]
 
 [[clauses]]
@@ -408,6 +412,8 @@ tests = [
   "expressions/assignment-values/converted-chain.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
+  "narrow-locals/character-promotion.run.c",
+  "narrow-locals/short-promotion.run.c",
   "string-compare/automatic-promotion.run.c",
   "switch/unsigned-case.run.c",
 ]
@@ -477,6 +483,9 @@ tests = [
   "expressions/value-comma/sizeof-decay.run.c",
   "index-update/const-index-store.reject.c",
   "index-update/const-unsigned-update.reject.c",
+  "narrow-locals/const-bool.reject.c",
+  "narrow-locals/const-short.reject.c",
+  "narrow-locals/qualified-casts.run.c",
   "typedef-chain/const-parameter-store.reject.c",
 ]
 
@@ -596,6 +605,7 @@ scope = "leaf"
 owner = 3418
 tags = ["implementation-defined"]
 tests = [
+  "narrow-locals/character-promotion.run.c",
   "preprocess/phase3/literal-boundaries.pp.c",
   "string-length/plain-char-byte.run.c",
 ]
@@ -607,6 +617,7 @@ scope = "leaf"
 owner = 3418
 tests = [
   "first-native/boolean-short-circuit.run.c",
+  "narrow-locals/boolean-width.run.c",
 ]
 
 [[clauses]]
@@ -851,6 +862,7 @@ tests = [
   "expressions/sizeof/sizeof-unevaluated-division.run.c",
   "expressions/sizeof/string-bounds.run.c",
   "expressions/value-comma/sizeof-decay.run.c",
+  "narrow-locals/qualified-casts.run.c",
   "sizeof-alias/earlier-chain.run.c",
   "sizeof-alias/inherited-qualification.run.c",
   "sizeof-alias/local-shadow.run.c",
@@ -873,6 +885,7 @@ tests = [
   "expressions/integer-casts/shift-before-narrow.run.c",
   "expressions/integer-casts/split-unsigned-long.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
+  "narrow-locals/qualified-casts.run.c",
   "procedural/string-compare.run.c",
 ]
 
@@ -1038,6 +1051,10 @@ tests = [
   "expressions/loop-comma/missing-body-value.reject.c",
   "expressions/loop-comma/nonmodifiable-later-target.reject.c",
   "index-update/const-index-store.reject.c",
+  "narrow-locals/boolean-width.run.c",
+  "narrow-locals/const-bool.reject.c",
+  "narrow-locals/const-short.reject.c",
+  "narrow-locals/short-promotion.run.c",
   "search/const-reversed-subscript.reject.c",
   "search/nested-assignment.run.c",
   "string-compare/const-byte-store.reject.c",
@@ -1167,6 +1184,7 @@ tests = [
   "declarations/scalar-specifiers/too-many-longs.reject.c",
   "expressions/sizeof/incompatible-specifiers.reject.c",
   "expressions/sizeof/integer-names.run.c",
+  "narrow-locals/unsigned-bool.reject.c",
   "typedef-chain/hidden-parameter-type.reject.c",
   "typedef-chain/unknown-base.reject.c",
 ]

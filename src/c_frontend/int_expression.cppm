@@ -93,11 +93,12 @@ struct IntCallContext {
 };
 
 // Element types shared by local arrays and adjusted object pointers.
-// This does not admit narrow scalar parameters or writable scalar slots.
+// Array, call ABI and scalar local admission are independent.
 bool admitted_array_element(const ast::Interners& in, ast::QualType element);
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
 bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
+bool modifiable_local_integer(const ast::Interners& in, ast::QualType type);
 
 // Only the outermost call in an expression statement can discard a void result.
 enum class ExpressionUse { integer_value, integer_call, discarded_call };
@@ -121,10 +122,14 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
     const pp::Region& region, ast::u32 begin, ast::u32 end, ResolveIntLocal resolve,
     const IntCallContext& calls, ExpressionUse use);
 
+// Initialization and simple assignment use the same unqualified value type.
+ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder, IntExpression value,
+                                ast::QualType destination);
+
 // For a checked, modifiable nonvolatile integer destination. The stored
 // value has the destination type and no longer designates the object.
-IntExpression assign_integer(ast::Builder& builder, IntExpression object, IntExpression value,
-                             ast::u32 rhs_at, ast::u32 width);
+IntExpression assign_integer(const ast::Interners& in, ast::Builder& builder, IntExpression object,
+                             IntExpression value, ast::u32 rhs_at, ast::u32 width);
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
 
