@@ -3875,7 +3875,7 @@ void zero_init_wasm_pmd_bytes(const ast::Interners& in, const QueryLayout& layou
 }
 
 std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const QueryLayout& layout, QualType type,
-                                                ConstId init) {
+                                                ConstId init, bool allow_zero_fill = false) {
   layout.clear_overflow();
   ir::TypeLayout l = layout.type(type);
   if (layout.overflowed()) return std::unexpected("an object whose size exceeds the target limit");
@@ -3885,6 +3885,9 @@ std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const 
   constexpr std::uint64_t max_static_object_bytes = std::uint64_t{1} << 28;
   if (l.size > max_static_object_bytes) return std::unexpected("a static object larger than 256 MiB");
   Bytes out;
+  // A writable object with no initializer can use the checked layout
+  // directly. A null pointer to member may require nonzero bytes.
+  if (allow_zero_fill && init == ConstId::none && !l.contains_member_pointer) return out;
   out.bytes.assign(l.size, 0);
   if (init == ConstId::none) {
     if (layout.target().is_wasm() && l.contains_member_pointer)
@@ -5431,7 +5434,15 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       withheld.insert(ir::raw(v.entity));
       continue;
     }
-    auto b = initial_bytes(in, layout, v.type, v.init);
+    // N3096 §6.2.5 and [basic.type.qualifier]. Follow array elements,
+    // never pointees. Use the same placement rule as for a scalar element.
+    const auto type = types.canonical(v.type);
+    const bool is_const = sema::Types::is_const(types.innermost_array_element(type));
+    // One initialized or destroyed by code is weak only under a guard.
+    const bool weak = v.explicit_weak || (v.coalesced && (!v.dynamic || v.guarded));
+    // Weak Mach-O definitions coalesce in content sections (#124).
+    const bool allow_bss = !macho || !weak;
+    auto b = initial_bytes(in, layout, v.type, v.init, allow_bss && !is_const);
     if (!b) {
       errors.push_back({v.at, std::format("{} is not supported yet", b.error())});
       continue;
@@ -5451,10 +5462,6 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         continue;
       }
     }
-    // N3096 §6.2.5 and [basic.type.qualifier]. Follow array elements,
-    // never pointees. Use the same placement rule as for a scalar element.
-    const auto type = types.canonical(v.type);
-    const bool is_const = sema::Types::is_const(types.innermost_array_element(type));
     bool zero = b->relocs.empty() && std::ranges::all_of(b->bytes, [](std::uint8_t x) { return x == 0; });
     for (aarch64::DataReloc& r : b->relocs)
       if (!r.function_target)
@@ -5462,20 +5469,19 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
           r.function_target = true;
     // System V AMD64 psABI §3.1.2. The minimum is for the variable,
     // not the array type or array members of a containing object.
-    auto var_align = std::max<std::uint32_t>(layout.type(v.type).align, v.align);
-    if (arch == obj::target::x86_64_linux && b->bytes.size() >= 16 && types.is_array(type))
+    const auto storage = layout.type(v.type);
+    auto var_align = std::max<std::uint32_t>(storage.align, v.align);
+    if (arch == obj::target::x86_64_linux && storage.size >= 16 && types.is_array(type))
       var_align = std::max<std::uint32_t>(var_align, 16);
     aarch64::DataDef d{v.entity, aarch64::DataKind::data, std::move(b->bytes), 0, var_align, std::move(b->relocs)};
-    // One initialized or destroyed by code is weak only under a guard, which runs that code once.
-    d.weak = v.explicit_weak || (v.coalesced && (!v.dynamic || v.guarded));
+    d.weak = weak;
     if (is_const && !v.dynamic && !layout.contains_mutable_field(v.type))
       d.kind = d.relocs.empty() ? aarch64::DataKind::rodata : aarch64::DataKind::data_const;
-    // A weak Mach-O definition stays out of zero-fill: Apple's linkers coalesce weak definitions
-    // in content sections, as Clang emits them, but older ones not in __bss (#124).
-    else if (zero && (!macho || !d.weak)) {
+    else if (zero && allow_bss) {
       d.kind = aarch64::DataKind::bss;
-      d.size = d.bytes.size();
-      d.bytes.clear();
+      d.size = storage.size;
+      // Release any materialized all-zero initializer before retaining d.
+      std::vector<std::uint8_t>{}.swap(d.bytes);
     }
     data.push_back(std::move(d));
   }
