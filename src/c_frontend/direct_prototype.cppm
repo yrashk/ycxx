@@ -1,4 +1,4 @@
-// C23 function declarators with builtin and simple pointer parameters.
+// C23 function declarators with builtin, pointer and adjusted array parameters.
 export module ycxx.c23.direct_prototype;
 
 import std;
@@ -8,11 +8,18 @@ import ycxx.lex;
 
 export namespace ycxx::c23 {
 
+struct ParameterArray {
+  ast::u32 open;  // closing bracket at ParameterDeclaration::end - 1
+  // The declaration token of the earlier parameter used as a bound, if named.
+  std::optional<ast::u32> bound_parameter;
+};
+
 struct ParameterDeclaration {
   ast::QualType object_type;
   ast::u32 begin;
   ast::u32 end;
   std::optional<ast::u32> name;
+  std::optional<ParameterArray> array = std::nullopt;
 };
 
 struct DirectPrototype {
@@ -27,6 +34,13 @@ enum class PrototypeProblem {
   expected_parameter_type,
   unsupported_parameter_type,
   unsupported_parameter_declarator,
+  invalid_array_element_type,
+  unsupported_array_bound,
+  unknown_array_bound_parameter,
+  unsupported_array_bound_parameter_type,
+  expected_array_close_bracket,
+  unsupported_array_parameter_definition,
+  star_array_parameter_definition,
   invalid_void_parameter,
   repeated_parameter_name,
   expected_parameter_separator,
