@@ -1226,7 +1226,7 @@ evidence = ["tests/unit/pp/pp_test.cpp"]
 [[divergence]]
 id = "c23-complete-tentative-array-bound"
 status = "shared"
-mode_status = { spec = "unverified", gcc = "unverified", clang = "unverified" }
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "ISO/IEC 9899:2024; N3096 §§6.2.7p3–4, 6.7.6.2p6, 6.9.2p2 and p5; N3220 §§6.2.7p3 and p5, 6.7.7.3p6, 6.9.3p2 and p5; AMD64 System V psABI e1ce098 §3.1.2; #3789"
 probe = "On x86-64 Linux, compile int rows[]; extern int rows[N]; for N = 3, 4 and 32 in strict C23. Confirm sizeof(rows) in the source and read the ELF size with -fcommon and -fno-common. Reverse the declarations and try a later complete tentative definition."
 spec = "Use the completed composite array type for its tentative definition. An extern-only declaration allocates no storage. Keep the AMD64 ABI alignment for the global object and the element alignment for its type."
