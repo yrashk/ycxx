@@ -182,7 +182,7 @@ void initializer_subset() {
            std::pair{"int packet_limit = 7 + 3;", "+"},
            std::pair{"int packet_limit = (3);", "("},
            std::pair{"int packet_limit = {3};", "{"},
-           std::pair{"static int packet_limit = 1;", "packet_limit"}}) {
+           std::pair{"static int packet_limit = 1U;", "1U"}}) {
     source(session, text);
     const auto& rejected = session.get<pl::TuFront>(tu);
     check(rejected.has_errors() && rejected.messages.size() == 1 &&
@@ -462,22 +462,137 @@ void integer_object_layout() {
       const auto& empty = session.get<pl::Tu>({tu}).object;
       check(!declared.front_failed && declared.entities.size() == 1 && declared.variables.empty() &&
             empty && empty->symbols.empty(), declaration);
-      const auto text = std::format("char prefix; extern {0} payload; {0} payload; {0} payload;", type);
-      session.set_source(tu, "layout.c", text, "layout.o", {}, config);
-      const auto& native = session.get<pl::Tu>({tu}).object;
-      const auto description = std::format("{}: {}", target->triple, text);
-      check(native && native->arch == arch && native->symbols.size() == 2, description);
-      if (!native || native->symbols.size() != 2) continue;
-      const auto payload = std::ranges::find_if(native->symbols, [&](const auto& symbol) {
-        return symbol.name_view() == (darwin ? "_payload" : "payload");
-      });
-      check(payload != native->symbols.end() && payload->section && payload->offset == width, description);
-      if (payload == native->symbols.end() || !payload->section) continue;
-      const auto& section = native->sections[*payload->section];
-      check(section.is_zerofill() && section.size() == 2 * width &&
-            section.align_log2 == std::countr_zero(width), description);
+      for (const bool local : {false, true}) {
+        const auto text = std::format("char prefix; {0}{1} payload; extern {1} payload; {0}{1} payload;",
+                                      local ? "static " : "", type);
+        session.set_source(tu, "layout.c", text, "layout.o", {}, config);
+        const auto& native = session.get<pl::Tu>({tu}).object;
+        const auto description = std::format("{}: {}", target->triple, text);
+        check(native && native->arch == arch && native->symbols.size() == 2, description);
+        if (!native || native->symbols.size() != 2) continue;
+        const auto payload = std::ranges::find_if(native->symbols, [&](const auto& symbol) {
+          return symbol.name_view() == (darwin ? "_payload" : "payload");
+        });
+        check(payload != native->symbols.end() && payload->section && payload->offset == width &&
+              payload->bind == (local ? obj::binding::local : obj::binding::global), description);
+        if (payload == native->symbols.end() || !payload->section) continue;
+        const auto& section = native->sections[*payload->section];
+        check(section.is_zerofill() && section.size() == 2 * width &&
+              section.align_log2 == std::countr_zero(width), description);
+      }
     }
   }
+}
+
+// N3096 §§6.2.2, 6.2.4 and 6.9.2. Both C inputs get the same
+// declaration tokens. A later extern still refers to the local storage.
+void internal_header_objects() {
+  namespace ir = ycxx::ir;
+  namespace obj = ycxx::obj;
+  constexpr pl::TuId right{1}, peer{2};
+  constexpr auto header = "/c23-static/state.h";
+  const std::string initial = "static int counter;\nextern int counter = 7;\n";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &ast::x86_64_linux;
+    for (const auto& [id, name] : std::array{std::pair{tu, "left"}, std::pair{right, "right"}}) {
+      const auto text = std::format("#include \"state.h\"\n"
+                                    "int touch(int *); int {0}(void) {{ return touch(&counter); }}\n"
+                                    "extern int counter; int read_{0}(void) {{ return counter; }}\n", name);
+      session.set_source(id, std::format("/c23-static/{}.c", name), text, std::format("{}.o", name), {}, config);
+    }
+    config.standard = ycxx::lex::SourceStandard::cxx26;
+    session.set_source(peer, "/c23-static/peer.cpp",
+        "static int counter = 19;\n"
+        "extern \"C\" { int left(); int right(); int read_left(); int read_right(); "
+        "int touch(int *p) { return ++*p; } }\n"
+        "int main() { return left() != 8 || read_right() != 7 || right() != 8 || "
+        "read_left() != 8 || counter != 19; }\n", "peer.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto identity = [&](pl::Session& session, pl::TuId id, bool local) {
+    const auto& unit = session.get<pl::TuUnit>(id);
+    const auto object = std::ranges::find_if(unit.entities, [](const auto& e) { return e.name == "counter"; });
+    if (unit.front_failed || object == unit.entities.end() || unit.functions.size() != 2) {
+      check(false, "both functions resolve the header object");
+      return ast::EntityId::none;
+    }
+    check(object->linkage == (local ? ast::Linkage::internal : ast::Linkage::external) &&
+          (local ? unit.variables.size() == 1 && unit.variables.front().entity == object->id : unit.variables.empty()),
+          "only the internal header supplies storage");
+    for (const auto& fn : unit.functions) {
+      const auto& lowered = session.get<pl::FunctionIr>({id, fn.entity});
+      check(lowered.body && ir::verify(*lowered.body), "verify the address use and the later read");
+      if (!lowered.body) continue;
+      const auto& graph = *lowered.body;
+      const auto global = std::ranges::find(graph.nodes, ir::Op::global, &ir::Node::op);
+      check(global != graph.nodes.end(), "the reference names a file-scope object");
+      if (global == graph.nodes.end()) continue;
+      const auto words = graph.imms_of(ir::NodeId(global - graph.nodes.begin()));
+      check(words.size() == 1 && words.front() == std::to_underlying(object->id),
+            "the address passed for mutation and the later load name the same object");
+    }
+    return object->id;
+  };
+  pl::Session warm;
+  setup(warm);
+  edit(warm, initial);
+  const auto a = identity(warm, tu, true);
+  const auto b = identity(warm, right, true);
+  check(a != b, "including a static definition in two C translation units yields distinct entities");
+  const auto left_object = warm.get<pl::Tu>({tu}).object;
+  const auto right_object = warm.get<pl::Tu>({right}).object;
+  const auto cpp = warm.get<pl::Tu>({peer}).object;
+  if (!left_object || !right_object || !cpp) {
+    check(false, "compile both C units and their C++ consumer");
+    return;
+  }
+  for (const auto* native : {&*left_object, &*right_object}) {
+    const auto symbol = std::ranges::find_if(native->symbols, [](const auto& s) { return s.name_view() == "counter"; });
+    check(symbol != native->symbols.end() && symbol->bind == obj::binding::local && symbol->section &&
+          native->sections[*symbol->section].bytes == std::vector<std::uint8_t>{7, 0, 0, 0},
+          "the inherited extern initializer defines local data in each object");
+  }
+  // [basic.link] gives the C++ namespace-scope static its own internal linkage.
+  const auto& peer_unit = warm.get<pl::TuUnit>(peer);
+  check(std::ranges::any_of(peer_unit.entities, [&](const auto& e) {
+    return e.name == "counter" && e.linkage == ast::Linkage::internal && e.id != a && e.id != b;
+  }), "the C++ consumer keeps a third object");
+  const std::array objects{*left_object, *right_object, *cpp};
+  check(pl::link_executable(objects, "internal-objects").has_value(),
+        "both C definitions coexist with the same-named C++ static");
+  edit(warm, "extern int counter;\n");
+  const auto external = identity(warm, tu, false);
+  check(external != a && external != b && external == identity(warm, right, false),
+        "changing only the header to extern joins the bindings across translation units");
+  for (auto id : {tu, right}) {
+    const auto& native = warm.get<pl::Tu>({id}).object;
+    check(native && std::ranges::any_of(native->symbols, [](const auto& s) {
+      return s.name_view() == "counter" && !s.defined() && s.bind == obj::binding::global;
+    }), "removing static storage leaves an external reference");
+  }
+  edit(warm, initial + "int counter;\n");
+  for (auto id : {tu, right}) {
+    const auto& front = warm.get<pl::TuFront>(id);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().text == "mixed internal and external linkage for a C object is unsupported" &&
+          front.messages.front().where.ends_with("state.h:3:5") &&
+          front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+          front.messages.front().notes.front().source->first.line == 1 &&
+          front.messages.front().notes.front().source->first.column == 12 && !warm.get<pl::Tu>({id}).object,
+          "a plain declaration after inherited internal linkage points back to the first static");
+  }
+  edit(warm, initial);
+  pl::Session cold;
+  setup(cold);
+  edit(cold, initial);
+  check(identity(warm, tu, true) == a && identity(warm, right, true) == b &&
+        warm.get<pl::Tu>({tu}).object == left_object && warm.get<pl::Tu>({right}).object == right_object &&
+        cold.get<pl::Tu>({tu}).object == left_object && cold.get<pl::Tu>({right}).object == right_object,
+        "repair restores each original binding and reproduces cold output");
 }
 
 // N3096 §§6.2.7, 6.3.2.1 and 6.5.3.4. Retain the same external
@@ -599,6 +714,7 @@ int main() {
   ordinary_namespace_conflicts();
   incompatible_object_types();
   integer_object_layout();
+  internal_header_objects();
   resident_object_types();
   source_order_of_definitions();
   mixed_declaration_order();

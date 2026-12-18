@@ -938,6 +938,36 @@ void typed_file_objects() {
     check(ref.entity == object.entity && in.same_type(ref.info.type, type) &&
           ref.info.category == ast::ValueCategory::lvalue, text);
   }
+
+  // N3096 §§6.2.2 and 6.9.2. The later extern inherits the visible
+  // internal declaration, even when it provides the initializer.
+  constexpr std::string_view text =
+      "typedef int Count; static Count sample; extern int sample = 7; static int sample; "
+      "extern Count sample; extern int shared; int read(void) { return sample; }";
+  const auto input = pp::preprocess(session, text, file);
+  const auto analyze = [&](ast::Fp128 owner) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, owner, item, input.region, &arena);
+  };
+  const auto left = analyze(ast::seed(file));
+  const auto right = analyze(ast::seed("/c23-unit/other.c"));
+  check(input.diags.empty() && left && right && left->objects.size() == 2 && right->objects.size() == 2, text);
+  if (!left || !right || left->objects.size() != 2 || right->objects.size() != 2) return;
+  check(left->objects[0].entity != right->objects[0].entity &&
+        left->objects[1].entity == right->objects[1].entity &&
+        left->objects[1].linkage == ast::Linkage::external, "only the external declaration spans both owners");
+  for (const auto* unit : {&*left, &*right}) {
+    const auto& object = unit->objects.front();
+    check(object.linkage == ast::Linkage::internal && object.first_tentative == object.first_token &&
+          input.region.site(object.first_token).offset == text.find("sample") && object.initializer &&
+          input.region.site(object.initializer->definition_token).offset == text.find("sample =") &&
+          object.initializer->value == ast::int_value(in, target, ast::builtin(in, B::int_), 7), text);
+    check(unit->functions.size() == 1 && unit->functions.front().definition, text);
+    if (unit->functions.size() != 1 || !unit->functions.front().definition) continue;
+    const auto result = returned_expression(in, *unit->functions.front().definition);
+    const auto read = in.ast.get<ast::ImplicitConversion>(result);
+    check(in.ast.get<ast::DeclRef>(read.operand.id).entity == object.entity,
+          "the same input tokens bind the read to the current owner's object");
+  }
 }
 
 }  // namespace
@@ -2507,7 +2537,25 @@ int main() {
   reject.operator()<c23::PrototypeError>("int f(int x, int x);", "x", 10, [](auto error) {
     return error.problem == c23::PrototypeProblem::repeated_parameter_name;
   });
-  for (const auto text : {"unsigned char value = 1;", "short value = 0;", "static long value;"})
+  // Mixed linkage is outside the supported subset (N3096 §6.2.2/7).
+  for (const std::string_view text : {"extern int value; static int value;",
+                                      "int value; static int value = 1;",
+                                      "static int value; extern int value; int value;",
+                                      "static int value = 1; int value = 2;"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "value", text.find("value"), [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_mixed_object_linkage;
+    });
+  }
+  reject.operator()<c23::TranslationUnitProblem>(
+      "static long value; extern unsigned long value;", "value", 12, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::incompatible_object_type;
+  });
+  constexpr std::string_view duplicate_init = "static int value; extern int value = 2; static int value = 3;";
+  reject.operator()<c23::TranslationUnitProblem>(
+      duplicate_init, "value", duplicate_init.find("value = 2"), [](auto problem) {
+    return problem == c23::TranslationUnitProblem::duplicate_initialized_object;
+  });
+  for (const auto text : {"unsigned char value = 1;", "short value = 0;", "static long value = 1;"})
     reject.operator()<c23::TranslationUnitProblem>(text, "value", {}, [](auto problem) {
       return problem == c23::TranslationUnitProblem::unsupported_object_declaration;
     });
