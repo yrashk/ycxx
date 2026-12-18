@@ -232,6 +232,15 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case expected_for_step_target: return "expected a named C assignment or increment/decrement target";
       case unsupported_for_step_target: return "C increment or decrement requires a supported modifiable integer or object pointer";
       case unexpected_for_step_tail: return "unexpected token after C increment or decrement";
+      case expected_switch_open_paren: return "expected '(' after C switch";
+      case expected_switch_close_paren: return "expected ')' after C switch expression";
+      case misplaced_case: return "C case requires an enclosing switch";
+      case misplaced_default: return "C default requires an enclosing switch";
+      case duplicate_case: return "duplicate converted C case value";
+      case duplicate_default: return "duplicate C default label";
+      case expected_case_colon: return "expected ':' after C switch label";
+      case unsupported_case_value: return "C case currently requires an integer or character literal with optional sign";
+      case unsupported_case_entry: return "C switch entry past a local declaration is unsupported";
       case expected_do_while: return "expected while after C do body";
       case misplaced_break: return "C break requires an enclosing loop or switch";
       case misplaced_continue: return "C continue requires an enclosing loop";

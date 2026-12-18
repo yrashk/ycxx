@@ -1053,10 +1053,112 @@ int main() {
                           "int f(void) { if (1) return 7; else ; return 0; }",
                           "int f(void) { do ; while (0); for (; 0;) ; return 0; }",
                           "int f(void) { for (;;) { while (1) break; return 7; } }",
+                          "int f(void) { for (;;) { switch (1) { case 1: break; } return 7; } }",
+                          "int f(void) { switch (0) { case 0: while (1) break; break; } return 0; }",
                           "int f(void) { for (;;) { if (0) continue; return 7; } }",
                           "int f(void) { int n=0; while (n) { while (n) n=0; } return n; }"}) {
     const auto input = pp::preprocess(text, "nested.c");
     check(input.diags.empty() && analyze(input.region), text);
+  }
+
+  // N3096 §§6.2.1, 6.8.4.2. A completed inner scope leaves its
+  // local slots in the body, but a later label bypasses no live binding.
+  for (const auto text : {
+           "int f(void) { int n=0; switch(n) { case 0: { int n=2; ++n; } case 1: ++n; } return n; }",
+           "int f(void) { int n=0; switch(n) { case 0: for(int n=0; n; ++n) ; default: ++n; } return n; }"}) {
+    const auto input = pp::preprocess(text, "switch-scope.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto slots = in.seqs.elements(body->locals);
+    check(slots.size() == 2 && slots[0].name == slots[1].name, "retain two distinct shadowed slots");
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), "dispatch after the inner scope has closed");
+  }
+  // On LP64, unary minus wraps at unsigned int width before the case
+  // converts to long. Thus -1u and -1L are distinct (N3096 §§6.5.3.3, 6.8.4.2).
+  {
+    const auto input = pp::preprocess("int f(void) { switch(0L) { case -1u: ; case -1L: ; } return 0; }",
+                                      "switch-width.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "widen the unsigned negation before checking label uniqueness");
+    if (body) {
+      const auto root = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      const auto sw = in.ast.get<ast::Switch>(root.front().id);
+      const auto labels = in.ast.children(in.ast.get<ast::Compound>(sw.body.id).stmts);
+      const auto type = ast::builtin(in, ast::Builtin::long_);
+      check(labels.size() == 2 && in.ast.get<ast::Case>(labels[0].id).value == ast::int_value(in, target, type, 4294967295L) &&
+            in.ast.get<ast::Case>(labels[1].id).value == ast::int_value(in, target, type, -1),
+            "converted long cases hold UINT_MAX and negative one");
+    }
+  }
+
+  // N3096 §§6.8.1, 6.8.4.2. Case values use the promoted controlling
+  // type. Consecutive labels and fallthrough are distinct entry edges.
+  {
+    constexpr std::string_view text =
+        "int f(void) { int n = 2; switch ((unsigned char)n) { case -1: case +2: ++n; "
+        "case 'A': break; default: } return n; }";
+    const auto input = pp::preprocess(text, "switch.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      check(stmts.size() == 3 && in.ast.is<ast::Switch>(stmts[1].id), "retain the shared switch node");
+      if (stmts.size() == 3 && in.ast.is<ast::Switch>(stmts[1].id)) {
+        const auto sw = in.ast.get<ast::Switch>(stmts[1].id);
+        const auto start = body_begin(input.region) + stmts[1].at;
+        const auto promoted = in.ast.get<ast::ImplicitConversion>(sw.condition.id);
+        check(sw.init.id == ast::NodeId::none && promoted.conversion == ast::ConversionKind::integral &&
+              promoted.info.type == int_type && input.region.site(start + sw.condition.at).offset == text.find("(unsigned"),
+              "integer-promote the controlling byte without a truth conversion");
+        const auto items = in.ast.children(in.ast.get<ast::Compound>(sw.body.id).stmts);
+        const auto base = start + sw.body.at;
+        check(!items.empty() && in.ast.is<ast::Default>(items.back().id) &&
+              in.ast.get<ast::Default>(items.back().id).stmt.id == ast::NodeId::none &&
+              in.ast.width(items.back().id) == 2 && input.region.site(base + items.back().at).offset == text.find("default"),
+              "a trailing default label has no synthetic statement");
+        std::vector<ast::ConstId> values;
+        std::vector<std::size_t> positions;
+        for (auto item : items) {
+          auto at = base + item.at;
+          while (item.id != ast::NodeId::none && in.ast.is<ast::Case>(item.id)) {
+            const auto label = in.ast.get<ast::Case>(item.id);
+            values.push_back(label.value);
+            positions.push_back(input.region.site(at).offset);
+            item = label.stmt;
+            at += item.at;
+          }
+        }
+        check(values == std::vector{ast::int_value(in, target, int_type, -1), ast::int_value(in, target, int_type, 2),
+                                    ast::int_value(in, target, int_type, 65)} &&
+              positions == std::vector{text.find("case -1"), text.find("case +2"), text.find("case 'A'")},
+              "retain signed and character case values with each written keyword");
+      }
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value(), "verify switch dispatch in shared L1");
+      if (lowered) {
+        const auto& graph = lowered->body;
+        const auto edges = [&](ir::BlockId block) { return graph.succs_of(graph.terminator(block)); };
+        auto dispatch = ir::BlockId{0};
+        std::vector<ir::BlockId> labels;
+        for (unsigned i = 0; i < 3 && edges(dispatch).size() == 2; ++i) {
+          labels.push_back(edges(dispatch)[0].target);
+          dispatch = edges(dispatch)[1].target;
+        }
+        check(labels.size() == 3 && edges(dispatch).size() == 1, "three comparisons followed by a default jump");
+        if (labels.size() == 3 && edges(dispatch).size() == 1) {
+          const auto fallback = edges(dispatch)[0].target;
+          const auto flows = [&](ir::BlockId from, ir::BlockId to) {
+            return edges(from).size() == 1 && edges(from)[0].target == to;
+          };
+          check(flows(labels[0], labels[1]) && flows(labels[1], labels[2]) &&
+                edges(fallback).size() == 1 && flows(labels[2], edges(fallback)[0].target) &&
+                graph.node(graph.terminator(edges(fallback)[0].target)).op == ir::Op::ret,
+                "fall through stacked labels and the update, then break past the default");
+        }
+      }
+    }
   }
 
   // N3096 §§6.8.3, 6.8.5.2, 6.8.6.2–3. The condition follows
@@ -1371,6 +1473,32 @@ int main() {
   expect_failure("int f(void) { if (1.0) return 7; return 11; }", c23::IntExpressionProblem::unsupported_literal_type, 3);
   expect_failure("int f(void) { if (1) int x=0; return 1; }", IntReturnBodyProblem::unsupported_statement, 5);
   expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 12);
+  // N3096 §§6.8.1 and 6.8.4.2. Reject repeated converted values
+  // at the second label and diagnose a missing colon at its successor.
+  expect_failure("int f(void) { case 1: return 0; }", IntReturnBodyProblem::misplaced_case, 1);
+  expect_failure("int f(void) { default: return 0; }", IntReturnBodyProblem::misplaced_default, 1);
+  expect_failure("int f(void) { switch 0) {} return 0; }", IntReturnBodyProblem::expected_switch_open_paren, 2);
+  expect_failure("int f(void) { switch (0 {} return 0; }", IntReturnBodyProblem::expected_switch_close_paren, 4);
+  expect_failure("int f(void) { switch (0) { case 'A': ; case 65: ; } return 1; }",
+                 IntReturnBodyProblem::duplicate_case, 10);
+  expect_failure("int f(void) { switch (0U) { case -1: ; case 0xffffffffU: ; } return 1; }",
+                 IntReturnBodyProblem::duplicate_case, 11);
+  expect_failure("int f(void) { switch(0L) { case -1u: ; case 4294967295L: ; } return 0; }",
+                 IntReturnBodyProblem::duplicate_case, 11);
+  // YCXX currently cannot lower jumps past active initialized declarations.
+  // Shadowing changes the declaration count even if the set of names is unchanged.
+  expect_failure("int f(void) { int n=0; switch(n) { case 0: int n=2; case 1: break; } return n; }",
+                 IntReturnBodyProblem::unsupported_case_entry, 19);
+  expect_failure("int f(void) { int n=0; switch(n) { for(int n=0; n; ++n) { default: break; } } return n; }",
+                 IntReturnBodyProblem::unsupported_case_entry, 24);
+  expect_failure("int f(void) { switch (0) { default: ; default: ; } return 1; }",
+                 IntReturnBodyProblem::duplicate_default, 9);
+  expect_failure("int f(void) { switch (1) { case 2 break; } return 0; }", IntReturnBodyProblem::expected_case_colon, 8);
+  expect_failure("int f(void) { switch (1) { default break; } return 0; }", IntReturnBodyProblem::expected_case_colon, 7);
+  expect_failure("int f(void) { int n = 0; switch(n) { case n: ; } return n; }",
+                 IntReturnBodyProblem::unsupported_case_value, 12);
+  expect_failure("int f(void) { switch (0) { default: continue; } return 0; }",
+                 IntReturnBodyProblem::misplaced_continue, 8);
   expect_failure("int f(void) { if (1) break; return 0; }", IntReturnBodyProblem::misplaced_break, 5);
   expect_failure("int f(void) { while (0) ; continue; return 0; }", IntReturnBodyProblem::misplaced_continue, 6);
   expect_failure("int f(void) { do ; return 0; }", IntReturnBodyProblem::expected_do_while, 3);
