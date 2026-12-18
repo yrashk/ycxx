@@ -352,22 +352,88 @@ def symbols(work, readelf, owner):
             assert entry[4] == 'GLOBAL' and (entry[6] == 'UND') == external, (owner, part, entry)
 
 
+# N3096 §§6.2.2, 6.2.4 and 6.9.2 (#4114). The same header gives each
+# translation unit its own object. A later extern keeps that linkage.
+INTERNAL_CONSUMER = """extern "C" {
+int read_left(void);
+int read_right(void);
+void write_left(int);
+void write_right(int);
+int *left;
+int *right;
+void save_left(int *p) { left = p; }
+void save_right(int *p) { right = p; }
+}
+int main() {
+    int initial = read_left();
+    if (read_right() != initial || !left || !right || left == right) return 1;
+    int *a = left;
+    int *b = right;
+    if (*a != initial || *b != initial) return 2;
+    write_left(31);
+    if (*a != 31 || read_right() != initial) return 3;
+    write_right(19);
+    if (*b != 19 || read_left() != 31) return 4;
+    *a = 12;
+    *b = 30;
+    if (read_left() != 12 || read_right() != 30 || left != a || right != b) return 5;
+    return initial + 42;
+}
+"""
+
+
+def compile_c_object(world, part):
+    work = world.scope
+    obj = work / f'ycxx-{part}.o'
+    args = [TARGET, '-std=c23', '-nostdinc', '-c', f'{part}.c', '-o', obj.name]
+    for env in (world.cold, world.daemon):
+        obj.unlink(missing_ok=True)
+        result = world.cxx(args, work, env)
+        assert result == (0, b'', b''), (args, result)
+        if env is world.cold:
+            reference = obj.read_bytes()
+        else:
+            assert obj.read_bytes() == reference, part
+
+
+def internal_objects(world, compiler, standard, flags, readelf):
+    work = world.scope
+    (work / 'consumer.cpp').write_text(INTERNAL_CONSUMER)
+    # Both GCC and Clang select C++ for .cpp even through the C driver.
+    # No C++ runtime is needed. Use PC-relative addresses for the static
+    # objects, since the native ELF reader excludes R_X86_64_32 (#489).
+    native(work, compiler, '-std=c++17', '-fPIE', *flags, '-c', 'consumer.cpp', '-o', 'consumer.o')
+    for side in ('left', 'right'):
+        (work / f'{side}.c').write_text(f"""#include "counter.h"
+extern int counter;
+void save_{side}(int *);
+int read_{side}(void) {{ save_{side}(&counter); return counter; }}
+void write_{side}(int value) {{ counter = value; }}
+""")
+    for declaration, status in (('static int counter;', 42), ('static int counter = 7;', 49)):
+        (work / 'counter.h').write_text(declaration + '\n')
+        for side in ('left', 'right'):
+            source = f'{side}.c'
+            native(work, compiler, standard, '-pedantic-errors', '-fPIE', *flags,
+                   '-c', source, '-o', f'peer-{side}.o')
+            compile_c_object(world, side)
+        for owner in ('ycxx', 'peer'):
+            inputs = [f'{owner}-left.o', f'{owner}-right.o']
+            for obj in inputs:
+                rows = native(work, readelf, '-Ws', obj).splitlines()
+                entry, = [row.split() for row in rows if row.split()[-1:] == ['counter']]
+                assert entry[4] == 'LOCAL' and entry[6].isdigit(), (obj, entry)
+            driver_image(world, work, 'spec', ['-nostdlib', *inputs, 'consumer.o'], work / 'internal')
+            execute(work / 'internal', status)
+
+
 def check(world, host, readelf):
     work = world.scope
     (work / 'caller.c').write_text(CALLER)
     (work / 'provider.c').write_text(PROVIDER)
     (work / 'hooks.c').write_text(HOOKS)
     for part in ('caller', 'provider'):
-        obj = work / f'ycxx-{part}.o'
-        args = [TARGET, '-std=c23', '-nostdinc', '-c', f'{part}.c', '-o', obj.name]
-        for env in (world.cold, world.daemon):
-            obj.unlink(missing_ok=True)
-            result = world.cxx(args, work, env)
-            assert result == (0, b'', b''), (args, result)
-            if env is world.cold:
-                reference = obj.read_bytes()
-            else:
-                assert obj.read_bytes() == reference, part
+        compile_c_object(world, part)
     pid = world.pid()
     symbols(work, readelf, 'ycxx')
     for compiler, standard in peers(host):
@@ -375,6 +441,7 @@ def check(world, host, readelf):
         print(compiler, version, flush=True)
         # The native ELF reader does not ingest Clang's .llvm_addrsig metadata (#489).
         flags = ['-fno-addrsig'] if 'clang' in version.lower() else []
+        internal_objects(world, compiler, standard, flags, readelf)
         for level in ('-O0', '-O2'):
             for part in ('caller', 'provider', 'hooks'):
                 native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags,
