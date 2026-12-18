@@ -906,19 +906,41 @@ int main() {
     const auto edges = graph.succs_of(graph.terminator(entry.front().target));
     check(edges.size() == 2, "the pointer comparison controls the loop body");
     if (edges.size() != 2) continue;
-    std::vector<ir::NodeId> loads, stores;
+    std::vector<ir::NodeId> loads, stores, advances, sums;
     for (auto node : graph.nodes_of(edges.front().target)) {
       if (graph.node(node).op == ir::Op::load) loads.push_back(node);
       if (graph.node(node).op == ir::Op::store) stores.push_back(node);
+      if (graph.node(node).op == ir::Op::ptr_add) advances.push_back(node);
+      if (graph.node(node).op == ir::Op::add) sums.push_back(node);
     }
-    check(loads.size() == 3 && stores.size() == 2, "read pointer, element and accumulator, update two slots");
-    if (loads.size() != 3 || stores.size() != 2) continue;
-    const auto old = graph.results_of(loads[0]).back();
-    const auto update = graph.operands_of(stores[0]);
-    check(graph.value(old).type == ir::Ty::of(locals[0].type) && graph.operands_of(loads[1]).back() == old &&
-          update[1] == graph.operands_of(loads[0]).back() && update.back() != old &&
-          graph.operands_of(stores[1])[1] == graph.operands_of(loads[2]).back(),
-          "L1 loads the element through the old pointer and stores the new pointer in the original slot");
+    const bool shape = loads.size() == 3 && stores.size() == 2 && advances.size() == 1 && sums.size() == 1;
+    check(shape, "read pointer, element and accumulator, advance the pointer and accumulate once");
+    if (!shape) continue;
+    // The accumulator and element loads can appear in either order. Follow
+    // their uses and the destinations of both stores instead of node order.
+    const auto stored = [&](ir::ValueId address, ir::ValueId value) {
+      return std::ranges::any_of(stores, [&](ir::NodeId store) {
+        const auto args = graph.operands_of(store);
+        return args[1] == address && args.back() == value;
+      });
+    };
+    const auto old = graph.operands_of(advances.front()).front();
+    const auto advanced = graph.results_of(advances.front()).front();
+    check(graph.value(old).type == ir::Ty::of(locals[0].type) &&
+          std::ranges::any_of(loads, [&](ir::NodeId load) {
+            return graph.results_of(load).back() == old && stored(graph.operands_of(load).back(), advanced);
+          }), "L1 stores the ptr_add of the old pointer back to its slot");
+    const auto operands = graph.operands_of(sums.front());
+    const auto sum = graph.results_of(sums.front()).front();
+    const auto contributes = [&](ir::NodeId load) {
+      return std::ranges::contains(operands, graph.results_of(load).back());
+    };
+    check(std::ranges::any_of(loads, [&](ir::NodeId load) {
+            return graph.operands_of(load).back() == old && contributes(load);
+          }) && std::ranges::any_of(loads, [&](ir::NodeId load) {
+            const auto slot = graph.operands_of(load).back();
+            return slot != old && contributes(load) && stored(slot, sum);
+          }), "L1 adds the element loaded through the old pointer to the accumulator and stores the sum");
   }
 
   // N3096 §§6.3.1.8, 6.5.16.2. Retain the operation and its computation type
@@ -1145,7 +1167,7 @@ int main() {
       check(discard.conversion == ast::ConversionKind::to_void && in.ast.width(expression.id) == 2 &&
             update.op == op && slot.local == 0 && slot.info.type == ast::builtin(in, ast::Builtin::unsigned_long) &&
             update.operand.at == name_at && input.region.locs[at].offset == byte &&
-            input.region.locs[at + name_at].offset == byte + name_at, text);
+            input.region.locs[at + name_at].offset == byte + step.find('i'), text);
     };
     check_step(loop.increment, anchor, text.find(step));
     check_step(in.ast.get<ast::ExprStmt>(items[0].id).expr, anchor + loop.body.at + items[0].at, text.rfind(step));
