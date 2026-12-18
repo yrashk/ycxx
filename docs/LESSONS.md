@@ -5264,3 +5264,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   C analysis units. Construct the active expected alternative directly and
   avoid forwarding a second temporary result for a local read. Check all
   changed units even when CI stops at the first one. (#4079)
+
+- **Check ELF data symbols separately from their storage.** A correctly sized
+  data section can still have a symbol with `STT_NOTYPE` and a zero extent.
+  Check type and size for ordinary BSS, initialized and read-only data, and
+  retain undefined and function symbols as controls. (#3548)
