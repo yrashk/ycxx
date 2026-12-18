@@ -155,6 +155,10 @@ tests = [
   "first-native/link/c-to-c",
   "first-native/pointer-roundtrip.run.c",
   "first-native/scalar-call.run.c",
+  "hosted-return/conditional-explicit.run.c",
+  "hosted-return/conditional-fallthrough.run.c",
+  "hosted-return/empty.run.c",
+  "hosted-return/preceding-statements.run.c",
 ]
 
 [[clauses]]
@@ -1732,6 +1736,8 @@ title = "The return statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "hosted-return/bare-return.reject.c",
+  "hosted-return/conditional-explicit.run.c",
   "string-compare/guarded-terminal-loop.run.c",
   "string-compare/missing-return-value.reject.c",
 ]

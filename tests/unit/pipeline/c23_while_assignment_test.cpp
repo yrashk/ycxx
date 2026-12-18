@@ -14,9 +14,10 @@ namespace {
 
 constexpr pl::TuId tu{0};
 
-void source(pl::Session& session, std::string file, std::string text) {
+void source(pl::Session& session, std::string file, std::string text, bool freestanding = false) {
   pp::Config config;
   config.standard = ycxx::lex::SourceStandard::c23;
+  config.freestanding = freestanding;
   config.target = &ycxx::ast::x86_64_linux;
   session.set_source(tu, std::move(file), std::move(text), "while-assignment.o", {}, config);
 }
@@ -97,6 +98,59 @@ void resident(const std::optional<std::filesystem::path>& output) {
   }
 }
 
+// N3096 §§5.1.2.2.3, 6.8.6.4 and [basic.start.main]. The written
+// compound stays empty. Shared entry-point lowering supplies the zero.
+void hosted_main_fallthrough() {
+  constexpr auto file = "/c23-while/main.c";
+  const std::string empty = "int main(void) {}\n";
+  const std::string implicit = "int main(void) { int count = 2; while (count) count = count - 1; }\n";
+  const std::string explicit_return = "int main(void) { int count = 2; while (count) count = count - 1; return 23; }\n";
+  pl::Session warm;
+  source(warm, file, empty);
+  check(image(warm).has_value(), "an empty hosted C main emits a native executable");
+  const auto& unit = warm.get<pl::TuUnit>(tu);
+  auto& in = warm.interners();
+  check(unit.functions.size() == 1 && unit.main == unit.functions.front().entity &&
+        in.ast.get<ycxx::ast::Compound>(unit.functions.front().body.tree).stmts.size == 0,
+        "hosted fallthrough does not synthesize a C return statement");
+  const auto entry_ir = [&](pl::TuId id) {
+    const auto& entry = warm.get<pl::TuUnit>(id);
+    if (entry.functions.size() != 1) return std::string{};
+    const auto& ir = warm.get<pl::FunctionIr>({id, entry.functions.front().entity});
+    return ir.body && !ir.error ? pl::FunctionIr::show(ir) : std::string{};
+  };
+  const auto c = entry_ir(tu);
+  pp::Config cpp;
+  cpp.standard = ycxx::lex::SourceStandard::cxx26;
+  cpp.target = &ycxx::ast::x86_64_linux;
+  constexpr pl::TuId peer{1};
+  warm.set_source(peer, "/c23-while/main.cpp", "int main() {}\n", "peer.o", {}, cpp);
+  check(!c.empty() && c == entry_ir(peer), "empty C and C++ main share the same L1 return path");
+  source(warm, file, "int main(void) { return 0; }\n");
+  check(!c.empty() && c == entry_ir(tu), "hosted fallthrough lowers like an explicit C return of zero");
+  source(warm, file, implicit);
+  const auto first = image(warm);
+  source(warm, file, explicit_return);
+  const auto changed = image(warm);
+  check(first && changed && changed != first, "an explicit nonzero return replaces the hosted fallthrough");
+  source(warm, file, implicit);
+  pl::Session cold;
+  source(cold, file, implicit);
+  check(first && image(warm) == first && image(cold) == first,
+        "restoring hosted fallthrough matches the original and cold executable");
+
+  source(warm, file, implicit, true);
+  check(warm.get<pl::TuFront>(tu).has_errors() && !image(warm),
+        "a mode-only edit to freestanding does not admit hosted main fallthrough");
+  source(warm, file, implicit);
+  check(first && image(warm) == first, "restoring hosted mode recovers the original executable");
+  for (const auto invalid : {"int helper(void) {}\n", "static int main(void) {}\n",
+                             "int main(int count) {}\n", "int main(void) { return; }\n"}) {
+    source(warm, file, invalid);
+    check(warm.get<pl::TuFront>(tu).has_errors() && !image(warm), "fallthrough stays limited to supported hosted main");
+  }
+}
+
 void write_fixture(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -141,6 +195,7 @@ int main(int argc, char** argv) {
                     "case 1: ++n; break; default: n = 0; } ++n; break; default: n = 7; } return n; }");
     equivalent_loop("int l1_labels(void) { int n = 2; switch (n) { case -1: case +2: ++n; "
                     "case 5: n += 3; break; default: ; } return n; }");
+    hosted_main_fallthrough();
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
   }
   return ycxx::unit::result("pipeline.c23_while_assignment");

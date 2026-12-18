@@ -34,10 +34,16 @@ ast::u32 body_end(std::span<const lex::Tok> tokens, ast::u32 open) {
 
 }  // namespace
 
+// Zero-parameter entry form (N3096 §5.1.2.2.1/1, N3220 §5.1.2.3.2/1).
+bool supported_main_signature(ast::Interners& in, const ast::TFunction& function) {
+  return !function.variadic && in.seqs.size(function.params) == 0 &&
+         in.canonical(function.ret) == ast::builtin(in, ast::Builtin::int_);
+}
+
 std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_unit(
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
-    std::optional<BindFileFunction> bind) {
+    std::optional<BindFileFunction> bind, bool hosted) {
   using ast::u32;
   using enum lex::Tk;
   using enum TranslationUnitProblem;
@@ -241,8 +247,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<FunctionDefinition> body;
     if (definition) {
       const u32 end = body_end(tokens, pos);
+      const bool hosted_main = hosted && group->linkage == ast::Linkage::external &&
+                               in.names.spelling(name) == "main" && supported_main_signature(in, function);
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
-                                          NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef});
+                                          NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main);
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos};
       pos = end;

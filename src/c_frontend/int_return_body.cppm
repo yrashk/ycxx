@@ -78,6 +78,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
     LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use = std::nullopt,
-    std::optional<LookupTypedef> lookup_typedef = std::nullopt);
+    std::optional<LookupTypedef> lookup_typedef = std::nullopt, bool hosted_main = false);
 
 }  // namespace ycxx::c23
