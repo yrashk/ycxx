@@ -138,7 +138,7 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
       detail = std::format(": {}", reason);
     return fail(error.token, StaticAssertionError{category, std::move(detail)});
   }
-  const auto predicate = int_truth_value(builder, *condition, ast::builtin(in, ast::Builtin::bool_));
+  const auto predicate = scalar_truth_value(builder, *condition, ast::builtin(in, ast::Builtin::bool_));
 
   ast::ConstId text = ast::ConstId::none;
   if (message) {

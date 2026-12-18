@@ -133,7 +133,10 @@ bool admitted_integer_object(const ast::Interners& in, ast::QualType type);
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 
 // Only the outermost call in an expression statement can discard a void result.
-enum class ExpressionUse { integer_value, integer_constant, integer_call, discarded_call, discarded_operation };
+// A scalar condition requests a bool prvalue, including for an object pointer.
+enum class ExpressionUse {
+  integer_value, integer_constant, scalar_condition, integer_call, discarded_call, discarded_operation
+};
 
 // Analyze the whole [begin, end) expression, before the region's EOF. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,
@@ -165,6 +168,6 @@ IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type
 ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, ast::QualType to);
 
 // Test a value in its own width before any conversion to the C result type.
-ast::NodeId int_truth_value(ast::Builder& builder, IntExpression from, ast::QualType bool_type);
+ast::NodeId scalar_truth_value(ast::Builder& builder, IntExpression from, ast::QualType bool_type);
 
 }  // namespace ycxx::c23
