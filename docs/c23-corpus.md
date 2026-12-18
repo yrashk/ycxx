@@ -327,7 +327,12 @@ Block-scope constant unsigned tables exercise array decay, converted values,
 zero-filled tails, bounds, and separate storage across translation units.
 
 Pointer condition checks cover C integer results, single evaluation,
-skipped calls and the integer-only switch constraint.
+skipped calls and the integer-only switch constraint. The frontend records
+an omitted automatic initializer on the local declaration (#3971). It does
+not track definite assignment on every path. In particular, `int *p;`
+followed by `return !p;` can compile despite the undefined read (N3096
+§6.3.2.1p2). This is outside portable rejection coverage. A store before
+the test or a skipped right operand in `0 && !p` avoids that read (#3928).
 
 ## Procedural C workloads
 
