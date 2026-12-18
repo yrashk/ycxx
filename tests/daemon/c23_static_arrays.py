@@ -1,4 +1,4 @@
-"""C23 static unsigned tables, C++ controls, cold and resident traces (#3988)."""
+"""C23 static tables and pointer guards, cold and resident traces (#3988, #3928)."""
 
 import json
 import os
@@ -178,9 +178,53 @@ def static_array_errors():
     yield (f'unsigned long f(unsigned long n) {{ {array} unsigned int v = 0; '
            'for (; n; v = a) n = n - 1UL; return v; }',
            'v = a)', 'a', invalid)
-    # A pointer-valued condition is valid C and remains outside the integer loop slice.
-    yield (f'unsigned long f(unsigned long n) {{ {array} while (a) n = n - 1UL; return n; }}',
-           '(a)', 'a', invalid)
+    yield (f'unsigned long f(void) {{ {array} while (~a) break; return 0; }}',
+           '~a', 'a', invalid)
+
+
+POINTER_GUARD = (
+    '#include "early-value.h"\n'
+    'typedef int Bytes;\n'
+    'unsigned long select_residue(const unsigned char *Bytes, unsigned long input) {\n'
+    '    unsigned long residue = input % 11;\n'
+    '    if (!Bytes)\n'
+    '        return EARLY_VALUE;\n'
+    '    return ((residue));\n'
+    '}\n'
+    'unsigned long array_guard(void) {\n'
+    '    static const unsigned int a[2] = {3, 4};\n'
+    '    while (a) return a[0];\n'
+    '    return 0;\n'
+    '}\n'
+)
+
+
+def check_pointer_guards(world):
+    source = world.scope / 'pointer_guard.c'
+    header = world.scope / 'early-value.h'
+    moved = '\n' + POINTER_GUARD
+    pid = world.pid()
+    for profile in C_PROFILES:
+        options = ['-std=c23', f'-fcompat={profile}']
+
+        def valid(text):
+            marks = marker_positions(text, ('if (', 'return ', 'while ('), line_start=True)
+            return check_valid(world, source, text, options, ('select_residue', 'array_guard'), marks, normalize_ir)
+
+        header.write_text('#define EARLY_VALUE (17)\n')
+        original = valid(POINTER_GUARD)
+        wrapped = valid(moved)
+        header.write_text('#define EARLY_VALUE ((19))\n')
+        changed = valid(moved)
+        assert changed[0] != wrapped[0], profile
+        assert valid(moved.replace('!Bytes', 'Bytes'))[0] != changed[0], profile
+        for operand, token in (('!missing', 'missing'), ('~Bytes', 'Bytes'), ('Bytes % 3', 'Bytes')):
+            check_error(world, source, moved.replace('!Bytes', operand), options,
+                        f'if ({operand})', token, 'invalid or unsupported C expression')
+        header.write_text('#define EARLY_VALUE (17)\n')
+        assert valid(moved) == wrapped, profile
+        assert valid(POINTER_GUARD) == original, profile
+        world.same_daemon(f'C23 pointer and unsigned-long returns in {profile}', pid)
 
 
 def check_static_arrays(world):
@@ -227,6 +271,7 @@ if __name__ == '__main__':
     world = Env(os.path.abspath(sys.argv[1]))
     try:
         check_static_arrays(world)
+        check_pointer_guards(world)
     finally:
         world.close()
     sys.exit(bool(failures))
