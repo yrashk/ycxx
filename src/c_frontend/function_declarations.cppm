@@ -6,6 +6,9 @@ import ycxx.ast;
 
 export namespace ycxx::c23 {
 
+// File-scope functions and objects share the static and extern rules.
+ast::Linkage file_scope_linkage(ast::DeclKind kind, ast::Storage storage, ast::Linkage prior);
+
 struct PrototypeSite {
   ast::QualType type;
   ast::Loc at;

@@ -34,6 +34,14 @@ bool supported_prototype(ast::Interners& in, ast::QualType type) {
 
 }  // namespace
 
+// N3096 and N3220 §6.2.2/3–5. With no storage class only a function
+// follows extern's inheritance rule. A plain object has external linkage.
+ast::Linkage file_scope_linkage(ast::DeclKind kind, ast::Storage storage, ast::Linkage prior) {
+  if (storage == ast::Storage::static_) return ast::Linkage::internal;
+  if (storage == ast::Storage::extern_ || kind == ast::DeclKind::function) return prior;
+  return ast::Linkage::external;
+}
+
 std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunctions::declare(
     const FunctionDeclaration& declaration) {
   using enum FunctionDeclarationProblem;
@@ -47,10 +55,8 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     return failure(unsupported_storage);
 
   const auto prior = groups_.find(declaration.name);
-  // A plain function declaration follows extern's inheritance rule. A written static
-  // declaration establishes internal linkage (N3096 and N3220 §6.2.2/3–5).
   const auto inherited = prior == groups_.end() ? ast::Linkage::external : prior->second.linkage;
-  const auto linkage = storage == ast::Storage::static_ ? ast::Linkage::internal : inherited;
+  const auto linkage = file_scope_linkage(ast::DeclKind::function, storage, inherited);
 
   if (prior != groups_.end()) {
     auto& group = prior->second;
