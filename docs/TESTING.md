@@ -135,6 +135,35 @@ for affected testing. See the mixed-object rules below.
 Mixed-input, ABI and incremental cases are tracked in the
 [C23 epic](https://github.com/yrashk/ycxx/issues/3414).
 
+### Procedural C workloads
+
+Run both checks from the repository root on x86-64 Linux with at least four
+available CPUs (#4082). Keep the JSON Lines output even when a check fails.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_procedural.py build/bin/ycxx
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_procedural_edits.py build/bin/ycxx
+```
+
+The first command runs 11 workloads, including a C library with a C++ consumer,
+in the spec, gcc and clang profiles. It emits 66 cold and resident results and
+uses one daemon across the matrix. The second emits 33 workload and profile
+results, each with a private daemon. Both require all rows to pass.
+
+The edit check first compares unmodified executables and diagnostics across
+one and four cold workers, a resident build and a warm repeat. It checks trace
+worker IDs against the requested limits. A small job may use fewer workers.
+Only a passing baseline proceeds to edits on disposable copies. The harness
+changes the final successful return in `main`, compares a located error and a
+repaired image with cold builds, and checks restoration. Watch mode must
+rebuild after a header edit and its reversal, with exit codes 41, 43 and 41.
+The mixed case renames both C functions through the shared header. The final
+build must reproduce the original image on the same daemon.
+
+These checks exercise YCXX compatibility profiles. Run the pinned peer and
+cross-compiler ABI checks separately. A missing input or failed baseline
+remains a failed row. Absent later stages provide no evidence for those edits.
+
 ### Published OpenMP examples
 
 Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus
