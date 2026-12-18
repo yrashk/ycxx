@@ -1634,12 +1634,29 @@ class Lowering {
       case Op::shl:
       case Op::lshr:
       case Op::ashr: {
-        // The amount takes the shifted operand's type; amounts are never negative without UB.
         auto t = result_type();
         if (!t) return fail(t.error());
-        ValueId amount = resize(in(n, 1), *t, false);
-        Op2 op = nd.op == Op::shl ? Op2::shl : nd.op == Op::lshr ? Op2::lshr : Op2::ashr;
-        out(n, 0, emit1(op, *t, {in(n, 0), amount}, {}, nd.flags));
+        const auto lhs = in(n, 0);
+        const auto written_amount = in(n, 1);
+        const auto amount_type = b_.peek().type(written_amount);
+        const auto width = l2::bits(*t);
+        const auto nonnegative_flag = bit(Flag::nonnegative_lhs);
+        ValueId amount = resize(written_amount, *t, false);
+        std::optional<ValueId> valid;
+        // L2 uses the left operand's width for the count. Don't let narrowing
+        // turn a wide invalid count into a valid one.
+        if (l2::bits(amount_type) > width) {
+          const auto limit = constant(amount_type, width);
+          valid = emit1(Op2::icmp, T::i1, {written_amount, limit}, {std::to_underlying(Pred::ult)});
+        }
+        if (nd.flags & nonnegative_flag) {
+          const auto nonnegative = emit1(Op2::icmp, T::i1, {lhs, constant(*t, 0)}, {std::to_underlying(Pred::sge)});
+          valid = valid ? emit1(Op2::and_, T::i1, {*valid, nonnegative}) : nonnegative;
+        }
+        // A shift by the type's width carries the precondition into L2 as poison.
+        if (valid) amount = emit1(Op2::select, *t, {*valid, amount, constant(*t, width)});
+        const auto op = nd.op == Op::shl ? Op2::shl : nd.op == Op::lshr ? Op2::lshr : Op2::ashr;
+        out(n, 0, emit1(op, *t, {lhs, amount}, {}, nd.flags & ~nonnegative_flag));
         return {};
       }
       case Op::neg: {
