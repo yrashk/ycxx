@@ -1,0 +1,98 @@
+# Historical regular-suite observations from the first native C build (#3428).
+# Each host reported the same named outcomes. The two macOS shards are disjoint.
+# Keep this independent of the checkout's test discovery and feature gates.
+revision = "4dbf7fe7e3328a628182b210270016ee83893e56"
+date = "2026-12-17"
+run = 50001724966
+
+[hosts]
+linux-x86_64 = [154129394852]
+linux-arm64 = [154129395118]
+darwin-arm64 = [154142733222, 154142733229]
+
+[[group]]
+title = "Preprocessing"
+stage = "preprocess"
+outcome = "PASS"
+cases = [
+    "own/c23/preprocess/embed-limit/nested-embed-limit.pp.c",
+    "own/c23/preprocess/embed/resource-bytes.pp.c",
+    "own/c23/preprocess/embed/status.pp.c",
+    "own/c23/preprocess/identifiers/identifier-token-forms.pp.c",
+    "own/c23/preprocess/identifiers/macro-identifier-equivalence.pp.c",
+    "own/c23/preprocess/phase2/adjacent.pp.c",
+    "own/c23/preprocess/phase2/space-before-newline.pp.c",
+    "own/c23/preprocess/phase3/digraph-boundary.pp.c",
+    "own/c23/preprocess/phase3/literal-boundaries.pp.c",
+    "own/c23/preprocess/phase3/number-character-boundary.pp.c",
+    "own/c23/preprocess/phase3/operator-word-macros.pp.c",
+    "own/c23/preprocess/phase3/scope-punctuator.pp.c",
+    "own/c23/preprocess/predefined-language.pp.c",
+]
+
+[[group]]
+title = "Syntax · valid programs"
+stage = "syntax"
+outcome = "UNSUPPORTED"
+cases = [
+    "own/c23/atomic/atomic-types.accept.c",
+    "own/c23/bit-precise/advertised-limit.accept.c",
+    "own/c23/bit-precise/literal-suffix-type.accept.c",
+    "own/c23/declarations/plain-char-tentative/compatible-char-tentative.accept.c",
+    "own/c23/declarations/scalar-specifiers/duplicate-qualifiers.accept.c",
+    "own/c23/declarations/scalar-specifiers/scalar-spellings.accept.c",
+]
+
+[[group]]
+title = "Syntax · required diagnostics"
+stage = "syntax"
+outcome = "UNSUPPORTED"
+cases = [
+    "own/c23/atomic/array-specifier.reject.c",
+    "own/c23/atomic/function-specifier.reject.c",
+    "own/c23/atomic/nested-specifier.reject.c",
+    "own/c23/atomic/qualified-specifier.reject.c",
+    "own/c23/bit-precise/above-advertised-limit.reject.c",
+    "own/c23/bit-precise/nonconstant-width.reject.c",
+    "own/c23/bit-precise/signed-width-one.reject.c",
+    "own/c23/bit-precise/unsigned-width-zero.reject.c",
+    "own/c23/declarations/scalar-specifiers/conflicting-sign.reject.c",
+    "own/c23/declarations/scalar-specifiers/duplicate-base.reject.c",
+    "own/c23/declarations/scalar-specifiers/floating-and-integer.reject.c",
+    "own/c23/declarations/scalar-specifiers/too-many-longs.reject.c",
+    "own/c23/first-native/cxx-reference-declarator.reject.c",
+    "own/c23/first-native/empty-parameter-list.reject.c",
+    "own/c23/first-native/pointer-qualifier-loss.reject.c",
+    "own/c23/initialization/empty-incomplete-array.reject.c",
+    "own/c23/initialization/nonconstant-array-designator.reject.c",
+    "own/c23/initialization/out-of-bounds-designator.reject.c",
+    "own/c23/initialization/unknown-member-designator.reject.c",
+    "own/c23/preprocess/embed/missing-resource.reject.c",
+    "own/c23/variably-modified/file-scope-vm-pointer.reject.c",
+    "own/c23/variably-modified/goto-into-vm-typedef.reject.c",
+    "own/c23/variably-modified/static-vla-object.reject.c",
+    "own/c23/variably-modified/vm-record-member.reject.c",
+    "wg14/c23/diagnostics/incompatible-file-scope-declarations.reject.c",
+]
+
+[[group]]
+title = "Execution"
+stage = "run"
+outcome = "UNSUPPORTED"
+cases = [
+    "own/c23/atomic/core-operations.run.c",
+    "own/c23/atomic/hosted-operations.run.c",
+    "own/c23/bit-precise/minimum-widths.run.c",
+    "own/c23/bit-precise/promotions-and-conversions.run.c",
+    "own/c23/first-native/boolean-short-circuit.run.c",
+    "own/c23/first-native/control-flow.run.c",
+    "own/c23/first-native/cxx-keywords-as-identifiers.run.c",
+    "own/c23/first-native/pointer-roundtrip.run.c",
+    "own/c23/first-native/scalar-call.run.c",
+    "own/c23/initialization/aggregate-designators.run.c",
+    "own/c23/initialization/array-designators.run.c",
+    "own/c23/initialization/empty-initializer.run.c",
+    "own/c23/variably-modified/adjusted-matrix-parameter.run.c",
+    "own/c23/variably-modified/automatic-vla-scope-exits.run.c",
+    "own/c23/variably-modified/typedef-bound-evaluation.run.c",
+]
