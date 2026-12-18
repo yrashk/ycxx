@@ -1224,6 +1224,20 @@ limits = "GCC parity is partial for this case because YCXX accepts the valid UTF
 evidence = ["tests/unit/pp/pp_test.cpp"]
 
 [[divergence]]
+id = "c23-complete-tentative-array-bound"
+status = "shared"
+mode_status = { spec = "unverified", gcc = "unverified", clang = "unverified" }
+reference = "ISO/IEC 9899:2024; N3096 §§6.2.7p3–4, 6.7.6.2p6, 6.9.2p2 and p5; N3220 §§6.2.7p3 and p5, 6.7.7.3p6, 6.9.3p2 and p5; AMD64 System V psABI e1ce098 §3.1.2; #3789"
+probe = "On x86-64 Linux, compile int rows[]; extern int rows[N]; for N = 3, 4 and 32 in strict C23. Confirm sizeof(rows) in the source and read the ELF size with -fcommon and -fno-common. Reverse the declarations and try a later complete tentative definition."
+spec = "Use the completed composite array type for its tentative definition. An extern-only declaration allocates no storage. Keep the AMD64 ABI alignment for the global object and the element alignment for its type."
+gcc = "Use the shared composite-type and storage rule."
+clang = "Use the shared composite-type and storage rule. Deliberately omit the peer's warning and one-element allocation for a tentative unknown-bound declaration followed only by a complete extern declaration."
+gcc_observed = "GCC 16.2.0 reports the complete source type and emits 12, 16 or 128 bytes for the three bounds under both options."
+clang_observed = "Clang 23.1.6 accepts the complete source type, warns that the tentative array is assumed to have one element, and emits four bytes under both options for the first declaration order. Reverse order and the tested later tentative declarations emit the full extent."
+limits = "One direct file-scope plain-int declarator with a positive literal or omitted bound. Initializers, evaluated array expressions, and the common-symbol option are separate features. The storage distinction does not change the C composite type."
+evidence = ["tests/daemon/c23_native_peers.py", "tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp", "tests/own/c23/declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c", "tests/own/c23/declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c"]
+
+[[divergence]]
 id = "c23-object-macro-whitespace"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
