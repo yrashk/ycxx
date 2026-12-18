@@ -404,25 +404,45 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   const std::vector<PTok>& pp = flat.tokens;
   const auto language = lex::source_language(s.config.standard);
   const bool c_language = language == lex::SourceLanguage::c;
-  std::map<FileId, lex::Source> number_sources;
+  std::map<FileId, lex::Source> literal_sources;
+  std::map<u16, std::vector<u32>> physical_lines;
+  auto lines_for = [&](u16 file) -> const std::vector<u32>& {
+    auto [entry, inserted] = physical_lines.try_emplace(file);
+    if (inserted) {
+      const Files::Content* content = s.files.content(flat.files[file]);
+      entry->second = line_starts(content ? std::string_view(content->text) : std::string_view());
+    }
+    return entry->second;
+  };
+  // Escape errors arrive in spelling order. Validate each token once,
+  // even if it contains many invalid escapes. Map entries are stable.
+  std::size_t checked_token = pp.size();
+  const lex::Source* checked_source = nullptr;
+  u32 logical_start = 0;
   auto report_at = [&](std::size_t i) {
     return [&, i](u32 offset, lex::LexDiag d, u64 a, u64 b) {
       const PTok& token = pp[i];
       const TokLoc loc = token.loc;
       Diag at{loc.file, loc.offset + offset, d, {a, b}, 0, std::nullopt};
-      if (c_language && token.tok.kind == Tk::pp_number && offset != 0) {
+      if (c_language && offset != 0 && (token.tok.kind == Tk::pp_number || token.tok.kind == Tk::string_lit)) {
         const std::string_view spelling = s.spellings.literal(token.tok.payload).spelling;
-        const FileId file = flat.files[loc.file];
-        // Prepare a map only for a numeric diagnostic that might cross a splice.
-        // The flat location still names the spelling, including a sourced macro token.
-        if (const auto* content = s.files.content(file);
-            content && loc.offset < content->text.size() && offset < spelling.size() &&
-            std::string_view(content->text).substr(loc.offset, std::size_t(offset) + 1).contains('\\')) {
-          std::vector<lex::LexDiagnostic> ignored;
-          const auto source = number_sources.try_emplace(file, content->text, ignored, false,
-                                                         detail::line_splicing(s.config)).first;
-          at.offset = detail::physical_spelling_byte(source->second, loc.offset, spelling, offset).value_or(at.offset);
+        if (checked_token != i) {
+          checked_token = i;
+          checked_source = nullptr;
+          const FileId file = flat.files[loc.file];
+          if (const auto* content = s.files.content(file);
+              content && loc.offset < content->text.size() &&
+              std::string_view(content->text).substr(loc.offset, spelling.size()).contains('\\')) {
+            std::vector<lex::LexDiagnostic> ignored;
+            const auto source = literal_sources.try_emplace(file, content->text, ignored, false,
+                                                           detail::line_splicing(s.config)).first;
+            if (const auto start = detail::logical_spelling_start(source->second, loc.offset, spelling)) {
+              checked_source = &source->second;
+              logical_start = *start;
+            }
+          }
         }
+        if (checked_source && offset < spelling.size()) at.offset = checked_source->physical(logical_start + offset);
       }
       // A warning is hidden where its token's outermost expansion is in a system header, as Clang
       // and GCC decide. One spelled in a system header's macro and expanded elsewhere is reported
@@ -439,6 +459,19 @@ Preprocessed to_region(Session& s, const Flat& flat) {
           at.offset = l.offset;
         }
       }
+      // The run can cross a #line directive. Use the failing spelling's
+      // adjustment, not the first token's. The table describes expansion
+      // sites, so it cannot remap a macro definition's spelling.
+      if (c_language && token.tok.kind == Tk::string_lit && loc.expansion == 0) {
+        const auto next = std::ranges::upper_bound(flat.line_deltas, i, {}, &Flat::LineDelta::at);
+        if (next != flat.line_deltas.begin()) {
+          const auto& change = *(next - 1);
+          const auto& starts = lines_for(at.file);
+          const auto line = std::ranges::upper_bound(starts, at.offset) - starts.begin();
+          at.presumed_line = static_cast<u32>(static_cast<std::int64_t>(line) + change.delta);
+          at.presumed_name = change.name;
+        }
+      }
       diags.emplace_back(u64(i) * 2 + 1, at);
     };
   };
@@ -447,7 +480,6 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     if (l.ud_suffix != lex::no_name) l.ud_suffix = tables.name(s.spellings.name(l.ud_suffix));
     return tables.literal(std::move(l));
   };
-  std::map<u16, std::vector<u32>> physical_lines;
   std::map<u32, u32> presumed_files;
   std::size_t next_delta = 0;
   Flat::LineDelta adjustment{};
@@ -461,18 +493,14 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     while (next_delta < flat.line_deltas.size() && flat.line_deltas[next_delta].at <= i)
       adjustment = flat.line_deltas[next_delta++];
     const TokLoc at = detail::source_line_site(flat.expansions, location, s.config.compatibility);
-    auto [entry, inserted] = physical_lines.try_emplace(at.file);
-    if (inserted) {
-      const Files::Content* content = s.files.content(flat.files[at.file]);
-      entry->second = line_starts(content ? std::string_view(content->text) : std::string_view());
-    }
-    const auto line = std::ranges::upper_bound(entry->second, at.offset) - entry->second.begin();
+    const auto& starts = lines_for(at.file);
+    const auto line = std::ranges::upper_bound(starts, at.offset) - starts.begin();
     r.presumed_lines.push_back(static_cast<u32>(static_cast<std::int64_t>(line) + adjustment.delta));
     if (flat.has_location_builtin) {
       const u32 name = adjustment.name.value_or(flat.file_names[at.file]);
       auto [file, fresh] = presumed_files.try_emplace(name, static_cast<u32>(r.presumed_files.size()));
       if (fresh) r.presumed_files.emplace_back(s.spellings.name(name));
-      r.presumed_sites.push_back({file->second, at.offset - entry->second[line - 1] + 1});
+      r.presumed_sites.push_back({file->second, at.offset - starts[line - 1] + 1});
     }
   };
   detail::OpenMpRequirements openmp_requirements(s.config.compatibility);
@@ -556,7 +584,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       for (u32 id : ids) run.push_back(&tables.literals[id]);
       lex::concatenate_strings(std::span<Literal*>(run), [&](std::size_t k, u32 offset, lex::LexDiag d, u64 a, u64 b) {
         report_at(i + k)(offset, d, a, b);
-      });
+      }, language);
       for (std::size_t k = i; k <= j; ++k) {
         pragmas.advance(k, emit_openmp);
         Tok t = pp[k].tok;

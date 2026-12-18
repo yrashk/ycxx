@@ -37,6 +37,10 @@ from process import Env, failures
 # N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.1, 6.5.6 and 6.7.10 (#3978, #4094).
 # Pack bytes in source order so a signed read, a word-scaled address or
 # a misplaced zero in the omitted tail changes the result.
+#
+# N3096 §§6.3.2.1 and 6.4.5 (#3968). Retain both pointers beyond
+# publish_text and intervening calls. Never write through the mutable
+# pointer or compare addresses of potentially pooled literal objects.
 CALLER = """int relay(int, int, int, int, int, int, int);
 long long accumulate(unsigned int, long long, unsigned int);
 long long advance(long long, long long, unsigned int);
@@ -53,6 +57,9 @@ void descending(int *, int);
 void histogram(const unsigned int *, int, unsigned int *);
 int leading_byte(unsigned char *);
 unsigned long byte_word(const unsigned char *, unsigned int);
+void retain_text(char *, const char *);
+int check_retained(void);
+void publish_text(void) { retain_text("A\\0B", ""); }
 int check_bytes(void) {
     unsigned char packet[] = {23, 128, 0, 255, 17};
     const unsigned char padded[7] = {3, 255, 128, 1};
@@ -104,9 +111,11 @@ int inspect(const int *p) { return *p; }
 int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
     int keys[] = {-15, -3, -3, -3, -3, 18, 99};
+    publish_text();
     if (check_bytes() != 0) return 24;
     if (check_sort() != 0) return 22;
     if (check_bins() != 0) return 23;
+    if (check_retained() != 1) return 25;
     if (check_ticks() != 12345) return 20;
     if (check_addresses(values, values + 1) != 1) return 21;
     if (last_match(keys + 7, 0, 99) != -1) return 12;
@@ -138,6 +147,11 @@ void save_mutable(void *);
 void save_const(const void *);
 void restore_mutable(int *);
 void restore_const(const int *);
+void save_text(char *, const char *);
+void retain_text(char *p, const char *q) { save_text(p, q); }
+int verify_text(const char *p, const char *q) {
+    return p[0] == 'A' && p[1] == 0 && p[2] == 'B' && p[3] == 0 && q[0] == 0;
+}
 int leading_byte(unsigned char *p) { return p[0]; }
 unsigned long byte_word(const unsigned char *bytes, unsigned int length) {
     unsigned long word = 0;
@@ -228,6 +242,16 @@ int value_tick(int digit) {
     return 99;
 }
 int read_ticks(void) { return ticks; }
+int verify_text(const char *, const char *);
+static const char *saved_text;
+static const char *saved_empty;
+void save_text(char *p, const char *q) {
+    saved_text = p;
+    saved_empty = q;
+}
+int check_retained(void) {
+    return saved_text && saved_empty && verify_text(saved_text, saved_empty);
+}
 static void *saved_mutable;
 static const void *saved_const;
 static int *restored_mutable;
@@ -268,11 +292,11 @@ def symbols(work, readelf, owner):
     caller = ('inspect', 'previous')
     provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
                 'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram',
-                'leading_byte', 'byte_word')
+                'leading_byte', 'byte_word', 'retain_text')
     for part, defined, imported in (
-        ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses')),
-        ('provider', provider, (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',
-                                         'restore_mutable', 'restore_const')),
+        ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained')),
+        ('provider', (*provider, 'verify_text'), (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',
+                                                      'restore_mutable', 'restore_const', 'save_text')),
     ):
         rows = native(work, readelf, '-Ws', f'{owner}-{part}.o').splitlines()
         for name in (*defined, *imported):
@@ -309,11 +333,21 @@ def check(world, host, readelf):
                 native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags,
                        '-c', f'{part}.c', '-o', f'peer-{part}.o')
             symbols(work, readelf, 'peer')
+            # A non-PIE reference to a string literal can use R_X86_64_32,
+            # which the native reader does not yet accept (#489). Keep the
+            # non-PIE system control and compare both linkers on the same
+            # PC-relative caller. The output executable remains non-PIE.
+            native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fPIE', *flags,
+                   '-c', 'caller.c', '-o', 'relative-caller.o')
             for caller, provider in (('ycxx', 'peer'), ('peer', 'ycxx')):
                 inputs = [f'{caller}-caller.o', f'{provider}-provider.o', 'peer-hooks.o']
                 print(level, *inputs, flush=True)
                 native(work, compiler, '-no-pie', *inputs, '-o', 'system')
                 execute(work / 'system', 42)
+                if caller == 'peer':
+                    inputs[0] = 'relative-caller.o'
+                    native(work, compiler, '-no-pie', *inputs, '-o', 'relative-system')
+                    execute(work / 'relative-system', 42)
                 driver_image(world, work, 'spec', ['-nostdlib', *inputs], work / 'native')
                 execute(work / 'native', 42)
     world.same_daemon('C23 native peer objects', pid)
