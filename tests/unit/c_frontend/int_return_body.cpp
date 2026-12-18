@@ -1494,6 +1494,36 @@ int main() {
     }
   }
 
+  // N3096 §§6.6, 6.8.4.2. Resolve nested conditional colons before
+  // consuming the label colon. Convert only after evaluating the ICE.
+  {
+    constexpr std::string_view text =
+        "int f(void) { switch (0UL) { "
+        "case 1 ? 0 ? 7 : 3 : 8: ; case 0 ? 8 : 0 ? 5 : 6: ; "
+        "case 1 || (9 / 0): ; case 0 && (1 << 32): ; "
+        "case (unsigned char)(250 + 20): ; case 0U - 1: ; "
+        "case 1ULL << 40: ; } return 0; }";
+    const auto input = pp::preprocess(text, "computed.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      const auto sw = in.ast.get<ast::Switch>(stmts.front().id);
+      const auto labels = in.ast.children(in.ast.get<ast::Compound>(sw.body.id).stmts);
+      const auto type = ast::builtin(in, ast::Builtin::unsigned_long);
+      std::vector<ast::ConstId> values;
+      for (const auto label : labels) values.push_back(in.ast.get<ast::Case>(label.id).value);
+      std::vector<ast::ConstId> expected;
+      for (const auto value : {3L, 6L, 1L, 0L, 14L, 4294967295L, 1099511627776L})
+        expected.push_back(ast::int_value(in, target, type, value));
+      check(values == expected, "fold each selected operand at its own width before widening the case");
+    }
+    const auto promoted = pp::preprocess(
+        "int f(void) { switch ((unsigned char)0) { case 0 - 1: ; case 250 + 5: ; } return 0; }", "promoted.c");
+    check(promoted.diags.empty() && analyze(promoted.region),
+          "promoting the control to int keeps negative one and 255 distinct");
+  }
+
   // N3096 §§6.8.1, 6.8.4.2. Case values use the promoted controlling
   // type. Consecutive labels and fallthrough are distinct entry edges.
   {
@@ -1984,6 +2014,12 @@ int main() {
                  IntReturnBodyProblem::duplicate_case, 11);
   expect_failure("int f(void) { switch(0L) { case -1u: ; case 4294967295L: ; } return 0; }",
                  IntReturnBodyProblem::duplicate_case, 11);
+  expect_failure("int f(void) { switch(0U) { case 0 - 1: ; case (1ULL << 32) - 1: ; } return 0; }",
+                 IntReturnBodyProblem::duplicate_case, 12);
+  expect_failure("int f(void) { switch(0) { case 1 ? 2 : 3 break; } return 0; }",
+                 IntReturnBodyProblem::expected_case_colon, 12);
+  expect_failure("int f(void) { switch(0) { case : ; } return 0; }",
+                 IntReturnBodyProblem::unsupported_case_value, 7);
   // YCXX currently cannot lower jumps past active initialized declarations.
   // Shadowing changes the declaration count even if the set of names is unchanged.
   expect_failure("int f(void) { int n=0; switch(n) { case 0: int n=2; case 1: break; } return n; }",
