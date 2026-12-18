@@ -133,18 +133,23 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       else slots.erase(name);
     }
   };
+  const auto integer_alias = [&](u32 offset) -> std::optional<ast::QualType> {
+    const auto alias = visible_typedef(begin + offset);
+    if (!alias || !integer_object(in.canonical(*alias))) return std::nullopt;
+    return alias;
+  };
   const auto starts_declaration = [&](u32 at) {
     return kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_signed || kind(at) == kw_unsigned ||
            kind(at) == kw_char || kind(at) == kw_short || kind(at) == kw_bool || kind(at) == kw_const ||
-           kind(at) == kw_void;
+           kind(at) == kw_void || (kind(at) == identifier && integer_alias(at));
   };
   u32 remaining_elements = max_array_elements;
   // A single token can generate a literal node per decoded byte.
   auto remaining_string_nodes = ast::max_node_index - 8 * tokens.size();
   struct Initializer {
     ast::QualType type;
-    ast::NodeId node;
-    u32 at;
+    ast::NodeId node = ast::NodeId::none;
+    u32 at = 0;
   };
   const auto array_initializer = [&](ast::NameId name, ast::QualType element, u32& pos)
       -> std::expected<Initializer, IntReturnBodyError> {
@@ -168,8 +173,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(pos) != r_square) return failure(unsupported_local_declarator, pos);
     }
     ++pos;
-    if (kind(pos) == semi || kind(pos) == comma || kind(pos) == eof || kind(pos) == r_brace)
-      return failure(missing_local_initializer, pos);
+    if (kind(pos) == semi || kind(pos) == comma) {
+      if (!count) return failure(missing_local_initializer, pos);
+      remaining_elements -= count;
+      return Initializer{sema::Types(in, target).array(element, count)};
+    }
+    if (kind(pos) == eof || kind(pos) == r_brace) return failure(expected_semicolon, pos);
     if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
     const u32 init = ++pos;
     // N3096 §§6.7.10/12, 6.3.1.3. Convert as for assignment to the
@@ -242,10 +251,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto scalar_initializer = [&](ast::NameId name, ast::QualType type, u32& pos)
       -> std::expected<Initializer, IntReturnBodyError> {
-    if (kind(pos) == semi || kind(pos) == comma || kind(pos) == eof || kind(pos) == r_brace)
-      return failure(missing_local_initializer, pos);
+    if (kind(pos) == semi || kind(pos) == comma) return Initializer{type};
+    if (kind(pos) == eof || kind(pos) == r_brace) return failure(expected_semicolon, pos);
     if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
     const u32 init = ++pos;
+    if (kind(pos) == l_brace && kind(pos + 1) == r_brace) {
+      // Empty initialization supplies arithmetic zero or a null pointer
+      // (N3096 §6.7.10/11, N3220 §6.7.11/11).
+      pos += 2;
+      const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
+      return Initializer{type, builder.add(ast::ValueInit{info}, 2), init};
+    }
     // Only an outer comma separates declarators. A conditional's middle
     // operand is an expression even without parentheses (N3096 §6.5.15).
     u32 depth = 0, questions = 0;
@@ -290,14 +306,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
     BuiltinSpecifiers specs;
     u32 pos = at;
-    while (specs.add(kind(pos), pos)) ++pos;
+    while (specs.add(kind(pos), pos, LookupTypedef{integer_alias})) ++pos;
     const auto resolved = specs.resolve(in);
     if (!resolved) return failure(unsupported_local_declarator, resolved.error().token);
     if (!*resolved) return failure(unsupported_local_declarator, at);
     std::vector<ast::Child> vars;
     while (true) {
       const u32 first = vars.empty() ? at : pos;
-      auto type = **resolved;
+      auto type = in.canonical(**resolved);
       const bool pointer = kind(pos) == star;
       if (pointer) {
         const auto star_at = pos++;
@@ -323,8 +339,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
       locals[index].type = init->type;
-      const auto var = builder.add(ast::LocalVar{index, {init->node, init->at - first}, ast::EntityId::none},
-                                   pos + 1 - first);
+      // N3096 §6.7.10/11. Omitting an initializer leaves automatic
+      // storage indeterminate, even on a later entry to the same block.
+      ast::Child initializer;
+      if (init->node == ast::NodeId::none) locals[index].flags |= ast::local_flag::indeterminate;
+      else initializer = {init->node, init->at - first};
+      const auto var = builder.add(ast::LocalVar{index, initializer, ast::EntityId::none}, pos + 1 - first);
       locals[index].decl = var;
       vars.push_back({var, first - at});
       if (kind(pos++) == semi) break;

@@ -755,6 +755,23 @@ void sizeof_typedef_names() {
     return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena)
         .transform(function_declarations);
   };
+  {
+    const auto local_types = pp::preprocess(session,
+        "#include \"sizeof-types.h\"\n"
+        "int probe(void) { { int Capacity; Capacity = 4; } "
+        "Capacity n; n = 8; for (Capacity i; n; --n) { i = n; } return n; }", file);
+    const auto functions = analyze(local_types.region);
+    check(local_types.diags.empty() && functions && functions->size() == 1 && functions->front().definition,
+          "an uninitialized local hides the typedef until its scope ends");
+    if (functions && functions->size() == 1 && functions->front().definition) {
+      const auto slots = in.seqs.elements(functions->front().definition->body.locals);
+      const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+      check(slots.size() == 3 && slots[0].type == ast::builtin(in, ast::Builtin::int_) &&
+            slots[1].type == wide && slots[2].type == wide &&
+            std::ranges::all_of(slots, [](const auto& slot) { return bool(slot.flags & ast::local_flag::indeterminate); }),
+            "the restored alias supplies both block and for-clause types without inventing initializers");
+    }
+  }
   const auto input = pp::preprocess(session,
       "#include \"sizeof-types.h\"\n"
       "int direct(void) { return sizeof(Capacity); }\n"
@@ -2302,7 +2319,7 @@ int main() {
     return has_return_problem(error, unsupported_local_declarator);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(void) { unsigned char b; return b; }", ";", {}, [](auto error) {
+      "int f(void) { unsigned char b = ; return 1; }", ";", {}, [](auto error) {
     return has_return_problem(error, missing_local_initializer);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -2337,12 +2354,14 @@ int main() {
   for (const auto& [declaration, token, problem] : std::array{
            BadArray{R"(char a[1] = "ab";)", R"("ab")", unsupported_local_initializer},
            BadArray{"char *a = a;", "a", self_initializer},
-           BadArray{"char *a;", ";", missing_local_initializer},
+           BadArray{"char *a = ;", ";", missing_local_initializer},
            BadArray{"int a[0] = {};", "0", unsupported_local_declarator},
            BadArray{"int a[4097] = {};", "4097", unsupported_local_declarator},
            BadArray{"int a[4095] = {}, b[2] = {};", "2", unsupported_local_declarator},
            BadArray{"int a[2 = {1};", "=", unsupported_local_declarator},
-           BadArray{"int a[2];", ";", missing_local_initializer},
+           BadArray{"int a[];", ";", missing_local_initializer},
+           BadArray{"int a[], b;", ",", missing_local_initializer},
+           BadArray{"int a[4095], b[2];", "2", unsupported_local_declarator},
            BadArray{"short a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"bool a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"long a[1] = {1};", "[", unsupported_local_declarator},

@@ -1,5 +1,6 @@
 import std;
 import ycxx.ast;
+import ycxx.ir;
 import ycxx.lex;
 import ycxx.obj;
 import ycxx.pipeline;
@@ -48,6 +49,63 @@ void equivalent_loop(std::string_view program) {
   const auto c = lower(tu, ycxx::lex::SourceStandard::c23, "loop.c", "");
   const auto cpp = lower(pl::TuId{1}, ycxx::lex::SourceStandard::cxx26, "loop.cpp", "extern \"C\" ");
   check(!c.empty() && c == cpp, std::format("C and C++ produce equivalent loop L1 for {}", program));
+}
+
+// N3096 §6.7.10/11 and [basic.indet]. Switch the same declaration
+// between modes, keeping C linkage. Every read follows a first store.
+void automatic_storage() {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-while/automatic.c";
+  pl::Session warm;
+  const auto check_fill = [&](bool cpp, std::string initializer, ir::Init initial, int stores) {
+    pp::Config config;
+    config.target = &ycxx::ast::x86_64_linux;
+    config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+    const auto text = std::format("{}int sample(void) {{ int x{}; x = 7; return x; }}",
+                                  cpp ? "extern \"C\" " : "", initializer);
+    warm.set_source(tu, file, text, "while-assignment.o", {}, config);
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    check(!unit.front_failed && unit.functions.size() == 1, text);
+    if (unit.front_failed || unit.functions.size() != 1) return;
+    const auto& lowered = warm.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    check(lowered.body && !lowered.error && ir::verify(*lowered.body), text);
+    if (!lowered.body) return;
+    const auto& graph = *lowered.body;
+    const auto alloc = std::ranges::find(graph.nodes, ir::Op::alloc, &ir::Node::op);
+    check(alloc != graph.nodes.end() && std::ranges::count(graph.nodes, ir::Op::store, &ir::Node::op) == stores,
+          "only a written scalar initializer and the first assignment can issue stores");
+    if (alloc == graph.nodes.end()) return;
+    const auto words = graph.imms_of(ir::NodeId(alloc - graph.nodes.begin()));
+    check(words.size() == 3 && words[2] == std::to_underlying(initial), text);
+  };
+  check_fill(false, "", ir::Init::indeterminate, 1);
+  check_fill(true, "", ir::Init::erroneous, 1);
+  check_fill(false, " = 0", ir::Init::indeterminate, 2);
+  check_fill(false, " = {}", ir::Init::zero, 1);
+  check_fill(false, "", ir::Init::indeterminate, 1);
+
+  // N3096 §§6.2.1 and 6.8.5.3. Each entry creates a new inner slot.
+  const std::string nested =
+      "typedef int Index; int main(void) { Index sum = {}; "
+      "for (Index i, n = 3; n; --n) { i = n; "
+      "for (Index j; i; --i) { j = i; sum += j; } } "
+      "for (Index j; 0; ) ; return sum; }";
+  source(warm, file, nested);
+  const auto original = image(warm);
+  check(original.has_value(), "lower first stores in nested loops and an unused zero-trip loop slot");
+  auto broken = nested;
+  broken.insert(broken.find("; i;"), " =");
+  source(warm, file, broken);
+  const auto& error = warm.get<pl::TuFront>(tu);
+  check(error.has_errors() && error.messages.size() == 1 &&
+        error.messages.front().offset == broken.find("; i;") &&
+        error.messages.front().text == "expected an initializer for this C local" && !image(warm),
+        "a missing expression after an equals sign blocks the previous executable");
+  source(warm, file, nested);
+  pl::Session cold;
+  source(cold, file, nested);
+  check(original && image(warm) == original && image(cold) == original,
+        "removing the dangling equals sign restores the cold native image");
 }
 
 void resident(const std::optional<std::filesystem::path>& output) {
@@ -199,6 +257,7 @@ int main(int argc, char** argv) {
                     "case 1: ++n; break; default: n = 0; } ++n; break; default: n = 7; } return n; }");
     equivalent_loop("int l1_labels(void) { int n = 2; switch (n) { case -1: case +2: ++n; "
                     "case 5: n += 3; break; default: ; } return n; }");
+    automatic_storage();
     hosted_main_fallthrough();
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
   }
