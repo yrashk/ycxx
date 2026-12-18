@@ -2698,6 +2698,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Make a mixed-language peer test prove both language modes.** A C23 companion can check
+  `__STDC_VERSION__` and `__cplusplus` before exporting an ordinary C symbol. Give its C++
+  companion the same filename stem and call both functions to expose peer object overwrites.
+  [#3786](https://github.com/yrashk/ycxx/issues/3786)
+
 - **Replay a resource lookup in its original search path.** An explicit
   resource directory can select different bytes from an identically spelled
   include. Replay lookups and misses against the same ordered directories.

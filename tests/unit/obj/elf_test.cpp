@@ -132,6 +132,48 @@ void rejects(std::string_view reason, const obj::object& o) {
   check(!result && result.error().contains(reason), reason);
 }
 
+// AMD64 psABI §4.4.1. R_X86_64_32S is type 11, distinct from the
+// zero-extending type 10. The signed addend lives in Elf64_Rela.
+void signed_word_relocation() {
+  obj::object input;
+  input.name = "signed-word.o";
+  input.arch = obj::target::x86_64_linux;
+  const auto text = input.add_section(obj::standard_section::text);
+  const auto symbol = input.reference("target");
+  auto& code = input.sections[text];
+  code.emit(std::array<std::uint8_t, 1>{0x90});
+  code.emit32(0);
+  code.relocate(obj::reloc_kind::abs32, symbol, -17);
+  const auto file = obj::elf::write_object(input);
+  check(file.has_value(), file ? "write a signed absolute word at the end of .text" : file.error());
+  if (!file) return;
+  if (file->size() < 3 * 64 || field(*file, 40, 8) > file->size() - 3 * 64)
+    return check(false, "the signed word object's section headers fit the file");
+  const auto header = field(*file, 40, 8) + 2 * 64;
+  const auto rela = field(*file, header + 24, 8);
+  if (rela > file->size() - 24) return check(false, "the signed RELA record fits the file");
+  check(field(*file, header + 4, 4) == 4 && field(*file, header + 32, 8) == 24 &&
+        field(*file, header + 44, 4) == 1 && field(*file, rela, 8) == 1 &&
+        field(*file, rela + 8, 4) == 11 && field(*file, rela + 12, 4) == 1 &&
+        field(*file, rela + 16, 8) == static_cast<std::uint64_t>(-17),
+        "the .text RELA record encodes offset, type 11, symbol and a negative addend");
+  const auto read = obj::elf::read_object(*file, input.name);
+  check(read && *read == input, "round-trip the signed word without widening its field");
+
+  auto malformed = *file;
+  set_field(malformed, rela, 8, 2);
+  const auto short_field = obj::elf::read_object(malformed, input.name);
+  check(!short_field && short_field.error().contains("relocation lies outside its section"),
+        "three remaining bytes cannot hold R_X86_64_32S");
+  malformed = *file;
+  set_field(malformed, rela + 8, 4, 10);
+  const auto unsigned_word = obj::elf::read_object(malformed, input.name);
+  check(!unsigned_word && unsigned_word.error().contains("unsupported x86-64 relocation type 10"),
+        "an unsigned absolute word in .text cannot be treated as R_X86_64_32S");
+  code.bytes.pop_back();
+  rejects("relocation outside section", input);
+}
+
 void rtti_name_group() {
   constexpr std::string_view signature = "_ZTS9RttiProbe";
   constexpr std::string_view name_bytes("9RttiProbe\0", 11);
@@ -766,6 +808,7 @@ int main(int argc, char** argv) {
       check(bool(out), "write ELF fixture");
     }
   }
+  signed_word_relocation();
   read_large_offsets();
   read_shared_names();
   read_function_symbols();
