@@ -410,6 +410,8 @@ extern "C" {
   unsigned char writable[16] = {2};
   const int *slots[2];
   extern const volatile int registers[4] = {3};
+  extern const volatile int status = 1;
+  volatile int samples[4] = {5};
   extern const Cache caches[4] = {{4}, {3}, {2}, {1}};
   int next_value();
   extern const int startup[4] = {next_value()};
@@ -446,7 +448,9 @@ extern "C" {
     placement("writable", S::data, 16);
     // [basic.type.qualifier], [dcl.type.cv], [basic.start.dynamic].
     placement("slots", S::bss, 16);
-    placement("registers", S::data, 16);
+    placement("registers", S::rodata, 16);
+    placement("status", S::rodata, 4);
+    placement("samples", S::data, 16);
     placement("caches", S::data, 16);
     placement("startup", S::bss, 16);
   }
