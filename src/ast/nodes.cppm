@@ -62,7 +62,7 @@ struct Unary {
 };
 
 // The binary operators whose operands are unsequenced ([intro.execution]).
-enum class BinaryOp : u8 { mul, div, rem, add, sub, lt, gt, le, ge, eq, ne, bit_and, bit_xor, bit_or };
+enum class BinaryOp : u8 { mul, div, rem, add, sub, lt, gt, le, ge, eq, ne, bit_and, bit_xor, bit_or, shl, shr };
 
 struct Binary {
   static constexpr u8 rewritten_three_way = 0x80;  // The built-in comparison with a synthesized zero.
@@ -114,6 +114,16 @@ struct Assign {
   [[=sequenced(1)]] Child lhs;
   [[=sequenced(0)]] Child rhs;
   QualType computation;
+};
+
+// A simple C assignment to a nonvolatile scalar outside a bit-field. The store
+// follows the operand value computations. The right operand has already been
+// converted to the unqualified destination type and supplies the prvalue result
+// (N3096 §§6.5.16, 6.5.16.1, N3220 §§6.5.17.1–2).
+struct ScalarAssign {
+  ExprInfo info;
+  [[=unsequenced]] Child lhs;
+  [[=unsequenced]] Child rhs;
 };
 
 // `c ? a : b` ([expr.cond]): the condition is sequenced before the operand that is evaluated,
@@ -1184,7 +1194,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
                           OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten, OpenMpScope, OpenMpOrdered, OpenMpOrderedLoop>;
 
-using Nodes = BaseNodes::append<ExpansionStmt, UnsequencedCall>;
+using Nodes = BaseNodes::append<ExpansionStmt, UnsequencedCall, ScalarAssign>;
 static_assert(Nodes::size < max_node_kinds);
 
 template <class T>

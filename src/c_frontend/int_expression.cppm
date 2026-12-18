@@ -3,6 +3,7 @@ export module ycxx.c23.int_expression;
 
 import std;
 import ycxx.ast;
+import ycxx.c23.builtin_specifiers;
 import ycxx.pp;
 
 export namespace ycxx::c23 {
@@ -11,9 +12,12 @@ enum class IntExpressionProblem {
   invalid_range,
   expected_expression,
   expected_close_paren,
+  expected_conditional_colon,
   unsupported_token,
   unsupported_unary_operator,
   unsupported_infix_operator,
+  invalid_assignment_target,
+  unsupported_assignment_effect,
   unsupported_literal_type,
   unresolved_identifier,
   unsupported_identifier_operand,
@@ -26,6 +30,14 @@ enum class IntExpressionProblem {
   unsupported_character_code_unit,
   unsupported_character_spelling,
   nested_too_deeply,
+  unsupported_body_int_cast_type,
+  unsupported_sizeof_operand,
+  invalid_sizeof_type,
+  incomplete_sizeof_type,
+  nonzero_pointer_comparison,
+  nonzero_null_pointer_cast,
+  nonzero_pointer_assignment,
+  unsupported_pointer_assignment,
 };
 
 enum class DirectIntCallProblem {
@@ -40,6 +52,9 @@ enum class DirectIntCallProblem {
   unsupported_address_operand,
   incompatible_address_argument,
   pointer_argument_requires_address,
+  nonzero_pointer_argument,
+  nullptr_requires_pointer,
+  discarded_pointer_qualifiers,
   invalid_integer_constant,
   wrong_argument_count,
   unexpected_token_after_call,
@@ -60,9 +75,14 @@ struct IntExpression {
   ast::NodeId node;
   ast::QualType type;
   ast::ValueCategory category = ast::ValueCategory::prvalue;
+  // The type before array conversion for sizeof. Only parentheses carry it forward.
+  std::optional<ast::QualType> array_type = std::nullopt;
+  // Keep a written integer literal or nullptr through grouping and the
+  // explicit (void *) cast of zero, never through folding or a store.
+  std::optional<ast::u32> literal_token = std::nullopt;
 };
 
-// Resolve a name to the body slot of a scoped integer object.
+// Resolve a name to the body slot of a scoped scalar object.
 using ResolveIntLocal = std::function_ref<std::expected<ast::u32, IntExpressionProblem>(ast::NameId)>;
 
 using LookupReturnFunction = std::function_ref<const ast::DeclSema*(ast::NameId)>;
@@ -77,9 +97,22 @@ struct IntCallContext {
   std::span<const ast::LocalRec> locals;
   std::function_ref<bool(ast::NameId)> hidden;
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
+  std::optional<LookupTypedef> lookup_typedef = std::nullopt;
+  bool allow_evaluated_effects = true;
+  // Apply assignment conversion to the complete pointer initializer or RHS.
+  std::optional<ast::QualType> pointer_destination = std::nullopt;
 };
 
+// Element types shared by local arrays and adjusted object pointers.
+// Array, call ABI and scalar local admission are independent.
+bool admitted_array_element(const ast::Interners& in, ast::QualType element);
+bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
+bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
+bool modifiable_local_integer(const ast::Interners& in, ast::QualType type);
+
+// Only the outermost call in an expression statement can discard a void result.
+enum class ExpressionUse { integer_value, integer_call, discarded_call };
 
 // Analyze the whole [begin, end) expression, before the region's EOF. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,
@@ -87,7 +120,27 @@ bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
 std::expected<IntExpression, IntExpressionError> analyze_int_expression(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::optional<ResolveIntLocal> resolve = std::nullopt,
-    const IntCallContext* calls = nullptr);
+    const IntCallContext* calls = nullptr, ExpressionUse use = ExpressionUse::integer_value);
+
+// Consume a complete assignment RHS or direct call, stopping only at the
+// enclosing comma or end. Both next and diagnostics are region token indices.
+struct CommaOperand {
+  IntExpression expression;
+  ast::u32 next;
+};
+std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
+    ast::Interners& in, ast::Builder& builder, const ast::Target& target,
+    const pp::Region& region, ast::u32 begin, ast::u32 end, ResolveIntLocal resolve,
+    const IntCallContext& calls, ExpressionUse use);
+
+// Initialization and simple assignment use the same unqualified value type.
+ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder, IntExpression value,
+                                ast::QualType destination);
+
+// For a checked modifiable object. Pointer values must already have
+// undergone the destination conversion. The result is a C prvalue.
+IntExpression assign_scalar(const ast::Interners& in, ast::Builder& builder, IntExpression object,
+                            IntExpression value, ast::u32 rhs_at, ast::u32 width);
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
 

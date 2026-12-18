@@ -3,6 +3,7 @@ import std;
 import ycxx.ast;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.int_expression;
+import ycxx.lex;
 import ycxx.pp;
 import ycxx.unit;
 
@@ -68,6 +69,61 @@ int main() {
       check(node.info.type == int_type && node.info.category == ast::ValueCategory::prvalue &&
             node.value == ast::int_value(in, target, int_type, expected[i]), "keep each typed literal in argument order");
     }
+  }
+
+  // N3096 §§6.4.5, 6.3.2.1, 6.3.2.3, 6.5.2.2. Mirror the narrow cases
+  // in sema's C++ string_literal_elements_and_decay. C adds const only
+  // after decay when the destination pointer requires it.
+  const auto char_type = ast::builtin(in, ast::Builtin::char_);
+  const auto char_pointer = ast::pointer_to(in, char_type);
+  const auto const_chars = ast::pointer_to(in, ast::with_cv(char_type, ast::Cv::const_));
+  auto text_function = decl;
+  const auto formals = std::array{char_pointer, const_chars, char_pointer, const_chars};
+  text_function.type = ast::function_type(in, int_type, formals, {.linkage = ast::LangLinkage::c});
+  constexpr std::string_view text_source = R"(return callee("Q", "", "A\0B", "\x41" "\000" "B");)";
+  pp::DiskHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  const auto text_input = pp::preprocess(session, text_source, "text.c");
+  const auto text_call = analyze(text_input.region, text_function);
+  check(text_input.diags.empty() && text_call, "pass C strings to both char and const char pointer formals");
+  if (text_call) {
+    const ast::Red text_root(in.ast, builder.commit(*text_call), 1);
+    const auto args = in.ast.children(text_root.get<ast::Call>().args);
+    const std::array expected{std::vector<ast::u32>{'Q', 0}, std::vector<ast::u32>{0},
+                              std::vector<ast::u32>{'A', 0, 'B', 0}, std::vector<ast::u32>{'A', 0, 'B', 0}};
+    const std::array spellings{R"("Q")", R"("")", R"("A\0B")", R"("\x41")"};
+    std::vector<ast::ConstId> constants;
+    check(args.size() == expected.size() && text_root.width() == 12, "retain the full call and adjacent spellings");
+    for (std::size_t i = 0; i < args.size() && i < expected.size(); ++i) {
+      const auto width = i == 3 ? 3u : 1u;
+      auto id = args[i].id;
+      if (formals[i] == const_chars) {
+        const auto qualify = in.ast.get<ast::ImplicitConversion>(id);
+        check(qualify.conversion == ast::ConversionKind::qualification && qualify.info.type == const_chars &&
+              qualify.operand.at == 0 && in.ast.width(id) == width, "add pointee const after C array decay");
+        id = qualify.operand.id;
+      }
+      const auto decay = in.ast.get<ast::ImplicitConversion>(id);
+      check(decay.conversion == ast::ConversionKind::array_to_pointer && decay.info.type == char_pointer &&
+            decay.info.category == ast::ValueCategory::prvalue && decay.operand.at == 0 &&
+            in.ast.width(id) == width && in.ast.width(decay.operand.id) == width &&
+            text_input.region.site(text_root.offset() + args[i].at).offset == text_source.find(spellings[i]),
+            spellings[i]);
+      if (!in.ast.is<ast::Literal>(decay.operand.id)) continue;
+      const auto literal = in.ast.get<ast::Literal>(decay.operand.id);
+      const auto value = in.values.get<ast::VString>(literal.value);
+      const auto array = in.types.get<ast::TArray>(literal.info.type);
+      check(literal.info.category == ast::ValueCategory::lvalue && array.elem == char_type &&
+            value.type == literal.info.type && array.bound != ast::ConstId::none &&
+            ast::int_bits(in, array.bound) == ast::Bits128{expected[i].size(), 0} &&
+            std::ranges::equal(in.seqs.elements(value.units), expected[i]), spellings[i]);
+      constants.push_back(literal.value);
+    }
+    check(constants.size() == 4 && constants[2] == constants[3],
+          "equivalent decoded sequences share a constant across different spellings and argument qualifiers");
   }
 
   const auto saved = in.names.intern("saved");
@@ -189,6 +245,70 @@ int main() {
     }
   }
 
+  // N3096 §§6.3.2.3, 6.4.4.1, 6.4.4.5 and 6.5.2.2.
+  const auto void_pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, ast::Cv::const_));
+  auto nullable = decl;
+  nullable.type = ast::function_type(in, int_type, std::array{void_pointer, const_pointer, int_type},
+                                    {.linkage = ast::LangLinkage::c});
+  constexpr std::string_view null_source = "return callee(nullptr, nullptr, 7);";
+  const auto null_input = pp::preprocess(session, null_source, "null-call.c");
+  const auto null_call = analyze(null_input.region, nullable);
+  check(null_input.diags.empty() && null_call, "nullptr can supply qualified void and ordinary pointer parameters");
+  if (null_call) {
+    const ast::Red call_at(in.ast, builder.commit(*null_call), 1);
+    const auto args = in.ast.children(call_at.get<ast::Call>().args);
+    check(args.size() == 3 && call_at.width() == 8, "keep both null arguments and the following ordinary int");
+    if (args.size() == 3) {
+      for (std::size_t i = 0; i < 2; ++i) {
+        const auto& arg = args[i];
+        const auto conversion = in.ast.get<ast::ImplicitConversion>(arg.id);
+        const auto literal = in.ast.get<ast::Literal>(conversion.operand.id);
+        const auto written = null_input.region.locs[call_at.offset() + arg.at].offset;
+        check(conversion.conversion == ast::ConversionKind::null_pointer &&
+              conversion.info.type == (i == 0 ? void_pointer : const_pointer) &&
+              conversion.operand.at == 0 && literal.info.type == ast::builtin(in, ast::Builtin::nullptr_t) &&
+              literal.info.category == ast::ValueCategory::prvalue && in.values.is<ast::VNullptr>(literal.value) &&
+              in.ast.width(arg.id) == 1 && arg.at == 2 + i * 2 &&
+              written == (i == 0 ? null_source.find("nullptr") : null_source.rfind("nullptr")),
+              "convert the typed nullptr at each written token to its exact formal type");
+      }
+      check(in.ast.get<ast::Literal>(args[2].id).value == ast::int_value(in, target, int_type, 7),
+            "the matching int argument retains its value");
+    }
+  }
+
+  struct ZeroSuffix {
+    std::string_view spelling;
+    ast::Builtin type;
+  };
+  constexpr std::array suffixes{
+      ZeroSuffix{"", ast::Builtin::int_}, ZeroSuffix{"u", ast::Builtin::unsigned_int},
+      ZeroSuffix{"L", ast::Builtin::long_}, ZeroSuffix{"UL", ast::Builtin::unsigned_long},
+      ZeroSuffix{"ll", ast::Builtin::long_long}, ZeroSuffix{"uLL", ast::Builtin::unsigned_long_long},
+  };
+  for (const auto digits : {"0", "0'0", "0b0'0", "0X0'0"}) {
+    for (const auto [suffix, builtin] : suffixes) {
+      const auto text = std::format("return callee({}{}, nullptr, 7);", digits, suffix);
+      const auto input = pp::preprocess(session, text, "zero-call.c");
+      const auto zero_call = analyze(input.region, nullable);
+      check(input.diags.empty() && zero_call.has_value(), text);
+      if (!zero_call) continue;
+      const auto zero_root = builder.commit(*zero_call);
+      const auto args = in.ast.children(in.ast.get<ast::Call>(zero_root).args);
+      if (args.size() != 3) { check(false, text); continue; }
+      const auto converted = in.ast.get<ast::ImplicitConversion>(args[0].id);
+      const auto literal = in.ast.get<ast::Literal>(converted.operand.id);
+      const auto type = ast::builtin(in, builtin);
+      const auto null = in.ast.get<ast::ImplicitConversion>(args[1].id);
+      check(converted.conversion == ast::ConversionKind::null_pointer && converted.info.type == void_pointer &&
+            converted.operand.at == 0 && args[0].at == 2 && in.ast.width(args[0].id) == 1 &&
+            input.region.locs[1 + args[0].at].offset == text.find(digits) &&
+            literal.info.type == type && literal.value == ast::int_value(in, target, type, 0) &&
+            in.values.is<ast::VNullptr>(in.ast.get<ast::Literal>(null.operand.id).value),
+            "preserve the ordinary zero literal's exact type, span and null conversion beside nullptr");
+    }
+  }
+
   auto no_params = decl;
   no_params.type = ast::function_type(in, int_type, {}, {.linkage = ast::LangLinkage::c});
   const auto empty = pp::preprocess("return callee();", "empty.c");
@@ -199,7 +319,7 @@ int main() {
   auto reject = [&](std::string_view expression, const ast::DeclSema& candidate, DirectIntCallProblem problem,
                     ast::u32 relative, std::optional<c23::ResolveIntLocal> locals = std::nullopt,
                     std::optional<c23::ResolveIntLocal> address_locals = std::nullopt) {
-    const auto input = pp::preprocess(std::format("return {};", expression), "reject.c");
+    const auto input = pp::preprocess(session, std::format("return {};", expression), "reject.c");
     const auto before = builder.draft_count();
     const auto rejected = analyze(input.region, candidate, locals, address_locals);
     check(!rejected && rejected.error().problem == problem && rejected.error().token == 1 + relative, expression);
@@ -229,9 +349,21 @@ int main() {
   auto with_pointer = decl;
   with_pointer.type = ast::function_type(in, int_type, std::array{int_type, pointer}, {.linkage = ast::LangLinkage::c});
   const c23::ResolveIntLocal slot{resolve};
+  reject(R"(callee("Q", L"x", "A", "B"))", text_function, unsupported_argument, 4);
+  reject(R"(callee(4,"Q"))", with_pointer, incompatible_address_argument, 4);
+  reject(R"(callee("Q",7))", decl, unsupported_argument, 2);
   reject("callee(4,&saved)", decl, incompatible_address_argument, 4, slot, slot);
   reject("callee(4,saved)", with_pointer, pointer_argument_requires_address, 4, slot, slot);
-  reject("callee(4,0)", with_pointer, pointer_argument_requires_address, 4, slot, slot);
+  reject("callee(4,1U)", with_pointer, nonzero_pointer_argument, 4);
+  reject("callee(4,(1ULL))", with_pointer, nonzero_pointer_argument, 5);
+  reject("callee((nullptr),7)", decl, nullptr_requires_pointer, 3);
+  // N3096 §6.4.4.1 permits the bit-precise uwb suffix. The C++ size suffix z is invalid in C.
+  reject("callee(4,0uwb)", with_pointer, unsupported_argument, 4);
+  reject("callee(4,0z)", with_pointer, invalid_integer_constant, 4);
+  reject("callee(4,nullptr+1)", with_pointer, unsupported_argument, 5);
+  // More general integer constant expressions are deferred.
+  reject("callee(4,5-5)", with_pointer, pointer_argument_requires_address, 4);
+  reject("callee(4,false)", with_pointer, pointer_argument_requires_address, 4);
   reject("callee(4,&(saved))", with_pointer, unsupported_address_operand, 5, slot, slot);
   reject("callee(4,&missing)", with_pointer, unsupported_address_operand, 5, slot, slot);
   reject("callee(4,&saved)", with_pointer, unsupported_address_operand, 5, slot);

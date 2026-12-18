@@ -1,6 +1,7 @@
 // Feed shared preprocessing token fixtures directly to the C analyzer.
 import std;
 import ycxx.ast;
+import ycxx.c23.builtin_specifiers;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
 import ycxx.c23.function_declarations;
@@ -25,6 +26,11 @@ public:
   std::optional<std::string> read(const std::string& path) override {
     if (path == "/c23-unit/api.h") return "extern int provider(void);\nstatic int helper(void);\n";
     if (path == "/c23-unit/call.h") return "extern int c23_probe(int left, int right);\n";
+    if (path == "/c23-unit/types.h")
+      return "typedef int Alias;\n#define DELTA_TYPE long\ntypedef DELTA_TYPE Delta;\n"
+             "int accept(Alias, Delta);\n";
+    if (path == "/c23-unit/sizeof-types.h")
+      return "typedef unsigned long Size;\ntypedef Size Capacity;\n";
     if (path == internal_header) return std::string(internal_prototypes);
     return std::nullopt;
   }
@@ -42,9 +48,515 @@ bool has_return_problem(const c23::IntReturnBodyError& error, Problem expected) 
   return problem && *problem == expected;
 }
 
+void direct_call_statements() {
+  using enum c23::DirectIntCallProblem;
+  constexpr auto file = "/c23-unit/direct-call-statement.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  for (const auto spelling : {std::string_view("int"), std::string_view("void")}) {
+    const auto source = std::format("{} record_sample(int); "
+        "int process_sample(int count) {{ record_sample(count); return count; }}", spelling);
+    const auto input = pp::preprocess(session, source, file);
+    const auto parsed = analyze(input.region);
+    check(parsed && parsed->size() == 2 && parsed->back().definition,
+          "admit one direct int or void call before a terminal return");
+    if (!parsed || parsed->size() != 2 || !parsed->back().definition) continue;
+    const auto& body = *parsed->back().definition;
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(body.body.tree).stmts);
+    if (statements.size() != 2 || !in.ast.is<ast::ExprStmt>(statements.front().id)) {
+      check(false, "keep the direct call in one expression statement");
+      continue;
+    }
+    const auto expression = in.ast.get<ast::ExprStmt>(statements.front().id).expr;
+    const auto result = ast::builtin(in, spelling == "void" ? ast::Builtin::void_ : ast::Builtin::int_);
+    check(expression.at == 0 && in.ast.is<ast::Call>(expression.id) &&
+          in.ast.get<ast::Call>(expression.id).info.type == result &&
+          in.ast.get<ast::Call>(expression.id).function == parsed->front().declaration.entity &&
+          in.ast.width(statements.front().id) == 5 && in.ast.is<ast::Return>(statements.back().id) &&
+          input.region.locs[body.begin + statements.front().at].offset == source.rfind("record_sample"),
+          "retain the true result type, resolved callee and complete written statement extent");
+  }
+
+  // N3096 §§6.5.2.2, 6.5.17. A comma between arguments belongs
+  // to the call. Only the comma after the call sequences two effects.
+  {
+    constexpr std::string_view text =
+        "int pair(int,int); void record(int); int f(int n) { "
+        "for (pair(n,0), record(n); n; --n, pair(n,1)) record(n), n=pair(n,0); return n; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 3 && tu->back().definition, text);
+    if (tu && tu->size() == 3 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto statements = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto loop = in.ast.get<ast::For>(statements.front().id);
+      const auto init = in.ast.get<ast::OrderedBinary>(in.ast.get<ast::ExprStmt>(loop.init.id).expr.id);
+      const auto step = in.ast.get<ast::OrderedBinary>(loop.increment.id);
+      const auto body = in.ast.get<ast::OrderedBinary>(in.ast.get<ast::ExprStmt>(loop.body.id).expr.id);
+      const auto check_pair = [&](ast::NodeId id) {
+        const auto call = in.ast.get<ast::Call>(id);
+        const auto args = in.ast.children(call.args);
+        check(call.function == tu->front().declaration.entity && call.info.type == ast::builtin(in, ast::Builtin::int_) &&
+              in.ast.width(id) == 6 && args.size() == 2 && args[0].at == 2 && args[1].at == 4,
+              "both arguments stay inside the six-token call");
+      };
+      for (const auto child : {init.lhs, step.rhs}) {
+        const auto discarded = in.ast.get<ast::ImplicitConversion>(child.id);
+        check(discarded.conversion == ast::ConversionKind::to_void && discarded.operand.at == 0,
+              "a discarded integer call retains its result type below the conversion");
+        check_pair(discarded.operand.id);
+      }
+      for (const auto child : {init.rhs, body.lhs}) {
+        const auto call = in.ast.get<ast::Call>(child.id);
+        check(call.function == (*tu)[1].declaration.entity && ast::is_void(in, call.info.type) &&
+              in.ast.width(child.id) == 4, "a void call needs no conversion");
+      }
+      const auto store = in.ast.get<ast::ImplicitConversion>(body.rhs.id);
+      check_pair(in.ast.get<ast::ScalarAssign>(store.operand.id).rhs.id);
+      check(init.rhs.at == 7 && step.rhs.at == 3 && body.rhs.at == 5,
+            "locate the next effect after the complete preceding expression");
+    }
+  }
+
+  // N3096 §§6.3.2.1, 6.5.2.1–2, 6.5.15, 6.5.17 and 6.7.10.
+  // Only the outer commas terminate declarators and call arguments.
+  {
+    constexpr std::string_view text =
+        "int tick(void); int pair(int,int); int run(const int n, const int *p) { "
+        "int a = n ? 1, n : 0, b = (n, p)[0, a], c = pair((tick(), b), n); "
+        "return tick(), n; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 3 && tu->back().definition, text);
+    if (tu && tu->size() == 3 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto qualified = ast::with_cv(integer, ast::Cv::const_);
+      const auto result = in.ast.get<ast::OrderedBinary>(returned_expression(in, fn));
+      const auto discarded = in.ast.get<ast::ImplicitConversion>(result.lhs.id);
+      const auto read = in.ast.get<ast::ImplicitConversion>(result.rhs.id);
+      const auto ref = in.ast.get<ast::LocalRef>(read.operand.id);
+      check(result.op == ast::OrderedOp::comma && result.info.category == ast::ValueCategory::prvalue &&
+            result.info.type == integer && result.rhs.at == 4 &&
+            discarded.conversion == ast::ConversionKind::to_void &&
+            in.ast.get<ast::Call>(discarded.operand.id).function == tu->front().declaration.entity &&
+            read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == integer &&
+            ref.info.type == qualified && ref.local == 0, "read the const object after the call, yielding an int value");
+      check(slots.size() == 5, "two parameters and exactly three initialized declarators");
+      if (slots.size() == 5) {
+        const auto init = [&](unsigned i) { return in.ast.get<ast::LocalVar>(slots[i].decl).init.id; };
+        const auto choice = in.ast.get<ast::Conditional>(init(2));
+        check(in.ast.get<ast::OrderedBinary>(choice.then_.id).op == ast::OrderedOp::comma &&
+              choice.else_.at == 6, "only the middle operand consumes the comma in a conditional initializer");
+        const auto load = in.ast.get<ast::ImplicitConversion>(init(3));
+        const auto element = in.ast.get<ast::Unary>(load.operand.id);
+        const auto address = in.ast.get<ast::Binary>(element.operand.id);
+        const auto base = in.ast.get<ast::Paren>(address.lhs.id);
+        const auto pointer = in.ast.get<ast::OrderedBinary>(base.operand.id);
+        const auto index = in.ast.get<ast::OrderedBinary>(address.rhs.id);
+        check(pointer.op == ast::OrderedOp::comma && pointer.info.type == ast::pointer_to(in, qualified) &&
+              pointer.info.category == ast::ValueCategory::prvalue && element.info.type == qualified &&
+              index.op == ast::OrderedOp::comma && index.info.type == integer && address.rhs.at == 6,
+              "the pointer and subscript sequences preserve the pointee and index types");
+        const auto call = in.ast.get<ast::UnsequencedCall>(init(4));
+        const auto args = in.ast.children(call.args);
+        check(args.size() == 2 && args[0].at == 2 && args[1].at == 10 &&
+              in.ast.get<ast::OrderedBinary>(in.ast.get<ast::Paren>(args[0].id).operand.id).op == ast::OrderedOp::comma,
+              "the inner call is sequenced within the first argument, independently of the sibling argument");
+      }
+    }
+  }
+
+  // N3096 §§6.5/2, 6.5.2.2, 6.5.3.4. Inspect the conflicting
+  // arguments only as AST. There is no defined execution result to test.
+  for (const bool evaluated : {true, false}) {
+    const auto text = std::format("int pair(int,int); int run(int x) {{ return pair({}, x); }}",
+                                  evaluated ? "x=1" : "sizeof(x=1)");
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto result = returned_expression(in, *tu->back().definition);
+    if (evaluated) {
+      check(in.ast.is<ast::UnsequencedCall>(result), "a sibling read must not be ordered after an assignment");
+      if (!in.ast.is<ast::UnsequencedCall>(result)) continue;
+      const auto args = in.ast.children(in.ast.get<ast::UnsequencedCall>(result).args);
+      check(args.size() == 2 && args[0].at == 2 && args[1].at == 6 &&
+            in.ast.is<ast::ScalarAssign>(args[0].id) && in.ast.is<ast::ImplicitConversion>(args[1].id),
+            "the assignment stops at the argument separator");
+    } else {
+      check(in.ast.is<ast::Call>(result), "an unevaluated assignment adds no argument effect");
+    }
+  }
+
+  const auto reject = [&](std::string_view text, auto reason, std::size_t offset) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto parsed = analyze(input.region);
+    const auto* error = parsed ? nullptr : std::get_if<c23::IntReturnBodyError>(&parsed.error().failure);
+    check(error && has_return_problem(*error, reason) && parsed.error().at.item == item &&
+          input.region.locs[parsed.error().at.offset].offset == offset, text);
+  };
+  // N3096 §§6.3.2.3 and 6.5.9. Preserve the source order and convert
+  // just the null operand to the other operand's exact pointer type.
+  for (const bool left : {false, true}) {
+    for (const bool keyword : {false, true}) {
+      const auto null = keyword ? "(nullptr)" : "(0UL)";
+      const auto text = std::format("int test(const int *p) {{ return {} {} {}; }}",
+                                    left ? null : "p", keyword ? "==" : "!=", left ? "p" : null);
+      const auto input = pp::preprocess(session, text, file);
+      const auto tu = analyze(input.region);
+      check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+      if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+      const auto result = in.ast.get<ast::ImplicitConversion>(returned_expression(in, *tu->front().definition));
+      const auto cmp = in.ast.get<ast::Binary>(result.operand.id);
+      const auto read = in.ast.get<ast::ImplicitConversion>((left ? cmp.rhs : cmp.lhs).id);
+      const auto arg = left ? cmp.lhs : cmp.rhs;
+      const auto convert = in.ast.get<ast::ImplicitConversion>(arg.id);
+      const auto grouped = in.ast.get<ast::Paren>(convert.operand.id);
+      const auto literal = in.ast.get<ast::Literal>(grouped.operand.id);
+      const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_));
+      check(result.conversion == ast::ConversionKind::integral &&
+            result.info.type == ast::builtin(in, ast::Builtin::int_) &&
+            cmp.info.type == ast::builtin(in, ast::Builtin::bool_) &&
+            cmp.op == (keyword ? ast::BinaryOp::eq : ast::BinaryOp::ne) &&
+            cmp.lhs.at == 0 && cmp.rhs.at == (left ? 4u : 2u) && in.ast.width(result.operand.id) == 5 &&
+            read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == pointer &&
+            in.ast.get<ast::LocalRef>(read.operand.id).local == 0 &&
+            convert.conversion == ast::ConversionKind::null_pointer && convert.info.type == pointer &&
+            in.ast.width(arg.id) == 3 && convert.operand.at == 0 && grouped.operand.at == 1 &&
+            literal.info.type == ast::builtin(in, keyword ? ast::Builtin::nullptr_t : ast::Builtin::unsigned_long),
+            text);
+    }
+  }
+  for (const auto& [formal, element] : std::array{
+           std::pair{"const void *", ast::builtin(in, ast::Builtin::void_, ast::Cv::const_)},
+           std::pair{"volatile short *", ast::builtin(in, ast::Builtin::short_, ast::Cv::volatile_)}}) {
+    const auto text = std::format(
+        "int inspect({}); int f(void) {{ return inspect((nullptr)) + inspect((0)); }}", formal);
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (tu && tu->size() == 2 && tu->back().definition) {
+      const auto sum = in.ast.get<ast::Binary>(returned_expression(in, *tu->back().definition));
+      for (const auto child : {sum.lhs, sum.rhs}) {
+        const auto call = in.ast.get<ast::Call>(child.id);
+        const auto args = in.ast.children(call.args);
+        check(call.function == tu->front().declaration.entity && args.size() == 1 &&
+              args[0].at == 2 && in.ast.width(args[0].id) == 3 &&
+              in.ast.get<ast::ImplicitConversion>(args[0].id).conversion == ast::ConversionKind::null_pointer &&
+              in.ast.get<ast::ImplicitConversion>(args[0].id).info.type == ast::pointer_to(in, element), text);
+      }
+    }
+  }
+  // N3096 §§6.3.2.3, 6.5.4, 6.5.9, 6.5.16.1 and 6.7.10.
+  // An explicit void-pointer cast is part of the written null constant.
+  // Retain both conversions and the grouping at every use site.
+  for (const auto expr : {"inspect(((void *)0))", "p == ((void *)0)", "((void *)0) != p",
+                          "inspect(p = ((void *)0))"}) {
+    const auto text = std::format("int inspect(const int *); int f(void) {{ "
+                                  "const int *p = 0U; p = nullptr; return {}; }}", expr);
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& fn = *tu->back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_));
+    check(slots.size() == 1 && slots[0].type == pointer && stmts.size() == 3, text);
+    if (slots.size() != 1 || stmts.size() != 3) continue;
+    const auto local = in.ast.get<ast::LocalVar>(slots.front().decl);
+    const auto init = in.ast.get<ast::ImplicitConversion>(local.init.id);
+    const auto statement = in.ast.get<ast::ExprStmt>(stmts[1].id);
+    const auto discard = in.ast.get<ast::ImplicitConversion>(statement.expr.id);
+    const auto stored = [&](ast::NodeId id) {
+      const auto store = in.ast.get<ast::ScalarAssign>(id);
+      check(store.info.type == pointer && store.info.category == ast::ValueCategory::prvalue &&
+            store.lhs.at == 0 && store.rhs.at == 2 && in.ast.get<ast::LocalRef>(store.lhs.id).local == 0, text);
+      return store.rhs.id;
+    };
+    const auto value = in.ast.get<ast::ImplicitConversion>(stored(discard.operand.id));
+    check(local.init.at == 5 && init.info.type == pointer && init.conversion == ast::ConversionKind::null_pointer &&
+          in.ast.get<ast::Literal>(init.operand.id).info.type == ast::builtin(in, ast::Builtin::unsigned_int) &&
+          discard.conversion == ast::ConversionKind::to_void && value.info.type == pointer &&
+          value.conversion == ast::ConversionKind::null_pointer &&
+          in.values.is<ast::VNullptr>(in.ast.get<ast::Literal>(value.operand.id).value), text);
+    const auto result = returned_expression(in, fn);
+    ast::NodeId converted;
+    if (in.ast.is<ast::Call>(result)) {
+      const auto args = in.ast.children(in.ast.get<ast::Call>(result).args);
+      check(args.size() == 1 && args[0].at == 2, text);
+      if (args.size() != 1) continue;
+      converted = text.contains("inspect(p =") ? stored(args[0].id) : args[0].id;
+    } else {
+      const auto cmp = in.ast.get<ast::Binary>(in.ast.get<ast::ImplicitConversion>(result).operand.id);
+      const bool left = cmp.op == ast::BinaryOp::ne;
+      check(cmp.rhs.at == (left ? 8u : 2u), text);
+      converted = left ? cmp.lhs.id : cmp.rhs.id;
+    }
+    const auto outer = in.ast.get<ast::ImplicitConversion>(converted);
+    const auto group = in.ast.get<ast::Paren>(outer.operand.id);
+    const auto cast = in.ast.get<ast::ImplicitConversion>(group.operand.id);
+    check(outer.info.type == pointer && outer.conversion == ast::ConversionKind::null_pointer &&
+          outer.operand.at == 0 && in.ast.width(converted) == 7 && group.operand.at == 1 &&
+          cast.info.type == ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_)) &&
+          cast.conversion == ast::ConversionKind::null_pointer && in.ast.width(group.operand.id) == 5 &&
+          cast.operand.at == 4 && in.ast.get<ast::Literal>(cast.operand.id).info.type == ast::builtin(in, ast::Builtin::int_),
+          text);
+  }
+  {
+    constexpr std::string_view text = "int inspect(int *); int f(void) { return inspect(((void *)1)); }";
+    reject(text, nonzero_pointer_argument, text.find('1'));
+    constexpr std::string_view variable = "int inspect(int *); int f(int n) { return inspect(((void *)n)); }";
+    reject(variable, unsupported_argument, variable.rfind('n'));
+  }
+  for (const auto text : {"int f(int *q) { const int *p = nullptr; p = q; return p == q; }",
+                          "int f(void) { void *p = ((void *)0); p = nullptr; return 0 == p; }",
+                          "int f(void) { int *const p = nullptr; return p == 0; }",
+                          "int f(int *p) { while (0) p = 0; return 1; }"}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+  }
+  for (const std::string_view text : {"void f(int *p) { p = (1U); }",
+                                      "int f(int *p) { return (p = 1) == 0; }"})
+    reject(text, c23::IntExpressionProblem::nonzero_pointer_assignment, text.find('1'));
+  for (const std::string_view text : {"void f(int *p, const int *q) { p = q; }",
+                                      "void f(int *p, char *q) { p = q; }",
+                                      "void f(int *p) { int q = 0; p = q; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_pointer_assignment, text.rfind('q'));
+  {
+    constexpr std::string_view cast = "void f(int *p) { p = ((void *)1); }";
+    reject(cast, c23::IntExpressionProblem::nonzero_null_pointer_cast, cast.find('1'));
+    constexpr std::string_view frozen = "int f(int *const p) { return (p = nullptr) == 0; }";
+    reject(frozen, c23::IntExpressionProblem::invalid_assignment_target, frozen.find('='));
+  }
+  // Null conversion needs no pointee access. The wider set of formals
+  // does not yet admit general pointer arguments, even from void *.
+  for (const std::string_view text : {
+           "int inspect(volatile short *); int f(void *p) { return inspect(p); }",
+           "int inspect(volatile short *); int f(void) { int n=1; return inspect(&n); }"})
+    reject(text, unsupported_prototype, text.rfind("inspect"));
+  for (const std::string_view text : {"int f(int *p) { return p == (1U); }",
+                                      "int f(int *p) { return 1 != p; }"})
+    reject(text, c23::IntExpressionProblem::nonzero_pointer_comparison, text.find('1'));
+  for (const std::string_view text : {"int f(int *p, int n) { return p == n; }",
+                                      "int f(int *p, int n) { return n != p; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.rfind('n'));
+  for (const std::string_view text : {"int f(int *p, int n) { return p == 0+n; }",
+                                      "int f(int *p, int n) { return 0+n != p; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.find('0'));
+  {
+    constexpr std::string_view text = "int f(void) { return nullptr; }";
+    reject(text, c23::IntExpressionProblem::unsupported_literal_type, text.find("nullptr"));
+  }
+  for (const std::string_view text : {
+           "int f(int x) { return (x=1)=2; }",
+           "int f(const int x) { return x=1; }",
+           "int f(int *p) { return p[0]=1; }",
+           "int f(int *p) { return *p=1; }",
+           "int f(int x) { return (x, x)=1; }",
+           "int f(int x) { return sizeof((x+1)=2); }"}) {
+    reject(text, c23::IntExpressionProblem::invalid_assignment_target, text.rfind('='));
+  }
+  for (const std::string_view text : {
+           "int f(int x, int y) { x += (y=2); return x; }",
+           "int f(int *p, int y) { p[0] = (y=2); return y; }",
+           "int f(int *p, int y) { p[y=0] = 2; return y; }"}) {
+    reject(text, c23::IntExpressionProblem::unsupported_assignment_effect, text.find("y=") + 1);
+  }
+  constexpr std::string_view hidden = "int step(int); int run(int step) { step(1); return 0; }";
+  reject(hidden, unsupported_designator, hidden.rfind("step"));
+  constexpr std::string_view object = "int step(void); int run(void) { int step=1; step(); return 0; }";
+  reject(object, unsupported_designator, object.rfind("step"));
+  constexpr std::string_view absent = "int run(void) { missing(); return 0; }";
+  reject(absent, unresolved_function, absent.find("missing"));
+  constexpr std::string_view arity = "int step(int); int run(void) { step(); return 0; }";
+  reject(arity, wrong_argument_count, arity.rfind("step()") + sizeof("step(") - 1);
+  constexpr std::string_view bad_call = "int step(int); int run(int i) { i++, step(); return i; }";
+  reject(bad_call, wrong_argument_count, bad_call.rfind(')'));
+  constexpr std::string_view bad_step = "int run(int i) { for (; i; --i, absent(i)) ; return i; }";
+  reject(bad_step, unresolved_function, bad_step.find("absent"));
+  constexpr std::string_view suffix = "int step(int); int run(void) { step(4) + 1; return 0; }";
+  reject(suffix, unexpected_token_after_call, suffix.find('+'));
+  constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
+  reject(value, unsupported_prototype, value.rfind("step"));
+
+  constexpr std::string_view comma_void = "void step(void); int run(void) { return step(), 1; }";
+  reject(comma_void, unsupported_prototype, comma_void.rfind("step"));
+  constexpr std::string_view comma_arity = "int pair(int,int); int run(void) { return pair((1, 2)); }";
+  reject(comma_arity, wrong_argument_count, comma_arity.rfind(')'));
+  constexpr std::string_view operand = "void step(int); int run(void) { return 1 + step(4); }";
+  reject(operand, unsupported_prototype, operand.rfind("step"));
+  constexpr std::string_view argument = "void step(int); int run(void) { step(step(4)); return 0; }";
+  reject(argument, unsupported_prototype, argument.rfind("step"));
+  constexpr std::string_view returned = "void run(void) { return 42; }";
+  reject(returned, c23::IntReturnBodyProblem::value_in_void_return, returned.find("42"));
+  constexpr std::string_view void_expression = "void step(void); void run(void) { return step(); }";
+  reject(void_expression, c23::IntReturnBodyProblem::value_in_void_return, void_expression.rfind("step"));
+
+  constexpr std::string_view repeated = "void step(int); int run(void) { step(4); step(5); return 0; }";
+  const auto repeated_input = pp::preprocess(session, repeated, file);
+  const auto twice = analyze(repeated_input.region);
+  check(twice && twice->size() == 2 && twice->back().definition,
+        "admit consecutive direct call statements before the return");
+  if (twice && twice->size() == 2 && twice->back().definition) {
+    const auto& body = *twice->back().definition;
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(body.body.tree).stmts);
+    check(statements.size() == 3 && in.ast.is<ast::ExprStmt>(statements[0].id) &&
+          in.ast.is<ast::ExprStmt>(statements[1].id) && in.ast.is<ast::Return>(statements[2].id) &&
+          repeated_input.region.locs[body.begin + statements[0].at].offset == repeated.find("step(4)") &&
+          repeated_input.region.locs[body.begin + statements[1].at].offset == repeated.find("step(5)"),
+          "keep both full expressions in source order and retain the written return");
+  }
+
+  // N3096 §§6.5.2.2, 6.8.3 and 6.8.6.4. Reaching the closing brace
+  // has no written return, while return; has a location and no operand.
+  for (const bool explicit_return : {false, true}) {
+    const auto text = std::format("int next(void); void sink(int, int); void notify(int n) {{ sink(next(), n); {} }}",
+                                  explicit_return ? "return;" : "");
+    const auto input = pp::preprocess(session, text, file);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->size() == 3 && parsed->back().definition, text);
+    if (!parsed || parsed->size() != 3 || !parsed->back().definition) continue;
+    const auto& fn = *parsed->back().definition;
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    check(stmts.size() == (explicit_return ? 2u : 1u) && in.ast.is<ast::ExprStmt>(stmts.front().id), text);
+    if (stmts.size() != (explicit_return ? 2u : 1u) || !in.ast.is<ast::ExprStmt>(stmts.front().id)) continue;
+    const auto expr = in.ast.get<ast::ExprStmt>(stmts.front().id).expr;
+    check(in.ast.is<ast::UnsequencedCall>(expr.id), "a nested argument and a sibling retain C evaluation order");
+    if (in.ast.is<ast::UnsequencedCall>(expr.id)) {
+      const auto call = in.ast.get<ast::UnsequencedCall>(expr.id);
+      const auto args = in.ast.children(call.args);
+      check(ast::is_void(in, call.info.type) && call.function == (*parsed)[1].declaration.entity &&
+            args.size() == 2 && in.ast.is<ast::Call>(args[0].id) &&
+            in.ast.get<ast::Call>(args[0].id).function == parsed->front().declaration.entity,
+            "only the inner call supplies an integer value");
+    }
+    if (explicit_return) {
+      const auto last = stmts.back();
+      check(in.ast.is<ast::Return>(last.id) && in.ast.get<ast::Return>(last.id).value.id == ast::NodeId::none &&
+            in.ast.width(last.id) == 2 && input.region.locs[fn.begin + last.at].offset == text.find("return"),
+            "the shared return node spans the keyword and semicolon with no value child");
+    }
+  }
+  const auto empty = pp::preprocess(session, "void empty(void) {}", file);
+  const auto empty_tu = analyze(empty.region);
+  check(empty_tu && empty_tu->size() == 1 && empty_tu->front().definition &&
+        in.ast.get<ast::Compound>(empty_tu->front().definition->body.tree).stmts.size == 0,
+        "an empty void body has no synthetic return");
+
+  constexpr std::string_view missing_body = "static int step(int); int run(void) { step(4); return 0; }";
+  const auto missing_input = pp::preprocess(session, missing_body, file);
+  const auto missing = analyze(missing_input.region);
+  const auto* problem = missing ? nullptr : std::get_if<c23::TranslationUnitProblem>(&missing.error().failure);
+  check(problem && *problem == c23::TranslationUnitProblem::missing_internal_function_definition &&
+        missing_input.region.locs[missing.error().at.offset].offset == missing_body.rfind("step") &&
+        missing.error().previous &&
+        missing_input.region.locs[missing.error().previous->offset].offset == missing_body.find("step"),
+        "the discarded call still requires the used internal function's definition");
+}
+
+// N3096 §§6.2.1, 6.5.3.4, 6.7.7 and 6.7.8. A nearer ordinary
+// identifier changes which grammar applies to the parenthesized operand.
+void sizeof_typedef_names() {
+  const auto& target = ast::x86_64_linux;
+  constexpr auto file = "/c23-unit/sizeof-names.c";
+  constexpr ast::ItemId item{1};
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  const auto input = pp::preprocess(session,
+      "#include \"sizeof-types.h\"\n"
+      "int direct(void) { return sizeof(Capacity); }\n"
+      "int parameter(int Capacity) { return sizeof(Capacity); }\n"
+      "int local(void) { int Capacity = 3; return sizeof((Capacity)); }\n"
+      "int restored(void) { { int Capacity = 1; } return sizeof(Capacity); }\n"
+      "int stores(void) { int result=0; result=sizeof(Capacity); if (sizeof(Capacity)==8) return result; return 0; }\n"
+      "int self(void) { int Capacity = sizeof(Capacity); return Capacity; }\n",
+      file);
+  const auto result = analyze(input.region);
+  check(input.diags.empty() && result && result->size() == 6,
+        "read a header alias in returns, assignments, conditions and initializers");
+  if (result && result->size() == 6) {
+    const auto size_type = ast::builtin(in, target.size_type);
+    constexpr std::array<std::pair<ast::u64, ast::u32>, 4> sizes{{{8, 4}, {4, 4}, {4, 6}, {8, 4}}};
+    for (std::size_t index = 0; index < sizes.size(); ++index) {
+      const auto& fn = (*result)[index];
+      if (!fn.definition) {
+        check(false, "retain the function definition with the sized expression");
+        continue;
+      }
+      const auto expression = returned_expression(in, *fn.definition);
+      const bool converted = in.ast.is<ast::ImplicitConversion>(expression);
+      check(converted, "the int return converts the original size_t constant");
+      if (!converted) continue;
+      const auto literal = in.ast.get<ast::ImplicitConversion>(expression).operand.id;
+      const auto [size, width] = sizes[index];
+      const auto expected = ast::int_value(in, target, size_type, ast::Bits128{size, 0});
+      check(in.ast.is<ast::Literal>(literal) && in.ast.width(literal) == width &&
+            in.ast.get<ast::Literal>(literal).info.type == size_type &&
+            in.ast.get<ast::Literal>(literal).value == expected,
+            "read the typedef size only when no nearer object owns the name");
+    }
+    const auto& self = result->back().definition;
+    check(self.has_value(), "the parameterless function has a body");
+    if (self) {
+      const auto locals = in.seqs.elements(self->body.locals);
+      check(locals.size() == 1, "the nearer object is in scope in its own initializer");
+      if (locals.size() == 1) {
+        const auto init = in.ast.get<ast::LocalVar>(locals.front().decl).init.id;
+        const auto operand = in.ast.get<ast::ImplicitConversion>(init).operand.id;
+        check(in.ast.is<ast::Literal>(operand) &&
+              in.ast.get<ast::Literal>(operand).value == ast::int_value(in, target, size_type, 4),
+              "sizeof in an initializer sees the new int and does not read its value");
+      }
+    }
+  }
+
+  using enum c23::IntExpressionProblem;
+  const auto reject = [&](std::string_view source, std::string_view token, c23::IntExpressionProblem expected) {
+    const auto invalid = pp::preprocess(session, source, file);
+    const auto rejected = analyze(invalid.region);
+    const auto* problem = rejected ? nullptr : std::get_if<c23::IntReturnBodyError>(&rejected.error().failure);
+    check(invalid.diags.empty() && problem && has_return_problem(*problem, expected) &&
+          rejected.error().at.offset < invalid.region.tokens.size() &&
+          invalid.region.spelling(invalid.region.tokens[rejected.error().at.offset]) == token &&
+          invalid.region.locs[rejected.error().at.offset].offset == source.find(token, source.find("sizeof")), source);
+  };
+  reject("int probe(void) { return sizeof(Later); } typedef long Later;", "Later", unresolved_identifier);
+  reject("typedef long Capacity; int probe(void) { return sizeof Capacity; }", "Capacity", unresolved_identifier);
+  reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", "Capacity", unresolved_identifier);
+  reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
+  reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
+  reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
+  reject("typedef int *P; int probe(void) { return sizeof(P *); }", "*", unsupported_sizeof_operand);
+  reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "[", unsupported_sizeof_operand);
+}
+
 }  // namespace
 
 int main() {
+  direct_call_statements();
+  sizeof_typedef_names();
   ast::Interners in;
   const auto& target = ast::x86_64_linux;
   const ast::ItemId item{1};
@@ -321,6 +833,174 @@ int main() {
           "both orders of addition use the same array and preserve the three-token span");
   }
 
+  // N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.1, 6.5.15. The conditional reads
+  // the selected element before promoting the unsigned byte to int.
+  for (const auto cv : {ast::Cv::none, ast::Cv::const_}) {
+    const auto text = std::format("int pick(int flag, {}unsigned char *data) {{ return flag ? data[1] : 7; }}",
+                                  cv == ast::Cv::none ? "" : "const ");
+    const auto input = pp::preprocess(session, text, "/c23-unit/byte.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto& fn = *tu->front().definition;
+    const auto root = returned_expression(in, fn);
+    check(in.ast.is<ast::Conditional>(root), "selection retains both arms in a shared conditional");
+    if (!in.ast.is<ast::Conditional>(root)) continue;
+    const auto choice = in.ast.get<ast::Conditional>(root);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+    const auto element = ast::with_cv(byte, cv);
+    const auto expr = fn.begin + 2;  // skip opening brace and return
+    check(choice.info.type == integer && choice.info.category == ast::ValueCategory::prvalue &&
+          input.region.locs[expr + choice.then_.at].offset == text.find("data[") &&
+          input.region.locs[expr + choice.else_.at].offset == text.find('7') &&
+          in.ast.width(choice.then_.id) == 4, "the promoted subscript spans only the selected operand");
+    const auto promoted = in.ast.get<ast::ImplicitConversion>(choice.then_.id);
+    const auto read = in.ast.get<ast::ImplicitConversion>(promoted.operand.id);
+    const auto designated = in.ast.get<ast::Unary>(read.operand.id);
+    const auto add = in.ast.get<ast::Binary>(designated.operand.id);
+    check(promoted.info.type == integer && promoted.conversion == ast::ConversionKind::integral &&
+          read.info.type == byte && read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          designated.op == ast::UnaryOp::deref && designated.info.type == element &&
+          designated.info.category == ast::ValueCategory::lvalue && add.op == ast::BinaryOp::add &&
+          add.info.type == ast::pointer_to(in, element) && add.lhs.at == 0 && add.rhs.at == 2 &&
+          input.region.locs[expr + choice.then_.at + add.rhs.at].offset == text.find('1'),
+          "the address and lvalue retain pointee qualifiers until the unqualified byte read");
+  }
+
+  // N3096 §§6.2.5, 6.3.1.1–3, 6.3.2.1, 6.5.16.1 and 6.7.10.
+  // Const qualifies the slot. Initialization, reads and assignment
+  // results keep the distinct unqualified type before int promotion.
+  {
+    auto c_config = config;
+    c_config.standard = lex::SourceStandard::c23;
+    pp::Session c_session(host, c_config);
+    using B = ast::Builtin;
+    using K = ast::ConversionKind;
+    for (const auto& [spelling, kind] : std::array{
+             std::pair{"bool", B::bool_}, std::pair{"_Bool", B::bool_}, std::pair{"char", B::char_},
+             std::pair{"signed char", B::signed_char}, std::pair{"unsigned char", B::unsigned_char},
+             std::pair{"short", B::short_}, std::pair{"unsigned short int", B::unsigned_short}}) {
+      const auto text = std::format("int f(unsigned long n) {{ const {0} a = 4294967296UL; "
+                                    "{0} b = a; return (b = n) + 1; }}", spelling);
+      const auto input = pp::preprocess(c_session, text, "/c23-unit/narrow.c");
+      const auto tu = analyze(input.region, owner);
+      check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+      if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+      const auto& fn = *tu->front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto type = ast::builtin(in, kind);
+      const auto qualified = ast::with_cv(type, ast::Cv::const_);
+      const auto integer = ast::builtin(in, B::int_);
+      const auto wide = ast::builtin(in, B::unsigned_long);
+      const auto conversion = kind == B::bool_ ? K::boolean : K::integral;
+      check(slots.size() == 3 && slots[1].type == qualified && slots[2].type == type, text);
+      if (slots.size() != 3) continue;
+      const auto init = [&](unsigned i) {
+        return in.ast.get<ast::ImplicitConversion>(in.ast.get<ast::LocalVar>(slots[i].decl).init.id);
+      };
+      const auto first = init(1);
+      const auto copy = init(2);
+      check(first.conversion == conversion && first.info.type == type &&
+            in.ast.get<ast::Literal>(first.operand.id).info.type == wide &&
+            copy.conversion == K::lvalue_to_rvalue && copy.info.type == type &&
+            in.ast.get<ast::LocalRef>(copy.operand.id).info.type == qualified, text);
+      const auto sum = in.ast.get<ast::Binary>(returned_expression(in, fn));
+      const auto promotion = in.ast.get<ast::ImplicitConversion>(sum.lhs.id);
+      const auto group = in.ast.get<ast::Paren>(promotion.operand.id);
+      const auto store = in.ast.get<ast::ScalarAssign>(group.operand.id);
+      const auto rhs = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
+      check(sum.op == ast::BinaryOp::add && sum.info.type == integer &&
+            promotion.conversion == K::integral && promotion.info.type == integer &&
+            group.info.type == type && store.info.type == type && store.info.category == ast::ValueCategory::prvalue &&
+            rhs.conversion == conversion && rhs.info.type == type &&
+            in.ast.get<ast::ImplicitConversion>(rhs.operand.id).info.type == wide, text);
+    }
+    constexpr std::string_view text = "int f(void) { _Bool a=true, b=false; return a + b; }";
+    const auto input = pp::preprocess(c_session, text, "/c23-unit/bool.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto slots = in.seqs.elements(tu->front().definition->body.locals);
+      check(slots.size() == 2, "both Boolean declarators retain a slot");
+      if (slots.size() == 2) {
+        for (unsigned i = 0; i < 2; ++i) {
+          const auto value = in.ast.get<ast::LocalVar>(slots[i].decl).init.id;
+          check(in.ast.is<ast::Literal>(value) && in.ast.get<ast::Literal>(value).info.type == ast::builtin(in, B::bool_) &&
+                in.ast.get<ast::Literal>(value).value == ast::bool_value(in, i == 0),
+                "C true and false directly initialize Boolean objects");
+        }
+      }
+    }
+  }
+
+  // N3096 §§6.3.1.1, 6.3.1.3, 6.7.10 (#4096). Narrow the initializer
+  // into a byte slot, then promote the byte before signed subtraction.
+  {
+    constexpr std::string_view text = "int f(void) { unsigned char b = 511; return b - 256; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/byte-local.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto& fn = *tu->front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      check(slots.size() == 1 && slots.front().type == byte, "preserve the automatic byte type");
+      if (slots.size() == 1) {
+        const auto local = in.ast.get<ast::LocalVar>(slots.front().decl);
+        const auto init = in.ast.get<ast::ImplicitConversion>(local.init.id);
+        check(init.conversion == ast::ConversionKind::integral && init.info.type == byte &&
+              in.ast.get<ast::Literal>(init.operand.id).info.type == integer,
+              "convert the int initializer before storing it");
+      }
+      const auto diff = in.ast.get<ast::Binary>(returned_expression(in, fn));
+      const auto promotion = in.ast.get<ast::ImplicitConversion>(diff.lhs.id);
+      const auto read = in.ast.get<ast::ImplicitConversion>(promotion.operand.id);
+      check(diff.op == ast::BinaryOp::sub && diff.info.type == integer &&
+            promotion.conversion == ast::ConversionKind::integral && promotion.info.type == integer &&
+            read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == byte &&
+            in.ast.get<ast::LocalRef>(read.operand.id).local == 0,
+            "read the byte at its own width before promoting to int");
+    }
+  }
+
+  // N3096 §§6.3.2.1, 6.5.3.4, 6.7.6.3, 6.9. Keep array bounds
+  // through parentheses, but an adjusted parameter is already a pointer.
+  // An unevaluated direct call must not require an internal definition.
+  {
+    struct SizeCase {
+      std::string_view text;
+      ast::u32 bytes;
+      ast::u32 width;
+    };
+    const auto type = ast::builtin(in, target.size_type);
+    for (const auto& [text, bytes, width] : std::array{
+             SizeCase{"typedef short T; unsigned long f(int *T) { return sizeof(T); }", 8, 4},
+             SizeCase{"typedef const int T; unsigned long f(void) { return sizeof(T); }", 4, 4},
+             SizeCase{"typedef short T; unsigned long f(void) { return sizeof(const T); }", 2, 5},
+             SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T volatile); }", 2, 5},
+             SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
+             SizeCase{"typedef void T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
+             SizeCase{"typedef const int *P; unsigned long f(void) { return sizeof(P); }", 8, 4},
+             SizeCase{"unsigned long f(void) { unsigned char b=0; return sizeof(b=511); }", 1, 6},
+             SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof (1, a); }", 8, 6},
+             SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof ((a)); }", 12, 6},
+             SizeCase{"unsigned long f(int a[]) { return sizeof a; }", 8, 2},
+             SizeCase{"unsigned long f(const int *p) { return sizeof *p; }", 4, 3},
+             SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof a[9]; }", 4, 5},
+             SizeCase{"static long read(int); unsigned long f(void) { return sizeof read(3); }", 8, 5}}) {
+      const auto input = pp::preprocess(session, text, "/c23-unit/sizeof.c");
+      const auto tu = analyze(input.region, owner);
+      check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+      if (!tu || tu->empty() || !tu->back().definition) continue;
+      const auto id = returned_expression(in, *tu->back().definition);
+      check(in.ast.is<ast::Literal>(id) && in.ast.get<ast::Literal>(id).info.type == type &&
+            in.ast.get<ast::Literal>(id).value == ast::int_value(in, target, type, bytes) &&
+            in.ast.width(id) == width, text);
+    }
+  }
+
   const auto self = pp::preprocess(session, "int self(void) { return self(); }\n", "/c23-unit/self.c");
   const auto self_tu = analyze(self.region, ast::seed("/c23-unit/self.c"));
   check(self_tu && self_tu->size() == 1 && self_tu->front().definition,
@@ -590,15 +1270,28 @@ int main() {
               "the mask and the complete condition preserve bit 32");
         const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
         const auto discard = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
-        const auto store = in.ast.get<ast::Assign>(discard.operand.id);
+        const auto store = in.ast.get<ast::ScalarAssign>(discard.operand.id);
         const auto value = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
-        check(discard.conversion == ast::ConversionKind::to_void && store.computation == wide &&
+        check(discard.conversion == ast::ConversionKind::to_void && store.info.type == wide &&
+              store.info.category == ast::ValueCategory::prvalue &&
               value.conversion == ast::ConversionKind::integral && value.info.type == wide &&
               in.ast.get<ast::LocalRef>(store.lhs.id).local == 0 &&
               input.region.locs[fn.begin + stmts[0].at + loop.body.at].offset == text.find("n = 0"),
               "convert the assignment to the wide parameter and discard its result");
       }
     }
+  }
+
+  for (const auto text : {
+           "int f(int n) { if (0, n) return 1; return 2; }",
+           "int f(int n) { while (0, n) --n; do ++n; while (n, 0); return n; }",
+           "int f(int n) { for (; 1, n; --n) ; return n; }",
+           "int f(int n) { switch (1, n) { case 2: return 4; } return 0; }",
+           "int f(int n) { int m=0; m = n ? 0, n : 1, n++; return m; }",
+           "int pair(int,int); int f(int n) { return pair(n ? 1, n : 2, n); }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/comma-controls.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
 
   // N3096 §§6.2.1, 6.5.2.2 and 6.7.10. The comma between arguments
@@ -647,6 +1340,45 @@ int main() {
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
 
+  // N3096 §§6.5.15–17. Keep grouping, comma and the outer
+  // declarator boundary independent of right-associative assignment.
+  for (const auto text : {
+           "int f(int x) { return (x) = 4; }",
+           "int f(int x) { return (x=5) * 2; }",
+           "int f(int x) { return x=3, x+1; }",
+           "int f(int x) { int y=x=2, z=y; return z; }",
+           "int f(int x, int y) { x=y=4; return x+y; }",
+           "int f(int x, int y) { return x = y ? 2 : 3; }",
+           "int f(int x, int y) { return x ? y=2 : 3; }",
+           "int f(int x) { x += sizeof(x=2); return x; }",
+           "int f(void) { unsigned char b=1; b=511; return b; }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/assignment.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+  }
+
+  // Use distinct objects so the depth test never depends on multiple
+  // unsequenced writes to the same object.
+  for (const unsigned count : {128u, 129u}) {
+    std::string text = "int f(void) { int ";
+    for (unsigned i = 0; i < count; ++i) text += std::format("x{}=0{}", i, i + 1 == count ? ";" : ",");
+    text += " return ";
+    for (unsigned i = 0; i < count; ++i) text += std::format("x{}=", i);
+    text += "1; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/assignment-depth.c");
+    const auto tu = analyze(input.region, owner);
+    if (count == 128) {
+      check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition &&
+            in.ast.width(returned_expression(in, *tu->front().definition)) == 2 * count + 1,
+            "128 assignment operators fit the shared expression depth limit");
+    } else {
+      const auto* error = tu ? nullptr : std::get_if<c23::IntReturnBodyError>(&tu.error().failure);
+      check(input.diags.empty() && error && has_return_problem(*error, c23::IntExpressionProblem::nested_too_deeply) &&
+            input.region.site(tu.error().at.offset).offset == text.find('=', text.find("return")),
+            "the excess outer assignment is diagnosed at its equals sign");
+    }
+  }
+
   // Exercise N3096 §6.5.2.2 calls at the §5.2.4.1 parenthesis nesting scale.
   // YCXX counts each call in the same 128-level expression depth budget.
   struct Nesting {
@@ -680,8 +1412,412 @@ int main() {
     }
   }
 
+  // N3096 §§6.5/3, 6.5.2.1 and 6.3.2.1. E1[E2] designates the
+  // element through unsequenced addition, preserving both source positions.
+  for (const bool reversed : {false, true}) {
+    const auto text = std::format("int at(const int *p, int i) {{ return {}; }}", reversed ? "i[p]" : "p[i]");
+    const auto input = pp::preprocess(session, text, "/c23-unit/element.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto& fn = *tu->front().definition;
+    const auto id = returned_expression(in, fn);
+    const auto read = in.ast.get<ast::ImplicitConversion>(id);
+    const auto deref = in.ast.get<ast::Unary>(read.operand.id);
+    const auto add = in.ast.get<ast::Binary>(deref.operand.id);
+    const auto element = ast::builtin(in, ast::Builtin::int_, ast::Cv::const_);
+    check(read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          read.info.type == ast::builtin(in, ast::Builtin::int_) && deref.op == ast::UnaryOp::deref &&
+          deref.info.category == ast::ValueCategory::lvalue && deref.info.type == element &&
+          add.op == ast::BinaryOp::add && add.info.type == ast::pointer_to(in, element) && in.ast.width(id) == 4,
+          "the dereference preserves const until the element is read as int");
+    const auto pointer = reversed ? add.rhs : add.lhs;
+    const auto index = reversed ? add.lhs : add.rhs;
+    const auto pointer_read = in.ast.get<ast::ImplicitConversion>(pointer.id);
+    const auto index_read = in.ast.get<ast::ImplicitConversion>(index.id);
+    const auto begin = fn.begin + 2 + read.operand.at + deref.operand.at;
+    check(in.ast.get<ast::LocalRef>(pointer_read.operand.id).local == 0 &&
+          in.ast.get<ast::LocalRef>(index_read.operand.id).local == 1 &&
+          input.region.locs[begin + pointer.at].offset == text.rfind('p') &&
+          input.region.locs[begin + index.at].offset == text.rfind('i'),
+          "the two operands retain their written order and their own slots");
+  }
+  for (const auto levels : {64u, 65u, 4096u}) {
+    std::string text = "int f(int *p) { return ";
+    const auto start = text.size();
+    for (unsigned i = 0; i < levels; ++i) text += "p[";
+    text += '0';
+    text.append(levels, ']');
+    text += "; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/subscript-depth.c");
+    const auto tu = analyze(input.region, owner);
+    if (levels == 64) {
+      check(tu && tu->size() == 1 && tu->front().definition &&
+            in.ast.width(returned_expression(in, *tu->front().definition)) == 3 * levels + 1,
+            "64 nested subscripts fit the budget of 128 additions and dereferences");
+    } else {
+      const auto* error = tu ? nullptr : std::get_if<c23::IntReturnBodyError>(&tu.error().failure);
+      check(error && has_return_problem(*error, c23::IntExpressionProblem::nested_too_deeply) &&
+            tu.error().at.item == item && tu.error().at.offset < input.region.locs.size() &&
+            input.region.locs[tu.error().at.offset].offset == start + (levels == 65 ? 1 : 0),
+            "locate the outer bracket on excess tree depth or the root on excessive parser recursion");
+    }
+  }
+
+  // N3096 §§6.2.1, 6.5.2.1, 6.5.16 and 6.7.10. Shadow the signed
+  // array with a wider bound and a different element type, then leave scope.
+  {
+    constexpr std::string_view text =
+        "int f(int i) { int bins[] = {3}; { unsigned int bins[2] = {1}; "
+        "i[bins] = -1; bins[i] += 1UL; } 0[bins] = 4; return bins[0]; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/indexed.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto& fn = *tu->front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto unsigned_type = ast::builtin(in, ast::Builtin::unsigned_int);
+      check(slots.size() == 3 && stmts.size() == 4 && slots[1].name == slots[2].name &&
+            in.types.get<ast::TArray>(slots[1].type).elem == integer &&
+            in.types.get<ast::TArray>(slots[2].type).elem == unsigned_type, "each array keeps its own element type and slot");
+      if (slots.size() == 3 && stmts.size() == 4) {
+        const auto init = in.ast.get<ast::LocalVar>(slots[2].decl).init;
+        const auto elems = in.ast.children(in.ast.get<ast::InitList>(init.id).elems);
+        check(elems.size() == 2 && in.ast.get<ast::ImplicitConversion>(elems[0].id).info.type == unsigned_type &&
+              in.ast.get<ast::ValueInit>(elems[1].id).info.type == unsigned_type,
+              "convert the written initializer and zero-fill the tail in unsigned int");
+        const auto update = [&]<class Store>(ast::Child statement, ast::u32 base, std::string_view spelling,
+                                             ast::u32 slot, bool reversed, ast::QualType expected) {
+          const auto expr = in.ast.get<ast::ExprStmt>(statement.id).expr;
+          const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
+          const auto store = in.ast.get<Store>(discard.operand.id);
+          if constexpr (std::same_as<Store, ast::ScalarAssign>) {
+            check(store.info.type == expected && store.info.category == ast::ValueCategory::prvalue, spelling);
+          } else {
+            check(store.op == ast::AssignOp::add && store.computation == expected, spelling);
+          }
+          const auto element = in.ast.get<ast::Unary>(store.lhs.id);
+          const auto add = in.ast.get<ast::Binary>(element.operand.id);
+          const auto array = reversed ? add.rhs : add.lhs;
+          const auto decay = in.ast.get<ast::ImplicitConversion>(array.id);
+          const auto begin = base + statement.at + expr.at + discard.operand.at;
+          check(discard.conversion == ast::ConversionKind::to_void && element.op == ast::UnaryOp::deref &&
+                element.info.category == ast::ValueCategory::lvalue && element.info.type == (slot == 1 ? integer : unsigned_type) &&
+                add.op == ast::BinaryOp::add && decay.conversion == ast::ConversionKind::array_to_pointer &&
+                in.ast.get<ast::LocalRef>(decay.operand.id).local == slot &&
+                input.region.locs[begin + store.lhs.at].offset == text.find(spelling) &&
+                input.region.locs[begin + store.rhs.at].offset == text.find(spelling) + spelling.find("= ") + 2,
+                spelling);
+        };
+        const auto block = in.ast.children(in.ast.get<ast::Compound>(stmts[1].id).stmts);
+        check(block.size() == 3, "the inner array declaration precedes both indexed operations");
+        if (block.size() == 3) {
+          update.operator()<ast::ScalarAssign>(block[1], fn.begin + stmts[1].at, "i[bins] = -1", 2, true, unsigned_type);
+          update.operator()<ast::Assign>(block[2], fn.begin + stmts[1].at, "bins[i] += 1UL", 2, false,
+                                         ast::builtin(in, ast::Builtin::unsigned_long));
+        }
+        update.operator()<ast::ScalarAssign>(stmts[2], fn.begin, "0[bins] = 4", 1, true, integer);
+      }
+    }
+  }
+  for (const auto text : {
+           "int read(const unsigned int *p) { return p[0] == 42U; } "
+           "int f(void) { unsigned int a[] = {42U}; return read(a); }",
+           "void set(unsigned int *const p) { p[0] = 1; }",
+           "int f(int *p) { for (; 0; p++) {} return 0; }",
+           "int f(const unsigned char *p) { ++p; p--; p++; --p; return p[0]; }",
+           "int f(const unsigned int *p, int n) { for (; n; --p) --n; return p[0]; }",
+           "int read(const unsigned char *p) { return 0[p]; } "
+           "int f(void) { const unsigned char a[] = {0,255}; return read(a + 1); }",
+           "int f(void) { const int a[2] = {9}; return a[1]; }",
+           "void f(int *p, int *q) { p[0] *= *q; 1[p] ^= 3UL; }",
+           "int f(int n, const int *p) { n *= *p++; return n; }",
+           "int f(int n) { for (n |= 1; n; n /= 2) n &= 15; return n; }",
+           "void use(void *); void f(unsigned int *p) { use(p); }",
+           "void use(unsigned int *); void f(void *p) { use(p); }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/unsigned-pointer.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+  }
+
+  // N3096 §§6.4.5, 6.5.2.1, 6.5.6. Adjacent spellings are one array,
+  // including embedded zeros. A subscript can name the final terminator.
+  for (const auto text : {
+           R"(int f(void) { return "A\0" "B"[3]; })",
+           R"(int f(void) { return 2["\x41" "\000" "B"]; })",
+           R"(int read(char *p) { return p[0]; } int f(void) { return read("AB" + 1); })",
+           R"(int read(const char *p) { return p[0]; } int f(void) { return read(1 + "A" "B"); })"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/string.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+  }
+
+  // N3096 §6.7.10. The final null fits an inferred or padded bound,
+  // but an exact fit stores only the three explicitly written bytes.
+  for (const auto& [declaration, size] : std::array{
+           std::pair{R"(char a[] = "A\0" "B";)", 4u}, std::pair{R"(char a[3] = "A\0" "B";)", 3u},
+           std::pair{R"(char a[6] = {"A\0" "B",};)", 6u}}) {
+    const auto text = std::format("int f(void) {{ {} a[1] = 'x'; return a[1]; }}", declaration);
+    const auto input = pp::preprocess(session, text, "/c23-unit/string-array.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto& fn = *tu->front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto character = ast::builtin(in, ast::Builtin::char_);
+    check(slots.size() == 1 && in.types.is<ast::TArray>(slots[0].type), text);
+    if (slots.size() != 1 || !in.types.is<ast::TArray>(slots[0].type)) continue;
+    const auto array = in.types.get<ast::TArray>(slots[0].type);
+    const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init;
+    const auto elements = in.ast.children(in.ast.get<ast::InitList>(init.id).elems);
+    check(array.elem == character && ast::int_bits(in, array.bound) == ast::Bits128{size, 0} &&
+          elements.size() == size, text);
+    constexpr std::array<ast::u64, 4> bytes{'A', 0, 'B', 0};
+    for (std::size_t i = 0; i < elements.size(); ++i) {
+      const auto id = elements[i].id;
+      if (i >= bytes.size()) {
+        check(in.ast.is<ast::ValueInit>(id), "zero-fill the remainder after the string terminator");
+        continue;
+      }
+      const auto literal = in.ast.get<ast::Literal>(id);
+      check(literal.info.type == character && ast::int_bits(in, literal.value) == ast::Bits128{bytes[i], 0} &&
+            in.ast.width(id) == 2 && input.region.site(fn.begin + 1 + init.at + elements[i].at).offset == text.find('"'),
+            "each initialized byte retains the complete adjacent string span");
+    }
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    const auto expr = in.ast.get<ast::ExprStmt>(stmts[1].id);
+    const auto discard = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
+    const auto store = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+    check(discard.conversion == ast::ConversionKind::to_void && store.info.type == character &&
+          store.info.category == ast::ValueCategory::prvalue &&
+          in.ast.get<ast::ImplicitConversion>(store.rhs.id).info.type == character,
+          "convert the character constant to the mutable array's element type before storing");
+  }
+
+  // N3096 §§6.5.3.2, 6.5.6. Read through the current pointer, advance
+  // its own slot, and subtract the unchanged starting pointer.
+  {
+    constexpr std::string_view text =
+        "long length(const char *text) { const char *end = text; while (*end) ++end; return end - text; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/pointer-local.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto& fn = *tu->front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto element = ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
+      const auto pointer = ast::pointer_to(in, element);
+      check(slots.size() == 2 && slots[0].type == pointer && slots[1].type == pointer,
+            "retain pointed-to const in both slots");
+      if (slots.size() == 2) {
+        const auto local = in.ast.get<ast::LocalVar>(slots[1].decl);
+        const auto read_slot = [&](ast::NodeId id) {
+          const auto read = in.ast.get<ast::ImplicitConversion>(id);
+          return in.ast.get<ast::LocalRef>(read.operand.id).local;
+        };
+        const auto statements = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+        const auto loop = in.ast.get<ast::While>(statements[1].id);
+        const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
+        const auto step = in.ast.get<ast::Unary>(in.ast.get<ast::ImplicitConversion>(expr.expr.id).operand.id);
+        check(step.op == ast::UnaryOp::pre_inc && step.info.type == pointer &&
+              in.ast.get<ast::LocalRef>(step.operand.id).local == 1 &&
+              input.region.site(fn.begin + statements[1].at + loop.condition.at).offset == text.find("*end)"),
+              "test the pointed-to byte and advance the local copy");
+        const auto diff = in.ast.get<ast::Binary>(returned_expression(in, fn));
+        check(read_slot(local.init.id) == 0 && diff.op == ast::BinaryOp::sub &&
+              diff.info.type == ast::builtin(in, target.ptrdiff_type) &&
+              read_slot(diff.lhs.id) == 1 && read_slot(diff.rhs.id) == 0 && diff.rhs.at == 2,
+              "copy the parameter and form a signed ptrdiff_t in source order");
+      }
+    }
+  }
+  for (const auto text : {"int f(int *p) { return *(p + 0); }", "int f(int *p) { return *p + 1; }",
+                          "int f(int *p, int n) { n += *p; return n; }",
+                          "int f(int *p) { return 3 * *(p - 1U); }",
+                          "int f(char *p) { const char *q = p; return *q != 0; }",
+                          "int f(void) { char a[] = \"ab\"; a[1] = 'x'; return a[1]; }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/indirect.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+  }
+
+  // N3096 §§6.5.6 and 6.5.16.2. A const pointee does not prevent
+  // updating the pointer. Keep an unsigned index integral through -=.
+  for (const auto spelling : {"char", "unsigned char", "int", "unsigned int"}) {
+    const auto text = std::format("void f(const {} *p, unsigned n) {{ p += n; p -= n; }}", spelling);
+    const auto input = pp::preprocess(session, text, "/c23-unit/offset.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto& fn = *tu->front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    check(stmts.size() == 2 && slots.size() == 2, text);
+    if (stmts.size() != 2 || slots.size() != 2) continue;
+    for (std::size_t i = 0; i < stmts.size(); ++i) {
+      const auto expr = in.ast.get<ast::ExprStmt>(stmts[i].id).expr;
+      const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
+      const auto update = in.ast.get<ast::Assign>(discard.operand.id);
+      const auto index = in.ast.get<ast::ImplicitConversion>(update.rhs.id);
+      check(discard.conversion == ast::ConversionKind::to_void &&
+            update.op == (i == 0 ? ast::AssignOp::add : ast::AssignOp::sub) &&
+            update.computation == slots[0].type && update.info.type == slots[0].type &&
+            in.ast.get<ast::LocalRef>(update.lhs.id).local == 0 && update.rhs.at == 2 &&
+            index.conversion == ast::ConversionKind::lvalue_to_rvalue && index.info.type == slots[1].type &&
+            in.ast.get<ast::LocalRef>(index.operand.id).local == 1, text);
+    }
+  }
+
+  // N3096 §§6.2.1, 6.2.3, 6.7, 6.7.6.3 and 6.7.8. Retain the
+  // written typedef chain while comparing the canonical function types.
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto alias_input = pp::preprocess(session,
+      "#include \"types.h\"\n"
+      "typedef signed int Alias;\n"
+      "int accept(int input, long offset);\n"
+      "Alias echo(Alias Alias) { return Alias; }\n",
+      "/c23-unit/alias-client.c");
+  const auto alias_tu = analyze(alias_input.region, owner);
+  check(alias_input.diags.empty() && alias_tu && alias_tu->size() == 3 && alias_tu->back().definition,
+        "builtin alias declarations do not emit functions and their names are usable in direct prototypes");
+  if (alias_tu && alias_tu->size() == 3 && alias_tu->back().definition) {
+    const auto& header = alias_tu->front();
+    const auto& repeated = (*alias_tu)[1];
+    const auto& definition = alias_tu->back();
+    const auto params = in.seqs.elements(header.declaration.params);
+    const auto written = in.seqs.elements(definition.declaration.params);
+    const auto canonical = in.types.get<ast::TFunction>(header.declaration.type);
+    const auto canonical_params = in.seqs.elements(canonical.params);
+    check(header.group.identity == repeated.group.identity && header.declaration.type == repeated.declaration.type &&
+          canonical_params.size() == 2 && canonical_params[0] == int_type &&
+          canonical_params[1] == ast::builtin(in, ast::Builtin::long_),
+          "same-type typedef redefinition and macro-expanded long preserve the prototype's canonical type");
+    if (params.size() == 2 && written.size() == 1) {
+      check(in.types.is<ast::STypedef>(params[0].type) && in.types.is<ast::STypedef>(params[1].type) &&
+            params[0].type == written[0].type && in.names.spelling(written[0].name) == "Alias" &&
+            in.canonical(written[0].type) == int_type,
+            "written alias type is retained even when a parameter of the same spelling hides the outer name");
+    } else {
+      check(false, "keep the written parameters in the prototype and definition");
+    }
+  }
+  const auto typedef_only = pp::preprocess("typedef int Alias;", "typedef-only.c");
+  const auto empty_alias_unit = analyze(typedef_only.region, owner);
+  check(typedef_only.diags.empty() && empty_alias_unit && empty_alias_unit->empty(),
+        "a translation-unit root containing only a supported typedef is valid");
+  const auto qualifiers = pp::preprocess(
+      "typedef const int Alias; int q(Alias const x); int q(int); typedef void Empty; int zero(Empty); int zero(void);",
+      "typedef-cv.c");
+  const auto qualifier_unit = analyze(qualifiers.region, owner);
+  check(qualifiers.diags.empty() && qualifier_unit && qualifier_unit->size() == 4,
+        "aliased outer qualifications adjust normally and aliased void describes an empty prototype");
+  if (qualifier_unit && qualifier_unit->size() == 4) {
+    const auto& qualified = qualifier_unit->front().declaration;
+    const auto params = in.seqs.elements(qualified.params);
+    check(params.size() == 1 && in.canonical(params[0].type) == ast::with_cv(int_type, ast::Cv::const_) &&
+          qualified.type == (*qualifier_unit)[1].declaration.type &&
+          (*qualifier_unit)[2].declaration.type == (*qualifier_unit)[3].declaration.type,
+          "preserve aliased object cv while adjusting the function parameter type");
+  }
+  const auto chain_input = pp::preprocess(
+      "typedef const int Base; typedef Base volatile Word; const Word typedef Last; "
+      "typedef volatile const int Last; typedef Last Last; int f(Last named); int f(int);",
+      "typedef-chain.c");
+  const auto chain = analyze(chain_input.region, owner);
+  check(chain_input.diags.empty() && chain && chain->size() == 2 &&
+        chain->front().declaration.type == chain->back().declaration.type,
+        "chained aliases preserve canonical type and admit an equal redeclaration");
+  if (chain && chain->size() == 2) {
+    const auto params = in.seqs.elements(chain->front().declaration.params);
+    const auto synonym = [&](ast::QualType type) -> std::optional<ast::STypedef> {
+      if (!in.types.is<ast::STypedef>(type)) return std::nullopt;
+      return in.types.get<ast::STypedef>(type);
+    };
+    check(params.size() == 1 && in.canonical(params[0].type) == ast::with_cv(int_type, ast::Cv::const_volatile),
+          "the written parameter retains the full qualifier union across the chain");
+    if (params.size() == 1) {
+      const auto last = synonym(params[0].type);
+      const auto word = last ? synonym(last->type) : std::nullopt;
+      const auto base = word ? synonym(word->type) : std::nullopt;
+      check(last && word && base && last->alias != word->alias && word->alias != base->alias &&
+            last->alias != base->alias && ast::cv_of(last->type) == ast::Cv::const_ &&
+            ast::cv_of(word->type) == ast::Cv::volatile_ && base->type == ast::with_cv(int_type, ast::Cv::const_),
+            "retain each alias in source order with the qualifiers written at its use");
+    }
+  }
+
+  const auto pointer_input = pp::preprocess(
+      "typedef int Scalar; typedef Scalar Word; int read(const int *); "
+      "Word read(const Word p[]) { return *p; }", "typedef-pointer.c");
+  const auto pointer_tu = analyze(pointer_input.region, owner);
+  check(pointer_input.diags.empty() && pointer_tu && pointer_tu->size() == 2 && pointer_tu->back().definition &&
+        pointer_tu->front().declaration.entity == pointer_tu->back().declaration.entity &&
+        pointer_tu->front().declaration.type == pointer_tu->back().declaration.type,
+        "an adjusted array of a qualified alias agrees with a pointer to its qualified underlying type");
+
+  if (pointer_tu && pointer_tu->size() == 2 && pointer_tu->back().definition) {
+    const auto& fn = pointer_tu->back();
+    const auto params = in.seqs.elements(fn.declaration.params);
+    const auto slots = in.seqs.elements(fn.definition->body.locals);
+    const auto canonical = ast::pointer_to(in, ast::with_cv(int_type, ast::Cv::const_));
+    check(params.size() == 1 && in.types.is<ast::TPointer>(params[0].type) &&
+          in.types.is<ast::STypedef>(in.types.get<ast::TPointer>(params[0].type).pointee) &&
+          in.canonical(params[0].type) == canonical && slots.size() == 1 && slots[0].type == canonical,
+          "the adjusted parameter retains the written alias and uses its canonical pointer in the body");
+  }
+
+  // N3096 §§6.7.6.1, 6.7.6.3 and 6.7.8. Pointer and pointee
+  // qualifiers participate differently in function compatibility.
+  const auto pointer_typedef_input = pp::preprocess(
+      "typedef void *Timer; int inspect(Timer); int inspect(void *); "
+      "typedef const int Base; typedef Base *volatile const Address; "
+      "typedef const int *const volatile Address; typedef Address Address; "
+      "int read(Address source); int read(const int *);",
+      "pointer-typedef.c");
+  const auto pointer_typedefs = analyze(pointer_typedef_input.region, owner);
+  check(pointer_typedef_input.diags.empty() && pointer_typedefs && pointer_typedefs->size() == 4,
+        "single pointer typedefs of void and builtin aliases support compatible explicit-pointer prototypes");
+  if (pointer_typedefs && pointer_typedefs->size() == 4) {
+    check((*pointer_typedefs)[0].declaration.type == (*pointer_typedefs)[1].declaration.type &&
+          (*pointer_typedefs)[0].group.identity == (*pointer_typedefs)[1].group.identity &&
+          (*pointer_typedefs)[2].declaration.type == (*pointer_typedefs)[3].declaration.type &&
+          (*pointer_typedefs)[2].group.identity == (*pointer_typedefs)[3].group.identity,
+          "adjust a qualified pointer parameter without changing its pointee qualification or function identity");
+    const auto params = in.seqs.elements((*pointer_typedefs)[2].declaration.params);
+    check(params.size() == 1 && in.types.is<ast::STypedef>(params[0].type),
+          "retain the pointer typedef as the parameter's written type");
+    if (params.size() == 1 && in.types.is<ast::STypedef>(params[0].type)) {
+      const auto written = in.types.get<ast::STypedef>(params[0].type).type;
+      check(in.types.is<ast::TPointer>(written) && ast::cv_of(written) == ast::Cv::const_volatile,
+            "post-star qualifiers apply to the new pointer");
+      if (in.types.is<ast::TPointer>(written)) {
+        const auto pointee = in.types.get<ast::TPointer>(written).pointee;
+        check(in.types.is<ast::STypedef>(pointee) &&
+              in.canonical(pointee) == ast::builtin(in, ast::Builtin::int_, ast::Cv::const_),
+              "the pointed-to type retains its builtin alias and qualification");
+      }
+    }
+  }
+
+  const auto alias_definition = pp::preprocess(
+      "typedef int *P; typedef P Link; int first(int *); int first(const Link start) { return start[0]; }",
+      "pointer-typedef-definition.c");
+  const auto alias_function = analyze(alias_definition.region, owner);
+  check(alias_definition.diags.empty() && alias_function && alias_function->size() == 2 &&
+        alias_function->back().definition &&
+        alias_function->front().declaration.type == alias_function->back().declaration.type,
+        "a const-qualified pointer synonym matches the unqualified pointer prototype");
+  if (alias_function && alias_function->size() == 2 && alias_function->back().definition) {
+    const auto slots = in.seqs.elements(alias_function->back().definition->body.locals);
+    check(slots.size() == 1 && slots[0].type == ast::with_cv(ast::pointer_to(in, int_type), ast::Cv::const_),
+          "qualifying the alias makes the pointer slot const without qualifying the int");
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
-                                                    std::optional<std::size_t> prior_offset, Predicate problem) {
+                                                    std::optional<std::size_t> prior_offset, Predicate problem,
+                                                    std::optional<ast::u32> primary_token = std::nullopt) {
     const auto input = pp::preprocess(session, text, "/c23-unit/error.c");
     const auto rejected = analyze(input.region, owner);
     if (rejected) {
@@ -692,22 +1828,200 @@ int main() {
     const auto* failure = std::get_if<Problem>(&error.failure);
     check(failure && problem(*failure) && error.at.item == item && error.at.offset < input.region.tokens.size() &&
           input.region.spelling(input.region.tokens[error.at.offset]) == spelling &&
+          (!primary_token || error.at.offset == *primary_token) &&
           error.previous.has_value() == prior_offset.has_value() &&
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Alias; typedef long Alias;", "Alias", 12, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+  }, 6);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Alias; int Alias(void);", "Alias", 12, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
+  }, 5);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "int Alias(void); typedef int Alias;", "Alias", 4, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
+  }, 8);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef const int Base; typedef Base Alias; typedef int Alias;", "Alias", 37, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+  }, 11);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Base; int Clashes(void); typedef Base Clashes;", "Clashes", 22, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
+  }, 12);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Base; typedef Base Clashes; int Clashes(void);", "Clashes", 31, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
+  }, 9);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef Missing Alias; typedef int Missing;", "Missing", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::missing_type_specifier;
+  }, 1);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Base; typedef Base **Alias;", "*", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 7);
+  reject.operator()<c23::BuiltinSpecifierError>(
+      "typedef int Base; typedef Base unsigned Alias;", "unsigned", {}, [](auto problem) {
+    return problem.problem == c23::BuiltinSpecifierProblem::incompatible;
+  }, 6);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int **Pointer;", "*", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 3);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *Base; typedef Base *Alias;", "*", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 7);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *Alias[2];", "[", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 4);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int (*Alias)(int);", "(", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 2);
+  reject.operator()<c23::TranslationUnitProblem>("int Clash(void); typedef int *Clash;", "Clash", 4, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
+  }, 9);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *P; typedef const int *P;", "P", 13, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+  }, 9);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *const P; typedef int *P;", "P", 19, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+  }, 9);
+  reject.operator()<c23::FunctionDeclarationError>(
+      "typedef const int *P; int inspect(P); int inspect(int*);", "inspect", 26, [](auto problem) {
+    return problem.problem == c23::FunctionDeclarationProblem::incompatible_type;
+  }, 13);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef int *P; int f(const P p) { p++; return 0; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_for_step_target);
+  }, 13);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef const int *P; int f(P p) { p[0]=2; return 0; }", "[", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
+  }, 14);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int Alias, Other;", ",", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 3);
+  reject.operator()<c23::PrototypeError>(
+      "typedef int Alias; int f(int Alias, Alias other);", "Alias", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+  }, 10);
+  reject.operator()<c23::PrototypeError>("int f(Alias); typedef int Alias;", "Alias", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+  }, 3);
+  reject.operator()<c23::PrototypeError>("typedef const void Empty; int f(Empty);", "Empty", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::invalid_void_parameter;
+  }, 8);
   using enum c23::IntReturnBodyProblem;
+  reject.operator()<c23::IntReturnBodyError>(
+      R"(int use(const unsigned char *); int f(void) { return use("Q"); })", R"("Q")", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "void use(char *); void f(const char *p) { use(p); }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  });
+  for (const auto text : {"int f(const char *p) { char *q = p; return 0; }",
+                          "int f(int *p) { char *q = p; return 0; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_initializer);
+    });
+  }
+  for (const auto text : {"long f(int *p, char *q) { return p - q; }",
+                          "long f(void *p, void *q) { return p - q; }", "long f(int *q) { return 1 - q; }",
+                          "int f(void *q) { return 1 + *q; }", "int f(int q) { return 1 + *q; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "q", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  for (const auto text : {"void f(const char *p) { p[1] = 'x'; }", "void f(char *p) { p[1] += 1; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
+    });
+  }
+  for (const auto text : {"void f(void *p) { p += 1; }", "void f(const void *p) { p -= 1; }",
+                          "void f(char *const p) { p += 1; }", "void f(const int *const p) { p -= 1; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("void f(int *p, int *q) { p += *q++; }", "++", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
+  });
+  // By-value byte calls and compound byte updates remain outside this slice.
+  reject.operator()<c23::IntReturnBodyError>("unsigned char f(void) { return 1; }", "{", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_function_type);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(unsigned char b) { return b; }", "unsigned", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_parameter_type);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { const unsigned char b=1; b=2; return b; }", "b", {}, [](auto error) {
+    return has_return_problem(error, unsupported_while_assignment_target);
+  }, 13);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { const short b=1; return b=2; }", "=", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::invalid_assignment_target);
+  }, 14);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { short b=1; b++; return b; }", "b", {}, [](auto error) {
+    return has_return_problem(error, unsupported_for_step_target);
+  }, 11);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(bool b) { return b; }", "bool", {}, [](auto error) {
+    return has_return_problem(error, unsupported_parameter_type);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { unsigned volatile char b = 1; return b; }", "unsigned", {}, [](auto error) {
+    return has_return_problem(error, unsupported_local_declarator);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { unsigned char b; return b; }", ";", {}, [](auto error) {
+    return has_return_problem(error, missing_local_initializer);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { { unsigned char b = 1; } return b; }", "b", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "void f(void) { unsigned char b = 1; b += 2; }", "b", {}, [](auto error) {
+    return has_return_problem(error, unsupported_while_assignment_target);
+  });
+  for (const auto text : {"int use(unsigned char); int f(void) { return use(7); }",
+                          "unsigned char use(void); int f(void) { return use(); }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "use", {}, [](auto error) {
+      return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
+    });
+  }
+  for (const auto text : {"void f(unsigned char *p) { p[1] = 1; }", "void f(const unsigned char *p) { p[1]++; }",
+                          "void f(void) { const int a[] = {1}; a[0] = 2; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "void use(unsigned char *); void f(void) { const unsigned char a[] = {1}; use(a); }", "a", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  });
   struct BadArray {
     std::string_view declaration;
     std::string_view token;
     c23::IntReturnBodyProblem problem;
   };
   for (const auto& [declaration, token, problem] : std::array{
+           BadArray{R"(char a[1] = "ab";)", R"("ab")", unsupported_local_initializer},
+           BadArray{"char *a = a;", "a", self_initializer},
+           BadArray{"char *a;", ";", missing_local_initializer},
            BadArray{"int a[0] = {};", "0", unsupported_local_declarator},
            BadArray{"int a[4097] = {};", "4097", unsupported_local_declarator},
            BadArray{"int a[4095] = {}, b[2] = {};", "2", unsupported_local_declarator},
            BadArray{"int a[2 = {1};", "=", unsupported_local_declarator},
            BadArray{"int a[2];", ";", missing_local_initializer},
+           BadArray{"short a[1] = {1};", "[", unsupported_local_declarator},
+           BadArray{"bool a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"long a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"int a[] = {};", "}", unsupported_local_initializer},
            BadArray{"int a[1] = {1, 2};", "2", unsupported_local_initializer},
@@ -765,16 +2079,26 @@ int main() {
   reject.operator()<c23::TranslationUnitProblem>("inline int f(void) { return 1; }", "inline", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_declaration_specifier;
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(void) { return 1<<2; }", "<<", {}, [](auto error) {
+  reject.operator()<c23::IntReturnBodyError>("int f(int x) { return x<<=2; }", "<<=", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::unsupported_infix_operator);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int f(void) { return later(4,7); } extern int later(int,int);", "later", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unresolved_function);
   });
+  {
+    constexpr std::string_view text = "int f(int x) { if (x ? 1 : 0) return 7; return 11; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/conditional.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+  }
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(int x) { if (x ? 1 : 0) return 7; return 11; }", "?", {}, [](auto error) {
-    return has_return_problem(error, c23::IntExpressionProblem::unsupported_infix_operator);
+      "int f(int x) { if (x ? 1) return 7; return 11; }", ")", {}, [](auto error) {
+    return error.token == 12 && has_return_problem(error, c23::IntExpressionProblem::expected_conditional_colon);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int read(int); int f(void) { return sizeof read(); }", ")", {}, [](auto error) {
+    return error.token == 16 && has_return_problem(error, c23::DirectIntCallProblem::wrong_argument_count);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int f(int,int); int g(int); int m(void) { return f(4,g()); }", ")", {}, [](auto error) {
@@ -805,15 +2129,64 @@ int main() {
       "int g(int *, int); int f(void) { int n = 3; int m = 4; return g(&n, ++m); }", "++", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(const int selected) { return selected; }", "const", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_parameter_type);
-  });
+  // N3096 §§6.3.2.1, 6.7.6.3, 6.7.8. Top-level const belongs to
+  // the parameter object, not the function type or the value read from it.
+  for (const auto text : {"int f(int); int f(const int selected) { return selected; }",
+                          "typedef const int Alias; int f(int); int f(Alias selected) { return selected; }",
+                          "typedef int Alias; int f(int); int f(Alias const selected) { return selected; }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/const-parameter.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& definition = *tu->back().definition;
+    const auto slots = in.seqs.elements(definition.body.locals);
+    const auto qualified = ast::with_cv(int_type, ast::Cv::const_);
+    const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, definition));
+    const auto ref = in.ast.get<ast::LocalRef>(read.operand.id);
+    check(tu->front().declaration.type == tu->back().declaration.type &&
+          slots.size() == 1 && slots[0].type == qualified && ref.local == 0 &&
+          ref.info.type == qualified && ref.info.category == ast::ValueCategory::lvalue &&
+          read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          read.info.type == int_type && read.info.category == ast::ValueCategory::prvalue, text);
+  }
+  reject.operator()<c23::IntReturnBodyError>("int f(const int x) { x=1; return x; }", "x", {}, [](auto error) {
+    return has_return_problem(error, unsupported_while_assignment_target);
+  }, 8);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef const int Alias; int f(Alias x) { x+=1; return x; }", "x", {}, [](auto error) {
+    return has_return_problem(error, unsupported_while_assignment_target);
+  }, 12);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef const int Alias; int f(Alias x) { ++x; return x; }", "x", {}, [](auto error) {
+    return has_return_problem(error, unsupported_for_step_target);
+  }, 13);
+  reject.operator()<c23::IntReturnBodyError>("int f(const int x) { x--; return x; }", "x", {}, [](auto error) {
+    return has_return_problem(error, unsupported_for_step_target);
+  }, 8);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int *); int f(const int x) { return g(&x); }", "x", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
+  }, 19);
+  reject.operator()<c23::IntReturnBodyError>("int f(volatile int x) { return x; }", "volatile", {}, [](auto error) {
+    return has_return_problem(error, unsupported_parameter_type);
+  }, 3);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef volatile int Alias; int f(Alias x) { return x; }", "Alias", {}, [](auto error) {
+    return has_return_problem(error, unsupported_parameter_type);
+  }, 8);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef const int Alias; int f(volatile Alias x) { return x; }", "volatile", {}, [](auto error) {
+    return has_return_problem(error, unsupported_parameter_type);
+  }, 8);
   reject.operator()<c23::IntReturnBodyError>("int f(int) { return 1; }", ")", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return 2 * p; }", "p", {}, [](auto error) {
-    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
-  });
+  for (const auto text : {"int f(int *p) { return 2 * p; }", "int f(int *p) { return p << 2; }",
+                          "int f(int *p) { return 2 >> p; }", "int f(int *p) { return (int)p; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { int n = p; return n; }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_initializer);
   });
@@ -833,12 +2206,18 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *; }", ";", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::missing_indirection_operand);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *(p + 0); }", "(", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection) &&
-           c23::describe(error) == "unsupported C indirection expression";
-  });
-  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *p + 1; }", "+", {}, [](auto error) {
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *p++; }", "++", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
+  });
+  for (const auto& [text, token] : std::array{
+           std::pair{"void f(int *p, int n) { n += *p++ + 1; }", "++"},
+           std::pair{"void f(int *p, int n) { n += *p--; }", "--"}}) {
+    reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_token);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("void f(int n) { n += *; }", ";", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
   });
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *missing; }", "missing", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
@@ -882,11 +2261,20 @@ int main() {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(long n) { while (n) { n = 0; n -= 1; } return n; }", "-=", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::expected_while_assignment);
+      "int f(long n) { while (n) { n = 0; n >>= 1; } return n; }", ">>=", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_loop_shift_assignment);
+  });
+  reject.operator()<c23::IntReturnBodyError>("void f(int *p) { p *= 2; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
+  });
+  reject.operator()<c23::IntReturnBodyError>("void f(int n, int *p) { n %= p; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+  });
+  reject.operator()<c23::IntReturnBodyError>("void f(int n) { n /= 1.0; }", "1.0", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_compound_assignment_operand);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(int *p) { while (0) p = 0; return 1; }", "p", {}, [](auto error) {
+      "int f(int *const p) { while (0) p = 0; return 1; }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -925,8 +2313,74 @@ int main() {
       "int target(void); int f(void) { int target = target; return 1; }", "target", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(void) { { return 1; } }", "{", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
+  for (const auto text : {"void f(void *p) { for (; 0; p++) {} }", "void f(const void *p) { --p; }",
+                          "void f(int *const p) { ++p; }", "void f(const unsigned char *const p) { p--; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_for_step_target);
+    });
+  }
+  for (const auto text : {"void f(const int *p) { p[0] = 1; }", "void f(const unsigned int *p) { ++p[0]; }",
+                          "void f(const int *p) { 0[p]--; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
+    });
+  }
+  for (const auto text : {"int next(void); void f(int *p) { p[next()] = 1; }",
+                          "int next(void); void f(int *p) { ++p[next()]; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "next", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_nested_call);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("void f(int *p, int *q) { p[0] += *q++; }", "++", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
+  });
+  for (const auto text : {"void use(unsigned int *); void f(int *p) { use(p); }",
+                          "void use(int *); void f(unsigned int *p) { use(p); }",
+                          "void use(int *); void f(void) { unsigned int p[] = {1}; use(p); }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int *a, unsigned int *b) { return a == b; }", "b", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+  });
+  // N3096 §§6.5.2.1, 6.5.6, 6.5.16.1. A void pointer can carry an
+  // address, but its pointee is incomplete and keeps its qualifiers.
+  for (const auto text : {"int f(void *p) { return p + 1 == p; }", "int f(const void *p) { return 1 + p == p; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  for (const auto text : {"int f(void *p) { return p[0]; }", "int f(const void *p) { return 0[p]; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  for (const auto text : {"void g(void *); void f(const void *p) { g(p); }",
+                          "void g(int *); void f(const void *p) { g(p); }",
+                          "void g(void *); void f(const int *p) { g(p); }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return p[]; }", "]", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return p[0; }", ";", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_token);
+  });
+  for (const auto text : {"int f(int *p) { return p[p]; }", "int f(int i) { return i[1]; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { if (1) { int x = 1; } else { return x; } return 0; }", "x", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(void) { { return 1; } }", "}", {}, [](auto error) {
+    return error.token == 11 && has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
   });
   return unit::result("c23.translation_unit");
 }

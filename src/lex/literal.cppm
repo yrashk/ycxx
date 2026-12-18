@@ -45,7 +45,7 @@ void evaluate_char(Literal& l, R&& report);
 // first one's `units`, with the run's common encoding and ud-suffix. `report` takes the index of
 // the literal in the run as well.
 template <class R>
-void concatenate_strings(std::span<Literal*> run, R&& report);
+void concatenate_strings(std::span<Literal*> run, R&& report, SourceLanguage language = SourceLanguage::cxx);
 
 // The shared lookup spelling of a literal-operator-id ([over.literal]).
 inline constexpr std::string_view literal_operator_prefix = "operator\"\"";
@@ -230,7 +230,8 @@ struct Element {
 
 // Reads the c-char or s-char at `s[i]` ([lex.ccon]). Reports ill-formed escapes.
 template <Reporter R>
-Element next_element(std::string_view s, std::size_t& i, u32 base, R& report) {
+Element next_element(std::string_view s, std::size_t& i, u32 base, R& report,
+                     SourceLanguage language = SourceLanguage::cxx) {
   Element e{Element::bad, 0, i};
   if (s[i] != '\\') {
     if (auto d = unicode::decode_utf8(s.substr(i))) {
@@ -261,7 +262,7 @@ Element next_element(std::string_view s, std::size_t& i, u32 base, R& report) {
   default: break;
   }
   if (k == 'u' || k == 'U' || k == 'N') {
-    if (auto u = parse_ucn(s, i)) {
+    if (auto u = parse_ucn(s, i, language)) {
       i += u->length;
       if (u->error) {
         report(base + u32(e.begin), *u->error, u->value, 0);
@@ -274,7 +275,10 @@ Element next_element(std::string_view s, std::size_t& i, u32 base, R& report) {
     return e;
   }
   if (is_oct(k) || k == 'o' || k == 'x') {
-    bool delimited = (k == 'o' || k == 'x') && i + 2 < s.size() && s[i + 2] == '{';
+    // N3096 §§6.4.3, 6.4.4.4, 6.4.5. C23 has fixed-width UCNs
+    // and undelimited numeric escapes. Decode each spelling before joining.
+    bool delimited = language == SourceLanguage::cxx && (k == 'o' || k == 'x') &&
+                     i + 2 < s.size() && s[i + 2] == '{';
     bool hex = k == 'x';
     std::size_t j = k == 'o' || k == 'x' ? i + 2 + (delimited ? 1 : 0) : i + 1;
     std::size_t first = j;
@@ -636,7 +640,7 @@ void evaluate_char(Literal& l, R&& report) {
 }
 
 template <class R>
-void concatenate_strings(std::span<Literal*> run, R&& report) {
+void concatenate_strings(std::span<Literal*> run, R&& report, SourceLanguage language) {
   Encoding common = Encoding::ordinary;
   u32 suffix = no_name;
   bool bad = false;
@@ -678,7 +682,7 @@ void concatenate_strings(std::span<Literal*> run, R&& report) {
     }
     std::string_view body = quoted_body(l, body_begin);
     for (std::size_t i = 0; i < body.size();) {
-      Element e = next_element(body, i, u32(body_begin), at_k);
+      Element e = next_element(body, i, u32(body_begin), at_k, language);
       if (e.kind == Element::bad) {
         bad = true;
       } else if (e.kind == Element::numeric) {

@@ -4476,7 +4476,7 @@ class Gen {
   // any `useq` group.
   int effects(At a) {
     if (a.id == NodeId::none || is<ast::ConstantProbe>(a)) return 0;
-    if (is<ast::Assign>(a) || is<ast::ExplicitDestroy>(a)) return 2;
+    if (is<ast::Assign>(a) || is<ast::ScalarAssign>(a) || is<ast::ExplicitDestroy>(a)) return 2;
     if (is<ast::VariadicBuiltin>(a) && get<ast::VariadicBuiltin>(a).op != ast::VaOp::end) return 2;
     if (is<ast::Unary>(a)) {
       auto op = get<ast::Unary>(a).op;
@@ -4496,8 +4496,8 @@ class Gen {
   }
 
   // Evaluates unsequenced operands in order, inside a `useq` group when they can conflict.
-  template <std::size_t N, class Each>
-  void unsequenced(std::array<At, N> operands, Each&& each) {
+  template <class Operands, class Each>
+  void unsequenced(const Operands& operands, Each&& each) {
     int writers = 0, touchers = 0;
     for (At o : operands) {
       int e = effects(o);
@@ -4506,9 +4506,10 @@ class Gen {
     }
     bool group = writers >= 1 && touchers >= 2;
     if (group) stateful(ir::Op::useq__begin, {}, {});
-    for (std::size_t i = 0; i < N; ++i) {
+    std::size_t i = 0;
+    for (At operand : operands) {
       if (group && i) stateful(ir::Op::useq__next, {}, {});
-      each(i, operands[i]);
+      each(i++, operand);
     }
     if (group) stateful(ir::Op::useq__end, {}, {});
   }
@@ -4540,6 +4541,7 @@ class Gen {
     if (is<ast::Unary>(a)) return unary(a);
     if (is<ast::Binary>(a)) return binary(a);
     if (is<ast::OrderedBinary>(a)) return ordered(a);
+    if (is<ast::ScalarAssign>(a)) return scalar_assign(a);
     if (is<ast::NewObject>(a)) return new_object(a);
     if (is<ast::DeleteObject>(a)) {
       delete_object(a);
@@ -5733,8 +5735,8 @@ class Gen {
     }
   }
   // `x << y` and `x >> y` in the promoted type of `x` ([expr.shift]); `y` keeps its own type.
-  ValueId shift(bool left, ast::QualType t, ValueId x, ValueId y) {
-    if (left) return pure(ir::Op::shl, t, {x, y});
+  ValueId shift(bool left, ast::QualType t, ValueId x, ValueId y, ir::Flags left_flags = 0) {
+    if (left) return pure(ir::Op::shl, t, {x, y}, {}, left_flags);
     return pure(is_signed(t) ? ir::Op::ashr : ir::Op::lshr, t, {x, y});
   }
 
@@ -5801,6 +5803,12 @@ class Gen {
     if ((bn.op == eq || bn.op == ne) && is_nullptr(ot) && is_nullptr(info(r).type))
       return int_constant(t, bn.op == eq);
     switch (bn.op) {
+      // Ordinary C shifts use these unsequenced operators. Signed left
+      // shift requires a nonnegative left operand and a representable result.
+      case shl: case shr: {
+        const auto strict = ir::bit(ir::Flag::nsw) | ir::bit(ir::Flag::nonnegative_lhs);
+        return shift(bn.op == shl, t, x, y, is_signed(t) ? strict : 0);
+      }
       case lt: case gt: case le: case ge: case eq: case ne: {
         if (cls(ot) == TypeClass::pointer) {
           ir::Pred p = bn.op == lt ? ir::Pred::lt : bn.op == gt ? ir::Pred::gt : bn.op == le ? ir::Pred::le
@@ -6479,8 +6487,16 @@ class Gen {
     if (into) args.push_back(*into);
     const std::size_t callee_slots = through ? 1 : 0;
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args))
-      args.push_back(pass_argument(child(a, arg), args.size() - callee_slots, byval));
+    const auto arguments = ast_.children(c.args) | std::views::transform([&](ast::Child arg) { return child(a, arg); });
+    const auto pass = [&](At operand) {
+      args.push_back(pass_argument(operand, args.size() - callee_slots, byval));
+    };
+    // The direct C callee is inert. Keep sibling argument accesses in
+    // distinct segments before the call itself (N3096 §§6.5, 6.5.2.2).
+    if (is<ast::UnsequencedCall>(a))
+      unsequenced(arguments, [&](std::size_t, At operand) { pass(operand); });
+    else
+      for (At operand : arguments) pass(operand);
     if (evaluated) {
       const auto hidden_result = into ? 1 : 0;
       evaluated->values.assign(args.begin() + std::ptrdiff_t(callee_slots + hidden_result), args.end());
@@ -7452,6 +7468,18 @@ class Gen {
       }
     }
     unsupported(a, "as a glvalue");
+  }
+
+  ValueId scalar_assign(At a) {
+    const auto assignment = get<ast::ScalarAssign>(a);
+    Place destination;
+    ValueId value{};
+    unsequenced(std::array{child(a, assignment.lhs), child(a, assignment.rhs)}, [&](std::size_t i, At operand) {
+      if (i == 0) destination = lvalue(operand);
+      else value = rvalue(operand);
+    });
+    store(destination, value);
+    return value;
   }
 
   // `a = b` and `a op= b` ([expr.assign]): the right operand is sequenced before the left. In a

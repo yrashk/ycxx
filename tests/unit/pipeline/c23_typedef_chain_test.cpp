@@ -1,0 +1,174 @@
+import std;
+import ycxx.ast;
+import ycxx.lex;
+import ycxx.obj;
+import ycxx.obj.elf;
+import ycxx.pipeline;
+import ycxx.pp;
+import ycxx.unit;
+
+namespace ast = ycxx::ast;
+namespace pl = ycxx::pipeline;
+namespace pp = ycxx::pp;
+using ycxx::unit::check;
+
+namespace {
+
+constexpr pl::TuId consumer{0}, aliases_only{1};
+constexpr auto header_path = "/c23-alias/number.h";
+
+void source(pl::Session& session, pl::TuId tu, std::string path, std::string text) {
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &ast::x86_64_linux;
+  session.set_source(tu, std::move(path), std::move(text), std::format("alias-{}.o", tu.n), {}, std::move(config));
+}
+
+void header(pl::Session& session, std::string text) {
+  session.db().set<pp::FileContent>(pp::path_id(header_path), std::move(text));
+}
+
+std::optional<ast::Builtin> return_type(pl::Session& session) {
+  const auto& unit = session.get<pl::TuUnit>(consumer);
+  if (unit.front_failed || unit.entities.size() != 1) return std::nullopt;
+  const auto& in = session.interners();
+  const auto fn = in.types.get<ast::TFunction>(in.canonical(unit.entities.front().type));
+  return ast::builtin_of(in, fn.ret);
+}
+
+std::optional<std::vector<std::uint8_t>> object_bytes(pl::Session& session) {
+  const auto& generated = session.get<pl::Tu>({consumer});
+  if (!generated.object || !generated.errors.empty()) return std::nullopt;
+  const auto bytes = ycxx::obj::elf::write_object(*generated.object);
+  if (!bytes) return std::nullopt;
+  return *bytes;
+}
+
+// N3096 §§6.7.6.3, 6.7.8. The declaration and definition both depend on
+// Base in the header. Changing its width must also update native arithmetic.
+void edit_header() {
+  const std::string source_text = "#include \"number.h\"\nTotal total(Total value);\n"
+                                  "Total total(Total value) { return value + 2; }\n";
+  const std::string initial = "typedef int Base;\ntypedef Base Total;\n";
+  const std::string changed = "typedef long Base;\ntypedef Base Total;\n";
+  pl::Session resident;
+  source(resident, consumer, "/c23-alias/source.c", source_text);
+  source(resident, aliases_only, "/c23-alias/types.c", "#include \"number.h\"\n");
+  header(resident, initial);
+  check(return_type(resident) == ast::Builtin::int_, "resolve a chained header alias in a direct prototype");
+  const auto original = object_bytes(resident);
+  check(original.has_value(), "emit a function with a typedef in its parameter and result");
+  const auto& native = resident.get<pl::Tu>({aliases_only});
+  check(native.errors.empty() && native.object && native.object->symbols.empty(),
+        "alias-only translation units emit no native symbols");
+
+  header(resident, changed);
+  check(return_type(resident) == ast::Builtin::long_, "update a consumer's canonical return type after a header edit");
+  const auto edited = object_bytes(resident);
+  check(original && edited && original != edited, "changing int to long changes the native definition");
+  pl::Session cold;
+  source(cold, consumer, "/c23-alias/source.c", source_text);
+  header(cold, changed);
+  check(return_type(cold) == return_type(resident) && edited && edited == object_bytes(cold),
+        "the edited header gives the same signature and ELF bytes in cold and resident sessions");
+
+  header(resident, "typedef Unknown Total;\ntypedef long Unknown;\n");
+  const auto& invalid = resident.get<pl::TuFront>(consumer);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().where.ends_with("number.h:1:9") &&
+        invalid.messages.front().text == "expected a supported C type specifier" &&
+        !object_bytes(resident) && !resident.get<pl::Tu>({aliases_only}).object,
+        "a forward typedef names its actual header error site");
+
+  header(resident, initial);
+  check(return_type(resident) == ast::Builtin::int_ && resident.get<pl::Tu>({aliases_only}).object.has_value() &&
+        original && object_bytes(resident) == original,
+        "restoring a failed header recovers the declaration and native object");
+}
+
+void edit_sizeof_header() {
+  constexpr auto root = "#include \"number.h\"\nint measure(void) { return 40 + sizeof(Total); }\n";
+  constexpr auto narrow = "typedef short Base;\ntypedef Base Total;\n";
+  constexpr auto wide = "typedef long Base;\ntypedef Base Total;\n";
+  const auto setup = [&](pl::Session& session, std::string alias) {
+    source(session, consumer, "/c23-alias/sizeof-source.c", root);
+    header(session, std::move(alias));
+  };
+  pl::Session resident;
+  setup(resident, narrow);
+  const auto first = object_bytes(resident);
+  check(first.has_value(), "emit code for sizeof of a chained typedef in an included file");
+
+  header(resident, wide);
+  const auto updated = object_bytes(resident);
+  pl::Session cold;
+  setup(cold, wide);
+  check(first && updated && first != updated && object_bytes(cold) == updated,
+        "editing the earlier typedef changes emitted bytes and matches an independent build");
+
+  header(resident, "typedef void Total;\n");
+  const auto& invalid = resident.get<pl::TuFront>(consumer);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().where.ends_with("sizeof-source.c:2:40") &&
+        invalid.messages.front().text == "C sizeof requires a complete object type" &&
+        !object_bytes(resident), "the incomplete alias is diagnosed at its use and invalidates the old object");
+
+  header(resident, narrow);
+  pl::Session fresh;
+  setup(fresh, narrow);
+  check(first && object_bytes(resident) == first && object_bytes(fresh) == first,
+        "restoring the original alias recovers the same native object in warm and fresh sessions");
+}
+
+void edit_pointer_header() {
+  const std::string text = "#include \"number.h\"\nint inspect(Timer value) { return 7; }\n"
+                           "int inspect(void *value);\n";
+  const std::string initial = "typedef void *Timer;\n";
+  const std::string pointer_const = "typedef void *const Timer;\n";
+  const auto signature = [](pl::Session& session) -> std::optional<ast::Fp128> {
+    const auto& unit = session.get<pl::TuUnit>(consumer);
+    if (unit.front_failed || unit.entities.size() != 1) return std::nullopt;
+    const auto& in = session.interners();
+    return in.types.fp(in.canonical(unit.entities.front().type));
+  };
+  pl::Session resident;
+  source(resident, consumer, "/c23-alias/source.c", text);
+  source(resident, aliases_only, "/c23-alias/types.c", "#include \"number.h\"\n");
+  header(resident, initial);
+  const auto first = signature(resident);
+  const auto original = object_bytes(resident);
+  check(first && original, "resolve a void pointer alias and its compatible explicit-pointer declaration");
+  const auto& native = resident.get<pl::Tu>({aliases_only});
+  check(native.errors.empty() && native.object && native.object->symbols.empty(),
+        "a translation unit of pointer aliases emits no symbols");
+
+  header(resident, pointer_const);
+  check(first && signature(resident) == first,
+        "qualifying the pointer itself preserves the adjusted parameter signature");
+  pl::Session cold;
+  source(cold, consumer, "/c23-alias/source.c", text);
+  header(cold, pointer_const);
+  const auto edited = object_bytes(resident);
+  check(first && signature(cold) == first && edited && edited == object_bytes(cold),
+        "the edited pointer signature and native definition agree between cold and resident");
+
+  header(resident, "typedef const void *Timer;\n");
+  const auto& incompatible = resident.get<pl::TuFront>(consumer);
+  check(incompatible.has_errors() && incompatible.messages.size() == 1 &&
+        incompatible.messages.front().offset == text.rfind("inspect") &&
+        incompatible.messages.front().text == "incompatible declarations of C function" &&
+        !resident.get<pl::Tu>({consumer}).object, "qualifying the pointee conflicts at the explicit-pointer declaration");
+  header(resident, initial);
+  check(first && signature(resident) == first && original && object_bytes(resident) == original &&
+        resident.get<pl::Tu>({aliases_only}).object.has_value(),
+        "restoring the pointer alias recovers the original signature and native object");
+}
+
+}  // namespace
+
+int main() {
+  edit_header();
+  edit_sizeof_header();
+  edit_pointer_header();
+  return ycxx::unit::result("pipeline.c23_typedef_chain");
+}

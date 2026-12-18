@@ -1578,10 +1578,8 @@ auto Sema::place_of(QualType t, bool* overflow, bool ignore_size_limit) -> std::
   TypeRec r = types().rec(t);
   switch (r.kind) {
   case TypeKind::builtin:
-    if (!w_->target.has(r.builtin) || r.builtin == Builtin::void_) return std::nullopt;
-    return ast::scalar_placed(w_->target[r.builtin].size, w_->target[r.builtin].align);
   case TypeKind::pointer:
-  case TypeKind::reference: return ast::scalar_placed(w_->target.pointer_size, w_->target.pointer_align);  // a reference member's
+  case TypeKind::reference: return scalar_placement(w_->target, r);
   case TypeKind::member_pointer: {
     ast::BuiltinLayout l = ast::member_pointer_layout(w_->target, types().is_function(r.inner));
     return ast::scalar_placed(l.size, l.align);

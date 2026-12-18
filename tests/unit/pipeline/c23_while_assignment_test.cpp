@@ -29,17 +29,16 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   return std::move(*linked);
 }
 
-// N3096 §§6.5.16, 6.8.5.1 and [expr.assign], [stmt.while]. The assignment
+// N3096 §§6.5.16, 6.8.5 and [expr.assign], [stmt.while], [stmt.for]. The assignment
 // category differs, but the discarded operation on a plain slot has the same L1.
-void equivalent_loop() {
+void equivalent_loop(std::string_view program) {
   pl::Session session;
   const auto lower = [&](pl::TuId id, ycxx::lex::SourceStandard standard, std::string file, std::string linkage) {
     pp::Config config;
     config.target = &ycxx::ast::x86_64_linux;
     config.freestanding = true;
     config.standard = standard;
-    session.set_source(id, std::move(file), linkage +
-        "int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }", "loop.o", {}, config);
+    session.set_source(id, std::move(file), linkage + std::string(program), "loop.o", {}, config);
     const auto& unit = session.get<pl::TuUnit>(id);
     if (unit.functions.size() != 1) return std::string{};
     const auto& ir = session.get<pl::FunctionIr>({id, unit.functions.front().entity});
@@ -47,7 +46,7 @@ void equivalent_loop() {
   };
   const auto c = lower(tu, ycxx::lex::SourceStandard::c23, "loop.c", "");
   const auto cpp = lower(pl::TuId{1}, ycxx::lex::SourceStandard::cxx26, "loop.cpp", "extern \"C\" ");
-  check(!c.empty() && c == cpp, "C and C++ lower the equivalent discarded assignment loop to the same L1");
+  check(!c.empty() && c == cpp, std::format("C and C++ produce equivalent loop L1 for {}", program));
 }
 
 void resident(const std::optional<std::filesystem::path>& output) {
@@ -70,14 +69,23 @@ void resident(const std::optional<std::filesystem::path>& output) {
   source(cold, file, changed);
   check(updated && image(cold) == updated, "the zero-trip input yields identical cold and resident executables");
 
-  auto invalid = initial;
-  invalid.replace(invalid.find("count = count - step"), std::string_view("count = count - step").size(), "count -= step");
+  auto compound = initial;
+  compound.replace(compound.find("count = count - step"), std::string_view("count = count - step").size(), "count -= step");
+  source(warm, file, compound);
+  const auto subtraction = image(warm);
+  pl::Session fresh;
+  source(fresh, file, compound);
+  check(subtraction && image(fresh) == subtraction, "compound subtraction produces identical cold and resident images");
+  auto invalid = compound;
+  invalid.replace(invalid.find("count -= step"), std::string_view("count -= step").size(), "count <<= step");
   source(warm, file, invalid);
   const auto& diagnosed = warm.get<pl::TuFront>(tu);
   check(diagnosed.has_errors() && diagnosed.messages.size() == 1 &&
-        diagnosed.messages.front().text == "C while body requires '=' or '+='" &&
-        diagnosed.messages.front().offset == invalid.find("-=") && !image(warm),
-        "the loop reports unsupported subtraction assignment before object emission");
+        diagnosed.messages.front().text == "C shift assignments are unsupported" &&
+        diagnosed.messages.front().offset == invalid.find("<<=") && !image(warm),
+        "the loop reports unsupported shift assignment before object emission");
+  source(warm, file, compound);
+  check(subtraction && image(warm) == subtraction, "repair restores the compound subtraction image");
   source(warm, file, initial);
   const auto restored = image(warm);
   check(first && restored == first, "repair restores the original native image");
@@ -105,7 +113,34 @@ void write_fixture(const char* input, const char* output) {
 int main(int argc, char** argv) {
   if (argc == 3) write_fixture(argv[1], argv[2]);
   else {
-    equivalent_loop();
+    equivalent_loop("int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }");
+    // N3096 §§6.5.16, 6.5.16.1 and [expr.assign]. The slot is inert,
+    // so narrowing and storing the RHS should produce the same L1.
+    equivalent_loop("unsigned int l1_store(unsigned long n) { unsigned int low = 0; low = n; return low; }");
+    equivalent_loop("int l1_for(void) { int sum = 0; for (int i = 5; i; --i) sum += i; return sum; }");
+    // N3096 §6.5.17 and [expr.comma]. All operands are discarded in these positions.
+    equivalent_loop("int l1_comma(void) { int i=1; int n=0; for (i=2, n=i; i; --i, n+=i) "
+                    "n++, n+=i, ++n; return n; }");
+    // N3096 §6.5.17 and [expr.comma]. Use prvalues on the right in
+    // both languages so that the comparison has identical value categories.
+    equivalent_loop("int l1_value_comma(int n) { if (n ^ 1, n & 1) return n | 2, n ^ 3; return n & 1, 0; }");
+    equivalent_loop("int l1_signed(void) { int n = -11; for (int i = 2; i; --i) { n *= 3; n /= 5; n %= 4; "
+                    "n -= 4; n &= 14; n ^= 3; n |= 2; } return n; }");
+    equivalent_loop("unsigned int l1_wide(void) { unsigned int n = 9U; for (int i = 2; i; --i) { n *= 3UL; "
+                    "n /= 4294967298UL; n %= 4UL; n -= 4UL; n &= 14UL; n ^= 3UL; n |= 2UL; } return n; }");
+    // N3096 §§6.8.5, 6.8.6 and [stmt.do], [stmt.break], [stmt.cont].
+    equivalent_loop("int l1_do(void) { int n = 5; do { --n; if (n) continue; break; } while (n); return n; }");
+    equivalent_loop("int l1_jumps(void) { int n = 0; for (int i = 4; i; --i) { if (i) { while (i) break; "
+                    "++n; continue; } break; } return n; }");
+    equivalent_loop("int l1_null(void) { int n = 2; do ; while (0); for (; n; --n) ; return n; }");
+    // N3096 §§6.8.4.2, 6.8.6.2–3 and [stmt.switch]. A break targets
+    // the innermost switch. A continue crosses it to the enclosing for.
+    equivalent_loop("int l1_switch(void) { int n = 0; for (int i = 4; i; --i) { switch (i) { "
+                    "case 4: continue; case 3: n += 1; break; default: n += 2; } ++n; } return n; }");
+    equivalent_loop("int l1_nested(void) { int n = 1; switch (n) { case 1: switch (n) { "
+                    "case 1: ++n; break; default: n = 0; } ++n; break; default: n = 7; } return n; }");
+    equivalent_loop("int l1_labels(void) { int n = 2; switch (n) { case -1: case +2: ++n; "
+                    "case 5: n += 3; break; default: ; } return n; }");
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
   }
   return ycxx::unit::result("pipeline.c23_while_assignment");

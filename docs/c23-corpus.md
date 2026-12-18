@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 75 C23 cases
-(13 preprocessing, 6 acceptance, 28 rejection and 28 execution) and one
-C++26 control. Each case needs its corresponding
+The [standalone runner][#3502] discovers 251 C23 cases
+(13 preprocessing, 13 acceptance, 108 rejection and 117 execution) and seven
+C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 73 distinct fixtures to 83 clause entries. These include
-71 standalone C cases and two multi-source directories,
+The inventory maps 249 distinct fixtures to 95 clause entries. These include
+247 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -117,6 +117,132 @@ read through a postincremented pointer. The rejection controls cover excess
 elements and modification of a const pointer (N3096 §§6.3.2.1, 6.5.2.4,
 6.5.6, 6.5.9, 6.5.16.2 and 6.7.10, N3220 §§6.3.2.1, 6.5.3.5, 6.5.7,
 6.5.10, 6.5.17.3 and 6.7.11).
+
+The [search controls](../tests/own/c23/search) exercise both subscript
+orders, binding of an unbraced else and nested assignment (N3096 §§6.5.2.1,
+6.5.16, 6.8.4.1 and 6.8.5.1, N3220 §§6.5.3.2, 6.5.17.1, 6.8.5.2 and
+6.8.6.2). Nested assignment and writes to subscripted objects need their
+own positive implementation evidence.
+
+The [for-loop controls](../tests/own/c23/for-loops) exercise successive
+loops, zero trips, shadowing, scope errors, unsigned wrap and discarded
+steps (N3096 §§6.2.1, 6.2.5, 6.5.2.4, 6.5.3.1 and 6.8.5.3, N3220
+§§6.2.1, 6.2.5, 6.5.3.5, 6.5.4.1 and 6.8.6.4).
+
+The [element update fixtures](../tests/own/c23/index-update) check nested
+indices, signed and unsigned elements, zero initialization, reversed
+subscripts and modification through qualified pointers. Two rejection
+controls distinguish incompatible signed and unsigned pointer arguments
+(N3096 §§6.5.2.1–2, 6.5.16.1, N3220 §§6.5.3.2–3, 6.5.17.2).
+
+The [shift fixtures](../tests/own/c23/expressions/shifts) check independent
+integer promotions, the left operand's result type, precedence and the
+promoted width limit (N3096 §§6.5.7 and 6.6, N3220 §§6.5.8 and 6.6).
+The execution case uses defined counts and representable signed results.
+The five assertion cases require constant evaluation, including unevaluated
+subexpressions. A diagnostic on unsupported assertion syntax gives no
+evidence about the shift constraint.
+
+The [integer conditional fixtures](../tests/own/c23/expressions/conditional)
+cover precedence, nested choices, mixed signedness and unselected divisions
+(N3096 §6.5.15, N3220 §6.5.16). Both arms must satisfy constraints even
+though only one executes. Four located rejection cases exercise malformed
+operands, missing colons and undeclared names. The assertion case separately
+requires integer constant expression support.
+
+The [compound assignment case](../tests/own/c23/expressions/loop-integer-compound)
+checks signed, unsigned and mixed-width loop updates. Arithmetic takes
+place in the common type before conversion back to the destination
+(N3096 §§6.3.1.8 and 6.5.16.2, N3220 §§6.3.1.8 and 6.5.17.3).
+
+The [unsigned byte cases](../tests/own/c23/byte-range) check conversions
+to eight-bit unsigned elements, partial array initialization, high-byte
+reads and one-past pointers on a zero-trip path. The constraints cover
+both dropping a qualifier at a call and writing a const element (N3096
+§§6.3.1.3, 6.5.2.1–2, 6.5.16 and 6.7.10, N3220 §§6.3.1.3, 6.5.3.2–3,
+6.5.17 and 6.7.11).
+
+The [fixed string argument cases](../tests/own/c23/expressions/fixed-string-arguments)
+compare decay of ordinary C and C++ string literals. C passes a pointer to
+plain char and C++ preserves const. Neither control writes through a
+literal pointer. Runtime cases read across an embedded zero and verify
+the final terminator. The C acceptance case also depends on typedef
+support (N3096 §§6.3.2.1, 6.4.5 and 6.5.2.2, N3220 §§6.3.2.1, 6.4.5
+and 6.5.3.3, C++26 [lex.string] and [conv.array]).
+
+The [integer cast cases](../tests/own/c23/expressions/integer-casts)
+cover cast precedence, boolean conversion, signed and unsigned results
+and byte reads. A high-bit LP64 operand distinguishes narrowing before a
+shift from narrowing its result (N3096 §§6.5.4 and 6.5.7, N3220 §§6.5.5
+and 6.5.8).
+
+The [byte comparison cases](../tests/own/c23/string-compare) exercise
+promotion of automatic unsigned char objects, scope and return constraints
+and a terminal loop with no controlling expression (N3096 §§6.3.1.1,
+6.8.5.3 and 6.8.6.4, N3220 §§6.3.1.1, 6.8.6.4 and 6.8.7.5). A rejection
+of an unsupported local declaration alone does not establish the constraint
+on writing through a const-qualified lvalue.
+
+The [string length cases](../tests/own/c23/string-length) check automatic
+character array storage, exact bounds, terminators, zero padding, pointer
+copies and pointer differences. The integer stride check distinguishes
+element counts from byte offsets (N3096 §§6.4.5, 6.5.6 and 6.7.10,
+N3220 §§6.4.5, 6.5.7 and 6.7.11).
+
+The [loop jump cases](../tests/own/c23/loop-jumps) exercise the first
+iteration and retest of a do loop, the for increment on continue, and the
+nearest break destination. They also check null statements and body scope
+(N3096 §§6.8.3, 6.8.5 and 6.8.6, N3220 §§6.8.4, 6.8.6 and 6.8.7).
+
+The switch cases (#4099) exercise promotion, converted duplicates,
+fallthrough, trailing labels and the nearest break and continue targets.
+Computed case expressions and jumps past initialized declarations still
+need separate coverage.
+
+The sizeof group (#3593, #3619, #3771) covers integer and pointer
+type names, operand precedence, array and string bounds, and suppression
+of evaluation. The pointer size fixture uses a C++ consumer. Variable-length
+types are tracked separately under #3422.
+
+The loop comma cases (#3975) observe assignment and call effects,
+including the step after continue. They cover discarded expressions.
+Value-producing commas require separate controls.
+
+The typedef-chain group (#3498) pairs earlier file-scope aliases with
+function declarations and definitions. It checks the ordinary name space,
+prototype scope, inherited qualifiers and a C++ caller.
+
+Pointer typedef cases (#3515) distinguish qualification of a pointer
+from qualification of its target. The run cases include array decay into
+a pointer alias and prototype compatibility with void pointers.
+
+The sizeof alias cases (#3637) check declaration order, inherited
+qualification and name hiding by function parameters and block locals.
+
+The value comma fixtures (#4101) check left-to-right effects,
+short circuiting, argument and initializer boundaries, and the array decay
+inside sizeof. A separate C++ control takes the address of a comma result.
+The C non-lvalue rejection is pending until unary address-of can distinguish
+a non-lvalue from an unsupported operand. A rejection at the operator
+alone does not establish coverage.
+
+Assignment values (#4102) exercise converted results, right association,
+short circuiting, unevaluated operands and the non-lvalue requirement.
+These cases avoid unsequenced changes to the same object.
+
+The narrow local cases (#4103) exercise bool conversion before narrowing,
+plain char signedness, integer promotion and const constraints. The runtime
+cases assume eight-bit bytes, 16-bit short and 32-bit int.
+
+The null argument and comparison group (#3531, #3543, #3882) pairs
+null and live pointer inputs with both equality operand orders. The C++
+observer checks qualified pointer calls across a translation-unit boundary.
+
+The pointer store group (#4051) checks grouped `(void *)0`, integer
+zero and `nullptr` in initializers, assignments, comparisons and calls.
+The `<stddef.h>` case checks the platform definition of `NULL` (N3096
+§7.21). Separate C++ controls accept zero and `nullptr` and reject an
+implicit conversion from `void *` to `int *`.
 
 ## Procedural C workloads
 

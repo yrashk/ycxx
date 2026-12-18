@@ -25,10 +25,84 @@ from process import Env, failures
 # N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.4, 6.5.6 and 6.5.16.2 (#4089).
 # The full sum is 2^32 on AMD64. The empty range starts one past the
 # array, and the single negative element checks sign extension to long.
+#
+# N3096 §§6.5.2.1, 6.5.13, 6.8.4.1 and 6.8.5.1 (#4091). Find the last
+# equal key by searching for the first greater key. The reversed subscript
+# probes the midpoint, and the final short circuit protects the lower bound.
+#
+# N3096 §§6.5.2.1, 6.5.2.4, 6.5.3.1, 6.5.16 and 6.8.5 (#4092).
+# Both algorithms write only an interior range. Reverse the sort order
+# and start the histogram from nonzero counts to test additive updates.
+#
+# N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.1, 6.5.6 and 6.7.10 (#3978, #4094).
+# Pack bytes in source order so a signed read, a word-scaled address or
+# a misplaced zero in the omitted tail changes the result.
+#
+# N3096 §§6.3.2.1 and 6.4.5 (#3968). Retain both pointers beyond
+# publish_text and intervening calls. Never write through the mutable
+# pointer or compare addresses of potentially pooled literal objects.
 CALLER = """int relay(int, int, int, int, int, int, int);
 long long accumulate(unsigned int, long long, unsigned int);
 long long advance(long long, long long, unsigned int);
 long range_sum(const int *, const int *);
+int last_match(const int *, int, int);
+void explicit_end(int);
+void implicit_end(int);
+int value_tick(int);
+int read_ticks(void);
+void forward_mutable(void *);
+void forward_const(const void *);
+int same_addresses(int *, const int *);
+void descending(int *, int);
+void histogram(const unsigned int *, int, unsigned int *);
+int leading_byte(unsigned char *);
+unsigned long byte_word(const unsigned char *, unsigned int);
+void retain_text(char *, const char *);
+int check_retained(void);
+void publish_text(void) { retain_text("A\\0B", ""); }
+int check_bytes(void) {
+    unsigned char packet[] = {23, 128, 0, 255, 17};
+    const unsigned char padded[7] = {3, 255, 128, 1};
+    if (leading_byte(packet + 3) != 255) return 1;
+    if (byte_word(packet + 5, 0) != 0) return 2;
+    if (byte_word(packet + 1, 3) != 0x8000ffUL) return 3;
+    if (byte_word(padded + 1, 6) != 0xff8001000000UL) return 4;
+    return 0;
+}
+int check_sort(void) {
+    int items[] = {-99, 3, 5, -1, 3, 12, 99};
+    int expected[] = {-99, 12, 5, 3, 3, -1, 99};
+    descending(items + 1, 0);
+    if (items[1] != 3 || items[2] != 5) return 1;
+    descending(items + 1, 5);
+    for (int i = 0; i < 7; ++i)
+        if (items[i] != expected[i]) return 2;
+    return 0;
+}
+int check_bins(void) {
+    unsigned int samples[] = {2, 3, 0, 1, 1, 3, 3, 0};
+    unsigned int bins[] = {73, 7, 5, 3, 1, 61};
+    unsigned int expected[] = {73, 8, 7, 3, 4, 61};
+    histogram(samples + 1, 0, bins + 1);
+    if (bins[4] != 1) return 1;
+    histogram(samples + 1, 2, bins + 1);
+    if (bins[4] != 2 || bins[1] != 8) return 2;
+    histogram(samples + 3, 4, bins + 1);
+    for (int i = 0; i < 6; ++i)
+        if (bins[i] != expected[i]) return 3;
+    return 0;
+}
+int check_addresses(int *p, const int *q) {
+    forward_mutable(p);
+    forward_const(q);
+    return same_addresses(p, q);
+}
+int check_ticks(void) {
+    explicit_end(1);
+    value_tick(3);
+    implicit_end(4);
+    return read_ticks();
+}
 unsigned int previous(long long value) {
     if (value < 0) return 0;
     return value - 1;
@@ -36,6 +110,22 @@ unsigned int previous(long long value) {
 int inspect(const int *p) { return *p; }
 int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
+    int keys[] = {-15, -3, -3, -3, -3, 18, 99};
+    publish_text();
+    if (check_bytes() != 0) return 24;
+    if (check_sort() != 0) return 22;
+    if (check_bins() != 0) return 23;
+    if (check_retained() != 1) return 25;
+    if (check_ticks() != 12345) return 20;
+    if (check_addresses(values, values + 1) != 1) return 21;
+    if (last_match(keys + 7, 0, 99) != -1) return 12;
+    if (last_match(keys, 7, -15) != 0) return 13;
+    if (last_match(keys, 7, 99) != 6) return 14;
+    if (last_match(keys, 7, -3) != 4) return 15;
+    if (last_match(keys, 7, 5) != -1) return 16;
+    if (last_match(keys, 7, -16) != -1) return 17;
+    if (last_match(keys, 7, 100) != -1) return 18;
+    if (last_match(keys + 1, 2, -3) != 1) return 19;
     if (range_sum(values + 4, values + 4) != 0) return 8;
     if (range_sum(values, values + 1) != -7) return 9;
     if (range_sum(values + 2, values + 3) != 11) return 10;
@@ -51,6 +141,57 @@ int main(void) {
 """
 PROVIDER = """int inspect(const int *);
 unsigned int previous(long long);
+int value_tick(int);
+void void_tick(int);
+void save_mutable(void *);
+void save_const(const void *);
+void restore_mutable(int *);
+void restore_const(const int *);
+void save_text(char *, const char *);
+void retain_text(char *p, const char *q) { save_text(p, q); }
+int verify_text(const char *p, const char *q) {
+    return p[0] == 'A' && p[1] == 0 && p[2] == 'B' && p[3] == 0 && q[0] == 0;
+}
+int leading_byte(unsigned char *p) { return p[0]; }
+unsigned long byte_word(const unsigned char *bytes, unsigned int length) {
+    unsigned long word = 0;
+    for (unsigned int i = 0; i < length; ++i)
+        word = (word << 8) | bytes[i];
+    return word;
+}
+void descending(int *items, int count) {
+    for (int next = 1; next < count; ++next) {
+        int saved = items[next];
+        int hole = next;
+        while (hole > 0 && items[hole - 1] < saved) {
+            hole[items] = items[hole - 1];
+            hole--;
+        }
+        items[hole] = saved;
+    }
+}
+void histogram(const unsigned int *samples, int count, unsigned int *bins) {
+    for (int i = 0; i < count; ++i)
+        bins[samples[i]]++;
+}
+void forward_mutable(void *p) {
+    save_mutable(p);
+    restore_mutable(p);
+}
+void forward_const(const void *q) {
+    save_const(q);
+    restore_const(q);
+    return;
+}
+void explicit_end(int n) {
+    void_tick(n);
+    value_tick(n + 1);
+    return;
+}
+void implicit_end(int n) {
+    value_tick(n);
+    void_tick(n + 1);
+}
 long long accumulate(unsigned int count, long long seed, unsigned int term) {
     if (count == 0) return seed;
     return previous(term) + accumulate(count - 1, seed, term);
@@ -69,10 +210,59 @@ long range_sum(const int *first, const int *last) {
     while (first != last) total += *first++;
     return total;
 }
+int last_match(const int *base, int count, int key) {
+    int low = 0;
+    int high = count;
+    while (low < high) {
+        int mid = low + (high - low) / 2;
+        if (key < mid[base])
+            high = mid;
+        else
+            low = mid + 1;
+    }
+    if (low != 0 && base[low - 1] == key) return low - 1;
+    return -1;
+}
 int relay(int a, int b, int c, int d, int e, int f, int g) {
     int stored = g;
     if (a + 2*b + 3*c + 4*d + 5*e + 6*f != 91) return 1;
     return inspect(&stored);
+}
+"""
+
+
+# N3096 §§6.3.2.2, 6.8.3, 6.8.6.4 and 6.9.1 (#3816, #3843, #3998).
+# Keep the observation in a separate peer object. Every full expression
+# in check_ticks contributes digits even for a discarded integer result.
+# N3096 §6.3.2.3. Compare both forwarded pointers to distinct live elements.
+HOOKS = """static unsigned int ticks;
+void void_tick(int digit) { ticks = ticks * 10 + digit; }
+int value_tick(int digit) {
+    ticks = ticks * 10 + digit;
+    return 99;
+}
+int read_ticks(void) { return ticks; }
+int verify_text(const char *, const char *);
+static const char *saved_text;
+static const char *saved_empty;
+void save_text(char *p, const char *q) {
+    saved_text = p;
+    saved_empty = q;
+}
+int check_retained(void) {
+    return saved_text && saved_empty && verify_text(saved_text, saved_empty);
+}
+static void *saved_mutable;
+static const void *saved_const;
+static int *restored_mutable;
+static const int *restored_const;
+void restore_mutable(int *p) { restored_mutable = p; }
+void restore_const(const int *q) { restored_const = q; }
+void save_mutable(void *p) { saved_mutable = p; }
+void save_const(const void *q) { saved_const = q; }
+int same_addresses(int *p, const int *q) {
+    return saved_mutable == p && saved_const == q &&
+           restored_mutable == p && restored_const == q;
 }
 """
 
@@ -99,9 +289,14 @@ def native(work, *args):
 
 
 def symbols(work, readelf, owner):
+    caller = ('inspect', 'previous')
+    provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
+                'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram',
+                'leading_byte', 'byte_word', 'retain_text')
     for part, defined, imported in (
-        ('caller', ('inspect', 'previous'), ('relay', 'accumulate', 'advance', 'range_sum')),
-        ('provider', ('relay', 'accumulate', 'advance', 'range_sum'), ('inspect', 'previous')),
+        ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained')),
+        ('provider', (*provider, 'verify_text'), (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',
+                                                      'restore_mutable', 'restore_const', 'save_text')),
     ):
         rows = native(work, readelf, '-Ws', f'{owner}-{part}.o').splitlines()
         for name in (*defined, *imported):
@@ -114,6 +309,7 @@ def check(world, host, readelf):
     work = world.scope
     (work / 'caller.c').write_text(CALLER)
     (work / 'provider.c').write_text(PROVIDER)
+    (work / 'hooks.c').write_text(HOOKS)
     for part in ('caller', 'provider'):
         obj = work / f'ycxx-{part}.o'
         args = [TARGET, '-std=c23', '-nostdinc', '-c', f'{part}.c', '-o', obj.name]
@@ -133,15 +329,25 @@ def check(world, host, readelf):
         # The native ELF reader does not ingest Clang's .llvm_addrsig metadata (#489).
         flags = ['-fno-addrsig'] if 'clang' in version.lower() else []
         for level in ('-O0', '-O2'):
-            for part in ('caller', 'provider'):
+            for part in ('caller', 'provider', 'hooks'):
                 native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags,
                        '-c', f'{part}.c', '-o', f'peer-{part}.o')
             symbols(work, readelf, 'peer')
+            # A non-PIE reference to a string literal can use R_X86_64_32,
+            # which the native reader does not yet accept (#489). Keep the
+            # non-PIE system control and compare both linkers on the same
+            # PC-relative caller. The output executable remains non-PIE.
+            native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fPIE', *flags,
+                   '-c', 'caller.c', '-o', 'relative-caller.o')
             for caller, provider in (('ycxx', 'peer'), ('peer', 'ycxx')):
-                inputs = [f'{caller}-caller.o', f'{provider}-provider.o']
+                inputs = [f'{caller}-caller.o', f'{provider}-provider.o', 'peer-hooks.o']
                 print(level, *inputs, flush=True)
                 native(work, compiler, '-no-pie', *inputs, '-o', 'system')
                 execute(work / 'system', 42)
+                if caller == 'peer':
+                    inputs[0] = 'relative-caller.o'
+                    native(work, compiler, '-no-pie', *inputs, '-o', 'relative-system')
+                    execute(work / 'relative-system', 42)
                 driver_image(world, work, 'spec', ['-nostdlib', *inputs], work / 'native')
                 execute(work / 'native', 42)
     world.same_daemon('C23 native peer objects', pid)

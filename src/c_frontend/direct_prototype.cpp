@@ -28,8 +28,9 @@ bool restrict_qualifier(Tk kind) {
 
 class PrototypeParser {
 public:
-  PrototypeParser(ast::Interners& in, std::span<const Tok> tokens, u32 first_token)
-      : in_(in), tokens_(tokens), first_token_(first_token) {}
+  PrototypeParser(ast::Interners& in, std::span<const Tok> tokens, u32 first_token,
+                  std::optional<LookupPrototypeTypedef> lookup_typedef)
+      : in_(in), tokens_(tokens), first_token_(first_token), lookup_typedef_(lookup_typedef) {}
 
   std::expected<DirectPrototype, DirectPrototypeError> parse(ast::QualType ret, ast::Compatibility mode) {
     if (!take(Tk::l_paren)) return failure(PrototypeProblem::expected_open_paren, token());
@@ -51,7 +52,7 @@ public:
       if (kind() == Tk::l_square || kind() == Tk::l_paren)
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       if (ast::is_void(in_, parameter->object_type)) {
-        if (parameters.empty() && !parameter->name && ast::cv_of(parameter->object_type) == ast::Cv::none &&
+        if (parameters.empty() && !parameter->name && ast::cv_of(in_.canonical(parameter->object_type)) == ast::Cv::none &&
             kind() == Tk::r_paren)
           break;
         return failure(PrototypeProblem::invalid_void_parameter, parameter->name.value_or(parameter->begin));
@@ -85,13 +86,13 @@ public:
     }
 
     // N3096 §6.7.6.3/4,14 (N3220 §6.7.7.4/4,14). Parameter object types keep their
-    // qualifiers. The shared constructor drops top-level qualifier bits from the function's
-    // parameter types. Clang retains return cv in the function type for compatibility tests.
+    // qualifiers and alias spelling. Canonicalize before the shared constructor drops
+    // top-level cv, including qualifiers supplied by a typedef. Clang retains return cv.
     ret = in_.canonical(ret);
     if (mode != ast::Compatibility::clang) ret = ast::without_cv(ret);
     std::vector<ast::QualType> parameter_types;
     parameter_types.reserve(parameters.size());
-    for (const auto& parameter : parameters) parameter_types.push_back(parameter.object_type);
+    for (const auto& parameter : parameters) parameter_types.push_back(in_.canonical(parameter.object_type));
     const auto type = ast::function_type(in_, ret, parameter_types, {.variadic = variadic,
                                                                   .linkage = ast::LangLinkage::c});
     return DirectPrototype{type, std::move(parameters), token()};
@@ -135,7 +136,10 @@ private:
   std::expected<ParameterDeclaration, DirectPrototypeError> read_parameter() {
     const u32 begin = token();
     BuiltinSpecifiers specifiers;
-    while (specifiers.add(kind(), token())) ++pos_;
+    // A completed parameter hides an outer typedef for the rest of the
+    // prototype (N3096 and N3220 §6.2.1/4,7).
+    while (!(kind() == Tk::identifier && names_.contains(tokens_[pos_].payload)) &&
+           specifiers.add(kind(), token(), lookup_typedef_)) ++pos_;
     auto base = specifiers.resolve(in_);
     if (!base) return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, base.error());
     if (!*base) {
@@ -145,13 +149,7 @@ private:
     }
 
     auto type = **base;
-    while (take(Tk::star)) {
-      type = ast::pointer_to(in_, type);
-      while (kind() == Tk::kw_const || kind() == Tk::kw_volatile) {
-        type = ast::with_cv(type, kind() == Tk::kw_const ? ast::Cv::const_ : ast::Cv::volatile_);
-        ++pos_;
-      }
-    }
+    while (take(Tk::star)) type = pointer_after_star(in_, type, tokens_, pos_);
 
     std::optional<u32> name;
     if (take(Tk::identifier)) name = token() - 1;
@@ -166,7 +164,11 @@ private:
       // and apply the shared parameter adjustment to the qualified element
       // (N3096 §§6.7.6.2/4–5, 6.7.6.3/6, N3220 §§6.7.7.3/4–5, 6.7.7.4/6).
       const auto unbounded = in_.intern_type(ast::TArray{type, ast::ConstId::none});
-      return ParameterDeclaration{ast::adjust_parameter(in_, unbounded), begin, token(), name, *array};
+      auto adjusted = ast::adjust_parameter(in_, unbounded);
+      // Adjustment uses the canonical array. Keep the written element
+      // alias on the parameter object just as for a pointer declarator.
+      if (in_.canonical(type) != type) adjusted = ast::pointer_to(in_, type);
+      return ParameterDeclaration{adjusted, begin, token(), name, *array};
     }
     return ParameterDeclaration{type, begin, token(), name};
   }
@@ -174,6 +176,7 @@ private:
   ast::Interners& in_;
   std::span<const Tok> tokens_;
   u32 first_token_;
+  std::optional<LookupPrototypeTypedef> lookup_typedef_;
   std::unordered_map<u32, ParameterBinding> names_;
   u32 pos_ = 0;
 };
@@ -182,8 +185,8 @@ private:
 
 std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     ast::Interners& in, ast::QualType return_type, ast::Compatibility compatibility,
-    std::span<const Tok> tokens, u32 first_token) {
-  return PrototypeParser(in, tokens, first_token).parse(return_type, compatibility);
+    std::span<const Tok> tokens, u32 first_token, std::optional<LookupPrototypeTypedef> lookup_typedef) {
+  return PrototypeParser(in, tokens, first_token, lookup_typedef).parse(return_type, compatibility);
 }
 
 }  // namespace ycxx::c23

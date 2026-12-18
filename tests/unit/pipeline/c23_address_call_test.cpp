@@ -1,5 +1,8 @@
 import std;
 import ycxx.ast;
+import ycxx.ir;
+import ycxx.ir.l2;
+import ycxx.obj;
 import ycxx.lex;
 import ycxx.obj.elf;
 import ycxx.pipeline;
@@ -50,7 +53,7 @@ void resident(const std::optional<std::filesystem::path>& output) {
   source(warm, file, bad_call);
   const auto& invalid = warm.get<pl::TuFront>(tu);
   check(invalid.has_errors() && invalid.messages.size() == 1 &&
-        invalid.messages.front().text == "unsupported C pointer argument; use the address of an int local" &&
+        invalid.messages.front().text == "expected a C pointer, nullptr or a zero integer literal" &&
         invalid.messages.front().offset == bad_call.rfind("stored") && !image(warm),
         "an int argument at the pointer slot is diagnosed at the written token without native output");
   source(warm, file, initial);
@@ -61,6 +64,392 @@ void resident(const std::optional<std::filesystem::path>& output) {
     check(!pl::write_file(*output / "initial", *first, true), "write the first native image");
     check(!pl::write_file(*output / "edited", *updated, true), "write the edited native image");
     check(!pl::write_file(*output / "restored", *restored, true), "write the restored native image");
+  }
+}
+
+// N3096 §§6.3.2.3, 6.5.2.2 and 6.5.9. Exercise lowering through
+// the shared native linker as well as invalidation of a bad argument.
+void resident_null() {
+  constexpr auto file = "/c23-address/null-call.c";
+  const std::string provider =
+      "int inspect(const void *p, int *q) { return p == nullptr && 0 == q; }\n";
+  const auto typed = provider + "int main(void) { return inspect(nullptr, (nullptr)); }\n";
+  const auto zeros = provider + "int main(void) { return inspect(0x0UL, 0); }\n";
+  pl::Session warm;
+  source(warm, file, typed);
+  check(image(warm).has_value(), "link a C program passing and comparing nullptr");
+  source(warm, file, zeros);
+  const auto first = image(warm);
+  check(first.has_value(), "link after replacing both arguments with integer zero literals");
+  const auto bad = provider + "int main(void) { return inspect(0x1UL, 0); }\n";
+  source(warm, file, bad);
+  const auto& invalid = warm.get<pl::TuFront>(tu);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().text == "nonzero C integer literal does not convert implicitly to a pointer" &&
+        invalid.messages.front().offset == bad.find("0x1UL") && !image(warm),
+        "a nonzero edit diagnoses the literal and suppresses native output");
+  source(warm, file, zeros);
+  const auto restored = image(warm);
+  pl::Session cold;
+  source(cold, file, zeros);
+  check(first && restored == first && image(cold) == first, "repair restores the same native image as a cold build");
+}
+
+void resident_null_header() {
+  constexpr auto file = "/c23-address/store.c";
+  constexpr auto text = "#include \"null.h\"\n"
+                        "int main(void) { const int *p = nullptr; p = NULL; return p == 0; }\n";
+  const auto header = [](pl::Session& session, std::string replacement) {
+    session.db().set<pp::FileContent>(pp::path_id("/c23-address/null.h"), "#define NULL " + replacement + "\n");
+  };
+  pl::Session warm;
+  source(warm, file, text);
+  header(warm, "((void *)0)");
+  const auto original = image(warm);
+  check(original.has_value(), "link a store of the grouped void-pointer null macro");
+  header(warm, "((void *)1)");
+  const auto& invalid = warm.get<pl::TuFront>(tu);
+  check(invalid.has_errors() && invalid.messages.size() == 1 && !image(warm),
+        "a header-only edit invalidates the pointer store and its native output");
+  header(warm, "0UL");
+  check(image(warm).has_value(), "repair with a zero integer macro");
+  header(warm, "((void *)0)");
+  const auto restored = image(warm);
+  pl::Session cold;
+  source(cold, file, text);
+  header(cold, "((void *)0)");
+  check(original && restored == original && image(cold) == original,
+        "restoring the header recovers the initial and cold executable without editing the source");
+}
+
+void discarded_call_results() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-address/discarded-call.c";
+  const auto program = [](std::string_view result) {
+    return std::format("{} note_sample(int); int read_samples(void); "
+                       "int inspect_samples(int n) {{ note_sample(n); return read_samples(); }}", result);
+  };
+  const auto verify_l1 = [](pl::Session& session, bool returns_void) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.functions.size() != 1) return false;
+    const auto& generated = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    std::vector<ir::NodeId> calls;
+    for (std::uint32_t index = 0; index < body.nodes.size(); ++index)
+      if (body.nodes[index].op == ir::Op::call) calls.push_back(ir::NodeId(index));
+    if (calls.size() != 2) return false;
+    const auto note = std::ranges::find(unit.entities, std::string_view("note_sample"), &pl::Entity::name);
+    const auto read = std::ranges::find(unit.entities, std::string_view("read_samples"), &pl::Entity::name);
+    if (note == unit.entities.end() || read == unit.entities.end()) return false;
+    const auto& effect = body.node(calls.front());
+    const auto& observer = body.node(calls.back());
+    return effect.nres == (returns_void ? 1u : 2u) && observer.nres == 2 &&
+           body.values[effect.res0].type == ir::Ty::state() &&
+           body.imms_of(calls.front()).front() == std::to_underlying(note->id) &&
+           body.imms_of(calls.back()).front() == std::to_underlying(read->id) &&
+           body.operands_of(calls.back()).front() == ir::ValueId(effect.res0);
+  };
+  const auto object = [](pl::Session& session) {
+    return session.get<pl::Tu>({tu}).object;
+  };
+
+  pl::Session warm;
+  source(warm, file, program("int"));
+  const auto original = object(warm);
+  check(original && verify_l1(warm, false), "one discarded int call still emits its value ABI and state");
+  source(warm, file, program("void"));
+  const auto changed = object(warm);
+  pl::Session cold;
+  source(cold, file, program("void"));
+  check(changed && changed == object(cold) && verify_l1(warm, true) && verify_l1(cold, true),
+        "one true void call only threads state to the observer in cold and resident C");
+
+  source(warm, file, program("int"));
+  check(original && object(warm) == original && verify_l1(warm, false),
+        "restoring the integer prototype restores the discarded result and object");
+
+  pl::Session cxx;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  config.target = &ast::x86_64_linux;
+  cxx.set_source(tu, "/c23-address/discarded-call.cpp", "extern \"C\" { " + program("void") + " }",
+                 "local-address.o", {}, config);
+  check(object(cxx) && verify_l1(cxx, true), "the equivalent C++ call has the same result and state shape");
+}
+
+// N3096 §§6.5/3, 6.5.2.2 and 6.5.16. The argument evaluations
+// precede the call and can be unsequenced with each other. Keep the
+// written and read objects distinct in these defined examples.
+void assignment_arguments() {
+  namespace ir = ycxx::ir;
+  pl::Session session;
+  for (const std::string_view args : {"x, y", "x=1, y", "x, y=1", "sizeof(x=1), y", "x, y"}) {
+    const auto text = std::format("int pair(int,int); int f(int x, int y) {{ return pair({}); }}", args);
+    source(session, "/c23-address/assignment-arguments.c", text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    check(unit.functions.size() == 1, text);
+    if (unit.functions.size() != 1) continue;
+    const auto& generated = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    check(generated.body && ir::verify(*generated.body), text);
+    if (!generated.body) continue;
+    const auto& nodes = generated.body->nodes;
+    const auto count = [&](ir::Op op) { return std::ranges::count(nodes, op, &ir::Node::op); };
+    const bool store_first = args == "x=1, y";
+    const bool evaluated = store_first || args == "x, y=1";
+    check(count(ir::Op::call) == 1 && count(ir::Op::useq__begin) == evaluated &&
+          count(ir::Op::useq__next) == evaluated && count(ir::Op::useq__end) == evaluated, text);
+    if (!evaluated) continue;
+    const auto find = [&](ir::Op op) { return std::ranges::find(nodes, op, &ir::Node::op); };
+    const auto first = find(ir::Op::useq__begin);
+    const auto next = find(ir::Op::useq__next);
+    const auto last = find(ir::Op::useq__end);
+    const auto call = find(ir::Op::call);
+    check(first < next && next < last && last < call && call != nodes.end() &&
+          std::ranges::count(first, next, store_first ? ir::Op::store : ir::Op::load, &ir::Node::op) == 1 &&
+          std::ranges::count(next, last, store_first ? ir::Op::load : ir::Op::store, &ir::Node::op) == 1,
+          "the assignment and sibling read are separate operands and the call is outside the group");
+  }
+}
+
+// N3096 §§6.8.3 and 6.8.6.4. Both paths end in a state-only return.
+// No result value is manufactured for a discarded void call.
+void void_definitions() {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-address/notify.c";
+  const auto program = [](std::string_view ending) {
+    return std::format("void sink(int); void notify(void) {{ sink(4); sink(5); {} }}", ending);
+  };
+  const auto verify = [](pl::Session& session) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.functions.size() != 1) return false;
+    const auto& result = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!result.body || !ir::verify(*result.body)) return false;
+    const auto& graph = *result.body;
+    const auto block = ir::BlockId{0};
+    const auto end = graph.terminator(block);
+    std::vector<ir::NodeId> calls;
+    for (const auto node : graph.nodes_of(block))
+      if (graph.node(node).op == ir::Op::call) calls.push_back(node);
+    return calls.size() == 2 && graph.results_of(calls[0]).size() == 1 && graph.results_of(calls[1]).size() == 1 &&
+           graph.operands_of(calls[1]).front() == graph.results_of(calls[0]).front() &&
+           graph.node(end).op == ir::Op::ret && graph.operands_of(end).size() == 1 &&
+           graph.operands_of(end).front() == graph.results_of(calls[1]).front();
+  };
+  pl::Session warm;
+  source(warm, file, program(""));
+  check(verify(warm) && warm.get<pl::Tu>({tu}).object, "fallthrough returns the state after both calls");
+  source(warm, file, program("return 1;"));
+  const auto& invalid = warm.get<pl::TuFront>(tu);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().offset == program("return 1;").find('1') && !warm.get<pl::Tu>({tu}).object,
+        "an invalid value return invalidates the prior object at the expression");
+  source(warm, file, program("return;"));
+  pl::Session cold;
+  source(cold, file, program("return;"));
+  const auto& repaired = warm.get<pl::Tu>({tu});
+  check(verify(warm) && verify(cold) && repaired.object && repaired.object == cold.get<pl::Tu>({tu}).object,
+        "a bare return restores the ordered calls and agrees with a cold native build");
+}
+
+// N3096 §§6.3.1.1, 6.5.2.1, 6.5.15 and [conv.prom], [expr.sub], [expr.cond].
+// Both languages evaluate the byte load only on the selected path. Its
+// unsigned extension is independent of the target's plain-char signedness.
+void conditional_byte_load() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  const auto verify = [](pl::Session& session) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.functions.size() != 1) return false;
+    const pl::FnKey key{tu, unit.functions.front().entity};
+    const auto& generated = session.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    if (std::ranges::count(graph.nodes, ir::Op::ptr_add, &ir::Node::op) != 1 ||
+        std::ranges::count(graph.nodes, ir::Op::cond_br, &ir::Node::op) != 1) return false;
+    const auto& result = session.get<pl::Lower>(key);
+    if (!result.body) return false;
+    const auto& lowered = result.body->f;
+    unsigned loads = 0, extensions = 0;
+    for (std::uint32_t i = 0; i < lowered.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      const auto& node = lowered.node(id);
+      if (node.op == l2::Op::load && node.nres && lowered.type(lowered.result(id)) == l2::Type::i8) {
+        if (node.block == 0) return false;
+        ++loads;
+      }
+      if (node.op != l2::Op::zext || node.nres != 1 || lowered.operands_of(id).size() != 1) continue;
+      const auto operand = lowered.operands_of(id).front();
+      if (lowered.type(operand) == l2::Type::i8 && lowered.type(lowered.result(id)) == l2::Type::i32 &&
+          !lowered.value(operand).param && lowered.nodes[lowered.value(operand).def].op == l2::Op::load)
+        ++extensions;
+    }
+    return loads == 1 && extensions == 1;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const bool cpp : {false, true}) {
+      pl::Session session;
+      pp::Config config;
+      config.target = target;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      const auto text = std::format("{}int pick(int flag, const unsigned char *p) {{ return flag ? p[1] : 7; }}",
+                                    cpp ? "extern \"C\" " : "");
+      session.set_source(tu, cpp ? "/c23-address/pick.cpp" : "/c23-address/pick.c", text, "pick.o", {}, config);
+      check(verify(session), text);
+    }
+  }
+}
+
+// N3096 §§6.3.1.2–3, 6.5.4, 6.7.10 and [conv.integral], [conv.bool].
+// Trace the initializer from wide arithmetic through the explicit cast
+// and the implicit conversion to the local's int type in both languages.
+void integer_casts() {
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  using T = l2::Type;
+  using Op = l2::Op;
+  struct Case {
+    std::string_view spelling;
+    T intermediate;
+    Op extension;
+  };
+  const auto matches = [](const l2::Function& f, Case test) {
+    for (std::uint32_t i = 0; i < f.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      if (f.node(id).op != test.extension || f.type(f.result(id)) != T::i32) continue;
+      const auto narrow = f.operands_of(id).front();
+      if (f.type(narrow) != test.intermediate || f.value(narrow).param) continue;
+      const auto conversion = ir::NodeId(f.value(narrow).def);
+      if (test.intermediate == T::i1) {
+        if (f.node(conversion).op != Op::icmp || f.imms_of(conversion).empty() ||
+            f.imms_of(conversion).front() != std::to_underlying(ir::Pred::ne)) continue;
+      } else if (f.node(conversion).op != Op::trunc) continue;
+      const auto source = f.operands_of(conversion).front();
+      if (f.type(source) == T::i64 && !f.value(source).param && f.nodes[f.value(source).def].op == Op::add)
+        return true;
+    }
+    return false;
+  };
+  for (const auto test : {Case{"signed char", T::i8, Op::sext}, Case{"unsigned char", T::i8, Op::zext},
+                          Case{"short", T::i16, Op::sext}, Case{"unsigned short", T::i16, Op::zext},
+                          Case{"bool", T::i1, Op::zext}}) {
+    for (const bool cpp : {false, true}) {
+      pl::Session session;
+      pp::Config config;
+      config.target = &ycxx::ast::x86_64_linux;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      const auto text = std::format("{}int probe(unsigned long x) {{ int n = ({})(x + 4294967296UL); return n; }}",
+                                    cpp ? "extern \"C\" " : "", test.spelling);
+      session.set_source(tu, cpp ? "cast.cpp" : "cast.c", text, "cast.o", {}, config);
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      check(unit.functions.size() == 1, text);
+      if (unit.functions.size() != 1) continue;
+      const pl::FnKey key{tu, unit.functions.front().entity};
+      const auto& generated = session.get<pl::FunctionIr>(key);
+      const auto& lowered = session.get<pl::Lower>(key);
+      check(generated.body && ir::verify(*generated.body) && lowered.body && matches(lowered.body->f, test), text);
+    }
+  }
+}
+
+// N3096 §§6.2.5, 6.3.1.1–2 and [basic.fundamental], [conv.prom],
+// [conv.bool]. Check full-width truth conversion and plain char promotion
+// through actual object storage in the two source languages.
+void narrow_locals() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const bool cpp : {false, true}) {
+      pl::Session session;
+      pp::Config config;
+      config.target = target;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      const auto text = std::format("{}int narrow(unsigned long n) {{ bool b=n; char c=n; return c+b; }}",
+                                    cpp ? "extern \"C\" " : "");
+      session.set_source(tu, cpp ? "narrow.cpp" : "narrow.c", text, "narrow.o", {}, config);
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      check(unit.functions.size() == 1, text);
+      if (unit.functions.size() != 1) continue;
+      const pl::FnKey key{tu, unit.functions.front().entity};
+      const auto& generated = session.get<pl::FunctionIr>(key);
+      const auto& lowered = session.get<pl::Lower>(key);
+      check(generated.body && ir::verify(*generated.body) && lowered.body, text);
+      if (!generated.body || !lowered.body) continue;
+      const auto& graph = *generated.body;
+      const auto wide = ast::builtin(session.interners(), ast::Builtin::unsigned_long);
+      const auto truth = std::ranges::find(graph.nodes, ir::Op::tobool, &ir::Node::op);
+      check(truth != graph.nodes.end() &&
+            graph.value(graph.operands_of(ir::NodeId(truth - graph.nodes.begin())).front()).type == ir::Ty::of(wide),
+            "bool initialization tests every input bit before storing");
+      const auto& f = lowered.body->f;
+      const auto extension = target->char_signed ? l2::Op::sext : l2::Op::zext;
+      bool promoted = false;
+      for (std::uint32_t i = 0; i < f.nodes.size(); ++i) {
+        const auto id = ir::NodeId(i);
+        if (f.node(id).op != extension || f.type(f.result(id)) != l2::Type::i32) continue;
+        const auto value = f.operands_of(id).front();
+        if (f.type(value) == l2::Type::i8 && !f.value(value).param &&
+            f.nodes[f.value(value).def].op == l2::Op::load) promoted = true;
+      }
+      check(promoted, std::format("plain char promotion follows {} in {}", target->triple, text));
+    }
+  }
+}
+
+// N3096 §6.5.6/9 and [expr.add]. Pointer differences count elements.
+// On x86-64 Linux the shared lowering divides the signed byte distance
+// by four for int, while char requires no scaling.
+void pointer_distances() {
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  using Op = l2::Op;
+  const auto matches = [](const l2::Function& f, bool bytes) {
+    if (std::ranges::count(f.nodes, Op::ptr2int, &l2::Node::op) != 2 ||
+        std::ranges::count(f.nodes, Op::sdiv, &l2::Node::op) != (bytes ? 0 : 1)) return false;
+    for (std::uint32_t i = 0; i < f.nodes.size(); ++i) {
+      const auto ret = ir::NodeId(i);
+      if (f.node(ret).op != Op::ret || f.operands_of(ret).size() != 2) continue;
+      auto value = f.operands_of(ret).back();
+      if (f.type(value) != l2::Type::i64 || f.value(value).param) return false;
+      if (!bytes) {
+        const auto scale = ir::NodeId(f.value(value).def);
+        if (f.node(scale).op != Op::sdiv || !(f.node(scale).flags & ir::bit(ir::Flag::exact))) return false;
+        const auto divisor = f.operands_of(scale).back();
+        if (f.value(divisor).param) return false;
+        const auto constant = ir::NodeId(f.value(divisor).def);
+        if (f.node(constant).op != Op::const_ || f.imms_of(constant).front() != 4) return false;
+        value = f.operands_of(scale).front();
+      }
+      if (f.value(value).param) return false;
+      const auto sub = ir::NodeId(f.value(value).def);
+      return f.node(sub).op == Op::sub && std::ranges::all_of(f.operands_of(sub), [&](auto input) {
+        return !f.value(input).param && f.nodes[f.value(input).def].op == Op::ptr2int;
+      });
+    }
+    return false;
+  };
+  for (const bool bytes : {false, true}) {
+    for (const bool cpp : {false, true}) {
+      pl::Session session;
+      pp::Config config;
+      config.target = &ycxx::ast::x86_64_linux;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      const auto text = std::format("{0}long distance(const {1} *end, {1} *start) {{ return end - start; }}",
+                                    cpp ? "extern \"C\" " : "", bytes ? "char" : "int");
+      session.set_source(tu, cpp ? "distance.cpp" : "distance.c", text, "distance.o", {}, config);
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      check(unit.functions.size() == 1, text);
+      if (unit.functions.size() != 1) continue;
+      const pl::FnKey key{tu, unit.functions.front().entity};
+      const auto& generated = session.get<pl::FunctionIr>(key);
+      const auto& lowered = session.get<pl::Lower>(key);
+      check(generated.body && ir::verify(*generated.body) &&
+            std::ranges::count(generated.body->nodes, ir::Op::ptr_diff, &ir::Node::op) == 1 &&
+            lowered.body && matches(lowered.body->f, bytes), text);
+    }
   }
 }
 
@@ -82,6 +471,17 @@ void write_fixture_object(const char* input, const char* output) {
 
 int main(int argc, char** argv) {
   if (argc == 3) write_fixture_object(argv[1], argv[2]);
-  else resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+  else {
+    resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+    resident_null();
+    resident_null_header();
+    discarded_call_results();
+    assignment_arguments();
+    void_definitions();
+    conditional_byte_load();
+    integer_casts();
+    narrow_locals();
+    pointer_distances();
+  }
   return ycxx::unit::result("pipeline.c23_address_call");
 }

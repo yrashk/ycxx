@@ -10,6 +10,7 @@ import ycxx.sema.builtin_specifiers;
 export namespace ycxx::c23 {
 
 using sema::BuiltinSpecifierProblem;
+using LookupTypedef = std::function_ref<std::optional<ast::QualType>(ast::u32)>;
 
 struct BuiltinSpecifierError {
   ast::u32 token;
@@ -20,7 +21,7 @@ class BuiltinSpecifiers {
 public:
   // A false return leaves the token for another declaration production. A recognized
   // invalid specifier is consumed, with its region token index retained for diagnostics.
-  bool add(lex::Tk kind, ast::u32 token);
+  bool add(lex::Tk kind, ast::u32 token, std::optional<LookupTypedef> lookup = std::nullopt);
   ast::Cv qualifiers() const { return qualifiers_; }
 
   // No type is present if only qualifiers or other declaration specifiers were seen.
@@ -29,8 +30,14 @@ public:
 
 private:
   sema::BuiltinSpecifierCounts specifiers_;
+  std::optional<ast::QualType> alias_;
   ast::Cv qualifiers_ = ast::Cv::none;
   std::optional<BuiltinSpecifierError> error_;
 };
+
+// Consume the cv qualifiers following one '*' and retain the written
+// pointee type, including any typedef and its own cv qualifiers.
+ast::QualType pointer_after_star(ast::Interners& in, ast::QualType pointee,
+                                std::span<const lex::Tok> tokens, ast::u32& pos);
 
 }  // namespace ycxx::c23

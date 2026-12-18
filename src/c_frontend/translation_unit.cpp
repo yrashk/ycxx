@@ -15,6 +15,11 @@ import ycxx.sema;
 namespace ycxx::c23 {
 namespace {
 
+struct TypedefBinding {
+  ast::QualType type;
+  ast::Loc at;
+};
+
 // Find an item boundary without parsing statements. The body analyzer owns the grammar.
 ast::u32 body_end(std::span<const lex::Tok> tokens, ast::u32 open) {
   ast::u32 braces = 1;
@@ -41,6 +46,13 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
     return std::unexpected(TranslationUnitError{ast::Loc{source_item, token}, previous, std::move(problem)});
   };
   FileScopeFunctions functions(in, owner);
+  std::unordered_map<ast::NameId, TypedefBinding> typedefs;
+  const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
+  const auto lookup_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto found = typedefs.find(name_at(token));
+    if (found == typedefs.end()) return std::nullopt;
+    return found->second.type;
+  };
   std::vector<FileScopeFunction> items;
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
@@ -54,34 +66,70 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
   while (kind(pos) != eof) {
     const u32 begin = pos;
     ast::Storage storage = ast::Storage::none;
+    bool is_typedef = false;
     BuiltinSpecifiers specifiers;
     for (;;) {
       const auto token = kind(pos);
       // Storage-class and type specifiers can be interleaved (N3096 §§6.7/1, 6.7.1/2,
-      // N3220 §§6.7.1/1, 6.7.2/2). This slice supports only ordinary, extern and static.
-      if (token == kw_extern || token == kw_static) {
-        if (storage != ast::Storage::none) return failure(pos, repeated_storage_class);
-        storage = token == kw_extern ? ast::Storage::extern_ : ast::Storage::static_;
-      } else if (token == kw_inline || token == kw_typedef || token == kw_constexpr ||
+      // N3220 §§6.7.1/1, 6.7.2/2).
+      if (token == kw_extern || token == kw_static || token == kw_typedef) {
+        if (is_typedef || storage != ast::Storage::none) return failure(pos, repeated_storage_class);
+        if (token == kw_typedef) is_typedef = true;
+        else storage = token == kw_extern ? ast::Storage::extern_ : ast::Storage::static_;
+      } else if (token == kw_inline || token == kw_constexpr ||
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
                  token == kw_struct || token == kw_union || token == kw_enum || token == kw_static_assert) {
         return failure(pos, unsupported_declaration_specifier);
-      } else if (!specifiers.add(token, pos)) {
+      } else if (!specifiers.add(token, pos, LookupTypedef{lookup_typedef})) {
         break;
       }
       ++pos;
     }
-    const auto type = specifiers.resolve(in);
+    auto type = specifiers.resolve(in);
     if (!type) return failure(type.error().token, type.error());
     if (!*type) return failure(pos, missing_type_specifier);
+    if (is_typedef) {
+      // A typedef introduces a synonym in the ordinary identifier namespace
+      // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
+      if (kind(pos) == star) {
+        if (!ast::builtin_of(in, **type)) return failure(pos, unsupported_typedef_declarator);
+        ++pos;
+        *type = pointer_after_star(in, **type, tokens, pos);
+      }
+      if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
+        return failure(pos, unsupported_typedef_declarator);
+      if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
+      const u32 name_token = pos++;
+      const auto name = name_at(name_token);
+      if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
+      if (const auto function = functions.lookup(name))
+        return failure(name_token, ordinary_name_conflict, function->first.at);
+      if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
+        // Same-type redefinitions keep the original binding and location
+        // (N3096 §6.7/3, N3220 §6.7.1/4).
+        if (!in.same_type(prior->second.type, **type))
+          return failure(name_token, conflicting_typedef_type, prior->second.at);
+      } else {
+        const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner),
+                                       in.names.fp(name));
+        const auto entity = in.entities.add<ast::EntityId>(identity);
+        typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{**type, entity}),
+                                             {source_item, name_token}});
+      }
+      ++pos;
+      continue;
+    }
     if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
       return failure(pos, unsupported_declarator);
     if (kind(pos) != identifier) return failure(pos, expected_function_name);
     const u32 name_token = pos++;
-    const auto name = in.names.intern(region.name(tokens[name_token]));
+    const auto name = name_at(name_token);
     if (kind(pos) != l_paren) return failure(pos, unsupported_declarator);
+    if (const auto alias = typedefs.find(name); alias != typedefs.end())
+      return failure(name_token, ordinary_name_conflict, alias->second.at);
 
-    const auto prototype = parse_direct_prototype(in, **type, compatibility, tokens.subspan(pos), pos);
+    const auto prototype = parse_direct_prototype(in, **type, compatibility, tokens.subspan(pos), pos,
+                                                  LookupPrototypeTypedef{lookup_typedef});
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
         const auto previous = error->prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
@@ -137,7 +185,7 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
     if (definition) {
       const u32 end = body_end(tokens, pos);
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
-                                          NoteFunctionUse{note_function_use});
+                                          NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef});
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos};
       pos = end;
@@ -164,6 +212,10 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case repeated_storage_class: return "repeated C storage-class specifier";
       case unsupported_declaration_specifier: return "unsupported C declaration specifier";
       case unsupported_declarator: return "unsupported C declarator";
+      case expected_typedef_name: return "expected a C typedef name";
+      case unsupported_typedef_declarator: return "unsupported C typedef declarator";
+      case conflicting_typedef_type: return "conflicting types for C typedef";
+      case ordinary_name_conflict: return "C typedef and function use the same name";
       case expected_function_name: return "expected a C function name";
       case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
       case expected_declaration_end: return "expected ';' or a C function body";
@@ -205,7 +257,10 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return "C address argument needs an initialized automatic int local";
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
-      case pointer_argument_requires_address: return "unsupported C pointer argument; use the address of an int local";
+      case discarded_pointer_qualifiers: return "C argument discards pointed-to qualifiers";
+      case pointer_argument_requires_address: return "expected a C pointer, nullptr or a zero integer literal";
+      case nonzero_pointer_argument: return "nonzero C integer literal does not convert implicitly to a pointer";
+      case nullptr_requires_pointer: return "C nullptr argument needs a pointer parameter";
       default: return "invalid or unsupported C function call";
     }
   }
@@ -214,6 +269,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     switch (*problem) {
       case duplicate_local_name: return "duplicate name in the same C block";
       case self_initializer: return "reading a C object in its own initializer is unsupported";
+      case value_in_void_return: return "a void C function cannot return a value";
       case missing_local_initializer: return "expected an initializer for this C local";
       case unsupported_local_initializer: return "unsupported C local initializer";
       case unsupported_statement: return "unsupported C statement";
@@ -221,19 +277,63 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case unsupported_pointer_parameter: return "unsupported C pointer parameter in this function body";
       case missing_indirection_operand: return "expected an operand after C indirection operator";
       case unsupported_indirection: return "unsupported C indirection expression";
+      case unmodifiable_indexed_target: return "C element update requires a modifiable indexed lvalue";
       case unmodifiable_pointer_increment: return "C pointer increment requires a modifiable pointer";
       case indirection_requires_pointer: return "C indirection requires a pointer operand";
+      case expected_for_open_paren: return "expected '(' after C for";
+      case expected_for_header_semicolon: return "expected ';' in C for header";
+      case expected_for_close_paren: return "expected ')' after C for clauses";
+      case expected_for_step_target: return "expected a named C assignment or increment/decrement target";
+      case unsupported_for_step_target: return "C increment or decrement requires a supported modifiable integer or object pointer";
+      case unexpected_for_step_tail: return "unexpected token after C increment or decrement";
+      case expected_switch_open_paren: return "expected '(' after C switch";
+      case expected_switch_close_paren: return "expected ')' after C switch expression";
+      case misplaced_case: return "C case requires an enclosing switch";
+      case misplaced_default: return "C default requires an enclosing switch";
+      case duplicate_case: return "duplicate converted C case value";
+      case duplicate_default: return "duplicate C default label";
+      case expected_case_colon: return "expected ':' after C switch label";
+      case unsupported_case_value: return "C case currently requires an integer or character literal with optional sign";
+      case unsupported_case_entry: return "C switch entry past a local declaration is unsupported";
+      case expected_do_while: return "expected while after C do body";
+      case misplaced_break: return "C break requires an enclosing loop or switch";
+      case misplaced_continue: return "C continue requires an enclosing loop";
       case expected_while_open_paren: return "expected '(' after C while";
       case expected_while_close_paren: return "expected ')' after C while condition";
-      case expected_while_compound_close: return "expected '}' or another block item in C while body";
-      case unsupported_while_body: return "expected a C assignment or a braced loop body";
-      case unsupported_while_assignment_target: return "C while assignment needs an initialized integer target";
-      case expected_while_assignment: return "C while body requires '=' or '+='";
+      case statement_nesting_too_deep: return "C statement nested too deeply";
+      case expected_close_brace: return "expected '}' after C block";
+      case unsupported_while_assignment_target: return "C assignment needs an initialized integer target";
+      case expected_while_assignment: return "expected a C assignment operator";
+      case unsupported_compound_assignment_operand:
+        return "C compound assignment currently requires an ordinary integer right operand";
+      case unsupported_loop_shift_assignment: return "C shift assignments are unsupported";
+      case missing_comma_operand: return "expected a C expression after ','";
+      case too_many_comma_operands: return "C expression exceeds 128 comma operands";
       case missing_assignment_value: return "expected a value after C assignment operator";
       default: break;
     }
   }
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
+    if (*problem == IntExpressionProblem::nonzero_pointer_comparison)
+      return "nonzero C integer literal is not a null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_assignment_target)
+      return "C assignment expression requires a modifiable integer or pointer variable in this subset";
+    if (*problem == IntExpressionProblem::nonzero_null_pointer_cast)
+      return "C void pointer casts currently require a zero integer literal";
+    if (*problem == IntExpressionProblem::nonzero_pointer_assignment)
+      return "nonzero C integer literal does not convert implicitly to a pointer";
+    if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
+      return "C pointer assignment requires a compatible pointer or null pointer constant";
+    if (*problem == IntExpressionProblem::unsupported_assignment_effect)
+      return "C assignment effects in indexed or compound updates are unsupported";
+    if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
+    if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
+    if (*problem == IntExpressionProblem::unsupported_sizeof_operand)
+      return "C sizeof currently supports integers, object pointers and fixed array expressions";
+    if (*problem == IntExpressionProblem::unsupported_body_int_cast_type)
+      return "C casts currently support unqualified integers and zero cast to void *";
+    if (*problem == IntExpressionProblem::expected_conditional_colon)
+      return "expected ':' after the middle operand of C '?:'";
     if (*problem == IntExpressionProblem::nested_too_deeply) return "C expression nested too deeply";
     return "invalid or unsupported C expression";
   }

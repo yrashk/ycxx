@@ -3,6 +3,7 @@ export module ycxx.c23.int_return_body;
 
 import std;
 import ycxx.ast;
+import ycxx.c23.builtin_specifiers;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
 export import ycxx.c23.int_expression;
@@ -23,6 +24,7 @@ enum class IntReturnBodyProblem {
   self_initializer,
   unsupported_statement,
   missing_return_value,
+  value_in_void_return,
   expected_semicolon,
   expected_close_brace,
   unexpected_token_after_body,
@@ -33,13 +35,35 @@ enum class IntReturnBodyProblem {
   unsupported_indirection,
   indirection_requires_pointer,
   unmodifiable_pointer_increment,
+  unmodifiable_indexed_target,
+  expected_for_open_paren,
+  expected_for_header_semicolon,
+  expected_for_close_paren,
+  expected_for_step_target,
+  unsupported_for_step_target,
+  unexpected_for_step_tail,
+  expected_switch_open_paren,
+  expected_switch_close_paren,
+  misplaced_case,
+  misplaced_default,
+  duplicate_case,
+  duplicate_default,
+  expected_case_colon,
+  unsupported_case_value,
+  unsupported_case_entry,
+  expected_do_while,
+  misplaced_break,
+  misplaced_continue,
   expected_while_open_paren,
   expected_while_close_paren,
-  expected_while_compound_close,
-  unsupported_while_body,
+  statement_nesting_too_deep,
   unsupported_while_assignment_target,
   expected_while_assignment,
+  missing_comma_operand,
+  too_many_comma_operands,
   missing_assignment_value,
+  unsupported_compound_assignment_operand,
+  unsupported_loop_shift_assignment,
 };
 
 struct IntReturnBodyError {
@@ -53,6 +77,7 @@ struct IntReturnBodyError {
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
-    LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use = std::nullopt);
+    LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use = std::nullopt,
+    std::optional<LookupTypedef> lookup_typedef = std::nullopt);
 
 }  // namespace ycxx::c23

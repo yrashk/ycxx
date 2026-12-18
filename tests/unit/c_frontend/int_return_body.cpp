@@ -228,6 +228,100 @@ int main() {
     }
   }
 
+  // N3096 §§6.3.1.3, 6.5.16, 6.5.16.1. Narrow at the inner
+  // assignment, widen its result and return the outer store's input.
+  {
+    constexpr std::string_view text = "int f(void) { int n=0; unsigned char b=0; return n = b = 511; }";
+    const auto input = pp::preprocess(text, "assignment-value.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto start = body_begin(input.region);
+      const auto stmt = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts).back();
+      const auto returned = in.ast.get<ast::Return>(stmt.id).value;
+      const auto outer = in.ast.get<ast::ScalarAssign>(returned.id);
+      const auto widen = in.ast.get<ast::ImplicitConversion>(outer.rhs.id);
+      const auto inner = in.ast.get<ast::ScalarAssign>(widen.operand.id);
+      const auto narrow = in.ast.get<ast::ImplicitConversion>(inner.rhs.id);
+      const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+      const auto at = start + stmt.at + returned.at;
+      check(in.ast.width(returned.id) == 5 && in.ast.width(widen.operand.id) == 3 &&
+            outer.lhs.at == 0 && inner.lhs.at == 0 && outer.rhs.at == 2 && inner.rhs.at == 2 &&
+            input.region.site(at + outer.rhs.at).offset == text.find("b = 511") &&
+            input.region.site(at + outer.rhs.at + inner.rhs.at).offset == text.find("511"),
+            "right association and converted operands preserve their written token positions");
+      check(outer.info.category == ast::ValueCategory::prvalue && outer.info.type == int_type &&
+            inner.info.category == ast::ValueCategory::prvalue && inner.info.type == byte &&
+            narrow.conversion == ast::ConversionKind::integral && narrow.info.type == byte &&
+            widen.conversion == ast::ConversionKind::integral && widen.info.type == int_type &&
+            in.ast.get<ast::LocalRef>(outer.lhs.id).local == 0 && in.ast.get<ast::LocalRef>(inner.lhs.id).local == 1,
+            "the outer assignment sees the converted byte value");
+      const auto lowered = generate(*body, start);
+      check(lowered && ir::verify(lowered->body).has_value(), text);
+      if (lowered) {
+        const auto& graph = lowered->body;
+        std::vector<ir::NodeId> stores;
+        for (auto id : graph.nodes_of(ir::BlockId{0}))
+          if (graph.node(id).op == ir::Op::store) stores.push_back(id);
+        check(stores.size() == 4 && std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) == 0,
+              "two initializers and two assignments require no reload");
+        if (stores.size() == 4) {
+          const auto small = graph.operands_of(stores[2]);
+          const auto large = graph.operands_of(stores[3]);
+          const auto converted = ir::NodeId(graph.value(large.back()).def);
+          const auto ret = graph.terminator(ir::BlockId{0});
+          check(small[1] == graph.operands_of(stores[1])[1] && large[1] == graph.operands_of(stores[0])[1] &&
+                graph.value(small.back()).type == ir::Ty::of(byte) && graph.node(converted).op == ir::Op::iconv &&
+                graph.operands_of(converted).front() == small.back() &&
+                graph.node(ret).op == ir::Op::ret && graph.operands_of(ret).back() == large.back(),
+                "the stored byte feeds the extension and the stored int feeds the return directly");
+        }
+      }
+    }
+  }
+
+  // N3096 §§6.5.13–14. Only one outgoing edge evaluates the assignment.
+  for (const bool conjunction : {false, true}) {
+    const auto text = std::format("int f(void) {{ int n=0; return n {} (n=1); }}", conjunction ? "&&" : "||");
+    const auto input = pp::preprocess(text, "assignment-guard.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), text);
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    const auto edges = graph.succs_of(graph.terminator(ir::BlockId{0}));
+    const auto stores = [&](ir::BlockId block) {
+      return std::ranges::count(graph.nodes_of(block), ir::Op::store, [&](auto node) { return graph.node(node).op; });
+    };
+    check(edges.size() == 2 && stores(ir::BlockId{0}) == 1 && stores(edges[conjunction ? 0 : 1].target) == 1 &&
+          stores(edges[conjunction ? 1 : 0].target) == 0, "short-circuiting skips the RHS store");
+  }
+
+  // N3096 §6.5/3. Distinct slots let us inspect unsequenced sibling
+  // accesses without depending on the result of undefined behavior.
+  {
+    constexpr std::string_view text = "int f(void) { int x=0, y=2; return (x=1) + y; }";
+    const auto input = pp::preprocess(text, "assignment-siblings.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value(), text);
+      if (lowered) {
+        const auto& nodes = lowered->body.nodes;
+        const auto first = std::ranges::find(nodes, ir::Op::useq__begin, &ir::Node::op);
+        const auto next = std::ranges::find(nodes, ir::Op::useq__next, &ir::Node::op);
+        const auto last = std::ranges::find(nodes, ir::Op::useq__end, &ir::Node::op);
+        check(first < next && next < last && last != nodes.end() &&
+              std::ranges::count(first, next, ir::Op::store, &ir::Node::op) == 1 &&
+              std::ranges::count(next, last, ir::Op::load, &ir::Node::op) == 1,
+              "the assignment and sibling read occupy separate unsequenced operands");
+      }
+    }
+  }
+
   // N3096 §§6.2.1, 6.7.10 and 6.8.2. The previous declarator already
   // names an initialized object, including within a loop iteration.
   auto check_declarators = [&] {
@@ -361,7 +455,8 @@ int main() {
           "exactly the token budget reaches the empty return diagnostic");
   }
 
-  auto check_typed_return = [&](std::string_view expression, ast::Builtin common, ir::Op op, bool nsw) {
+  auto check_typed_return = [&](std::string_view expression, ast::Builtin result, ir::Op op, bool nsw,
+                                std::optional<ast::Builtin> count = std::nullopt) {
     const auto input = pp::preprocess(std::format("int answer(void) {{ return {}; }}", expression), "typed.c");
     const auto body = analyze(input.region);
     check(input.diags.empty() && body, expression);
@@ -369,7 +464,7 @@ int main() {
     const auto locals = in.ast.get<ast::Compound>(body->tree);
     const auto statement = in.ast.children(locals.stmts).front();
     const auto ret = in.ast.get<ast::Return>(statement.id);
-    const auto type = ast::builtin(in, common);
+    const auto type = ast::builtin(in, result);
     check(in.ast.is<ast::ImplicitConversion>(ret.value.id), "the int return has its own conversion node");
     if (in.ast.is<ast::ImplicitConversion>(ret.value.id)) {
       const auto c = in.ast.get<ast::ImplicitConversion>(ret.value.id);
@@ -391,11 +486,12 @@ int main() {
     const auto op_id = ir::NodeId(operation - body_ir.nodes.begin());
     const auto operands = body_ir.operands_of(op_id);
     const auto operation_value = body_ir.results_of(op_id).front();
-    check(operands.size() == 2 && std::ranges::all_of(operands, [&](ir::ValueId operand) {
-            return body_ir.value(operand).type == ir::Ty::of(type);
-          }) && body_ir.value(operation_value).type == ir::Ty::of(type) &&
-          ((operation->flags & ir::bit(ir::Flag::nsw)) != 0) == nsw,
-          "L1 arithmetic uses the common type and attaches nsw only to signed arithmetic");
+    const auto rhs = count ? ast::builtin(in, *count) : type;
+    check(operands.size() == 2 && body_ir.value(operands[0]).type == ir::Ty::of(type) &&
+          body_ir.value(operands[1]).type == ir::Ty::of(rhs) && body_ir.value(operation_value).type == ir::Ty::of(type) &&
+          ((operation->flags & ir::bit(ir::Flag::nsw)) != 0) == nsw &&
+          ((operation->flags & ir::bit(ir::Flag::nonnegative_lhs)) != 0) == (op == ir::Op::shl && nsw),
+          "L1 retains independently promoted shift counts and the signed left shift preconditions");
     const auto returned = body_ir.operands_of(ir::NodeId(body_ir.nodes.size() - 1));
     if (returned.size() == 2) {
       const auto& value = body_ir.value(returned[1]);
@@ -412,6 +508,12 @@ int main() {
   check_typed_return("4294967295U + 1U", ast::Builtin::unsigned_int, ir::Op::add, false);
   check_typed_return("1L + 2U", ast::Builtin::long_, ir::Op::add, true);
   check_typed_return("1LL * 2UL", ast::Builtin::unsigned_long_long, ir::Op::mul, false);
+
+  // N3096 §6.5.7. Only signed left shift needs the nonnegative operand check.
+  check_typed_return("1L << 2U", ast::Builtin::long_, ir::Op::shl, true, ast::Builtin::unsigned_int);
+  check_typed_return("1U << 3ULL", ast::Builtin::unsigned_int, ir::Op::shl, false, ast::Builtin::unsigned_long_long);
+  check_typed_return("8L >> 2U", ast::Builtin::long_, ir::Op::ashr, false, ast::Builtin::unsigned_int);
+  check_typed_return("8U >> 2LL", ast::Builtin::unsigned_int, ir::Op::lshr, false, ast::Builtin::long_long);
 
   struct ComparisonCase {
     std::string_view expression;
@@ -586,14 +688,16 @@ int main() {
       const auto truth = in.ast.get<ast::ImplicitConversion>(loop.condition.id);
       const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
       const auto ignored = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
-      const auto assign = in.ast.get<ast::Assign>(ignored.operand.id);
+      const auto assign = in.ast.get<ast::ScalarAssign>(ignored.operand.id);
       const auto lhs = in.ast.get<ast::LocalRef>(assign.lhs.id);
       const auto rhs = in.ast.get<ast::Binary>(assign.rhs.id);
       const auto lhs_read = in.ast.get<ast::ImplicitConversion>(rhs.lhs.id);
       const auto anchor = start + statements[1].at;
       const auto& locs = loop_input.region.locs;
       check(truth.conversion == ast::ConversionKind::boolean && ignored.conversion == ast::ConversionKind::to_void &&
-            ast::is_void(in, ignored.info.type) && assign.op == ast::AssignOp::assign &&
+            ast::is_void(in, ignored.info.type) && ignored.operand.at == 0 &&
+            assign.info.category == ast::ValueCategory::prvalue && assign.info.type == int_type &&
+            assign.lhs.at == 0 && assign.rhs.at == 2 && in.ast.width(ignored.operand.id) == 5 &&
             lhs.local == 0 && lhs.info.category == ast::ValueCategory::lvalue && rhs.op == ast::BinaryOp::sub &&
             lhs_read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
             in.ast.get<ast::LocalRef>(lhs_read.operand.id).local == lhs.local &&
@@ -607,6 +711,25 @@ int main() {
     check(lowered && ir::verify(lowered->body).has_value(), "the loop and assignment lower to verified shared L1");
     if (lowered) {
       const auto& ir_body = lowered->body;
+      // Source relocation changes only the debug anchor, including
+      // the store itself. The assignment tree and L1 stay identical.
+      const auto shifted = pp::preprocess(std::format("extern int before; {}", loop_source), "relocated.c");
+      const auto shifted_start = body_begin(shifted.region);
+      const auto shifted_body = analyze(shifted.region);
+      check(shifted.diags.empty() && shifted_body && shifted_body->tree == loop_body->tree && shifted_start != start,
+            "a moved scalar assignment interns to the same body");
+      if (shifted_body) {
+        const auto moved_ir = generate(*shifted_body, shifted_start);
+        check(moved_ir && moved_ir->body == ir_body, "scalar assignment relocation preserves L1");
+        if (moved_ir) {
+          const auto store = std::ranges::find_last(ir_body.nodes, ir::Op::store, &ir::Node::op);
+          const auto index = std::size_t(store.begin() - ir_body.nodes.begin());
+          check(!store.empty() && index < lowered->debug.loc.size() && index < moved_ir->debug.loc.size() &&
+                lowered->debug.loc[index] == ast::Loc{item, start + 10} &&
+                moved_ir->debug.loc[index] == ast::Loc{item, shifted_start + 10},
+                "the loop store follows the written target when the source moves");
+        }
+      }
       const auto entry_edges = ir_body.succs_of(ir_body.terminator(ir::BlockId{0}));
       check(entry_edges.size() == 1, "enter through the condition block");
       if (entry_edges.size() == 1) {
@@ -672,12 +795,13 @@ int main() {
     for (std::size_t i = 0; i < parts.size(); ++i) {
       const auto expr = in.ast.get<ast::ExprStmt>(parts[i].id).expr;
       const auto ignored = in.ast.get<ast::ImplicitConversion>(expr.id);
-      const auto store = in.ast.get<ast::Assign>(ignored.operand.id);
+      const auto store = in.ast.get<ast::ScalarAssign>(ignored.operand.id);
       const auto lhs = in.ast.get<ast::LocalRef>(store.lhs.id);
       const auto value = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
       const auto at = parts[i].at + expr.at + ignored.operand.at;
       const auto pos = text.find(written[i]);
       check(ignored.conversion == ast::ConversionKind::to_void && lhs.local == (i == 0 ? 1u : 0u) &&
+            store.info.category == ast::ValueCategory::prvalue && store.info.type == destinations[i] &&
             lhs.info.type == destinations[i] && value.conversion == ast::ConversionKind::integral &&
             value.info.type == destinations[i] && offset(at + store.lhs.at) == pos &&
             offset(at + store.rhs.at) == pos + written[i].find("= ") + 2 &&
@@ -935,8 +1059,15 @@ int main() {
           }), "L1 adds the element loaded through the old pointer to the accumulator and stores the sum");
   }
 
-  {
-    const auto input = pp::preprocess("int f(void) { int n=0; while (n) n += 1UL; return n; }", "add.c");
+  // N3096 §§6.3.1.8, 6.5.16.2. Retain the operation and its computation type
+  // independently of the destination type, even for a discarded result.
+  for (const auto& [token, op] : std::array{
+           std::pair{"+=", ast::AssignOp::add}, std::pair{"-=", ast::AssignOp::sub},
+           std::pair{"*=", ast::AssignOp::mul}, std::pair{"/=", ast::AssignOp::div},
+           std::pair{"%=", ast::AssignOp::rem}, std::pair{"&=", ast::AssignOp::bit_and},
+           std::pair{"^=", ast::AssignOp::bit_xor}, std::pair{"|=", ast::AssignOp::bit_or}}) {
+    const auto text = std::format("int f(void) {{ int n=0; while (n) n {} 1UL; return n; }}", token);
+    const auto input = pp::preprocess(text, "compound.c");
     const auto body = analyze(input.region);
     check(input.diags.empty() && body, "integer compound assignment with a wider right operand");
     if (body) {
@@ -944,19 +1075,15 @@ int main() {
       const auto loop = in.ast.get<ast::While>(stmts[1].id);
       const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
       const auto discarded = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
-      const auto add = in.ast.get<ast::Assign>(discarded.operand.id);
-      check(discarded.conversion == ast::ConversionKind::to_void && add.op == ast::AssignOp::add &&
-            add.info.type == int_type && add.computation == ast::builtin(in, ast::Builtin::unsigned_long),
-            "compute in unsigned long before converting back to int");
+      const auto update = in.ast.get<ast::Assign>(discarded.operand.id);
+      check(discarded.conversion == ast::ConversionKind::to_void && update.op == op &&
+            update.info.type == int_type && update.computation == ast::builtin(in, ast::Builtin::unsigned_long) &&
+            update.lhs.at == 0 && update.rhs.at == 2 && in.ast.width(discarded.operand.id) == 3, text);
     }
   }
 
   for (const auto& [pointer, operand, problem, token] : std::array{
            std::tuple{"const int *const p", "*p++", IntReturnBodyProblem::unmodifiable_pointer_increment, "++"},
-           std::tuple{"int *p", "*p++ + 1", IntReturnBodyProblem::unsupported_indirection, "+ 1"},
-           std::tuple{"int *p", "*p", IntReturnBodyProblem::unsupported_indirection, "; return"},
-           std::tuple{"int *p", "*p--", IntReturnBodyProblem::unsupported_indirection, "--"},
-           std::tuple{"int *p", "*", IntReturnBodyProblem::missing_indirection_operand, "; return"},
            std::tuple{"int p", "*p++", IntReturnBodyProblem::indirection_requires_pointer, "*p++"}}) {
     const auto text = std::format("int f({}) {{ int n = 1; while (n) n += {}; return n; }}", pointer, operand);
     const auto input = pp::preprocess(text, "bad-increment.c");
@@ -971,6 +1098,517 @@ int main() {
           input.region.locs[body.error().token].offset == text.find(token, text.find("+=")), text);
   }
 
+  // N3096 §6.8.4.1. The else belongs to the nearest unmatched if.
+  // Braces around the inner selection instead leave the outer if unmatched.
+  for (const bool braced : {false, true}) {
+    const auto text = std::format("int f(void) {{ int n=1; if (n) {}if (n < 2) n=3;{} else {{ n=4; n+=1; }} return n; }}",
+                                  braced ? "{ " : "", braced ? " }" : "");
+    const auto input = pp::preprocess(text, "dangling.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(stmts.size() == 3 && in.ast.is<ast::If>(stmts[1].id), text);
+    if (stmts.size() != 3 || !in.ast.is<ast::If>(stmts[1].id)) continue;
+    const auto outer = in.ast.get<ast::If>(stmts[1].id);
+    const auto outer_at = body_begin(input.region) + stmts[1].at;
+    auto nested = outer.then_;
+    auto inner_at = outer_at + nested.at;
+    if (braced) {
+      const auto items = in.ast.children(in.ast.get<ast::Compound>(nested.id).stmts);
+      check(items.size() == 1, "the braces contain only the inner selection");
+      if (items.size() != 1) continue;
+      nested = items.front();
+      inner_at += nested.at;
+    }
+    const auto inner = in.ast.get<ast::If>(nested.id);
+    const auto alternative = braced ? outer.else_ : inner.else_;
+    const auto at = (braced ? outer_at : inner_at) + alternative.at;
+    check((braced ? inner.else_ : outer.else_).id == ast::NodeId::none &&
+          in.ast.is<ast::Compound>(alternative.id) && input.region.locs[at].offset == text.rfind('{'),
+          "only the nearest eligible if owns the else block, at its written brace");
+    if (!in.ast.is<ast::Compound>(alternative.id)) continue;
+    const auto assignments = in.ast.children(in.ast.get<ast::Compound>(alternative.id).stmts);
+    check(assignments.size() == 2 && input.region.locs[at + assignments[0].at].offset == text.find("n=4") &&
+          input.region.locs[at + assignments[1].at].offset == text.find("n+=1"),
+          "the alternative preserves both assignment sites in source order");
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), "verify both nested selection shapes in common L1");
+  }
+
+  // N3096 §§6.5.2.1 and 6.5.13. i is one past the last element.
+  // Evaluating the right operand on the false path would access outside a.
+  {
+    const auto input = pp::preprocess(
+        "int f(void) { int a[] = {7}; int i = 1; if (i < 1 && a[i] == 7) return 1; return 0; }", "guarded.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "a short-circuit guard protects the subscript");
+    if (body) {
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value(), "verify the guarded read in shared L1");
+      if (lowered) {
+        const auto& graph = lowered->body;
+        const auto loads = [&](ir::BlockId block) {
+          return std::ranges::count(graph.nodes_of(block), ir::Op::load,
+                                    [&](ir::NodeId node) { return graph.node(node).op; });
+        };
+        const auto entry = ir::BlockId{0};
+        const auto edges = graph.succs_of(graph.terminator(entry));
+        check(edges.size() == 2 && loads(entry) == 1 && loads(edges.front().target) == 2 &&
+              loads(edges.back().target) == 0,
+              "only the true edge reloads the index and reads the array element");
+      }
+    }
+  }
+
+  for (const auto text : {"int f(void) { if (1) { return 7; } return 11; }",
+                          "int f(void) { if (1) if (2) return 7; return 11; }",
+                          "int f(void) { if (1) return 7; else return 11; return 13; }",
+                          "int f(void) { while (0) {} return 0; }",
+                          "int f(void) { while (0) ; return 0; }",
+                          "int f(void) { if (1) return 7; else ; return 0; }",
+                          "int f(void) { do ; while (0); for (; 0;) ; return 0; }",
+                          "int f(void) { for (;;) { while (1) break; return 7; } }",
+                          "int f(void) { for (;;) { switch (1) { case 1: break; } return 7; } }",
+                          "int f(void) { switch (0) { case 0: while (1) break; break; } return 0; }",
+                          "int f(void) { for (;;) { if (0) continue; return 7; } }",
+                          "int f(void) { int n=0; while (n) { while (n) n=0; } return n; }"}) {
+    const auto input = pp::preprocess(text, "nested.c");
+    check(input.diags.empty() && analyze(input.region), text);
+  }
+
+  // N3096 §§6.2.1, 6.8.4.2. A completed inner scope leaves its
+  // local slots in the body, but a later label bypasses no live binding.
+  for (const auto text : {
+           "int f(void) { int n=0; switch(n) { case 0: { int n=2; ++n; } case 1: ++n; } return n; }",
+           "int f(void) { int n=0; switch(n) { case 0: for(int n=0; n; ++n) ; default: ++n; } return n; }"}) {
+    const auto input = pp::preprocess(text, "switch-scope.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto slots = in.seqs.elements(body->locals);
+    check(slots.size() == 2 && slots[0].name == slots[1].name, "retain two distinct shadowed slots");
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), "dispatch after the inner scope has closed");
+  }
+  // On LP64, unary minus wraps at unsigned int width before the case
+  // converts to long. Thus -1u and -1L are distinct (N3096 §§6.5.3.3, 6.8.4.2).
+  {
+    const auto input = pp::preprocess("int f(void) { switch(0L) { case -1u: ; case -1L: ; } return 0; }",
+                                      "switch-width.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "widen the unsigned negation before checking label uniqueness");
+    if (body) {
+      const auto root = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      const auto sw = in.ast.get<ast::Switch>(root.front().id);
+      const auto labels = in.ast.children(in.ast.get<ast::Compound>(sw.body.id).stmts);
+      const auto type = ast::builtin(in, ast::Builtin::long_);
+      check(labels.size() == 2 && in.ast.get<ast::Case>(labels[0].id).value == ast::int_value(in, target, type, 4294967295L) &&
+            in.ast.get<ast::Case>(labels[1].id).value == ast::int_value(in, target, type, -1),
+            "converted long cases hold UINT_MAX and negative one");
+    }
+  }
+
+  // N3096 §§6.8.1, 6.8.4.2. Case values use the promoted controlling
+  // type. Consecutive labels and fallthrough are distinct entry edges.
+  {
+    constexpr std::string_view text =
+        "int f(void) { int n = 2; switch ((unsigned char)n) { case -1: case +2: ++n; "
+        "case 'A': break; default: } return n; }";
+    const auto input = pp::preprocess(text, "switch.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      check(stmts.size() == 3 && in.ast.is<ast::Switch>(stmts[1].id), "retain the shared switch node");
+      if (stmts.size() == 3 && in.ast.is<ast::Switch>(stmts[1].id)) {
+        const auto sw = in.ast.get<ast::Switch>(stmts[1].id);
+        const auto start = body_begin(input.region) + stmts[1].at;
+        const auto promoted = in.ast.get<ast::ImplicitConversion>(sw.condition.id);
+        check(sw.init.id == ast::NodeId::none && promoted.conversion == ast::ConversionKind::integral &&
+              promoted.info.type == int_type && input.region.site(start + sw.condition.at).offset == text.find("(unsigned"),
+              "integer-promote the controlling byte without a truth conversion");
+        const auto items = in.ast.children(in.ast.get<ast::Compound>(sw.body.id).stmts);
+        const auto base = start + sw.body.at;
+        check(!items.empty() && in.ast.is<ast::Default>(items.back().id) &&
+              in.ast.get<ast::Default>(items.back().id).stmt.id == ast::NodeId::none &&
+              in.ast.width(items.back().id) == 2 && input.region.site(base + items.back().at).offset == text.find("default"),
+              "a trailing default label has no synthetic statement");
+        std::vector<ast::ConstId> values;
+        std::vector<std::size_t> positions;
+        for (auto item : items) {
+          auto at = base + item.at;
+          while (item.id != ast::NodeId::none && in.ast.is<ast::Case>(item.id)) {
+            const auto label = in.ast.get<ast::Case>(item.id);
+            values.push_back(label.value);
+            positions.push_back(input.region.site(at).offset);
+            item = label.stmt;
+            at += item.at;
+          }
+        }
+        check(values == std::vector{ast::int_value(in, target, int_type, -1), ast::int_value(in, target, int_type, 2),
+                                    ast::int_value(in, target, int_type, 65)} &&
+              positions == std::vector{text.find("case -1"), text.find("case +2"), text.find("case 'A'")},
+              "retain signed and character case values with each written keyword");
+      }
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value(), "verify switch dispatch in shared L1");
+      if (lowered) {
+        const auto& graph = lowered->body;
+        const auto edges = [&](ir::BlockId block) { return graph.succs_of(graph.terminator(block)); };
+        auto dispatch = ir::BlockId{0};
+        std::vector<ir::BlockId> labels;
+        for (unsigned i = 0; i < 3 && edges(dispatch).size() == 2; ++i) {
+          labels.push_back(edges(dispatch)[0].target);
+          dispatch = edges(dispatch)[1].target;
+        }
+        check(labels.size() == 3 && edges(dispatch).size() == 1, "three comparisons followed by a default jump");
+        if (labels.size() == 3 && edges(dispatch).size() == 1) {
+          const auto fallback = edges(dispatch)[0].target;
+          const auto flows = [&](ir::BlockId from, ir::BlockId to) {
+            return edges(from).size() == 1 && edges(from)[0].target == to;
+          };
+          check(flows(labels[0], labels[1]) && flows(labels[1], labels[2]) &&
+                edges(fallback).size() == 1 && flows(labels[2], edges(fallback)[0].target) &&
+                graph.node(graph.terminator(edges(fallback)[0].target)).op == ir::Op::ret,
+                "fall through stacked labels and the update, then break past the default");
+        }
+      }
+    }
+  }
+
+  // N3096 §§6.8.3, 6.8.5.2, 6.8.6.2–3. The condition follows
+  // the body and the trailing semicolon belongs to the do statement.
+  {
+    constexpr std::string_view text =
+        "int f(void) { int n = 0; do { ; if (n) continue; break; } while (n); return n; }";
+    const auto input = pp::preprocess(text, "do.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      check(stmts.size() == 3 && in.ast.is<ast::Do>(stmts[1].id), "one do loop before the return");
+      if (stmts.size() == 3 && in.ast.is<ast::Do>(stmts[1].id)) {
+        const auto loop = in.ast.get<ast::Do>(stmts[1].id);
+        const auto anchor = body_begin(input.region) + stmts[1].at;
+        const auto items = in.ast.children(in.ast.get<ast::Compound>(loop.body.id).stmts);
+        check(loop.body.at == 1 && in.ast.width(stmts[1].id) == 17 &&
+              input.region.site(anchor + loop.condition.at).offset == text.rfind("n)") &&
+              in.ast.get<ast::ImplicitConversion>(loop.condition.id).conversion == ast::ConversionKind::boolean,
+              "the shared Do tests the written operand after the body");
+        check(items.size() == 3, "null, selection and break stay distinct");
+        if (items.size() == 3) {
+          const auto base = anchor + loop.body.at;
+          const auto jump = in.ast.get<ast::If>(items[1].id).then_;
+          check(in.ast.is<ast::ExprStmt>(items[0].id) && in.ast.width(items[0].id) == 1 &&
+                in.ast.get<ast::ExprStmt>(items[0].id).expr.id == ast::NodeId::none &&
+                input.region.site(base + items[0].at).offset == text.find("; if"),
+                "the null statement retains its semicolon without a value");
+          check(in.ast.is<ast::Continue>(jump.id) && in.ast.width(jump.id) == 2 &&
+                input.region.site(base + items[1].at + jump.at).offset == text.find("continue") &&
+                in.ast.is<ast::Break>(items[2].id) && in.ast.width(items[2].id) == 2 &&
+                input.region.site(base + items[2].at).offset == text.find("break"),
+                "both jump nodes include their own semicolon and point to the keyword");
+        }
+      }
+    }
+  }
+
+  {
+    const auto input = pp::preprocess("int f(void) { do continue; while (0); return 7; }", "continue.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "permit a single continue as the do body");
+    if (body) {
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value(), "verify the post-test loop in common L1");
+      if (lowered) {
+        const auto& graph = lowered->body;
+        const auto edges = [&](ir::BlockId id) { return graph.succs_of(graph.terminator(id)); };
+        const auto entry = edges(ir::BlockId{0});
+        check(entry.size() == 1 && edges(entry[0].target).size() == 1, "enter the body before testing");
+        if (entry.size() == 1 && edges(entry[0].target).size() == 1) {
+          const auto test = edges(edges(entry[0].target)[0].target);
+          check(test.size() == 2 && test[0].target == entry[0].target &&
+                graph.node(graph.terminator(test[1].target)).op == ir::Op::ret,
+                "continue reaches the test, whose true edge repeats and false edge returns");
+        }
+      }
+    }
+  }
+
+  for (const auto levels : {128u, 129u, 4096u}) {
+    const auto text = "int f(void) {" + std::string(levels, '{') + std::string(levels, '}') + "return 0; }";
+    const auto input = pp::preprocess(text, "statement-depth.c");
+    const auto body = analyze(input.region);
+    if (levels == 128) {
+      check(body.has_value(), "128 nested compounds fit within the statement budget");
+    } else {
+      check(!body && has_problem(body.error(), IntReturnBodyProblem::statement_nesting_too_deep) &&
+            body.error().token == body_begin(input.region) + 129,
+            "stop at the first excess block even on much deeper input");
+    }
+  }
+
+  // N3096 §§6.8.5.3 and 6.2.1. The initializer executes once. Its
+  // declaration covers the condition, iteration expression and body only.
+  for (const std::string_view init : {"i = 2", "", "int i = 2"}) {
+    const auto text = std::format(
+        "int f(void) {{ int i = 3; int sum = 0; for ({}; i; i = i - 1) sum += i; return i; }}", init);
+    const auto input = pp::preprocess(text, "for.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto start = body_begin(input.region);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(stmts.size() == 4 && in.ast.is<ast::For>(stmts[2].id), text);
+    if (stmts.size() != 4 || !in.ast.is<ast::For>(stmts[2].id)) continue;
+    const auto loop = in.ast.get<ast::For>(stmts[2].id);
+    const auto at = start + stmts[2].at;
+    const auto offset = [&](ast::Child child) { return input.region.locs[at + child.at].offset; };
+    const bool scoped = init.starts_with("int");
+    const auto slot = scoped ? 2u : 0u;
+    check(init.empty() ? in.ast.is<ast::ExprStmt>(loop.init.id) &&
+                             in.ast.get<ast::ExprStmt>(loop.init.id).expr.id == ast::NodeId::none :
+          offset(loop.init) == text.find(init) && (scoped ? in.ast.is<ast::DeclStmt>(loop.init.id)
+                                                          : in.ast.is<ast::ExprStmt>(loop.init.id)),
+          "the shared For distinguishes omitted, declared and assigned initialization");
+    check(offset(loop.condition) == text.find("i; i =") && offset(loop.increment) == text.find("i = i") &&
+          offset(loop.body) == text.find("sum +=") &&
+          input.region.locs[at + in.ast.width(stmts[2].id) - 1].offset == text.find("; return"),
+          "keep all control operands and the end of the substatement at their own tokens");
+    const auto read_slot = [&](ast::NodeId id) {
+      const auto load = in.ast.get<ast::ImplicitConversion>(id);
+      return in.ast.get<ast::LocalRef>(load.operand.id).local;
+    };
+    const auto truth = in.ast.get<ast::ImplicitConversion>(loop.condition.id);
+    const auto store = [&](ast::NodeId id) {
+      const auto discarded = in.ast.get<ast::ImplicitConversion>(id);
+      check(discarded.conversion == ast::ConversionKind::to_void, "the loop discards both updates");
+      return discarded.operand.id;
+    };
+    const auto step = in.ast.get<ast::ScalarAssign>(store(loop.increment.id));
+    const auto update = in.ast.get<ast::Assign>(store(in.ast.get<ast::ExprStmt>(loop.body.id).expr.id));
+    check(step.info.category == ast::ValueCategory::prvalue && update.op == ast::AssignOp::add,
+          "distinguish the simple iteration assignment from the compound body update");
+    check(truth.conversion == ast::ConversionKind::boolean && read_slot(truth.operand.id) == slot &&
+          in.ast.get<ast::LocalRef>(step.lhs.id).local == slot && read_slot(update.rhs.id) == slot &&
+          read_slot(in.ast.get<ast::Return>(stmts.back().id).value.id) == 0,
+          "the loop uses its current binding and the return sees the outer i");
+    const auto lowered = generate(*body, start);
+    check(lowered && ir::verify(lowered->body).has_value(), "verify the common for-loop CFG");
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    const auto stores = [&](ir::BlockId block) {
+      return std::ranges::count(graph.nodes_of(block), ir::Op::store, [&](auto node) { return graph.node(node).op; });
+    };
+    const auto entry = ir::BlockId{0};
+    const auto initial = graph.succs_of(graph.terminator(entry));
+    check(initial.size() == 1 && stores(entry) == (init.empty() ? 2 : 3), "run the optional initializer only at entry");
+    if (initial.size() != 1) continue;
+    const auto head = initial.front().target;
+    const auto edges = graph.succs_of(graph.terminator(head));
+    check(edges.size() == 2 && stores(head) == 0, "test before the first trip and on every back edge");
+    if (edges.size() != 2) continue;
+    const auto next = graph.succs_of(graph.terminator(edges.front().target));
+    check(next.size() == 1 && stores(edges.front().target) == 1 && stores(edges.back().target) == 0,
+          "the false edge skips the body and iteration stores");
+    if (next.size() != 1) continue;
+    const auto increment = next.front().target;
+    const auto back = graph.succs_of(graph.terminator(increment));
+    check(stores(increment) == 1 && back.size() == 1 && back.front().target == head,
+          "execute the iteration store after the body and loop back to the condition");
+  }
+
+  // N3096 §§6.5.17, 6.8.3, 6.8.5.3. Each comma sequences the
+  // complete left operand before the next effect. Only the statement
+  // (or the initializer statement) owns a trailing semicolon.
+  {
+    constexpr std::string_view text =
+        "int f(void) { int i=1; int n=0; for (i=2, n=i; i; --i, n+=i) n++, n+=i, ++n; return n; }";
+    const auto input = pp::preprocess(text, "comma.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto statements = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      const auto loop = in.ast.get<ast::For>(statements[2].id);
+      const auto start = body_begin(input.region);
+      const auto at = start + statements[2].at;
+      const auto void_type = ast::builtin(in, ast::Builtin::void_);
+      const auto sequence = [&](ast::NodeId id, ast::u32 width, ast::u32 rhs) {
+        const auto comma = in.ast.get<ast::OrderedBinary>(id);
+        check(comma.op == ast::OrderedOp::comma && comma.info.type == void_type &&
+              comma.info.category == ast::ValueCategory::prvalue && in.ast.width(id) == width &&
+              comma.lhs.at == 0 && comma.rhs.at == rhs && in.ast.width(comma.lhs.id) + 1 == rhs &&
+              in.ast.width(comma.rhs.id) + rhs == width, "ordered discarded comma spans both operands");
+        return comma;
+      };
+      const auto effect = [&](ast::Child child) {
+        const auto discard = in.ast.get<ast::ImplicitConversion>(child.id);
+        check(discard.info.type == void_type && discard.conversion == ast::ConversionKind::to_void &&
+              discard.operand.at == 0 && in.ast.width(discard.operand.id) == in.ast.width(child.id),
+              "each individual update is discarded at its own source range");
+        return discard.operand.id;
+      };
+      const auto init = sequence(in.ast.get<ast::ExprStmt>(loop.init.id).expr.id, 7, 4);
+      const auto step = sequence(loop.increment.id, 6, 3);
+      const auto outer = sequence(in.ast.get<ast::ExprStmt>(loop.body.id).expr.id, 9, 7);
+      const auto inner = sequence(outer.lhs.id, 6, 3);
+      check(in.ast.width(loop.init.id) == 8 && in.ast.width(loop.body.id) == 10 &&
+            input.region.locs[at + loop.init.at + init.rhs.at].offset == text.find("n=i") &&
+            input.region.locs[at + loop.increment.at + step.rhs.at].offset == text.find("n+=i") &&
+            input.region.locs[at + loop.body.at + inner.rhs.at].offset == text.rfind("n+=i") &&
+            input.region.locs[at + loop.body.at + outer.rhs.at].offset == text.find("++n"),
+            "preserve each right operand position in a left-associated chain");
+      check(in.ast.is<ast::ScalarAssign>(effect(init.lhs)) && in.ast.is<ast::ScalarAssign>(effect(init.rhs)) &&
+            in.ast.get<ast::Unary>(effect(step.lhs)).op == ast::UnaryOp::pre_dec &&
+            in.ast.get<ast::Assign>(effect(step.rhs)).op == ast::AssignOp::add &&
+            in.ast.get<ast::Unary>(effect(inner.lhs)).op == ast::UnaryOp::post_inc &&
+            in.ast.get<ast::Assign>(effect(inner.rhs)).op == ast::AssignOp::add &&
+            in.ast.get<ast::Unary>(effect(outer.rhs)).op == ast::UnaryOp::pre_inc, text);
+      const auto lowered = generate(*body, start);
+      check(lowered && ir::verify(lowered->body).has_value() &&
+            std::ranges::count(lowered->body.nodes, ir::Op::store, &ir::Node::op) == 9,
+            "the loop preserves two declarations and all seven sequenced stores");
+    }
+  }
+
+  // N3096 §§6.5.2.4 and 6.5.3.1. Reuse the update under a discard
+  // in either position, with the slot at its written side of the operator.
+  struct Step {
+    std::string_view text;
+    ast::UnaryOp op;
+    ast::u32 name_at;
+  };
+  for (const auto& [step, op, name_at] : std::array{
+           Step{"++i", ast::UnaryOp::pre_inc, 1}, Step{"--i", ast::UnaryOp::pre_dec, 1},
+           Step{"i++", ast::UnaryOp::post_inc, 0}, Step{"i--", ast::UnaryOp::post_dec, 0}}) {
+    const auto text = std::format(
+        "int f(void) {{ unsigned long i = 0; int run = 1; for (; run; {0}) {{ {0}; run = 0; }} return i == 0; }}", step);
+    const auto input = pp::preprocess(text, "step.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    const auto loop = in.ast.get<ast::For>(stmts[2].id);
+    const auto items = in.ast.children(in.ast.get<ast::Compound>(loop.body.id).stmts);
+    const auto start = body_begin(input.region);
+    const auto anchor = start + stmts[2].at;
+    const auto check_step = [&](ast::Child expression, ast::u32 parent, std::size_t byte) {
+      const auto discard = in.ast.get<ast::ImplicitConversion>(expression.id);
+      const auto update = in.ast.get<ast::Unary>(discard.operand.id);
+      const auto slot = in.ast.get<ast::LocalRef>(update.operand.id);
+      const auto at = parent + expression.at + discard.operand.at;
+      check(discard.conversion == ast::ConversionKind::to_void && in.ast.width(expression.id) == 2 &&
+            update.op == op && slot.local == 0 && slot.info.type == ast::builtin(in, ast::Builtin::unsigned_long) &&
+            update.operand.at == name_at && input.region.locs[at].offset == byte &&
+            input.region.locs[at + name_at].offset == byte + step.find('i'), text);
+    };
+    check_step(loop.increment, anchor, text.find(step));
+    check_step(in.ast.get<ast::ExprStmt>(items[0].id).expr, anchor + loop.body.at + items[0].at, text.rfind(step));
+    const auto lowered = generate(*body, start);
+    check(lowered && ir::verify(lowered->body).has_value(), "verify discarded updates on unsigned long");
+    if (!lowered) continue;
+    const auto step_op = step.contains("++") ? ir::Op::add : ir::Op::sub;
+    check(std::ranges::count(lowered->body.nodes, step_op, &ir::Node::op) == 2 &&
+          std::ranges::none_of(lowered->body.nodes, [&](const auto& node) {
+            return node.op == step_op && (node.flags & ir::bit(ir::Flag::nsw));
+          }), "both unsigned updates retain wraparound semantics");
+  }
+  {
+    const auto input = pp::preprocess("int f(void) { for (;;) return 5; return 0; }", "omitted.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "a for header may omit all three expressions");
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      const auto loop = in.ast.get<ast::For>(stmts.front().id);
+      check(in.ast.is<ast::ExprStmt>(loop.init.id) && in.ast.get<ast::ExprStmt>(loop.init.id).expr.id == ast::NodeId::none &&
+            loop.condition.id == ast::NodeId::none && loop.increment.id == ast::NodeId::none,
+            "the empty initializer retains its semicolon and omitted expressions have no draft handles");
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value() &&
+            std::ranges::none_of(lowered->body.nodes, [](const auto& node) { return node.op == ir::Op::cond_br; }),
+            "an omitted condition needs no test before the body");
+    }
+  }
+
+  // N3096 §§6.8.5.3, 6.8.6.4 (#4096). Only the guarded return can
+  // leave this loop. Its omitted condition needs no synthetic exit.
+  {
+    const auto input = pp::preprocess(
+        "int f(void) { for (int i = 0; ; ++i) { unsigned char b = i; if (b == 255) return b - 256; } }",
+        "terminal-for.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "a terminal for with an omitted condition needs no trailing return");
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      check(stmts.size() == 1 && in.ast.is<ast::For>(stmts.front().id), "preserve the single terminal loop");
+      if (stmts.size() == 1 && in.ast.is<ast::For>(stmts.front().id)) {
+        const auto loop = in.ast.get<ast::For>(stmts.front().id);
+        check(loop.condition.id == ast::NodeId::none && loop.increment.id != ast::NodeId::none &&
+              in.ast.is<ast::DeclStmt>(loop.init.id), "omit only the controlling expression");
+      }
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value() &&
+            std::ranges::count_if(lowered->body.nodes, [](const auto& node) { return node.op == ir::Op::ret; }) == 1,
+            "the guarded return is the sole return in verified IR");
+    }
+  }
+
+  // N3096 §§6.5.2.1, 6.5.2.4 and 6.5.3.1. The update evaluates
+  // samples[i] once and stores through the same address it read.
+  for (const bool prefix : {true, false}) {
+    const auto text = std::format(
+        "int f(void) {{ int samples[] = {{0}}; unsigned int bins[] = {{4294967295U}}; int i=0; {} return 0; }}",
+        prefix ? "++bins[samples[i]];" : "bins[samples[i]]--;");
+    const auto input = pp::preprocess(text, "histogram.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto start = body_begin(input.region);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(stmts.size() == 5 && in.ast.is<ast::ExprStmt>(stmts[3].id), "the discarded update is one statement");
+    if (stmts.size() != 5 || !in.ast.is<ast::ExprStmt>(stmts[3].id)) continue;
+    const auto expr = in.ast.get<ast::ExprStmt>(stmts[3].id).expr;
+    const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
+    const auto step = in.ast.get<ast::Unary>(discard.operand.id);
+    const auto target_at = start + stmts[3].at + expr.at + discard.operand.at + step.operand.at;
+    const auto bin = in.ast.get<ast::Unary>(step.operand.id);
+    const auto address = in.ast.get<ast::Binary>(bin.operand.id);
+    const auto index = in.ast.get<ast::ImplicitConversion>(address.rhs.id);
+    const auto sample = in.ast.get<ast::Unary>(index.operand.id);
+    const auto count_type = ast::builtin(in, ast::Builtin::unsigned_int);
+    check(discard.conversion == ast::ConversionKind::to_void &&
+          step.op == (prefix ? ast::UnaryOp::pre_inc : ast::UnaryOp::post_dec) &&
+          bin.op == ast::UnaryOp::deref && bin.info.category == ast::ValueCategory::lvalue &&
+          bin.info.type == count_type && address.op == ast::BinaryOp::add &&
+          index.conversion == ast::ConversionKind::lvalue_to_rvalue && index.info.type == int_type &&
+          sample.op == ast::UnaryOp::deref && sample.info.category == ast::ValueCategory::lvalue,
+          "read the inner int index and retain the outer unsigned lvalue");
+    check(in.ast.width(step.operand.id) == 7 && in.ast.width(expr.id) == 8 &&
+          input.region.locs[target_at].offset == text.rfind("bins") &&
+          input.region.locs[target_at + bin.operand.at + address.rhs.at].offset == text.rfind("samples"),
+          "both index levels keep their written spans under either step operator");
+    const auto lowered = generate(*body, start);
+    check(lowered && ir::verify(lowered->body).has_value(), "verify shared L1 for indexed updates");
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    std::vector<ir::NodeId> loads, stores;
+    for (const auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op == ir::Op::load) loads.push_back(node);
+      if (graph.node(node).op == ir::Op::store) stores.push_back(node);
+    }
+    check(loads.size() == 3 && !stores.empty(), "read i, samples[i] and the old bin exactly once");
+    if (loads.size() != 3 || stores.empty()) continue;
+    const auto stored = graph.operands_of(stores.back());
+    const auto operation = ir::NodeId(graph.value(stored.back()).def);
+    check(stored[1] == graph.operands_of(loads.back()).back() &&
+          graph.value(stored.back()).type == ir::Ty::of(count_type) &&
+          graph.node(operation).op == (prefix ? ir::Op::add : ir::Op::sub) &&
+          !(graph.node(operation).flags & ir::bit(ir::Flag::nsw)) &&
+          graph.operands_of(operation).front() == graph.results_of(loads.back()).back(),
+          "write the unsigned update through the original bin address, permitting wraparound");
+  }
+
   auto expect_failure = [&](std::string_view text, auto problem, ast::u32 relative) {
     const auto input = pp::preprocess(text, "unsupported.c");
     const auto result = analyze(input.region);
@@ -978,11 +1616,14 @@ int main() {
           text);
   };
   expect_failure("int f(void) { return; }", IntReturnBodyProblem::missing_return_value, 2);
+  expect_failure("int f(void) { for (;;) return; }", IntReturnBodyProblem::missing_return_value, 7);
+  expect_failure("int f(void) { for (; 0;) return 5; }", IntReturnBodyProblem::unsupported_statement, 10);
+  expect_failure("int f(void) { if (0) for (;;) return 5; }", IntReturnBodyProblem::unsupported_statement, 13);
   expect_failure("int f(void) { int x; return 1; }", IntReturnBodyProblem::missing_local_initializer, 3);
   expect_failure("int f(void) { int x = x; return 1; }", IntReturnBodyProblem::self_initializer, 4);
   expect_failure("int f(void) { int x = y; int y = 1; return 1; }", IntReturnBodyProblem::unsupported_local_initializer, 4);
   expect_failure("int f(void) { int x = 1; int x = 2; return x; }", IntReturnBodyProblem::duplicate_local_name, 7);
-  expect_failure("int f(void) { int *x = 0; return 1; }", IntReturnBodyProblem::unsupported_local_declarator, 2);
+  expect_failure("int f(void) { int *x = 1; return 1; }", c23::IntExpressionProblem::nonzero_pointer_assignment, 5);
   expect_failure("int f(void) { int x = 1 + y; return x; }", IntReturnBodyProblem::unsupported_local_initializer, 6);
   expect_failure("int f(void) { int x = 1, x = 2; return x; }", IntReturnBodyProblem::duplicate_local_name, 6);
   expect_failure("int f(void) { int x = 1, y = x + y; return y; }", IntReturnBodyProblem::self_initializer, 10);
@@ -992,7 +1633,6 @@ int main() {
   expect_failure("int f(void) { while (0) { int n=0; } return n; }", c23::IntExpressionProblem::unresolved_identifier, 13);
   expect_failure("int f(void) { int x = 1; return x += 1; }", c23::IntExpressionProblem::unsupported_infix_operator, 8);
   expect_failure("int f(void) { static int x = 1; return x; }", IntReturnBodyProblem::unsupported_statement, 1);
-  expect_failure("int f(void) { return 1 << 2; }", c23::IntExpressionProblem::unsupported_infix_operator, 3);
   expect_failure("int f(void) { return 1uz; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
   expect_failure("int f(void) { return 9223372036854775808; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
   expect_failure("int f(void) { return 1 }", IntReturnBodyProblem::expected_semicolon, 3);
@@ -1003,23 +1643,98 @@ int main() {
   expect_failure("int f(void) { if (1 return 7; return 11; }", IntReturnBodyProblem::expected_if_close_paren, 4);
   expect_failure("int f(void) { if () return 7; return 11; }", c23::IntExpressionProblem::expected_expression, 3);
   expect_failure("int f(void) { if (1.0) return 7; return 11; }", c23::IntExpressionProblem::unsupported_literal_type, 3);
-  expect_failure("int f(void) { if (1) { return 7; } return 11; }", IntReturnBodyProblem::unsupported_statement, 5);
-  expect_failure("int f(void) { if (1) if (2) return 7; return 11; }", IntReturnBodyProblem::unsupported_statement, 5);
-  expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 8);
+  expect_failure("int f(void) { if (1) int x=0; return 1; }", IntReturnBodyProblem::unsupported_statement, 5);
+  expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 12);
+  // N3096 §§6.8.1 and 6.8.4.2. Reject repeated converted values
+  // at the second label and diagnose a missing colon at its successor.
+  expect_failure("int f(void) { case 1: return 0; }", IntReturnBodyProblem::misplaced_case, 1);
+  expect_failure("int f(void) { default: return 0; }", IntReturnBodyProblem::misplaced_default, 1);
+  expect_failure("int f(void) { switch 0) {} return 0; }", IntReturnBodyProblem::expected_switch_open_paren, 2);
+  expect_failure("int f(void) { switch (0 {} return 0; }", IntReturnBodyProblem::expected_switch_close_paren, 4);
+  expect_failure("int f(void) { switch (0) { case 'A': ; case 65: ; } return 1; }",
+                 IntReturnBodyProblem::duplicate_case, 10);
+  expect_failure("int f(void) { switch (0U) { case -1: ; case 0xffffffffU: ; } return 1; }",
+                 IntReturnBodyProblem::duplicate_case, 11);
+  expect_failure("int f(void) { switch(0L) { case -1u: ; case 4294967295L: ; } return 0; }",
+                 IntReturnBodyProblem::duplicate_case, 11);
+  // YCXX currently cannot lower jumps past active initialized declarations.
+  // Shadowing changes the declaration count even if the set of names is unchanged.
+  expect_failure("int f(void) { int n=0; switch(n) { case 0: int n=2; case 1: break; } return n; }",
+                 IntReturnBodyProblem::unsupported_case_entry, 19);
+  expect_failure("int f(void) { int n=0; switch(n) { for(int n=0; n; ++n) { default: break; } } return n; }",
+                 IntReturnBodyProblem::unsupported_case_entry, 24);
+  expect_failure("int f(void) { switch (0) { default: ; default: ; } return 1; }",
+                 IntReturnBodyProblem::duplicate_default, 9);
+  expect_failure("int f(void) { switch (1) { case 2 break; } return 0; }", IntReturnBodyProblem::expected_case_colon, 8);
+  expect_failure("int f(void) { switch (1) { default break; } return 0; }", IntReturnBodyProblem::expected_case_colon, 7);
+  expect_failure("int f(void) { int n = 0; switch(n) { case n: ; } return n; }",
+                 IntReturnBodyProblem::unsupported_case_value, 12);
+  expect_failure("int f(void) { switch (0) { default: continue; } return 0; }",
+                 IntReturnBodyProblem::misplaced_continue, 8);
+  expect_failure("int f(void) { if (1) break; return 0; }", IntReturnBodyProblem::misplaced_break, 5);
+  expect_failure("int f(void) { while (0) ; continue; return 0; }", IntReturnBodyProblem::misplaced_continue, 6);
+  expect_failure("int f(void) { do ; return 0; }", IntReturnBodyProblem::expected_do_while, 3);
+  expect_failure("int f(void) { do ; while (0) return 0; }", IntReturnBodyProblem::expected_semicolon, 7);
+  expect_failure("int f(void) { while (1) { break } return 0; }", IntReturnBodyProblem::expected_semicolon, 7);
+  expect_failure("int f(void) { do continue while (0); return 0; }", IntReturnBodyProblem::expected_semicolon, 3);
+  expect_failure("int f(void) { for (;;) break; }", IntReturnBodyProblem::unsupported_statement, 8);
+  expect_failure("int f(void) { for (;;) { if (0) break; return 1; } }", IntReturnBodyProblem::unsupported_statement, 17);
+  expect_failure("int f(void) { do { int i = 1; } while (i); return 0; }",
+                 c23::IntExpressionProblem::unresolved_identifier, 11);
+  expect_failure("int f(void) { int i=0; i++,; return i; }", IntReturnBodyProblem::missing_comma_operand, 9);
+  expect_failure("int f(void) { int i=0; i++,,i++; return i; }", IntReturnBodyProblem::missing_comma_operand, 9);
+  expect_failure("int f(void) { int i=0; for (; i; i++,) {} return i; }",
+                 IntReturnBodyProblem::missing_comma_operand, 14);
+  expect_failure("int f(void) { int i=0; for (i=1,; i; i--) {} return i; }",
+                 IntReturnBodyProblem::missing_comma_operand, 12);
+  expect_failure("int f(void) { int i=0; i++, missing++; return i; }",
+                 IntReturnBodyProblem::unsupported_for_step_target, 9);
+  // The final permitted operand is present. Propagate its target error
+  // past the preceding operations and point beyond the prefix operator.
+  {
+    std::string updates;
+    for (unsigned i = 0; i < 127; ++i) updates += "n++, ";
+    updates += "++absent";
+    expect_failure("int f(void) { int n=0; " + updates + "; return n; }",
+                   IntReturnBodyProblem::unsupported_for_step_target, 6 + 3 * 127 + 1);
+    expect_failure("int f(void) { int n=0; for (; n; " + updates + ") {} return n; }",
+                   IntReturnBodyProblem::unsupported_for_step_target, 11 + 3 * 127 + 1);
+  }
+  {
+    std::string chain = "int f(void) { int n=0; n++";
+    for (unsigned i = 1; i < 128; ++i) chain += ", n++";
+    const auto input = pp::preprocess(chain + "; return n; }", "comma-limit.c");
+    const auto body = analyze(input.region);
+    check(body && input.diags.empty(), "accept all 128 discarded updates in one expression");
+    expect_failure(chain + ", n++; return n; }", IntReturnBodyProblem::too_many_comma_operands, 6 + 3 * 128 - 1);
+  }
+  expect_failure("int f(void) { for ; return 0; }", IntReturnBodyProblem::expected_for_open_paren, 2);
+  expect_failure("int f(void) { for (; 1) {} return 0; }", IntReturnBodyProblem::expected_for_header_semicolon, 5);
+  expect_failure("int f(void) { int i=0; for (; i; i++ { } return i; }",
+                 IntReturnBodyProblem::expected_for_close_paren, 13);
+  expect_failure("int f(void) { for (; 0; ++1) {} return 0; }", IntReturnBodyProblem::expected_for_step_target, 7);
+  expect_failure("int f(void) { for (; 0; absent++) {} return 0; }",
+                 IntReturnBodyProblem::unsupported_for_step_target, 6);
+  expect_failure("int f(void) { int i=0; for (; i; --i + 1) {} return i; }",
+                 IntReturnBodyProblem::unexpected_for_step_tail, 13);
+  expect_failure("int f(void) { for (int i=0; i; i++) {} return i; }",
+                 c23::IntExpressionProblem::unresolved_identifier, 16);
   expect_failure("int f(void) { while 1) n=0; return 0; }", IntReturnBodyProblem::expected_while_open_paren, 2);
   expect_failure("int f(void) { while (1 return 0; }", IntReturnBodyProblem::expected_while_close_paren, 4);
   expect_failure("int f(void) { while (1) { n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 6);
-  expect_failure("int f(void) { while (0) {} return 0; }", IntReturnBodyProblem::unsupported_while_body, 6);
-  expect_failure("int f(void) { while (0) { while (0) n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_body, 6);
+  expect_failure("int f(void) { while (0) { while (0) n=0; } return 0; }",
+                 IntReturnBodyProblem::unsupported_while_assignment_target, 10);
   expect_failure("int f(void) { int n=2; while(n) { n=1; n=; } return n; }",
                  IntReturnBodyProblem::missing_assignment_value, 17);
   expect_failure("int f(void) { int n=2; while(n) { n=1 } return n; }", IntReturnBodyProblem::expected_semicolon, 14);
   expect_failure("int f(void) { int n=2; while(n) { n=1; return n; }",
-                 IntReturnBodyProblem::expected_while_compound_close, 15);
+                 IntReturnBodyProblem::expected_close_brace, 19);
   expect_failure("int f(void) { while (1) n=0; return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 5);
   expect_failure("int f(void) { int n=2; while(n) n+=step(); return n; }",
                  c23::IntExpressionProblem::unsupported_nested_call, 12);
-  expect_failure("int f(void) { int n=2; while(n) n-=1; return n; }", IntReturnBodyProblem::expected_while_assignment, 11);
+  expect_failure("int f(void) { int n=2; while(n) n<<=1; return n; }",
+                 IntReturnBodyProblem::unsupported_loop_shift_assignment, 11);
+  expect_failure("int f(void) { int n=2; while(n) n%=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
   expect_failure("int f(void) { int n=2; while(n) n=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
   expect_failure("int f(void) { int n=2; while(n) n=1 }", IntReturnBodyProblem::expected_semicolon, 13);
   expect_failure("int f(void) { if (1) return 7; if (2) return 11; }", IntReturnBodyProblem::unsupported_statement, 15);
