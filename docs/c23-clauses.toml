@@ -294,6 +294,10 @@ tests = [
   "external-int/initialized.run.c",
   "external-int/tentative.run.c",
   "first-native/link/c-to-c",
+  "internal-objects/distinct.run.c",
+  "internal-objects/initialized.run.c",
+  "internal-objects/tentative.run.c",
+  "internal-objects/write.reject.c",
   "object-reads/external-reader.run.c",
   "object-reads/prior-extern.run.c",
   "procedural/mixed",
@@ -322,6 +326,7 @@ tags = ["implementation-defined"]
 tests = [
   "auto-storage/nested-first-store.run.c",
   "auto-storage/pointer-and-array.run.c",
+  "internal-objects/tentative.run.c",
   "loop-scope/while-shadow-order.run.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
 ]
@@ -1236,6 +1241,7 @@ tests = [
   "indirect-stores/const-index.reject.c",
   "indirect-stores/const-indirection.reject.c",
   "indirect-stores/indexed-result.run.c",
+  "internal-objects/write.reject.c",
   "narrow-locals/boolean-width.run.c",
   "narrow-locals/const-bool.reject.c",
   "narrow-locals/const-short.reject.c",
@@ -1365,6 +1371,8 @@ tests = [
   "external-int/qualifier-conflict.reject.c",
   "external-int/rank-conflict.reject.c",
   "external-int/signedness-conflict.reject.c",
+  "internal-objects/incompatible.reject.c",
+  "internal-objects/qualifiers.reject.c",
   "loop-scope/same-block-redeclaration.reject.c",
   "narrow-abi/plain-vs-signed.reject.c",
   "narrow-abi/plain-vs-unsigned.reject.c",
@@ -1948,6 +1956,7 @@ owner = 3420
 tests = [
   "external-int/duplicate-definition.reject.c",
   "first-native/link/c-to-c",
+  "internal-objects/duplicate.reject.c",
 ]
 
 [[clauses]]
@@ -1972,6 +1981,9 @@ tests = [
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
   "external-int/tentative.run.c",
+  "internal-objects/duplicate.reject.c",
+  "internal-objects/initialized.run.c",
+  "internal-objects/tentative.run.c",
   "object-reads/condition.run.c",
   "object-reads/initialized-return.run.c",
   "object-reads/prior-extern.run.c",
