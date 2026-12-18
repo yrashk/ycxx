@@ -111,7 +111,8 @@ public:
       }
       return failure_at(root_, IntExpressionProblem::invalid_update_target);
     }
-    if (use != ExpressionUse::integer_value) {
+    constant_ = use == ExpressionUse::integer_constant;
+    if (use == ExpressionUse::integer_call || use == ExpressionUse::discarded_call) {
       if (kind() != Tk::identifier || pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::l_paren)
         return failure(IntExpressionProblem::expected_expression);
       root_ = pos_;
@@ -250,7 +251,7 @@ private:
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
     };
     const u32 begin = pos_;
-    if (!calls_ || (!unevaluated_ && !calls_->allow_evaluated_effects))
+    if (constant_ || !calls_ || (!unevaluated_ && !calls_->allow_evaluated_effects))
       return failure(IntExpressionProblem::unsupported_nested_call);
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
     if (calls_->hidden(name)) return fail(begin, unsupported_designator);
@@ -357,6 +358,9 @@ private:
       case Tk::identifier: {
         if (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren)
           return call(depth, ExpressionUse::integer_value);
+        // The assertion subset has no named constants. A name inside
+        // sizeof may be valid but needs a declaration to supply its type.
+        if (constant_) return failure(unevaluated_ ? unsupported_identifier_operand : unresolved_identifier);
         if (!resolve_) return failure(unresolved_identifier);
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
         // N3096 §6.3.2.1. Completed arrays decay here. Scalar objects
@@ -429,6 +433,7 @@ private:
       }
       case Tk::char_lit: return character_constant();
       case Tk::string_lit: {
+        if (constant_ && !unevaluated_) return failure(unsupported_literal_type);
         // N3096 §§6.4.5, 6.3.2.1. Phase 5 stores the decoded run in
         // its first token. Preserve the whole run for source positions.
         // C uses char[N], while C++ passes const char to the same builder.
@@ -450,6 +455,7 @@ private:
       case Tk::kw_true:
       case Tk::kw_false: return integer_value(ast::Builtin::bool_, kind() == Tk::kw_true);
       case Tk::kw_nullptr: {
+        if (constant_ && !unevaluated_) return failure(unsupported_literal_type);
         // N3096 §6.4.4.5/4, N3220 §6.4.4.6/4.
         const auto type = ast::builtin(in_, ast::Builtin::nullptr_t);
         const auto node = builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0},
@@ -720,6 +726,8 @@ private:
         // null pointer constant (both drafts §6.3.2.3/3). Keep the written
         // cast under the later conversion to the destination pointer.
         if (ast::is_pointer(in_, type)) {
+          if (constant_ && !saved && at < first_sizeof)
+            return failure_at(at, IntExpressionProblem::unsupported_body_int_cast_type);
           if (!operand->literal_token)
             return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
           auto converted = null_pointer(*operand, type, operand_at - at);
@@ -803,6 +811,9 @@ private:
     const auto begin = pos_;
     auto left = assignment(depth);
     while (left && kind() == Tk::comma) {
+      // N3096 §6.6/3. The closed subset admits comma only in a
+      // statically unevaluated sizeof operand.
+      if (constant_ && !unevaluated_) return failure(IntExpressionProblem::unsupported_infix_operator);
       const auto comma = pos_++;
       if (kind() == Tk::comma) return failure(IntExpressionProblem::expected_expression);
       u32 right_depth = 0;
@@ -967,6 +978,7 @@ private:
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
+  bool constant_ = false;
   bool unevaluated_ = false;
   u32 effect_count_ = 0;
   u32 frames_ = 0;

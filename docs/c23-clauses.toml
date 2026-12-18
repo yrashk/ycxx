@@ -339,6 +339,7 @@ tests = [
   "index-update/unsigned-index-updates.run.c",
   "narrow-abi/plain-vs-signed.reject.c",
   "narrow-abi/plain-vs-unsigned.reject.c",
+  "static-assertions/unsigned-wrap.accept.c",
 ]
 
 [[clauses]]
@@ -750,6 +751,7 @@ tests = [
   "object-reads/shadowing.run.c",
   "sizeof-alias/later-name.reject.c",
   "sizeof-alias/missing-name.reject.c",
+  "static-assertions/skipped-undeclared.reject.c",
 ]
 
 [[clauses]]
@@ -1116,6 +1118,7 @@ tests = [
   "first-native/boolean-short-circuit.run.c",
   "procedural/binary-search.run.c",
   "procedural/insertion-sort.run.c",
+  "static-assertions/skipped-operands.accept.c",
   "update-values/sequenced-updates.run.c",
 ]
 
@@ -1128,6 +1131,9 @@ tests = [
   "expressions/assignment-values/short-circuit.run.c",
   "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
+  "static-assertions/evaluated-division.reject.c",
+  "static-assertions/skipped-operands.accept.c",
+  "static-assertions/skipped-undeclared.reject.c",
   "update-values/sequenced-updates.run.c",
 ]
 
@@ -1151,6 +1157,7 @@ tests = [
   "expressions/value-comma/missing-middle.reject.c",
   "procedural/crc32.run.c",
   "procedural/string-compare.run.c",
+  "static-assertions/skipped-operands.accept.c",
 ]
 
 [[clauses]]
@@ -1264,6 +1271,12 @@ tests = [
   "expressions/shifts/wide-count-in-ice.reject.c",
   "expressions/shifts/width-count-in-ice.reject.c",
   "initialization/aggregate-designators.run.c",
+  "static-assertions/evaluated-division.reject.c",
+  "static-assertions/mutable-read.reject.c",
+  "static-assertions/signed-overflow.reject.c",
+  "static-assertions/skipped-operands.accept.c",
+  "static-assertions/spellings.accept.c",
+  "static-assertions/unsigned-wrap.accept.c",
 ]
 
 [[clauses]]
@@ -1555,6 +1568,15 @@ tests = [
   "expressions/shifts/shift-unevaluated.accept.c",
   "expressions/shifts/wide-count-in-ice.reject.c",
   "expressions/shifts/width-count-in-ice.reject.c",
+  "static-assertions/evaluated-division.reject.c",
+  "static-assertions/false-message.reject.c",
+  "static-assertions/false-no-message.reject.c",
+  "static-assertions/mutable-read.reject.c",
+  "static-assertions/signed-overflow.reject.c",
+  "static-assertions/skipped-operands.accept.c",
+  "static-assertions/skipped-undeclared.reject.c",
+  "static-assertions/spellings.accept.c",
+  "static-assertions/unsigned-wrap.accept.c",
 ]
 
 [[clauses]]

@@ -2712,6 +2712,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   symbol. Include a nearer pointer parameter with the same name so the test
   catches fallback to the outer int. [#3558](https://github.com/yrashk/ycxx/issues/3558)
 
+- **Check C integer constant-expression operands before running the shared interpreter.** A
+  mutable object is ineligible even as the skipped operand of `||`. An otherwise eligible division
+  by zero or signed overflow fails only when evaluated. Test false assertions separately to verify
+  that a valid zero retains the written message. A passing assertion contributes no native object or
+  function (#3574).
+
 ## Evidence and tests
 
 - **Make a mixed-language peer test prove both language modes.** A C23 companion can check

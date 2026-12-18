@@ -8,9 +8,11 @@ import ycxx.c23.direct_prototype;
 import ycxx.c23.function_declarations;
 import ycxx.c23.int_expression;
 import ycxx.c23.int_return_body;
+import ycxx.diagnostics;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
+import ycxx.sema.closed_predicate;
 import ycxx.sema.integer_literal;
 
 namespace ycxx::c23 {
@@ -30,6 +32,99 @@ ast::u32 body_end(std::span<const lex::Tok> tokens, ast::u32 open) {
     if (tokens[pos].kind == lex::Tk::r_brace && --braces == 0) return pos + 1;
   }
   return pos;
+}
+
+std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_static_assertion(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::ItemId item,
+    const pp::Region& region, ast::u32 begin, std::pmr::memory_resource* arena) {
+  using ast::u32;
+  using enum lex::Tk;
+  using enum TranslationUnitProblem;
+  const auto kind = [&](u32 token) { return token < region.tokens.size() ? region.tokens[token].kind : eof; };
+  const auto fail = [&](u32 token, TranslationUnitFailure problem) {
+    return std::unexpected(TranslationUnitError{{item, token}, {}, std::move(problem)});
+  };
+  if (kind(begin + 1) != l_paren) return fail(begin + 1, expected_assertion_open_paren);
+
+  const u32 condition_begin = begin + 2;
+  u32 pos = condition_begin;
+  u32 depth = 0, questions = 0;
+  for (; kind(pos) != eof && kind(pos) != semi; ++pos) {
+    const auto token = kind(pos);
+    if (!depth && (token == r_paren || (token == comma && !questions))) break;
+    if (!depth && token == question) ++questions;
+    if (!depth && questions && token == colon) --questions;
+    if (token == l_paren || token == l_square) ++depth;
+    if (depth && (token == r_paren || token == r_square)) --depth;
+  }
+  const u32 condition_end = pos;
+  const lex::Literal* message = nullptr;
+  if (kind(pos) == comma) {
+    ++pos;
+    if (!ordinary_string_literal(region, pos)) return fail(pos, unsupported_assertion_message);
+    message = &region.literal(region.tokens[pos]);
+    ++pos;
+    while (kind(pos) == string_lit && (region.tokens[pos].flags & lex::tok_flag::continued)) ++pos;
+  }
+  if (kind(pos) != r_paren) return fail(pos, expected_assertion_close_paren);
+  if (kind(++pos) != semi) return fail(pos, expected_assertion_end);
+  ++pos;
+
+  // N3096 §6.6/3,4,8 and §6.7.11: check the operand subset before evaluation.
+  // This parser invocation admits ordinary integer constants but has no object or call bindings,
+  // including in operands that the interpreter will skip. Interpret only the typed predicate.
+  using Kind = StaticAssertionError::Kind;
+  // Bound draft nodes as in function bodies, including the final predicate.
+  if (pos - begin > ast::max_node_index / 8)
+    return fail(begin, StaticAssertionError{Kind::unsupported, {}});
+  ast::Builder builder(in, arena);
+  const auto condition = analyze_int_expression(in, builder, target, region, condition_begin, condition_end,
+                                                std::nullopt, nullptr, ExpressionUse::integer_constant);
+  if (!condition) {
+    using enum IntExpressionProblem;
+    const auto error = condition.error();
+    const auto category = [&] {
+      switch (error.problem) {
+        case unresolved_identifier:
+        case invalid_integer_constant:
+        case invalid_character_constant:
+        case expected_expression:
+        case expected_close_paren:
+        case expected_conditional_colon:
+        case invalid_assignment_target:
+        case invalid_update_target:
+        case incomplete_sizeof_type: return Kind::ineligible;
+        default: return Kind::unsupported;
+      }
+    }();
+    return fail(error.token, StaticAssertionError{category, {}});
+  }
+  const auto predicate = int_truth_value(builder, *condition, ast::builtin(in, ast::Builtin::bool_));
+
+  ast::ConstId text = ast::ConstId::none;
+  if (message) {
+    sema::Types types(in, target);
+    sema::Values values(in, types);
+    text = sema::make_string_literal(types, values, ast::builtin(in, ast::Builtin::char_), message->units).value;
+  }
+  const auto assertion = builder.commit(builder.add(
+      ast::StaticAssert{{predicate, condition_begin - begin}, text}, pos - begin));
+  const auto checked = in.ast.get<ast::StaticAssert>(assertion);
+  auto evaluated = sema::evaluate_closed_predicate(in, target, compatibility, checked.condition.id,
+                                                   {item, condition_begin});
+  if (!evaluated) {
+    auto& failure = evaluated.error();
+    return fail(failure.where.offset, StaticAssertionError{Kind::evaluation, std::move(failure.message)});
+  }
+  if (!*evaluated) {
+    std::string detail;
+    if (message) {
+      detail = ": ";
+      for (u32 unit : message->units) detail += static_cast<char>(unit);
+    }
+    return fail(condition_begin, StaticAssertionError{Kind::failed, std::move(detail)});
+  }
+  return std::pair{assertion, pos};
 }
 
 }  // namespace
@@ -87,6 +182,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
   while (kind(pos) != eof) {
     const u32 begin = pos;
+    if (kind(pos) == kw_static_assert) {
+      const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena);
+      if (!assertion) return std::unexpected(assertion.error());
+      result.static_assertions.emplace_back(begin, assertion->first);
+      pos = assertion->second;
+      continue;
+    }
     ast::Storage storage = ast::Storage::none;
     bool is_typedef = false;
     BuiltinSpecifiers specifiers;
@@ -281,10 +383,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   return result;
 }
 
-std::string_view describe(const TranslationUnitFailure& failure) {
+std::string describe(const TranslationUnitFailure& failure) {
+  if (const auto* assertion = std::get_if<StaticAssertionError>(&failure)) {
+    using enum StaticAssertionError::Kind;
+    switch (assertion->kind) {
+      case ineligible: return "invalid C integer constant expression in static assertion";
+      case unsupported: return "unsupported C integer constant expression in static assertion";
+      case evaluation: return "C static assertion is not an integer constant expression: " + assertion->detail;
+      case failed: return "static assertion failed" + diagnostics::display_diagnostic_text(assertion->detail);
+    }
+  }
   if (const auto* problem = std::get_if<TranslationUnitProblem>(&failure)) {
     using enum TranslationUnitProblem;
     switch (*problem) {
+      case expected_assertion_open_paren: return "expected '(' after C static_assert";
+      case expected_assertion_close_paren: return "expected ')' after C static assertion condition or message";
+      case expected_assertion_end: return "expected ';' after C static assertion";
+      case unsupported_assertion_message: return "C static assertion message needs an ordinary string literal";
       case empty_translation_unit: return "C translation unit requires an external declaration";
       case missing_type_specifier: return "expected a supported C type specifier";
       case repeated_storage_class: return "repeated C storage-class specifier";
@@ -335,7 +450,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     }
   }
   const auto& body = std::get<IntReturnBodyError>(failure);
-  constexpr std::string_view address_error = "C address-of requires a supported object lvalue";
+  constexpr auto address_error = "C address-of requires a supported object lvalue";
   if (const auto* call = std::get_if<DirectIntCallProblem>(&body.problem)) {
     using enum DirectIntCallProblem;
     switch (*call) {
