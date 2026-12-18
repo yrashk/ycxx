@@ -207,6 +207,77 @@ void direct_call_statements() {
     check(error && has_return_problem(*error, reason) && parsed.error().at.item == item &&
           input.region.locs[parsed.error().at.offset].offset == offset, text);
   };
+  // N3096 §§6.3.2.3 and 6.5.9. Preserve the source order and convert
+  // just the null operand to the other operand's exact pointer type.
+  for (const bool left : {false, true}) {
+    for (const bool keyword : {false, true}) {
+      const auto null = keyword ? "(nullptr)" : "(0UL)";
+      const auto text = std::format("int test(const int *p) {{ return {} {} {}; }}",
+                                    left ? null : "p", keyword ? "==" : "!=", left ? "p" : null);
+      const auto input = pp::preprocess(session, text, file);
+      const auto tu = analyze(input.region);
+      check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+      if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+      const auto result = in.ast.get<ast::ImplicitConversion>(returned_expression(in, *tu->front().definition));
+      const auto cmp = in.ast.get<ast::Binary>(result.operand.id);
+      const auto read = in.ast.get<ast::ImplicitConversion>((left ? cmp.rhs : cmp.lhs).id);
+      const auto arg = left ? cmp.lhs : cmp.rhs;
+      const auto convert = in.ast.get<ast::ImplicitConversion>(arg.id);
+      const auto grouped = in.ast.get<ast::Paren>(convert.operand.id);
+      const auto literal = in.ast.get<ast::Literal>(grouped.operand.id);
+      const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_));
+      check(result.conversion == ast::ConversionKind::integral &&
+            result.info.type == ast::builtin(in, ast::Builtin::int_) &&
+            cmp.info.type == ast::builtin(in, ast::Builtin::bool_) &&
+            cmp.op == (keyword ? ast::BinaryOp::eq : ast::BinaryOp::ne) &&
+            cmp.lhs.at == 0 && cmp.rhs.at == (left ? 4u : 2u) && in.ast.width(result.operand.id) == 5 &&
+            read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == pointer &&
+            in.ast.get<ast::LocalRef>(read.operand.id).local == 0 &&
+            convert.conversion == ast::ConversionKind::null_pointer && convert.info.type == pointer &&
+            in.ast.width(arg.id) == 3 && convert.operand.at == 0 && grouped.operand.at == 1 &&
+            literal.info.type == ast::builtin(in, keyword ? ast::Builtin::nullptr_t : ast::Builtin::unsigned_long),
+            text);
+    }
+  }
+  for (const auto& [formal, element] : std::array{
+           std::pair{"const void *", ast::builtin(in, ast::Builtin::void_, ast::Cv::const_)},
+           std::pair{"volatile short *", ast::builtin(in, ast::Builtin::short_, ast::Cv::volatile_)}}) {
+    const auto text = std::format(
+        "int inspect({}); int f(void) {{ return inspect((nullptr)) + inspect((0)); }}", formal);
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (tu && tu->size() == 2 && tu->back().definition) {
+      const auto sum = in.ast.get<ast::Binary>(returned_expression(in, *tu->back().definition));
+      for (const auto child : {sum.lhs, sum.rhs}) {
+        const auto call = in.ast.get<ast::Call>(child.id);
+        const auto args = in.ast.children(call.args);
+        check(call.function == tu->front().declaration.entity && args.size() == 1 &&
+              args[0].at == 2 && in.ast.width(args[0].id) == 3 &&
+              in.ast.get<ast::ImplicitConversion>(args[0].id).conversion == ast::ConversionKind::null_pointer &&
+              in.ast.get<ast::ImplicitConversion>(args[0].id).info.type == ast::pointer_to(in, element), text);
+      }
+    }
+  }
+  // Null conversion needs no pointee access. The wider set of formals
+  // does not yet admit general pointer arguments, even from void *.
+  for (const std::string_view text : {
+           "int inspect(volatile short *); int f(void *p) { return inspect(p); }",
+           "int inspect(volatile short *); int f(void) { int n=1; return inspect(&n); }"})
+    reject(text, unsupported_prototype, text.rfind("inspect"));
+  for (const std::string_view text : {"int f(int *p) { return p == (1U); }",
+                                      "int f(int *p) { return 1 != p; }"})
+    reject(text, c23::IntExpressionProblem::nonzero_pointer_comparison, text.find('1'));
+  for (const std::string_view text : {"int f(int *p, int n) { return p == n; }",
+                                      "int f(int *p, int n) { return n != p; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.rfind('n'));
+  for (const std::string_view text : {"int f(int *p, int n) { return p == 0+n; }",
+                                      "int f(int *p, int n) { return 0+n != p; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.find('0'));
+  {
+    constexpr std::string_view text = "int f(void) { return nullptr; }";
+    reject(text, c23::IntExpressionProblem::unsupported_literal_type, text.find("nullptr"));
+  }
   for (const std::string_view text : {
            "int f(int x) { return (x=1)=2; }",
            "int f(const int x) { return x=1; }",

@@ -34,6 +34,7 @@ enum class IntExpressionProblem {
   unsupported_sizeof_operand,
   invalid_sizeof_type,
   incomplete_sizeof_type,
+  nonzero_pointer_comparison,
 };
 
 enum class DirectIntCallProblem {
@@ -48,6 +49,8 @@ enum class DirectIntCallProblem {
   unsupported_address_operand,
   incompatible_address_argument,
   pointer_argument_requires_address,
+  nonzero_pointer_argument,
+  nullptr_requires_pointer,
   discarded_pointer_qualifiers,
   invalid_integer_constant,
   wrong_argument_count,
@@ -71,6 +74,9 @@ struct IntExpression {
   ast::ValueCategory category = ast::ValueCategory::prvalue;
   // The type before array conversion for sizeof. Only parentheses carry it forward.
   std::optional<ast::QualType> array_type = std::nullopt;
+  // Only a written integer literal or nullptr can supply a null pointer
+  // in this subset. Preserve the token through grouping, never through folding.
+  std::optional<ast::u32> literal_token = std::nullopt;
 };
 
 // Resolve a name to the body slot of a scoped integer object.

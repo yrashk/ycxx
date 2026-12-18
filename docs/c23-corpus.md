@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 235 C23 cases
-(13 preprocessing, 13 acceptance, 100 rejection and 109 execution) and five
+The [standalone runner][#3502] discovers 243 C23 cases
+(13 preprocessing, 13 acceptance, 105 rejection and 112 execution) and five
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 233 distinct fixtures to 95 clause entries. These include
-231 standalone C cases and two multi-source directories,
+The inventory maps 241 distinct fixtures to 95 clause entries. These include
+239 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -233,6 +233,10 @@ These cases avoid unsequenced changes to the same object.
 The narrow local cases (#4103) exercise bool conversion before narrowing,
 plain char signedness, integer promotion and const constraints. The runtime
 cases assume eight-bit bytes, 16-bit short and 32-bit int.
+
+The null argument and comparison group (#3531, #3543, #3882) pairs
+null and live pointer inputs with both equality operand orders. The C++
+observer checks qualified pointer calls across a translation-unit boundary.
 
 ## Procedural C workloads
 

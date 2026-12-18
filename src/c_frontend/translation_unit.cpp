@@ -258,7 +258,9 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case unsupported_address_operand: return "C address argument needs an initialized automatic int local";
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
       case discarded_pointer_qualifiers: return "C argument discards pointed-to qualifiers";
-      case pointer_argument_requires_address: return "unsupported C pointer argument; use the address of an int local";
+      case pointer_argument_requires_address: return "expected a C pointer, nullptr or a zero integer literal";
+      case nonzero_pointer_argument: return "nonzero C integer literal does not convert implicitly to a pointer";
+      case nullptr_requires_pointer: return "C nullptr argument needs a pointer parameter";
       default: return "invalid or unsupported C function call";
     }
   }
@@ -312,6 +314,8 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     }
   }
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
+    if (*problem == IntExpressionProblem::nonzero_pointer_comparison)
+      return "nonzero C integer literal is not a null pointer constant";
     if (*problem == IntExpressionProblem::invalid_assignment_target)
       return "C assignment expression requires a modifiable integer variable in this subset";
     if (*problem == IntExpressionProblem::unsupported_assignment_effect)

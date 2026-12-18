@@ -503,6 +503,11 @@ owner = 3421
 tags = ["implementation-defined"]
 tests = [
   "first-native/pointer-roundtrip.run.c",
+  "null-values/comparison-orders.run.c",
+  "null-values/nonconstant-argument.reject.c",
+  "null-values/nonconstant-comparison.reject.c",
+  "null-values/nonzero-argument.reject.c",
+  "null-values/qualified-calls.run.c",
 ]
 
 [[clauses]]
@@ -618,6 +623,7 @@ owner = 3418
 tests = [
   "first-native/boolean-short-circuit.run.c",
   "narrow-locals/boolean-width.run.c",
+  "null-values/qualified-calls.run.c",
 ]
 
 [[clauses]]
@@ -753,6 +759,10 @@ tests = [
   "index-update/signed-index-stores.run.c",
   "index-update/signed-to-unsigned-argument.reject.c",
   "index-update/unsigned-to-signed-argument.reject.c",
+  "null-values/nonconstant-argument.reject.c",
+  "null-values/nonzero-argument.reject.c",
+  "null-values/nullptr-to-int.reject.c",
+  "null-values/qualified-calls.run.c",
   "procedural/factorial.run.c",
   "procedural/fibonacci.run.c",
 ]
@@ -961,6 +971,10 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "first-native/pointer-roundtrip.run.c",
+  "null-values/character-guard.run.c",
+  "null-values/comparison-orders.run.c",
+  "null-values/nonconstant-comparison.reject.c",
+  "null-values/nonzero-comparison.reject.c",
 ]
 
 [[clauses]]
@@ -1077,6 +1091,8 @@ tests = [
   "index-update/signed-to-unsigned-argument.reject.c",
   "index-update/unsigned-index-updates.run.c",
   "index-update/unsigned-to-signed-argument.reject.c",
+  "null-values/nonzero-argument.reject.c",
+  "null-values/nullptr-to-int.reject.c",
   "procedural/insertion-sort.run.c",
   "string-length/drop-const.reject.c",
 ]
