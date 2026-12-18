@@ -38,15 +38,15 @@ clang = "Upstream Clang 23.1 for the behavior recorded here."
 id = "c23-ordinary-integer-shift-constant-expression"
 status = "selectable"
 mode_status = { spec = "unverified", gcc = "unverified", clang = "unverified" }
-reference = "WG14 N3096 §§6.5.7 and 6.6, WG14 N3220 §6.5.8, #3505 and #3574"
-probe = "On x86-64 Linux, compile static_assert((E) || 1) with -std=c23 -pedantic-errors -fsyntax-only for each evaluated shift E."
+reference = "WG14 N3096 §§6.5.7 and 6.6, WG14 N3220 §6.5.8, #3505, #3574 and #4115"
+probe = "On x86-64 Linux, compile static_assert((E) || 1) with -std=c23 -pedantic-errors -fsyntax-only for each evaluated shift E. Also compile int x = E; with -std=c23 -pedantic-errors -c for 1 << 31, 3 << 30, 4 << 30, -1 << 2 and 1 << 32."
 spec = "A signed left shift in a C integer constant expression requires a nonnegative left operand and a product representable in the signed result type."
 gcc = "Require signed representability, as in spec mode."
 clang = "Permit a nonnegative signed left operand when the product fits the corresponding unsigned type. Interpret the result at the original signed width."
-gcc_observed = "GCC 16.2.0 rejects 1 << 31, 2 << 30, 3 << 30, 1LL << 63 and 3LL << 62."
-clang_observed = "Clang 23.1.6 accepts all five. Both peers reject 4 << 30, 4LL << 62, -1 << 1, 1 << -1 and 1U << 4294967296ULL."
-limits = "Applies to supported integer expressions in file-scope C static assertions. Runtime shifts and C++ constant expressions retain their existing rules."
-evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_static_assertion_test.cpp", "tests/own/c23/expressions/shifts/wide-count-in-ice.reject.c"]
+gcc_observed = "GCC 16.2.0 rejects 1 << 31, 2 << 30, 3 << 30, 1LL << 63 and 3LL << 62. It rejects all five initializer probes."
+clang_observed = "Clang 23.1.6 accepts all five. Both peers reject 4 << 30, 4LL << 62, -1 << 1, 1 << -1 and 1U << 4294967296ULL. For initializers Clang accepts 1 << 31 and 3 << 30 and rejects the other three."
+limits = "Applies to supported integer expressions in file-scope C static assertions and ordinary integer initializers. Runtime shifts and C++ constant expressions retain their existing rules."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_static_assertion_test.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp", "tests/own/c23/expressions/shifts/wide-count-in-ice.reject.c"]
 
 [[divergence]]
 id = "global-module-fragment-text"
