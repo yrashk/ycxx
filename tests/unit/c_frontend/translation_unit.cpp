@@ -128,6 +128,56 @@ void direct_call_statements() {
     }
   }
 
+  // N3096 §§6.3.2.1, 6.5.2.1–2, 6.5.15, 6.5.17 and 6.7.10.
+  // Only the outer commas terminate declarators and call arguments.
+  {
+    constexpr std::string_view text =
+        "int tick(void); int pair(int,int); int run(const int n, const int *p) { "
+        "int a = n ? 1, n : 0, b = (n, p)[0, a], c = pair((tick(), b), n); "
+        "return tick(), n; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 3 && tu->back().definition, text);
+    if (tu && tu->size() == 3 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto qualified = ast::with_cv(integer, ast::Cv::const_);
+      const auto result = in.ast.get<ast::OrderedBinary>(returned_expression(in, fn));
+      const auto discarded = in.ast.get<ast::ImplicitConversion>(result.lhs.id);
+      const auto read = in.ast.get<ast::ImplicitConversion>(result.rhs.id);
+      const auto ref = in.ast.get<ast::LocalRef>(read.operand.id);
+      check(result.op == ast::OrderedOp::comma && result.info.category == ast::ValueCategory::prvalue &&
+            result.info.type == integer && result.rhs.at == 4 &&
+            discarded.conversion == ast::ConversionKind::to_void &&
+            in.ast.get<ast::Call>(discarded.operand.id).function == tu->front().declaration.entity &&
+            read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == integer &&
+            ref.info.type == qualified && ref.local == 0, "read the const object after the call, yielding an int value");
+      check(slots.size() == 5, "two parameters and exactly three initialized declarators");
+      if (slots.size() == 5) {
+        const auto init = [&](unsigned i) { return in.ast.get<ast::LocalVar>(slots[i].decl).init.id; };
+        const auto choice = in.ast.get<ast::Conditional>(init(2));
+        check(in.ast.get<ast::OrderedBinary>(choice.then_.id).op == ast::OrderedOp::comma &&
+              choice.else_.at == 6, "only the middle operand consumes the comma in a conditional initializer");
+        const auto load = in.ast.get<ast::ImplicitConversion>(init(3));
+        const auto element = in.ast.get<ast::Unary>(load.operand.id);
+        const auto address = in.ast.get<ast::Binary>(element.operand.id);
+        const auto base = in.ast.get<ast::Paren>(address.lhs.id);
+        const auto pointer = in.ast.get<ast::OrderedBinary>(base.operand.id);
+        const auto index = in.ast.get<ast::OrderedBinary>(address.rhs.id);
+        check(pointer.op == ast::OrderedOp::comma && pointer.info.type == ast::pointer_to(in, qualified) &&
+              pointer.info.category == ast::ValueCategory::prvalue && element.info.type == qualified &&
+              index.op == ast::OrderedOp::comma && index.info.type == integer && address.rhs.at == 6,
+              "the pointer and subscript sequences preserve the pointee and index types");
+        const auto call = in.ast.get<ast::UnsequencedCall>(init(4));
+        const auto args = in.ast.children(call.args);
+        check(args.size() == 2 && args[0].at == 2 && args[1].at == 10 &&
+              in.ast.get<ast::OrderedBinary>(in.ast.get<ast::Paren>(args[0].id).operand.id).op == ast::OrderedOp::comma,
+              "the inner call is sequenced within the first argument, independently of the sibling argument");
+      }
+    }
+  }
+
   const auto reject = [&](std::string_view text, auto reason, std::size_t offset) {
     const auto input = pp::preprocess(session, text, file);
     const auto parsed = analyze(input.region);
@@ -152,6 +202,10 @@ void direct_call_statements() {
   constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
   reject(value, unsupported_prototype, value.rfind("step"));
 
+  constexpr std::string_view comma_void = "void step(void); int run(void) { return step(), 1; }";
+  reject(comma_void, unsupported_prototype, comma_void.rfind("step"));
+  constexpr std::string_view comma_arity = "int pair(int,int); int run(void) { return pair((1, 2)); }";
+  reject(comma_arity, wrong_argument_count, comma_arity.rfind(')'));
   constexpr std::string_view operand = "void step(int); int run(void) { return 1 + step(4); }";
   reject(operand, unsupported_prototype, operand.rfind("step"));
   constexpr std::string_view argument = "void step(int); int run(void) { step(step(4)); return 0; }";
@@ -672,6 +726,7 @@ int main() {
              SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
              SizeCase{"typedef void T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
              SizeCase{"typedef const int *P; unsigned long f(void) { return sizeof(P); }", 8, 4},
+             SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof (1, a); }", 8, 6},
              SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof ((a)); }", 12, 6},
              SizeCase{"unsigned long f(int a[]) { return sizeof a; }", 8, 2},
              SizeCase{"unsigned long f(const int *p) { return sizeof *p; }", 4, 3},
@@ -966,6 +1021,18 @@ int main() {
               "convert the assignment to the wide parameter and discard its result");
       }
     }
+  }
+
+  for (const auto text : {
+           "int f(int n) { if (0, n) return 1; return 2; }",
+           "int f(int n) { while (0, n) --n; do ++n; while (n, 0); return n; }",
+           "int f(int n) { for (; 1, n; --n) ; return n; }",
+           "int f(int n) { switch (1, n) { case 2: return 4; } return 0; }",
+           "int f(int n) { int m=0; m = n ? 0, n : 1, n++; return m; }",
+           "int pair(int,int); int f(int n) { return pair(n ? 1, n : 2, n); }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/comma-controls.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
 
   // N3096 §§6.2.1, 6.5.2.2 and 6.7.10. The comma between arguments

@@ -257,13 +257,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return failure(missing_local_initializer, pos);
     if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
     const u32 init = ++pos;
-    // Only a top-level comma separates declarators. Argument lists and
-    // parenthesized subexpressions belong to the initializer.
-    u32 depth = 0;
+    // Only an outer comma separates declarators. A conditional's middle
+    // operand is an expression even without parentheses (N3096 §6.5.15).
+    u32 depth = 0, questions = 0;
     while (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace) {
-      if (!depth && kind(pos) == comma) break;
-      if (kind(pos) == l_paren) ++depth;
-      if (kind(pos) == r_paren && depth) --depth;
+      if (!depth && !questions && kind(pos) == comma) break;
+      if (kind(pos) == l_paren || kind(pos) == l_square) ++depth;
+      if ((kind(pos) == r_paren || kind(pos) == r_square) && depth) --depth;
+      if (!depth && kind(pos) == question) ++questions;
+      if (!depth && questions && kind(pos) == colon) --questions;
       ++pos;
     }
     if (pos == init) return failure(missing_local_initializer, init);

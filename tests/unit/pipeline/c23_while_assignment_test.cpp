@@ -118,6 +118,9 @@ int main(int argc, char** argv) {
     // N3096 §6.5.17 and [expr.comma]. All operands are discarded in these positions.
     equivalent_loop("int l1_comma(void) { int i=1; int n=0; for (i=2, n=i; i; --i, n+=i) "
                     "n++, n+=i, ++n; return n; }");
+    // N3096 §6.5.17 and [expr.comma]. Use prvalues on the right in
+    // both languages so that the comparison has identical value categories.
+    equivalent_loop("int l1_value_comma(int n) { if (n ^ 1, n & 1) return n | 2, n ^ 3; return n & 1, 0; }");
     equivalent_loop("int l1_signed(void) { int n = -11; for (int i = 2; i; --i) { n *= 3; n /= 5; n %= 4; "
                     "n -= 4; n &= 14; n ^= 3; n |= 2; } return n; }");
     equivalent_loop("unsigned int l1_wide(void) { unsigned int n = 9U; for (int i = 2; i; --i) { n *= 3UL; "
