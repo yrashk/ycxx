@@ -487,6 +487,37 @@ int main() {
           "the address and lvalue retain pointee qualifiers until the unqualified byte read");
   }
 
+  // N3096 §§6.3.1.1, 6.3.1.3, 6.7.10 (#4096). Narrow the initializer
+  // into a byte slot, then promote the byte before signed subtraction.
+  {
+    constexpr std::string_view text = "int f(void) { unsigned char b = 511; return b - 256; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/byte-local.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto& fn = *tu->front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      check(slots.size() == 1 && slots.front().type == byte, "preserve the automatic byte type");
+      if (slots.size() == 1) {
+        const auto local = in.ast.get<ast::LocalVar>(slots.front().decl);
+        const auto init = in.ast.get<ast::ImplicitConversion>(local.init.id);
+        check(init.conversion == ast::ConversionKind::integral && init.info.type == byte &&
+              in.ast.get<ast::Literal>(init.operand.id).info.type == integer,
+              "convert the int initializer before storing it");
+      }
+      const auto diff = in.ast.get<ast::Binary>(returned_expression(in, fn));
+      const auto promotion = in.ast.get<ast::ImplicitConversion>(diff.lhs.id);
+      const auto read = in.ast.get<ast::ImplicitConversion>(promotion.operand.id);
+      check(diff.op == ast::BinaryOp::sub && diff.info.type == integer &&
+            promotion.conversion == ast::ConversionKind::integral && promotion.info.type == integer &&
+            read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == byte &&
+            in.ast.get<ast::LocalRef>(read.operand.id).local == 0,
+            "read the byte at its own width before promoting to int");
+    }
+  }
+
   const auto self = pp::preprocess(session, "int self(void) { return self(); }\n", "/c23-unit/self.c");
   const auto self_tu = analyze(self.region, ast::seed("/c23-unit/self.c"));
   check(self_tu && self_tu->size() == 1 && self_tu->front().definition,
@@ -1016,8 +1047,25 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(unsigned char b) { return b; }", "unsigned", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_parameter_type);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(void) { unsigned char b = 1; return b; }", "unsigned", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_declarator);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { const unsigned char b = 1; return b; }", "const", {}, [](auto error) {
+    return has_return_problem(error, unsupported_local_declarator);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { unsigned volatile char b = 1; return b; }", "unsigned", {}, [](auto error) {
+    return has_return_problem(error, unsupported_local_declarator);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { unsigned char b; return b; }", ";", {}, [](auto error) {
+    return has_return_problem(error, missing_local_initializer);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { { unsigned char b = 1; } return b; }", "b", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "void f(void) { unsigned char b = 1; b = 2; }", "b", {}, [](auto error) {
+    return has_return_problem(error, unsupported_while_assignment_target);
   });
   for (const auto text : {"int use(unsigned char); int f(void) { return use(7); }",
                           "unsigned char use(void); int f(void) { return use(); }"}) {

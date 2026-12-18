@@ -265,6 +265,7 @@ tests = [
   "loop-scope/same-block-redeclaration.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
   "loop-scope/while-shadow-order.run.c",
+  "string-compare/byte-out-of-scope.reject.c",
 ]
 
 [[clauses]]
@@ -370,6 +371,8 @@ tests = [
   "bit-precise/advertised-limit.accept.c",
   "bit-precise/promotions-and-conversions.run.c",
   "byte-range/literal-walk.run.c",
+  "string-compare/automatic-promotion.run.c",
+  "string-compare/terminal-byte-difference.run.c",
 ]
 
 [[clauses]]
@@ -393,6 +396,7 @@ tests = [
   "byte-range/byte-conversion.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
+  "string-compare/automatic-promotion.run.c",
 ]
 
 [[clauses]]
@@ -957,6 +961,7 @@ tests = [
   "index-update/const-index-store.reject.c",
   "search/const-reversed-subscript.reject.c",
   "search/nested-assignment.run.c",
+  "string-compare/const-byte-store.reject.c",
 ]
 
 [[clauses]]
@@ -1221,6 +1226,7 @@ tests = [
   "initialization/unknown-member-designator.reject.c",
   "procedural/histogram.run.c",
   "procedural/string-length.run.c",
+  "string-compare/automatic-promotion.run.c",
 ]
 
 [[clauses]]
@@ -1397,6 +1403,8 @@ tests = [
   "for-loops/while-for-updates.run.c",
   "procedural/insertion-sort.run.c",
   "procedural/mixed",
+  "string-compare/guarded-terminal-loop.run.c",
+  "string-compare/terminal-byte-difference.run.c",
 ]
 
 [[clauses]]
@@ -1441,6 +1449,10 @@ id = "6.8.7.5"
 title = "The return statement"
 scope = "leaf"
 owner = 3419
+tests = [
+  "string-compare/guarded-terminal-loop.run.c",
+  "string-compare/missing-return-value.reject.c",
+]
 
 [[clauses]]
 id = "6.9.1"

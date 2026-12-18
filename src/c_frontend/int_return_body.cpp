@@ -83,9 +83,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return slot->second;
   };
   // N3096 §§6.8.2 and 6.8.6.4 (N3220 §§6.8.3 and 6.8.7.5).
+  // A byte local is initialized and read at its declared width before
+  // integer promotion. This does not change narrow parameter or return ABI.
+  const auto local_integer = [&](ast::QualType type) {
+    return admitted_call_integer(in, type) || type == ast::builtin(in, ast::Builtin::unsigned_char);
+  };
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
-      if (admitted_call_integer(in, locals[*index].type)) return *index;
+      if (local_integer(locals[*index].type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (lookup(operand)) return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
@@ -254,7 +259,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const u32 first = vars.empty() ? at : pos;
       ++pos;
       const bool array = kind(pos) == l_square;
-      if (array ? !admitted_array_element(in, type) : !admitted_call_integer(in, type))
+      if (array ? !admitted_array_element(in, type) : !local_integer(type))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
@@ -528,17 +533,23 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       std::vector<ast::Child> children;
       u32 next = at + 1;
       bool final_return = false;
+      bool final_unbounded_for = false;
       while (kind(next) != r_brace) {
         if (kind(next) == eof) return failure(expected_close_brace, next);
         if (final_return) return failure(unsupported_statement, next);
         final_return = outer && !returns_void && kind(next) == kw_return;
         const auto item = starts_declaration(next) ? declaration(next, scope) : parse(next, nesting + 1);
         if (!item) return std::unexpected(item.error());
+        // N3096 §6.8.5.3/2. An omitted control is a nonzero constant.
+        // Until break and goto are admitted, the only exit from this
+        // loop is a return. Check only the last direct block item.
+        final_unbounded_for = outer && kind(next) == kw_for &&
+                              builder.get<ast::For>(item->first).condition.id == ast::NodeId::none;
         children.push_back({item->first, next - at});
         next = item->second;
       }
       // Shared function lowering terminates a live void fallthrough.
-      if (outer && !returns_void && !final_return) return failure(unsupported_statement, next);
+      if (outer && !returns_void && !final_return && !final_unbounded_for) return failure(unsupported_statement, next);
       // Bindings end at the closing brace. The shared Compound ends each
       // local's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).
       leave_scope(scope);
