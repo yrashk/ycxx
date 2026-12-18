@@ -438,6 +438,7 @@ title = "Boolean type"
 scope = "leaf"
 owner = 3421
 tests = [
+  "compound-values/converted.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
   "first-native/boolean-short-circuit.run.c",
   "narrow-abi/c-caller.run.c",
@@ -456,6 +457,7 @@ tags = ["implementation-defined"]
 tests = [
   "bit-precise/promotions-and-conversions.run.c",
   "byte-range/byte-conversion.run.c",
+  "compound-values/converted.run.c",
   "expressions/assignment-values/converted-chain.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
@@ -508,6 +510,7 @@ owner = 3421
 tests = [
   "bit-precise/advertised-limit.accept.c",
   "bit-precise/promotions-and-conversions.run.c",
+  "compound-values/integer.run.c",
   "expressions/loop-integer-compound/loop-integer-compound.run.c",
   "procedural/factorial.run.c",
 ]
@@ -1061,6 +1064,9 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "byte-range/literal-walk.run.c",
+  "compound-values/difference.reject.c",
+  "compound-values/offset.reject.c",
+  "compound-values/pointer.run.c",
   "first-native/scalar-call.run.c",
   "procedural/array-sum.run.c",
   "procedural/fibonacci.run.c",
@@ -1082,6 +1088,8 @@ owner = 3421
 tags = ["implementation-defined"]
 tests = [
   "bit-precise/promotions-and-conversions.run.c",
+  "compound-values/integer.run.c",
+  "compound-values/pointer-shift.reject.c",
   "expressions/integer-casts/shift-before-narrow.run.c",
   "expressions/integer-casts/split-unsigned-long.run.c",
   "expressions/shifts/negative-left-in-ice.reject.c",
@@ -1207,6 +1215,10 @@ scope = "leaf"
 owner = 3421
 tests = [
   "byte-range/write-const-byte.reject.c",
+  "compound-values/chain.run.c",
+  "compound-values/const.reject.c",
+  "compound-values/converted.run.c",
+  "compound-values/result.reject.c",
   "expressions/assignment-values/arithmetic-target.reject.c",
   "expressions/assignment-values/assignment-target.reject.c",
   "expressions/assignment-values/comma-order.run.c",
@@ -1275,6 +1287,16 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
+  "compound-values/chain.run.c",
+  "compound-values/const.reject.c",
+  "compound-values/converted.run.c",
+  "compound-values/counted.run.c",
+  "compound-values/difference.reject.c",
+  "compound-values/integer.run.c",
+  "compound-values/offset.reject.c",
+  "compound-values/pointer-shift.reject.c",
+  "compound-values/pointer.run.c",
+  "compound-values/result.reject.c",
   "expressions/loop-integer-compound/loop-integer-compound.run.c",
   "indirect-stores/const-compound.reject.c",
   "indirect-stores/counted-store.run.c",

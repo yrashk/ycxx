@@ -55,11 +55,6 @@ using ast::u32;
 using lex::Tk;
 using sema::BinaryPrecedence;
 
-constexpr auto unsupported_infix_operators = std::array{
-    Tk::equal, Tk::plusequal, Tk::minusequal, Tk::starequal, Tk::slashequal, Tk::percentequal,
-    Tk::lesslessequal, Tk::greatergreaterequal, Tk::ampequal, Tk::caretequal, Tk::pipeequal, Tk::comma,
-};
-
 bool supported_ordinary_character_spelling(std::string_view spelling) {
   if (spelling.size() < 3 || spelling.front() != '\'' || spelling.back() != '\'') return false;
   const auto body = spelling.substr(1, spelling.size() - 2);
@@ -106,25 +101,23 @@ public:
     if (use == ExpressionUse::discarded_operation) {
       const auto begin = pos_;
       root_ = begin;
-      auto result = unary(depth);
+      auto result = assignment(depth, true);
       if (!result) return result;
-      // Parse a designator once. Only after its complete unary expression
-      // do we know whether the discarded compound restrictions apply.
-      if (stop_at_comma && sema::assignment_operator(kind())) {
-        if (kind() != Tk::equal && effects_.first) return std::unexpected(*effects_.first);
-        return result;
-      }
-      if (!complete()) return failure(IntExpressionProblem::unsupported_token);
-      // A complete parenthesized assignment or update retains its grouping.
+      // A parenthesized assignment or update retains its grouping.
       auto node = result->node;
       while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
         node = builder_.get<ast::Paren>(node).operand.id;
-      if (ast::kind_of(node) == ast::Nodes::index_of<ast::ScalarAssign>()) return result;
       if (ast::kind_of(node) == ast::Nodes::index_of<ast::Unary>()) {
         using enum ast::UnaryOp;
         const auto op = builder_.get<ast::Unary>(node).op;
-        if (op == pre_inc || op == pre_dec || op == post_inc || op == post_dec) return result;
+        if (op == pre_inc || op == pre_dec || op == post_inc || op == post_dec) {
+          if (!complete())
+            return std::unexpected(IntExpressionError{pos_, IntExpressionProblem::unsupported_token, std::nullopt, begin});
+          return result;
+        }
       }
+      if (!complete()) return failure(IntExpressionProblem::unsupported_token);
+      if (ast::kind_of(node) == ast::Nodes::index_of<ast::ScalarAssign>()) return result;
       return failure_at(begin, IntExpressionProblem::invalid_update_target);
     }
     constant_ = use == ExpressionUse::integer_constant;
@@ -165,7 +158,7 @@ private:
 
   Expression invalid_continuation(IntExpressionProblem fallback = IntExpressionProblem::unsupported_token) const {
     using enum IntExpressionProblem;
-    if (sema::common_binary_operator(kind()) || std::ranges::contains(unsupported_infix_operators, kind()))
+    if (sema::common_binary_operator(kind()) || sema::assignment_operator(kind()) || kind() == Tk::comma)
       return failure(unsupported_infix_operator);
     return failure(fallback);
   }
@@ -261,26 +254,13 @@ private:
     return IntExpression{convert_pointer(pointer_value(value), type), type};
   }
 
-  // Restrictions on evaluated effects apply only to a selected association.
-  // Defer them while parsing a component, including a default before a match.
-  // Name binding, type checks and internal definition obligations still apply.
-  struct Effects {
-    u32 count = 0;
-    std::optional<IntExpressionError> first;
-  };
-  bool forbidden_effect(u32 at, IntExpressionProblem problem) {
-    if (!effects_.first) effects_.first = IntExpressionError{at, problem};
-    return !selecting_ && calls_ && !calls_->allow_evaluated_effects;
-  }
-
   Expression call(u32& depth, ExpressionUse use) {
     using enum DirectIntCallProblem;
     const auto fail = [](u32 at, DirectIntCallProblem problem) {
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
     };
     const u32 begin = pos_;
-    if (constant_ || !calls_ ||
-        (!unevaluated_ && forbidden_effect(begin, IntExpressionProblem::unsupported_nested_call)))
+    if (constant_ || !calls_)
       return failure(IntExpressionProblem::unsupported_nested_call);
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
     if (calls_->hidden(name)) return fail(begin, unsupported_designator);
@@ -298,7 +278,7 @@ private:
         (!discarded_void && !admitted_integer_value(in_, fn.ret)))
       return fail(begin, unsupported_prototype);
     const auto params = in_.seqs.elements(fn.params);
-    const auto prior_effects = effects_.count;
+    const auto prior_effects = effects_;
     std::vector<ast::Child> args;
     pos_ += 2;
     if (kind() != Tk::r_paren) {
@@ -325,6 +305,7 @@ private:
           switch (error.problem) {
             case E::nested_too_deeply:
             case E::invalid_assignment_target:
+            case E::invalid_pointer_compound:
             case E::invalid_update_target:
             case E::expected_generic_open_paren:
             case E::expected_generic_comma:
@@ -388,8 +369,8 @@ private:
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
     // A nested call, update or assignment can change a value read by another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
-    const bool interleaved = args.size() > 1 && effects_.count != prior_effects;
-    if (!unevaluated_) ++effects_.count;
+    const bool interleaved = args.size() > 1 && effects_ != prior_effects;
+    if (!unevaluated_) ++effects_;
     const auto make = [&]<class Node>() {
       return builder_.add(Node{info, decl->entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
     };
@@ -421,7 +402,6 @@ private:
     // type-domain lvalue conversion, without an actual load or promotion.
     const u32 controller_at = ++pos_;
     const auto outer = effects_;
-    const bool nested = std::exchange(selecting_, true);
     const auto controller = assignment(depth);
     if (!controller) return controller;
     if (kind() != Tk::comma) return failure(expected_generic_comma);
@@ -431,7 +411,7 @@ private:
     struct Choice {
       IntExpression value;
       u32 at;
-      Effects effects;
+      u32 effects;
     };
     std::vector<ast::QualType> types;
     std::optional<Choice> selected;
@@ -466,10 +446,7 @@ private:
     ++pos_;
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
     if (!selected) return failure_at(controller_at, unmatched_generic_type);
-    selecting_ = nested;
     effects_ = selected->effects;
-    if (!selecting_ && calls_ && !calls_->allow_evaluated_effects && effects_.first)
-      return std::unexpected(*effects_.first);
 
     // Only this child reaches the committed AST. Preserve its category,
     // pre-decay type and null-constant provenance across the full span.
@@ -647,13 +624,11 @@ private:
   // including prefix, and the lvalue is evaluated only once.
   Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
     using enum IntExpressionProblem;
-    if (!unevaluated && forbidden_effect(op_at, unsupported_assignment_effect))
-      return failure_at(op_at, unsupported_assignment_effect);
     const auto type = object.type;
     if (!modifiable_scalar(in_, object) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
-    if (!unevaluated) ++effects_.count;
+    if (!unevaluated) ++effects_;
     using U = ast::UnaryOp;
     const bool increment = region_.tokens[op_at].kind == Tk::plusplus;
     const auto op = prefix ? (increment ? U::pre_inc : U::pre_dec) : (increment ? U::post_inc : U::post_dec);
@@ -883,42 +858,82 @@ private:
     return operand;
   }
 
-  // N3096 §§6.5.16, 6.5.16.1, N3220 §§6.5.17.1–2. Parse the
-  // right-associative chain iteratively. Each store consumes the converted
-  // result of the inner assignment. No operand is evaluated twice.
-  Expression assignment(u32& depth) {
+  // N3096 §§6.3.1.8, 6.5.7. Binary and compound operators apply the
+  // same conversions. Shift counts promote independently of the left.
+  std::pair<ast::QualType, ast::QualType> arithmetic_types(ast::QualType left, ast::QualType right, bool shift) {
+    if (shift) return {ast::promoted(in_, target_, left), ast::promoted(in_, target_, right)};
+    const auto common = *ast::usual_arithmetic(in_, target_, left, right);
+    return {common, common};
+  }
+
+  // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
+  // iteratively. Each store consumes the converted result of the inner
+  // assignment. A discarded operation starts with a unary expression so
+  // the statement parser can still diagnose trailing binary operators.
+  Expression assignment(u32& depth, bool discarded = false) {
     using enum IntExpressionProblem;
+    using A = ast::AssignOp;
     struct Destination {
       IntExpression object;
-      u32 start, equal, depth;
+      A op;
+      u32 start, operator_at, depth;
     };
     std::vector<Destination> stores;
     u32 start = pos_;
-    auto value = expression(depth);
-    while (value && kind() == Tk::equal) {
-      if (!unevaluated_ && forbidden_effect(pos_, unsupported_assignment_effect))
-        return failure(unsupported_assignment_effect);
-      if (!modifiable_scalar(in_, *value)) return failure(invalid_assignment_target);
-      if (stores.size() == max_depth) return failure_at(stores.front().equal, nested_too_deeply);
-      stores.push_back({*value, start, pos_, depth});
+    auto value = discarded ? unary(depth) : expression(depth);
+    while (value) {
+      const auto written = sema::assignment_operator(kind());
+      if (!written) break;
+      const auto op = sema::Sema::assignment_node_operator(*written);
+      const auto type = value->type;
+      const bool offset = op != A::assign && ast::is_pointer(in_, type);
+      if (!modifiable_scalar(in_, *value) || (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
+        return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
+      if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);
+      if (stores.size() == max_depth) return failure_at(stores.front().operator_at, nested_too_deeply);
+      stores.push_back({*value, op, start, pos_, depth});
       start = ++pos_;
+      if (kind() == Tk::comma || kind() == Tk::eof) return failure(expected_expression);
       depth = 0;
       value = expression(depth);
     }
     if (!value || stores.empty()) return value;
-    if (!unevaluated_) ++effects_.count;
+    if (!unevaluated_) ++effects_;
     for (const auto& target : stores | std::views::reverse) {
       depth = 1 + std::max(depth, target.depth);
-      if (depth > max_depth) return failure_at(target.equal, nested_too_deeply);
-      const auto rhs = target.equal + 1;
-      if (ast::is_pointer(in_, target.object.type)) {
-        value = pointer_store_value(*value, target.object.type, rhs);
+      if (depth > max_depth) return failure_at(target.operator_at, nested_too_deeply);
+      const auto rhs = target.operator_at + 1;
+      const auto type = ast::without_cv(target.object.type);
+      const bool pointer = ast::is_pointer(in_, type);
+      auto computation = type;
+      ast::NodeId converted;
+      if (pointer && target.op == A::assign) {
+        value = pointer_store_value(*value, type, rhs);
         if (!value) return value;
+        converted = value->node;
       } else {
+        if (pointer && (is_nullptr(*value) || ast::is_pointer(in_, value->type)))
+          return failure_at(target.operator_at, invalid_pointer_compound);
         if (is_nullptr(*value)) return failure_at(*value->literal_token, unsupported_literal_type);
         if (ast::is_pointer(in_, value->type)) return failure_at(rhs, unsupported_identifier_operand);
+        if (target.op == A::assign) {
+          converted = integer_store_value(in_, builder_, *value, type);
+        } else if (pointer) {
+          // The shared pointer operation scales the promoted offset.
+          converted = convert_int_expression(builder_, *value, ast::promoted(in_, target_, value->type));
+        } else {
+          const bool shift = target.op == A::shl || target.op == A::shr;
+          const auto [result, operand] = arithmetic_types(type, value->type, shift);
+          computation = result;
+          converted = convert_int_expression(builder_, *value, operand);
+        }
       }
-      value = assign_scalar(in_, builder_, target.object, *value, rhs - target.start, pos_ - target.start);
+      // ScalarAssign reads the object once for a compound, then converts
+      // back to its unqualified type for both the store and the C result.
+      const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+      const ast::ScalarAssign store{info, {target.object.node, 0}, {converted, rhs - target.start},
+                                    target.op, computation};
+      value = IntExpression{builder_.add(store, pos_ - target.start), type};
     }
     return value;
   }
@@ -1071,13 +1086,9 @@ private:
       }
       const bool comparison = op->precedence == BinaryPrecedence::equality ||
                               op->precedence == BinaryPrecedence::relational;
-      // Shifts promote independently and return the promoted left type
-      // (N3096 §6.5.7, N3220 §6.5.8). Other arithmetic uses §6.3.1.8.
-      const bool shift = op->precedence == BinaryPrecedence::shift;
-      const auto type = shift ? ast::promoted(in_, target_, left->type)
-                              : *ast::usual_arithmetic(in_, target_, left->type, right->type);
+      const auto [type, operand] = arithmetic_types(left->type, right->type, op->precedence == BinaryPrecedence::shift);
       const auto lhs = convert_int_expression(builder_, *left, type);
-      const auto rhs = convert_int_expression(builder_, *right, shift ? ast::promoted(in_, target_, right->type) : type);
+      const auto rhs = convert_int_expression(builder_, *right, operand);
       const auto result_type = comparison ? ast::builtin(in_, ast::Builtin::bool_) : type;
       const ast::ExprInfo info{result_type, ast::ValueCategory::prvalue, 0};
       // The operands are unsequenced, and the shared signed lowering carries their overflow
@@ -1099,8 +1110,7 @@ private:
   const IntCallContext* calls_;
   bool constant_ = false;
   bool unevaluated_ = false;
-  Effects effects_;
-  bool selecting_ = false;
+  u32 effects_ = 0;
   u32 frames_ = 0;
   u32 root_ = 0;
 };
@@ -1138,14 +1148,6 @@ ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder,
   if (ast::builtin_of(in, type) == ast::Builtin::bool_ && ast::without_cv(value.type) != type)
     return int_truth_value(builder, value, type);
   return convert_int_expression(builder, value, type);
-}
-
-IntExpression assign_scalar(const ast::Interners& in, ast::Builder& builder, IntExpression object,
-                            IntExpression value, u32 rhs_at, u32 width) {
-  const auto type = ast::without_cv(object.type);
-  const auto converted = ast::is_pointer(in, type) ? value.node : integer_store_value(in, builder, value, type);
-  const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
-  return {builder.add(ast::ScalarAssign{info, {object.node, 0}, {converted, rhs_at}}, width), type};
 }
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, u32 index) {

@@ -436,18 +436,35 @@ void direct_call_statements() {
                           "int next(void); void f(int *p) { p[next()] = 1; }",
                           "void f(unsigned char *p) { p[1] = 1; *p = 511; }",
                           "int f(int *p, int i) { *(p + i) += 1; (*p) += 3; return *p; }",
+                          "void f(unsigned char *p) { (*p) += 1; }",
+                          "void f(char *p) { p[1] += 1; }",
+                          "void f(int *p, int *q) { *p += *q++; }",
+                          "void f(int *p, int *q) { p[0] += *q++; }",
+                          "void f(int *p, int *q) { p += *q++; }",
+                          "void f(int *p, int i) { p[i++] += 1; }",
+                          "void f(int *p) { *p++ += 1; }",
+                          "void f(int *p, int y) { *p += y++; }",
+                          "void f(int n, int m) { n += ++m; }",
+                          "void f(int *p, int n) { n += *p++ + 1; }",
+                          "void f(int *p, int n) { n += *p--; }",
+                          "int next(void); void f(int *p) { p[next()] -= 1; }",
+                          "int next(void); void f(int *p) { p[next()] += 1; }",
+                          "int f(int x, int y) { x += _Generic(1, default: 0, int: y=2); return x; }",
+                          "int f(int x, int y) { x += (y=2); return x; }",
+                          "int f(int *p, int y) { p[0] += (y=2); return y; }",
+                          "int f(int *p, int y) { p[y=0] += 2; return y; }",
+                          "void f(int x) { _Generic(1, int: x) += 1; }",
+                          "int f(int *p) { return *p += *p; }",
+                          "int f(int *p) { return *(p += 1); }",
                           "int f(int *p) { return *p++ = 5; }",
                           "int f(int *p, int *q) { return *p = *q = 3; }"}) {
     const auto input = pp::preprocess(session, text, file);
     const auto tu = analyze(input.region);
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
-  for (const std::string_view text : {"void f(const int *p) { *p += 1; }",
-                                      "void f(unsigned char *p) { (*p) += 1; }"})
-    reject(text, c23::IntReturnBodyProblem::unsupported_while_assignment_target, text.find("+="));
   {
-    constexpr std::string_view text = "void f(int *p, int *q) { *p += *q++; }";
-    reject(text, c23::IntReturnBodyProblem::unsupported_indirection, text.find("++"));
+    constexpr std::string_view text = "void f(const int *p) { *p += 1; }";
+    reject(text, c23::IntReturnBodyProblem::unsupported_while_assignment_target, text.find("+="));
   }
   {
     constexpr std::string_view text = "int f(unsigned char *p) { return (*p) = 511; }";
@@ -509,11 +526,6 @@ void direct_call_statements() {
   for (const std::string_view text : {"int f(int n) { return (++n) = 3; }",
                                       "int f(int n) { return n++ = 3; }"})
     reject(text, c23::IntExpressionProblem::invalid_assignment_target, text.find('='));
-  for (const std::string_view text : {"void f(int *p, int i) { p[i++] += 1; }",
-                                      "void f(int *p) { *p++ += 1; }",
-                                      "void f(int *p, int y) { *p += y++; }",
-                                      "void f(int n, int m) { n += ++m; }"})
-    reject(text, c23::IntExpressionProblem::unsupported_assignment_effect, text.find("++"));
   // N3096 §§6.3.2.3 and 6.5.9. Preserve the source order and convert
   // just the null operand to the other operand's exact pointer type.
   for (const bool left : {false, true}) {
@@ -681,16 +693,11 @@ void direct_call_statements() {
            "int g(int); int f(const int *p) { return g(*p=2); }",
            "int f(const unsigned char *p) { return (*p)=1; }",
            "int f(int *p) { return (*p=1)=2; }",
+           "int f(int x) { return (x+=1)=2; }",
+           "int f(int x) { return (x<<=1)=2; }",
            "int f(int x) { return (x, x)=1; }",
            "int f(int x) { return sizeof((x+1)=2); }"}) {
     reject(text, c23::IntExpressionProblem::invalid_assignment_target, text.rfind('='));
-  }
-  for (const std::string_view text : {
-           "int f(int x, int y) { x += _Generic(1, default: 0, int: y=2); return x; }",
-           "int f(int x, int y) { x += (y=2); return x; }",
-           "int f(int *p, int y) { p[0] += (y=2); return y; }",
-           "int f(int *p, int y) { p[y=0] += 2; return y; }"}) {
-    reject(text, c23::IntExpressionProblem::unsupported_assignment_effect, text.find("y=") + 1);
   }
   constexpr std::string_view hidden = "int step(int); int run(int step) { step(1); return 0; }";
   reject(hidden, unsupported_designator, hidden.rfind("step"));
@@ -1921,16 +1928,14 @@ int main() {
         check(elems.size() == 2 && in.ast.get<ast::ImplicitConversion>(elems[0].id).info.type == unsigned_type &&
               in.ast.get<ast::ValueInit>(elems[1].id).info.type == unsigned_type,
               "convert the written initializer and zero-fill the tail in unsigned int");
-        const auto update = [&]<class Store>(ast::Child statement, ast::u32 base, std::string_view spelling,
-                                             ast::u32 slot, bool reversed, ast::QualType expected) {
+        const auto update = [&](ast::Child statement, ast::u32 base, std::string_view spelling,
+                                ast::u32 slot, bool reversed, ast::AssignOp op, ast::QualType expected) {
           const auto expr = in.ast.get<ast::ExprStmt>(statement.id).expr;
           const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
-          const auto store = in.ast.get<Store>(discard.operand.id);
-          if constexpr (std::same_as<Store, ast::ScalarAssign>) {
-            check(store.info.type == expected && store.info.category == ast::ValueCategory::prvalue, spelling);
-          } else {
-            check(store.op == ast::AssignOp::add && store.computation == expected, spelling);
-          }
+          const auto store = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+          check(store.info.type == (slot == 1 ? integer : unsigned_type) &&
+                store.info.category == ast::ValueCategory::prvalue &&
+                store.op == op && store.computation == expected, spelling);
           const auto element = in.ast.get<ast::Unary>(store.lhs.id);
           const auto add = in.ast.get<ast::Binary>(element.operand.id);
           const auto array = reversed ? add.rhs : add.lhs;
@@ -1947,11 +1952,11 @@ int main() {
         const auto block = in.ast.children(in.ast.get<ast::Compound>(stmts[1].id).stmts);
         check(block.size() == 3, "the inner array declaration precedes both indexed operations");
         if (block.size() == 3) {
-          update.operator()<ast::ScalarAssign>(block[1], fn.begin + stmts[1].at, "i[bins] = -1", 2, true, unsigned_type);
-          update.operator()<ast::Assign>(block[2], fn.begin + stmts[1].at, "bins[i] += 1UL", 2, false,
-                                         ast::builtin(in, ast::Builtin::unsigned_long));
+          update(block[1], fn.begin + stmts[1].at, "i[bins] = -1", 2, true, ast::AssignOp::assign, unsigned_type);
+          update(block[2], fn.begin + stmts[1].at, "bins[i] += 1UL", 2, false, ast::AssignOp::add,
+                 ast::builtin(in, ast::Builtin::unsigned_long));
         }
-        update.operator()<ast::ScalarAssign>(stmts[2], fn.begin, "0[bins] = 4", 1, true, integer);
+        update(stmts[2], fn.begin, "0[bins] = 4", 1, true, ast::AssignOp::assign, integer);
       }
     }
   }
@@ -2093,7 +2098,7 @@ int main() {
     for (std::size_t i = 0; i < stmts.size(); ++i) {
       const auto expr = in.ast.get<ast::ExprStmt>(stmts[i].id).expr;
       const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
-      const auto update = in.ast.get<ast::Assign>(discard.operand.id);
+      const auto update = in.ast.get<ast::ScalarAssign>(discard.operand.id);
       const auto index = in.ast.get<ast::ImplicitConversion>(update.rhs.id);
       check(discard.conversion == ast::ConversionKind::to_void &&
             update.op == (i == 0 ? ast::AssignOp::add : ast::AssignOp::sub) &&
@@ -2371,7 +2376,7 @@ int main() {
       return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
     });
   }
-  for (const auto text : {"void f(const char *p) { p[1] = 'x'; }", "void f(char *p) { p[1] += 1; }"}) {
+  for (const auto text : {"void f(const char *p) { p[1] = 'x'; }", "void f(const char *p) { p[1] += 1; }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
       return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
     });
@@ -2382,10 +2387,7 @@ int main() {
       return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
     });
   }
-  reject.operator()<c23::IntReturnBodyError>("void f(int *p, int *q) { p += *q++; }", "++", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
-  });
-  // Floating calls, volatile parameter objects and compound byte updates remain unsupported.
+  // Floating calls and volatile parameter objects remain unsupported.
   reject.operator()<c23::IntReturnBodyError>("double f(void) { return 1; }", "{", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_function_type);
   });
@@ -2419,10 +2421,6 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>(
       "int f(void) { { unsigned char b = 1; } return b; }", "b", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
-  });
-  reject.operator()<c23::IntReturnBodyError>(
-      "void f(void) { unsigned char b = 1; b += 2; }", "b", {}, [](auto error) {
-    return has_return_problem(error, unsupported_while_assignment_target);
   });
   for (const auto text : {"int use(double); int f(void) { return use(7); }",
                           "double use(void); int f(void) { return use(); }"}) {
@@ -2522,9 +2520,6 @@ int main() {
   });
   reject.operator()<c23::TranslationUnitProblem>("inline int f(void) { return 1; }", "inline", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_declaration_specifier;
-  });
-  reject.operator()<c23::IntReturnBodyError>("int f(int x) { return x<<=2; }", "<<=", {}, [](auto error) {
-    return has_return_problem(error, c23::IntExpressionProblem::unsupported_infix_operator);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int f(void) { return later(4,7); } extern int later(int,int);", "later", {}, [](auto error) {
@@ -2652,13 +2647,6 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(int *const p) { return *p++; }", "++", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::invalid_update_target);
   });
-  for (const auto& [text, token] : std::array{
-           std::pair{"void f(int *p, int n) { n += *p++ + 1; }", "++"},
-           std::pair{"void f(int *p, int n) { n += *p--; }", "--"}}) {
-    reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
-      return has_return_problem(error, c23::IntExpressionProblem::unsupported_assignment_effect);
-    });
-  }
   reject.operator()<c23::IntReturnBodyError>("void f(int n) { n += *; }", ";", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
   });
@@ -2703,13 +2691,15 @@ int main() {
       "int f(long n) { while (n) { n = 0; n = unknown; } return n; }", "unknown", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
   });
-  reject.operator()<c23::IntReturnBodyError>(
-      "int f(long n) { while (n) { n = 0; n >>= 1; } return n; }", ">>=", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_loop_shift_assignment);
-  });
-  reject.operator()<c23::IntReturnBodyError>("void f(int *p) { p *= 2; }", "p", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
-  });
+  for (const auto& [text, op] : std::array{
+           std::pair{"void f(int *p) { p *= 2; }", "*="},
+           std::pair{"void f(int *p) { p <<= 2; }", "<<="},
+           std::pair{"void f(int *p, int *q) { p += q; }", "+="},
+           std::pair{"int f(int *p, int *q) { return *(p -= q); }", "-="}}) {
+    reject.operator()<c23::IntReturnBodyError>(text, op, {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::invalid_pointer_compound);
+    });
+  }
   reject.operator()<c23::IntReturnBodyError>("void f(int n, int *p) { n %= p; }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
   });
@@ -2768,15 +2758,6 @@ int main() {
       return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
     });
   }
-  for (const auto text : {"int next(void); void f(int *p) { p[next()] -= 1; }",
-                          "int next(void); void f(int *p) { p[next()] += 1; }"}) {
-    reject.operator()<c23::IntReturnBodyError>(text, "next", {}, [](auto error) {
-      return has_return_problem(error, c23::IntExpressionProblem::unsupported_nested_call);
-    });
-  }
-  reject.operator()<c23::IntReturnBodyError>("void f(int *p, int *q) { p[0] += *q++; }", "++", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
-  });
   for (const auto text : {"void use(unsigned int *); void f(int *p) { use(p); }",
                           "void use(int *); void f(unsigned int *p) { use(p); }",
                           "void use(int *); void f(void) { unsigned int p[] = {1}; use(p); }"}) {
@@ -2807,6 +2788,18 @@ int main() {
       return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
     });
   }
+  // An update inside the RHS does not make the whole statement a step.
+  for (const auto text : {"void f(int *p) { *p = 1 2; }",
+                          "void f(int *p) { (*p) = 1 2; }",
+                          "void f(int *p) { p[0] += 1 2; }",
+                          "void f(int *p, int i) { (*p) += i++ 2; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "2", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_token);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("void f(int *p) { (*p)++ 2; }", "2", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unexpected_for_step_tail);
+  });
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return p[]; }", "]", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
   });

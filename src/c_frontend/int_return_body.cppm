@@ -63,7 +63,6 @@ enum class IntReturnBodyProblem {
   too_many_comma_operands,
   missing_assignment_value,
   unsupported_compound_assignment_operand,
-  unsupported_loop_shift_assignment,
 };
 
 struct IntReturnBodyError {

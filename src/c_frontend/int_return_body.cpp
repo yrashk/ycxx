@@ -399,10 +399,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto void_type = ast::builtin(in, ast::Builtin::void_);
     return builder.add(ast::builtin_conversion(value, ast::ConversionKind::to_void, void_type), width);
   };
-  // Compound stores require integers unchanged by promotion (§6.3.1.1).
-  const auto promoted_integer = [&](ast::QualType type) {
-    return admitted_integer_value(in, type) && ast::promoted(in, target, type) == in.canonical(type);
-  };
   const auto operation_operand = [&](u32 at, u32 rhs_end, bool first) -> ParsedNode {
     if (kind(at) == identifier && kind(at + 1) == l_paren) {
       const auto calls = call_context();
@@ -419,114 +415,59 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     const bool prefix = step_token(kind(at));
     const u32 target_at = at + prefix;
-    u32 after = target_at + 1;
+    const u32 after = target_at + 1;
     const bool indexed = after < rhs_end && kind(after) == l_square;
-    const bool grouped = kind(target_at) == l_paren || kind(target_at) == star;
+    const bool grouped = kind(target_at) == l_paren || kind(target_at) == star || kind(target_at) == kw__Generic;
     if (!grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
       return failure(expected_for_step_target, target_at);
-    IntExpression object;
-    const bool indirect = grouped || indexed;
-    const bool named_store = !prefix && !indirect && kind(after) == equal;
-    if (prefix || indirect || named_store || step_token(kind(after))) {
-      const auto calls = call_context();
-      const auto operand = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
-                                                 ResolveIntLocal{resolve}, calls, ExpressionUse::discarded_operation);
-      if (!operand) {
-        // Preserve the existing locations for simple named stores and steps.
-        const auto error = operand.error();
-        if (named_store && error.token == begin + target_at &&
-            (error.problem == IntExpressionProblem::unresolved_identifier ||
-             error.problem == IntExpressionProblem::unsupported_identifier_operand))
-          return failure(unsupported_while_assignment_target, target_at);
-        if (error.problem == IntExpressionProblem::unsupported_token)
-          return failure(unexpected_for_step_tail, error.token - begin);
-        if (!grouped && error.problem == IntExpressionProblem::invalid_update_target &&
-            error.update_begin == begin + at &&
-            (error.token == begin + (prefix ? at : after) ||
-             (indexed && error.token > begin + after && kind(error.token - begin - 1) == r_square)))
-          return indexed ? failure(unmodifiable_indexed_target, target_at + 1)
-                         : failure(unsupported_for_step_target, target_at);
-        if (error.problem == IntExpressionProblem::unresolved_identifier && error.token == begin + target_at)
-          return failure(unsupported_for_step_target, target_at);
-        return std::unexpected(expression_error(error));
+    const auto calls = call_context();
+    const auto operand = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
+                                               ResolveIntLocal{resolve}, calls, ExpressionUse::discarded_operation);
+    if (operand) {
+      const auto next = operand->next - begin;
+      return std::pair{discard(operand->expression.node, next - at), next};
+    }
+
+    // Preserve statement diagnostics for the outer designator only. Errors
+    // in an index or a chained assignment belong to the nested expression.
+    using E = IntExpressionProblem;
+    const auto error = operand.error();
+    const auto token = error.token - begin;
+    const bool named = !prefix && !grouped && !indexed;
+    const bool named_store = named && sema::assignment_operator(kind(after));
+    if (named_store && token == target_at &&
+        (error.problem == E::unresolved_identifier || error.problem == E::unsupported_identifier_operand))
+      return failure(unsupported_while_assignment_target, target_at);
+    if (error.problem == E::invalid_assignment_target && error.update_begin == begin + at) {
+      if (indexed) return failure(unmodifiable_indexed_target, target_at + 1);
+      if (named_store) return failure(unsupported_while_assignment_target, target_at);
+      if (kind(token) != equal) return failure(unsupported_while_assignment_target, token);
+    }
+    if (error.problem == E::expected_expression && token > at && (token == rhs_end || kind(token) == comma) &&
+        sema::assignment_operator(kind(token - 1)))
+      return failure(missing_assignment_value, token);
+    if (error.problem == E::unsupported_token && error.update_begin == begin + at)
+      return failure(unexpected_for_step_tail, token);
+    if (!grouped && error.problem == E::invalid_update_target && error.update_begin == begin + at &&
+        (token == (prefix ? at : after) || (indexed && token > after && kind(token - 1) == r_square)))
+      return indexed ? failure(unmodifiable_indexed_target, target_at + 1)
+                     : failure(unsupported_for_step_target, target_at);
+    if (error.problem == E::unresolved_identifier && token == target_at)
+      return failure(unsupported_for_step_target, target_at);
+    if (named && !named_store && !step_token(kind(after)))
+      return failure(expected_while_assignment, after);
+    if (named_store && kind(after) != equal) {
+      const auto rhs = after + 1;
+      if (error.problem == E::unsupported_literal_type)
+        return failure(unsupported_compound_assignment_operand, token);
+      if (rhs_end >= rhs + 3 && kind(rhs) == star && kind(rhs + 1) == identifier && kind(rhs + 2) == plusplus) {
+        if (error.problem == E::invalid_update_target && token == rhs + 2)
+          return failure(unmodifiable_pointer_increment, token);
+        if (error.problem == E::unsupported_identifier_operand && token == rhs + 1)
+          return failure(indirection_requires_pointer, rhs);
       }
-      after = operand->next - begin;
-      object = operand->expression;
-      if (after == rhs_end || kind(after) == comma) return std::pair{discard(object.node, after - at), after};
-      const bool simple = kind(after) == equal;
-      if (!modifiable_scalar(in, object) || (!simple && !promoted_integer(object.type))) {
-        if (indexed) return failure(unmodifiable_indexed_target, target_at + 1);
-        if (named_store) return failure(unsupported_while_assignment_target, target_at);
-        if (!simple) return failure(unsupported_while_assignment_target, after);
-        return std::unexpected(IntReturnBodyError{begin + after, IntExpressionProblem::invalid_assignment_target});
-      }
-    } else {
-      const auto slot = find_local(name_at(target_at));
-      if (!slot) return failure(unsupported_while_assignment_target, target_at);
-      const auto type = locals[*slot].type;
-      const bool offset = kind(after) == plusequal || kind(after) == minusequal;
-      const bool pointer = admitted_call_pointer(in, type) && ast::cv_of(type) == ast::Cv::none;
-      const bool pointer_step = pointer && offset && !ast::is_void(in, ast::pointee_of(in, type));
-      if (!pointer_step && !promoted_integer(type))
-        return failure(unsupported_while_assignment_target, target_at);
-      object = int_local_designator(builder, type, *slot);
     }
-    const auto slot_type = object.type;
-    using A = sema::Sema::AsgOp;
-    const auto op = sema::assignment_operator(kind(after));
-    if (!op) return failure(expected_while_assignment, after);
-    // Shift assignments need independent promotions and C shift preconditions.
-    if (*op == A::shl || *op == A::shr) return failure(unsupported_loop_shift_assignment, after);
-    const bool compound = *op != A::assign;
-    const u32 rhs_at = after + 1;
-    if (rhs_at == rhs_end || kind(rhs_at) == comma) return failure(missing_assignment_value, rhs_at);
-    // The only admitted compound RHS effect is exactly *p++ for a
-    // distinct pointer slot and a named integer destination.
-    const bool advance = compound && rhs_end >= rhs_at + 3 && (rhs_at + 3 == rhs_end || kind(rhs_at + 3) == comma) &&
-                         kind(rhs_at) == star && kind(rhs_at + 1) == identifier && kind(rhs_at + 2) == plusplus;
-    if (advance && (indirect || ast::is_pointer(in, slot_type))) return failure(unsupported_indirection, rhs_at + 2);
-    auto calls = call_context();
-    calls.allow_evaluated_effects = advance || !compound;
-    if (!compound && ast::is_pointer(in, slot_type)) calls.pointer_destination = slot_type;
-    const auto rhs = analyze_comma_operand(in, builder, target, region, begin + rhs_at, begin + rhs_end,
-                                           ResolveIntLocal{resolve}, calls, ExpressionUse::integer_value);
-    if (!rhs) {
-      const auto problem = rhs.error().problem;
-      if (advance && problem == IntExpressionProblem::invalid_update_target)
-        return failure(unmodifiable_pointer_increment, rhs_at + 2);
-      if (advance && problem == IntExpressionProblem::unsupported_identifier_operand)
-        return failure(indirection_requires_pointer, rhs_at);
-      if (compound && problem == IntExpressionProblem::unsupported_literal_type)
-        return failure(unsupported_compound_assignment_operand, rhs.error().token - begin);
-      return std::unexpected(expression_error(rhs.error()));
-    }
-    const auto value = rhs->expression;
-    rhs_end = rhs->next - begin;
-    const u32 assignment_width = rhs_end - at;
-    if (!compound) {
-      const auto store = assign_scalar(in, builder, object, value, rhs_at - at, assignment_width);
-      return std::pair{discard(store.node, assignment_width), rhs_end};
-    }
-    // Non-shift integer compounds compute in the common type and convert
-    // back once at the store (N3096 §§6.3.1.8, 6.5.16.2/3). Only a distinct
-    // pointer slot can advance during evaluation of the right operand.
-    auto computation = slot_type;
-    if (!ast::is_pointer(in, slot_type)) {
-      const auto common = ast::usual_arithmetic(in, target, slot_type, value.type);
-      if (!common) return failure(unsupported_compound_assignment_operand, rhs_at);
-      computation = *common;
-    }
-    // N3096 §§6.5.6 and 6.5.16.2. Keep the pointer computation type,
-    // promoting only the offset for the shared scaled addition or subtraction.
-    const auto operand = ast::is_pointer(in, slot_type) ? ast::promoted(in, target, value.type) : computation;
-    const auto converted = convert_int_expression(builder, value, operand);
-    // In C the assignment result is a non-lvalue and this grammar discards it.
-    // Normalize the storage operation under a void conversion. The shared RHS-first
-    // lowering is valid because designating the nonvolatile object has no observable
-    // effect (N3096 §§6.5.16/3, 6.5.16.1/2; N3220 §§6.5.17.1/3, 6.5.17.2/2).
-    const auto store = builder.add(ast::Assign{{slot_type, ast::ValueCategory::lvalue, 0},
-        sema::Sema::assignment_node_operator(*op), {object.node, 0}, {converted, rhs_at - at}, computation}, assignment_width);
-    return std::pair{discard(store, assignment_width), rhs_end};
+    return std::unexpected(expression_error(error));
   };
   // N3096 §6.5.17, N3220 §6.5.18. Each comma sequences two discarded
   // operations within one full expression. Parse once, so commas nested
@@ -608,7 +549,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto jump = exits ? builder.add(ast::Break{}, 2) : builder.add(ast::Continue{}, 2);
       return std::pair{jump, at + 2};
     }
-    if (token == identifier || step_token(token) || token == l_paren || token == star ||
+    if (token == identifier || step_token(token) || token == l_paren || token == star || token == kw__Generic ||
         (token == int_lit && kind(at + 1) == l_square)) {
       const auto semicolon = expression_end(at + 1);
       if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);

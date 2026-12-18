@@ -18,8 +18,8 @@ enum class IntExpressionProblem {
   unsupported_address_operand,
   unsupported_infix_operator,
   invalid_assignment_target,
+  invalid_pointer_compound,
   invalid_update_target,
-  unsupported_assignment_effect,
   unsupported_literal_type,
   unresolved_identifier,
   unsupported_identifier_operand,
@@ -83,8 +83,8 @@ struct IntExpressionError {
   ast::u32 token;
   IntExpressionProblem problem;
   std::optional<DirectIntCallProblem> call = std::nullopt;
-  // The operator token alone cannot distinguish a nested postfix update
-  // from one applied to the entire statement designator.
+  // Distinguish a nested update or assignment from one applied to the
+  // entire statement designator.
   std::optional<ast::u32> update_begin = std::nullopt;
 };
 
@@ -118,8 +118,7 @@ struct IntCallContext {
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
   std::optional<LookupTypedef> lookup_typedef = std::nullopt;
   std::optional<LookupIntObject> lookup_object = std::nullopt;
-  bool allow_evaluated_effects = true;
-  // Apply assignment conversion to the complete pointer initializer or RHS.
+  // Apply assignment conversion to the complete pointer initializer.
   std::optional<ast::QualType> pointer_destination = std::nullopt;
 };
 
@@ -142,9 +141,7 @@ std::expected<IntExpression, IntExpressionError> analyze_int_expression(
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::optional<ResolveIntLocal> resolve = std::nullopt,
     const IntCallContext* calls = nullptr, ExpressionUse use = ExpressionUse::integer_value);
 
-// Consume a complete assignment RHS or direct call, stopping only at the
-// enclosing comma or end. For discarded_operation, parse an update or
-// stop at the assignment operator with its complete left operand.
+// Consume a complete operation or direct call up to the enclosing comma or end.
 // Both next and diagnostics are region token indices.
 struct CommaOperand {
   IntExpression expression;
@@ -159,11 +156,6 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
 // to the unqualified destination type, including bool normalization.
 ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder, IntExpression value,
                                 ast::QualType destination);
-
-// For a checked modifiable object. Pointer values must already have
-// undergone the destination conversion. The result is a C prvalue.
-IntExpression assign_scalar(const ast::Interners& in, ast::Builder& builder, IntExpression object,
-                            IntExpression value, ast::u32 rhs_at, ast::u32 width);
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
 
