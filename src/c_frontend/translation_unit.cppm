@@ -20,6 +20,10 @@ enum class TranslationUnitProblem {
   expected_function_name,
   expected_declaration_end,
   missing_internal_function_definition,
+  expected_typedef_name,
+  unsupported_typedef_declarator,
+  conflicting_typedef_type,
+  ordinary_name_conflict,
 };
 
 using TranslationUnitFailure = std::variant<TranslationUnitProblem, BuiltinSpecifierError, PrototypeError,

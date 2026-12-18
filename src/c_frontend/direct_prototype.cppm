@@ -54,11 +54,13 @@ struct PrototypeError {
 };
 
 using DirectPrototypeError = std::variant<BuiltinSpecifierError, PrototypeError>;
+using LookupPrototypeTypedef = LookupTypedef;
 
 // The span begins at the opening parenthesis. Locations are region token indices beginning
-// with `first_token`. The declaration parser owns the enclosing declarator and name binding.
+// with `first_token`. The declaration parser supplies the outside typedef scope by token.
 std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     ast::Interners& in, ast::QualType return_type, ast::Compatibility compatibility,
-    std::span<const lex::Tok> tokens, ast::u32 first_token);
+    std::span<const lex::Tok> tokens, ast::u32 first_token,
+    std::optional<LookupPrototypeTypedef> lookup_typedef = std::nullopt);
 
 }  // namespace ycxx::c23
