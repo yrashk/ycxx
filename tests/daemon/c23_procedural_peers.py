@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from c23_procedural import CORPUS, PROGRAMS, TARGET
 from process import Env, failures
@@ -37,6 +38,12 @@ def version(exe):
     return (result.stdout or result.stderr).decode(errors='replace').partition('\n')[0]
 
 
+@cache
+def gcc_version(exe):
+    result = subprocess.run([exe, '-dumpfullversion'], capture_output=True, timeout=15, check=True)
+    return result.stdout.decode(errors='replace').strip()
+
+
 def peer_driver(peer, cpp, row):
     variable, default = PEERS[peer][cpp]
     name = os.environ.get(variable) or default
@@ -48,6 +55,8 @@ def peer_driver(peer, cpp, row):
     pattern = r'clang version 23\.1\.6\b' if peer == 'clang' else r'(gcc|g\+\+).*\b16\.2\.0\b'
     if not re.search(pattern, banner, re.IGNORECASE):
         raise ValueError(f'expected {default}, got {banner}')
+    if peer == 'gcc' and (full := gcc_version(exe)) != '16.2.0':
+        raise ValueError(f'{exe} -dumpfullversion reported {full!r}, expected 16.2.0')
     return os.path.abspath(exe)
 
 
@@ -115,27 +124,47 @@ def cases(peer):
                 yield 'abi', 'mixed', provider, consumer, profile, mode
 
 
-def matrix(world):
+def warmup(world):
+    source = world.scope / 'warmup.c'
+    source.write_text('int main(void) { return 0; }\n')
+    args = [f'--target={TARGET}', '-nostdinc', '-fsyntax-only', source.name]
+    rc, out, err = world.cxx(args, world.scope, world.daemon, timeout=60)
+    if rc:
+        raise ValueError(f'daemon warmup failed ({rc}): {out!r} {err!r}')
+    pid = world.pid()
+    if not pid:
+        raise ValueError('daemon unavailable after warmup')
+    return pid
+
+
+def matrix(world, scope):
     passed = dict(peer=0, abi=0)
     pid = None
+    if world is not None:
+        try:
+            pid = warmup(world)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            warmup_error = str(error)
     for peer in PEERS:
         for opt in ('-O0', '-O2'):
             for kind, name, provider, consumer, profile, mode in cases(peer):
                 row = dict(kind=kind, name=name, target=TARGET, peer=peer, opt=opt, provider=provider,
                            consumer=consumer, profile=profile, mode=mode, versions={}, inputs={}, objects={},
                            stage='setup', status={}, diagnostics={}, passed=False)
-                work = world.scope / f'{peer}{opt}-{name}-{provider}-{profile}-{mode}'
+                work = scope / f'{peer}{opt}-{name}-{provider}-{profile}-{mode}'
                 if mode == 'cold':
                     reference = None
                 try:
+                    if kind == 'abi' and world is None:
+                        raise ValueError('missing or non-executable YCXX driver')
+                    if mode == 'resident' and pid is None:
+                        raise ValueError(warmup_error)
                     measure(world, work, row)
                     if mode == 'cold':
                         reference = row['objects'], row['sha256']
                     elif mode == 'resident':
                         row['pid'] = world.pid()
-                        if pid is None:
-                            pid = row['pid']
-                        if not pid or row['pid'] != pid:
+                        if row['pid'] != pid:
                             raise ValueError('resident daemon changed or stopped')
                         if reference != (row['objects'], row['sha256']):
                             raise ValueError('missing or different cold objects or executable')
@@ -155,9 +184,15 @@ def matrix(world):
 
 
 if __name__ == '__main__':
-    world = Env(str(Path(sys.argv[1]).resolve()))
-    try:
-        success = matrix(world)
-    finally:
-        world.close()
+    driver = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else None
+    if driver and driver.is_file() and os.access(driver, os.X_OK):
+        world = Env(str(driver))
+        try:
+            success = matrix(world, world.scope)
+        finally:
+            world.close()
+    else:
+        # Preserve the peer-only controls even when YCXX cannot run.
+        with tempfile.TemporaryDirectory() as work:
+            success = matrix(None, Path(work))
     sys.exit(int(not success or bool(failures)))
