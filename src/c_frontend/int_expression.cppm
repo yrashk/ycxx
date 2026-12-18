@@ -28,6 +28,9 @@ enum class IntExpressionProblem {
   unsupported_character_spelling,
   nested_too_deeply,
   unsupported_body_int_cast_type,
+  unsupported_sizeof_operand,
+  invalid_sizeof_type,
+  incomplete_sizeof_type,
 };
 
 enum class DirectIntCallProblem {
@@ -63,6 +66,8 @@ struct IntExpression {
   ast::NodeId node;
   ast::QualType type;
   ast::ValueCategory category = ast::ValueCategory::prvalue;
+  // The type before array conversion for sizeof. Only parentheses carry it forward.
+  std::optional<ast::QualType> array_type = std::nullopt;
 };
 
 // Resolve a name to the body slot of a scoped integer object.
@@ -80,6 +85,7 @@ struct IntCallContext {
   std::span<const ast::LocalRec> locals;
   std::function_ref<bool(ast::NameId)> hidden;
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
+  bool allow_evaluated_calls = true;
 };
 
 // Element types shared by local arrays and adjusted object pointers.

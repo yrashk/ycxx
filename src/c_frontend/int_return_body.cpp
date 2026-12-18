@@ -432,9 +432,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (indexed) {
       // N3096 §§6.5.2.1, 6.5.16. Keep the subscript lvalue intact. The
       // address calculation must be inert on this shared assignment path.
-      for (u32 i = target_at; i + 1 < rhs_end; ++i)
-        if (kind(i) == identifier && kind(i + 1) == l_paren)
-          return std::unexpected(IntReturnBodyError{begin + i, IntExpressionProblem::unsupported_nested_call});
       do {
         u32 depth = 1;
         while (++after < rhs_end) {
@@ -444,7 +441,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (after == rhs_end) return failure(unmodifiable_indexed_target, after);
         ++after;
       } while (after < rhs_end && kind(after) == l_square);
-      const auto calls = call_context();
+      auto calls = call_context();
+      calls.allow_evaluated_calls = false;
       const auto lhs = analyze_int_expression(in, builder, target, region, begin + target_at, begin + after,
                                               ResolveIntLocal{resolve}, &calls);
       if (!lhs) return std::unexpected(expression_error(lhs.error()));
@@ -496,13 +494,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       value = *read;
     } else {
       // A call could observe or modify the destination before its implicit
-      // read. Indexed stores already excluded calls in both operands above.
-      if (compound && !indexed) {
-        for (u32 i = rhs_at; i + 1 < rhs_end; ++i)
-          if (kind(i) == identifier && kind(i + 1) == l_paren)
-            return std::unexpected(IntReturnBodyError{begin + i, IntExpressionProblem::unsupported_nested_call});
-      }
-      const auto calls = call_context();
+      // read. Let the parser distinguish calls in unevaluated sizeof operands.
+      auto calls = call_context();
+      calls.allow_evaluated_calls = !compound && !indexed;
       const auto rhs = analyze_int_expression(in, builder, target, region, begin + rhs_at, begin + rhs_end,
                                               ResolveIntLocal{resolve}, &calls);
       if (!rhs) {

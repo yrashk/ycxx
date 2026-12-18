@@ -92,6 +92,16 @@ struct TypeRec {
   bool bitint_signed = false;               // `_BitInt(N)` signedness
 };
 
+// Storage common to C and C++. A C++ reference member occupies pointer
+// storage. The sizeof rules for a reference itself apply to its referent.
+inline std::optional<ast::Placed> scalar_placement(const ast::Target& target, const TypeRec& type) {
+  if (type.kind == TypeKind::pointer || type.kind == TypeKind::reference)
+    return ast::scalar_placed(target.pointer_size, target.pointer_align);
+  if (type.kind != TypeKind::builtin || !target.has(type.builtin) || type.builtin == Builtin::void_)
+    return std::nullopt;
+  return ast::scalar_placed(target[type.builtin].size, target[type.builtin].align);
+}
+
 class Types {
 public:
   explicit Types(ast::Interners& ins, const ast::Target& target = ast::aarch64_darwin) : ins_(&ins), target_(&target) {}

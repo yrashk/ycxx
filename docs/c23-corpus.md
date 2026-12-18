@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 164 C23 cases
-(13 preprocessing, 10 acceptance, 69 rejection and 72 execution) and four
+The [standalone runner][#3502] discovers 179 C23 cases
+(13 preprocessing, 10 acceptance, 74 rejection and 82 execution) and four
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 162 distinct fixtures to 91 clause entries. These include
-160 standalone C cases and two multi-source directories,
+The inventory maps 177 distinct fixtures to 93 clause entries. These include
+175 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -198,6 +198,11 @@ The switch cases (#4099) exercise promotion, converted duplicates,
 fallthrough, trailing labels and the nearest break and continue targets.
 Computed case expressions and jumps past initialized declarations still
 need separate coverage.
+
+The sizeof group (#3593, #3619, #3771) covers integer and pointer
+type names, operand precedence, array and string bounds, and suppression
+of evaluation. The pointer size fixture uses a C++ consumer. Variable-length
+types are tracked separately under #3422.
 
 ## Procedural C workloads
 

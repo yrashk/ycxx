@@ -2,6 +2,7 @@
 import std;
 import ycxx.ast;
 import ycxx.c23.int_expression;
+import ycxx.lex;
 import ycxx.pp;
 import ycxx.unit;
 
@@ -114,6 +115,73 @@ int main() {
     check(in.ast.width(conditional.condition.id) == 3, "the whole logical OR feeds the condition");
   } else {
     check(false, "nested choices form a shared conditional");
+  }
+
+  // N3096 §6.5.3.4, N3220 §6.5.4.4. A complete non-VLA operand
+  // normalizes to a target size_t literal covering the written operator.
+  const auto long_size = normalize("sizeof(volatile long int const)");
+  literal(long_size, 8, target.size_type);
+  check(long_size != ast::NodeId::none && in.ast.width(long_size) == 7,
+        "qualified sizeof retains the entire written token range");
+  literal(normalize("sizeof(bool)"), 1, target.size_type);
+  literal(normalize("sizeof(signed char)"), 1, target.size_type);
+  if (const auto product = binary(normalize("sizeof(short) * 3U"), ast::BinaryOp::mul, 6, target.size_type)) {
+    literal(product->lhs.id, 2, target.size_type);
+    check(product->rhs.at == 5, "a following operand starts after the full sizeof range");
+  }
+  if (const auto sum = binary(normalize("sizeof -3 + 7U"), ast::BinaryOp::add, 5, target.size_type)) {
+    literal(sum->lhs.id, 4, target.size_type);
+    check(in.ast.width(sum->lhs.id) == 3 && sum->rhs.at == 4,
+          "the unary operand stops before the following binary operator");
+  }
+  if (const auto sum = binary(normalize("sizeof(const unsigned short *) + 1"), ast::BinaryOp::add, 9,
+                              target.size_type)) {
+    literal(sum->lhs.id, 8, target.size_type);
+    check(sum->rhs.at == 8 && in.ast.width(sum->lhs.id) == 7,
+          "an integer pointer uses pointer layout and stops before the following operator");
+  }
+  const auto before_division = in.ast.size(ast::Nodes::index_of<ast::Binary>());
+  const auto unevaluated_size = normalize("sizeof(9L / 0)");
+  literal(unevaluated_size, 8, target.size_type);
+  check(unevaluated_size != ast::NodeId::none && in.ast.width(unevaluated_size) == 6 &&
+        in.ast.size(ast::Nodes::index_of<ast::Binary>()) == before_division,
+        "a complete non-VLA size retains the operand span without committing its division");
+  literal(normalize("sizeof('Y' == 0)"), 4, target.size_type);
+  literal(normalize("sizeof(sizeof(+4))"), 8, target.size_type);
+
+  // Exercise C keyword promotion and the LP64/ILP32 layout boundary.
+  pp::DiskHost host;
+  for (const auto* abi : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin, &ast::wasm32_wasip1}) {
+    pp::Config config;
+    config.target = abi;
+    config.standard = lex::SourceStandard::c23;
+    pp::Session session(host, config);
+    const auto word = abi == &ast::wasm32_wasip1 ? 4u : 8u;
+    struct SizeCase {
+      std::string_view expression;
+      ast::u32 bytes;
+      ast::u32 width;
+    };
+    for (const auto& [expression, bytes, width] : std::array{
+             SizeCase{"sizeof(const _Bool)", 1, 5}, SizeCase{"sizeof(long)", word, 4},
+             SizeCase{"sizeof(void *)", word, 5}, SizeCase{"sizeof(long long)", 8, 5},
+             SizeCase{R"(sizeof "")", 1, 2}, SizeCase{R"(sizeof (("A\0" "B")))", 4, 7},
+             SizeCase{R"(sizeof ("abc" + 1))", word, 6}, SizeCase{R"(sizeof "abc"[1])", 1, 5}}) {
+      const auto input = pp::preprocess(session, std::format("return {};", expression), "sizeof.c");
+      ast::Builder builder(in);
+      const auto result = c23::analyze_int_expression(in, builder, *abi, input.region, begin,
+                                                      ast::u32(input.region.tokens.size() - 2));
+      check(input.diags.empty() && result, expression);
+      if (!result) continue;
+      if (expression.contains("_Bool"))
+        check(input.region.tokens[begin + 3].kind == lex::Tk::kw_bool, "promote the C _Bool spelling");
+      const auto type = ast::builtin(in, abi->size_type);
+      const auto node = builder.commit(result->node);
+      check(result->type == type && result->category == ast::ValueCategory::prvalue &&
+            in.ast.is<ast::Literal>(node) && in.ast.get<ast::Literal>(node).info.type == type &&
+            in.ast.get<ast::Literal>(node).value == ast::int_value(in, *abi, type, bytes) &&
+            in.ast.width(node) == width, expression);
+    }
   }
 
   const auto character = normalize("'A'");
@@ -411,6 +479,25 @@ int main() {
     const auto result = parse(builder, pp.region);
     check(!result && result.error().problem == problem && result.error().token == begin + offset, source);
   };
+  {
+    std::string chain;
+    for (unsigned i = 0; i < 128; ++i) chain += "sizeof ";
+    literal(normalize(chain + "1"), 8, target.size_type);
+    expect_failure(chain + "sizeof 1", IntExpressionProblem::nested_too_deeply, 0);
+  }
+  expect_failure("sizeof(void)", IntExpressionProblem::incomplete_sizeof_type, 2);
+  expect_failure("sizeof(unsigned float)", IntExpressionProblem::invalid_sizeof_type, 3);
+  expect_failure("sizeof(const)", IntExpressionProblem::invalid_sizeof_type, 3);
+  expect_failure("sizeof(int", IntExpressionProblem::expected_close_paren, 3);
+  expect_failure("sizeof(float)", IntExpressionProblem::unsupported_sizeof_operand, 2);
+  expect_failure("sizeof(1 + )", IntExpressionProblem::expected_expression, 4);
+  expect_failure("sizeof value", IntExpressionProblem::unresolved_identifier, 1);
+  expect_failure("sizeof(2 + value)", IntExpressionProblem::unresolved_identifier, 4);
+  expect_failure("sizeof(void *", IntExpressionProblem::expected_close_paren, 4);
+  expect_failure("sizeof(int *name)", IntExpressionProblem::unsupported_sizeof_operand, 4);
+  expect_failure("sizeof(int **)", IntExpressionProblem::unsupported_sizeof_operand, 4);
+  expect_failure("sizeof(float *)", IntExpressionProblem::unsupported_sizeof_operand, 2);
+  expect_failure("sizeof(int[3])", IntExpressionProblem::unsupported_sizeof_operand, 3);
   expect_failure("(int)", IntExpressionProblem::expected_expression, 3);
   expect_failure("(unsigned short 7", IntExpressionProblem::expected_close_paren, 3);
   expect_failure("(int *) 7", IntExpressionProblem::unsupported_body_int_cast_type, 2);
