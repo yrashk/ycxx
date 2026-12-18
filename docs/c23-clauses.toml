@@ -1010,6 +1010,10 @@ scope = "leaf"
 owner = 3421
 tests = [
   "bit-precise/promotions-and-conversions.run.c",
+  "expressions/pointer-return-guards/int-result.run.c",
+  "expressions/pointer-return-guards/pointer-guards.run.c",
+  "expressions/pointer-return-guards/select.run.c",
+  "expressions/pointer-return-guards/void-negation.reject.c",
   "first-native/scalar-call.run.c",
 ]
 
@@ -1190,6 +1194,9 @@ scope = "leaf"
 owner = 3421
 tests = [
   "expressions/assignment-values/short-circuit.run.c",
+  "expressions/pointer-return-guards/int-result.run.c",
+  "expressions/pointer-return-guards/short-circuit.run.c",
+  "expressions/pointer-return-guards/skipped-void.reject.c",
   "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
   "procedural/binary-search.run.c",
@@ -1205,6 +1212,8 @@ scope = "leaf"
 owner = 3421
 tests = [
   "expressions/assignment-values/short-circuit.run.c",
+  "expressions/pointer-return-guards/int-result.run.c",
+  "expressions/pointer-return-guards/short-circuit.run.c",
   "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
   "static-assertions/evaluated-division.reject.c",
@@ -1229,6 +1238,7 @@ tests = [
   "expressions/conditional/conditional-short-circuit.run.c",
   "expressions/conditional/conditional-unselected-malformed.reject.c",
   "expressions/conditional/conditional-unselected-unresolved.reject.c",
+  "expressions/pointer-return-guards/select.run.c",
   "expressions/value-comma/conditional-middle.run.c",
   "expressions/value-comma/missing-middle.reject.c",
   "procedural/crc32.run.c",
@@ -1853,6 +1863,8 @@ title = "The if statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/pointer-return-guards/pointer-guards.run.c",
+  "expressions/pointer-return-guards/select.run.c",
   "first-native/control-flow.run.c",
   "search/nearest-else.run.c",
 ]
@@ -1863,6 +1875,7 @@ title = "The switch statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/pointer-return-guards/switch.reject.c",
   "first-native/control-flow.run.c",
   "switch/converted-duplicate.reject.c",
   "switch/dispatch.run.c",
@@ -1883,6 +1896,7 @@ title = "General"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/pointer-return-guards/loops.run.c",
   "loop-jumps/do-missing-close.reject.c",
   "loop-jumps/do-missing-semicolon.reject.c",
 ]
