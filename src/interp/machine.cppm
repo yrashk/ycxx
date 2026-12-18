@@ -1399,8 +1399,8 @@ Machine::Flow Machine::divide128(Frame& f, NodeId n, const Shape& s) {
   return set(f, n, of_wide(quotient ? qr.quot : qr.rem, s));
 }
 
-// [expr.shift]: the count must be in [0, width of the promoted left operand); `<<` is defined
-// modulo 2^N, `>>` rounds toward negative infinity on a signed operand.
+// The count is checked in its original type. A left shift wraps unless its
+// flags impose stronger conditions. Arithmetic right shift rounds down.
 Machine::Flow Machine::shift(Frame& f, NodeId n) {
   const ir::Node& nd = f.fn->node(n);
   const Shape* s;
@@ -1412,6 +1412,10 @@ Machine::Flow Machine::shift(Frame& f, NodeId n) {
   ast::Bits128 count = wide_of(b, *cs);
   if ((cs->is_signed && ast::is_negative(count)) || count.hi != 0 || count.lo >= s->width)
     return fail(Reason::shift_count, count.lo);
+  if (nd.flags & ir::bit(ir::Flag::nonnegative_lhs)) {
+    const bool negative = s->width == 128 ? i64(a.hi) < 0 : i64(norm(a.bits, s->width, true)) < 0;
+    if (negative) return fail(Reason::negative_left_shift);
+  }
   u32 k = u32(count.lo);
   if (s->width == 128) {
     using namespace ast::wide;

@@ -90,6 +90,41 @@ def check_pipeline(world, unit):
     execute(mixed, 42)
 
 
+def check_header_root(world, pid):
+    # N3096 §§6.4.1 and 6.5.15. Use one path and unchanged bytes when switching
+    # language. The three C identifiers are C++ keywords or alternative tokens.
+    source = Path(__file__).resolve().parents[1] / 'own/c23/first-native/cxx-keywords-as-identifiers.run.c'
+    original = source.read_bytes()
+    work = world.scope / 'header-root'
+    work.mkdir()
+    root = work / 'input.h'
+    output = work / 'choice'
+    inputs = ['-x', 'c', '-std=c23', root.name]
+    root.write_bytes(original)
+    for profile in ('spec', 'gcc', 'clang'):
+        def reject(language, standard, location):
+            args = [TARGET, '-nostdinc', f'-fcompat={profile}', '-x', language,
+                    f'-std={standard}', root.name, '-o', output.name]
+            output.unlink(missing_ok=True)
+            cold, resident = (world.cxx(args, work, env) for env in (world.cold, world.daemon))
+            assert cold == resident and cold[:2] == (1, b'') and location in cold[2], (args, cold, resident)
+            assert not output.exists(), args
+
+        first = driver_image(world, work, profile, inputs, output)
+        execute(output, 0)
+        reject('c++', 'c++26', b'input.h:1:')
+        assert driver_image(world, work, profile, inputs, output) == first, profile
+        root.write_bytes(original.replace(b'== 7', b'== 8'))
+        assert driver_image(world, work, profile, inputs, output) != first, profile
+        execute(output, 1)
+        root.write_bytes(original.replace(b': 1;', b': missing;'))
+        reject('c', 'c23', b'input.h:7:')
+        root.write_bytes(original)
+        assert driver_image(world, work, profile, inputs, output) == first, profile
+        execute(output, 0)
+        world.same_daemon(f'C23 header root in {profile}', pid)
+
+
 def check_driver(world, pid):
     for profile in ('spec', 'gcc', 'clang'):
         work = world.scope / profile
@@ -147,7 +182,9 @@ if __name__ == '__main__':
     world = Env(os.path.abspath(sys.argv[1]))
     try:
         check_pipeline(world, os.path.abspath(sys.argv[2]))
-        check_driver(world, world.pid())
+        pid = world.pid()
+        check_driver(world, pid)
+        check_header_root(world, pid)
     finally:
         world.close()
     sys.exit(bool(failures))
