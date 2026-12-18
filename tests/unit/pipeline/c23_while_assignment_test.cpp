@@ -227,6 +227,9 @@ int main(int argc, char** argv) {
   else {
     // N3096 §6.5.3.2 and [expr.unary.op]. Grouping preserves the parameter lvalue.
     equivalent_loop("int l1_address(int n) { int *p = &(n); return *p; }");
+    // N3096 §6.5.16.2 and [expr.assign]. Discard the result and
+    // keep the address and RHS free of effects in both languages.
+    equivalent_loop("int l1_indirect(int *count) { *count += 1; return *count; }");
     // N3096 §6.5.2.4 and [expr.post.incr] agree on the old value.
     equivalent_loop("int l1_postfix(int *p) { return (*p)++; }");
     equivalent_loop("int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }");

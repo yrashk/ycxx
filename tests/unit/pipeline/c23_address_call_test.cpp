@@ -277,6 +277,19 @@ void value_updates() {
     const auto count = [&](ir::Op op) { return std::ranges::count(generated.body->nodes, op, &ir::Node::op); };
     check(generated.body && ir::verify(*generated.body) && shape(count), text);
   };
+  verify("int next(void); int f(int *p) { p[next()] = 8; return 1; }", [](auto count) {
+    return count(ir::Op::call) == 1 && count(ir::Op::ptr_add) == 1 && count(ir::Op::load) == 1;
+  });
+  verify("int f(int *p, int n) { *p++ = n++; return n; }", [](auto count) {
+    return count(ir::Op::ptr_add) == 1 && count(ir::Op::add) == 1 &&
+           count(ir::Op::useq__begin) == 1 && count(ir::Op::useq__next) == 1 && count(ir::Op::useq__end) == 1;
+  });
+  verify("int f(int *p) { return *p++ = 8; }", [](auto count) {
+    return count(ir::Op::ptr_add) == 1 && count(ir::Op::load) == 1;
+  });
+  verify("int next(void); int f(int *p) { return sizeof(p[next()] = 8); }", [](auto count) {
+    return !count(ir::Op::call) && !count(ir::Op::ptr_add) && !count(ir::Op::load);
+  });
   verify("int next(void); int f(int *p) { return ++p[next()]; }", [](auto count) {
     return count(ir::Op::call) == 1 && count(ir::Op::ptr_add) == 1 && count(ir::Op::add) == 1;
   });
@@ -320,6 +333,53 @@ void value_updates() {
   warm.set_source(tu, "/c23-address/update.cpp", assign, "update.o", {}, config);
   const auto& cpp = warm.get<pl::Tu>({tu});
   check(cpp.errors.empty() && cpp.object, "C++ can store through the prefix result");
+}
+
+// N3096 §§6.5.13, 6.5.16, 6.8.6.4. The first call passes a null
+// destination. Short-circuiting must bypass even its address evaluation.
+void resident_indirect_store() {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-address/indirect.c";
+  const std::string initial =
+      "bool place(int enabled, int *slot, int *count) { "
+      "*count += 1; return enabled && (*slot = 42); }\n"
+      "int main(void) { int n = 0, out; if (place(0, nullptr, &n)) return 1; "
+      "if (!place(1, &out, &n)) return 2; return n == 2 ? out : 3; }\n";
+  pl::Session warm;
+  source(warm, file, initial);
+  const auto first = image(warm);
+  const auto& unit = warm.get<pl::TuUnit>(tu);
+  check(first && unit.functions.size() == 2, "a Boolean result and indirect stores link through native C");
+  if (unit.functions.size() != 2) return;
+  const auto& lowered = warm.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+  check(lowered.body && ir::verify(*lowered.body), "verify the pointer round-trip helper");
+  if (lowered.body) {
+    const auto& graph = *lowered.body;
+    const auto edges = graph.succs_of(graph.terminator(ir::BlockId{0}));
+    const auto count = [&](ir::BlockId block, ir::Op op) {
+      return std::ranges::count(graph.nodes_of(block), op, [&](auto id) { return graph.node(id).op; });
+    };
+    check(edges.size() == 2 && count(edges[0].target, ir::Op::load) == 1 &&
+          count(edges[0].target, ir::Op::store) == 1 && !count(edges[1].target, ir::Op::load) &&
+          !count(edges[1].target, ir::Op::store), "only the true edge loads the pointer and stores through it");
+  }
+  auto changed = initial;
+  changed.replace(changed.find("42"), 2, "47");
+  source(warm, file, changed);
+  const auto edited = image(warm);
+  check(first && edited && first != edited, "the indirect RHS edit changes the linked image");
+  auto invalid = changed;
+  invalid.insert(invalid.find("int *slot"), "const ");
+  source(warm, file, invalid);
+  const auto& front = warm.get<pl::TuFront>(tu);
+  check(front.has_errors() && front.messages.size() == 1 &&
+        front.messages.front().offset == invalid.find("= 47") && !image(warm),
+        "const pointee blocks the assignment at its equals sign and removes stale output");
+  source(warm, file, changed);
+  pl::Session cold;
+  source(cold, file, changed);
+  check(edited && image(warm) == edited && image(cold) == edited,
+        "repairing the pointed-to type restores the cold native image");
 }
 
 // N3096 §§6.8.3 and 6.8.6.4. Both paths end in a state-only return.
@@ -659,6 +719,7 @@ int main(int argc, char** argv) {
     resident_null_header();
     address_cancellation();
     resident_address();
+    resident_indirect_store();
     discarded_call_results();
     assignment_arguments();
     value_updates();

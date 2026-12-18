@@ -83,6 +83,9 @@ struct IntExpressionError {
   ast::u32 token;
   IntExpressionProblem problem;
   std::optional<DirectIntCallProblem> call = std::nullopt;
+  // The operator token alone cannot distinguish a nested postfix update
+  // from one applied to the entire statement designator.
+  std::optional<ast::u32> update_begin = std::nullopt;
 };
 
 struct IntExpression {
@@ -126,9 +129,10 @@ bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
 bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
 // Unqualified integer values shared by parameters, results and scalar locals.
 bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
+bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 
 // Only the outermost call in an expression statement can discard a void result.
-enum class ExpressionUse { integer_value, integer_constant, integer_call, discarded_call, discarded_update };
+enum class ExpressionUse { integer_value, integer_constant, integer_call, discarded_call, discarded_operation };
 
 // Analyze the whole [begin, end) expression, before the region's EOF. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,
@@ -139,7 +143,9 @@ std::expected<IntExpression, IntExpressionError> analyze_int_expression(
     const IntCallContext* calls = nullptr, ExpressionUse use = ExpressionUse::integer_value);
 
 // Consume a complete assignment RHS or direct call, stopping only at the
-// enclosing comma or end. Both next and diagnostics are region token indices.
+// enclosing comma or end. For discarded_operation, parse an update or
+// stop at the assignment operator with its complete left operand.
+// Both next and diagnostics are region token indices.
 struct CommaOperand {
   IntExpression expression;
   ast::u32 next;

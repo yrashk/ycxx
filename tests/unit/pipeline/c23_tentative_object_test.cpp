@@ -307,13 +307,23 @@ void visible_global_reads() {
         uninitialized.messages.front().offset == self.find("ledger; return") &&
         uninitialized.messages.front().text == "reading a C object in its own initializer is unsupported" &&
         !warm.get<pl::Tu>({tu}).object, "the new declaration hides ledger even within its own initializer");
-  for (const auto outside : {
-           "int ledger;\nint read(void) { return ledger = 2; }\n",
-           "int ledger;\nint read(void) { ledger = 2; return 0; }\n",
-           "int ledger;\nint read(void) { return ledger(); }\n"}) {
-    set_c(outside);
-    check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object, outside);
+  for (const auto text : {"int ledger;\nint read(void) { return ledger = 2; }\n",
+                          "int ledger;\nint read(void) { ledger = 2; return 0; }\n"}) {
+    set_c(text);
+    const auto& updated = warm.get<pl::TuUnit>(tu);
+    check(updated.functions.size() == 1 && updated.variables.size() == 1 && warm.get<pl::Tu>({tu}).object, text);
+    if (updated.functions.size() != 1) continue;
+    const auto& store = warm.get<pl::FunctionIr>({tu, updated.functions.front().entity});
+    namespace ir = ycxx::ir;
+    check(store.body && ir::verify(*store.body) &&
+          std::ranges::count(store.body->nodes, ir::Op::global, &ir::Node::op) == 1 &&
+          std::ranges::count(store.body->nodes, ir::Op::store, &ir::Node::op) == 1 &&
+          std::ranges::count(store.body->nodes, ir::Op::load, &ir::Node::op) == 0,
+          "value and discarded assignments each write the external object once without reloading it");
   }
+  set_c("int ledger;\nint read(void) { return ledger(); }\n");
+  check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
+        "a writable external object still cannot be called");
   set_c(c_text);
   pl::Session cold;
   cold.db().set<pp::FileContent>(pp::path_id(header), header_text);

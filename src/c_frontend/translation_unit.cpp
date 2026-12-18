@@ -552,7 +552,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::invalid_update_target)
       return "C increment or decrement requires a supported modifiable integer or object pointer";
     if (*problem == IntExpressionProblem::invalid_assignment_target)
-      return "C assignment expression requires a modifiable integer or pointer variable in this subset";
+      return "C assignment requires a supported modifiable integer or pointer lvalue";
     if (*problem == IntExpressionProblem::nonzero_null_pointer_cast)
       return "C void pointer casts currently require a zero integer literal";
     if (*problem == IntExpressionProblem::nonzero_pointer_assignment)
@@ -560,7 +560,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
       return "C pointer assignment requires a compatible pointer or null pointer constant";
     if (*problem == IntExpressionProblem::unsupported_assignment_effect)
-      return "C assignments and updates in indexed or compound stores are unsupported";
+      return "C assignments and updates in compound stores are unsupported";
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
     if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)

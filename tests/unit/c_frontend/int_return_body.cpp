@@ -280,6 +280,45 @@ int main() {
     }
   }
 
+  // N3096 §§6.5.2.1, 6.5.3.2 and 6.5.16.1. Each designator
+  // yields one address. The converted RHS is both stored and returned.
+  for (const auto lhs : {"*p", "(*p)", "p[0]", "0[p]", "(p[0])", "*(p + 0)"}) {
+    const auto text = std::format("int f(void) {{ int v, *p = &v; return {} = 4294967337ULL; }}", lhs);
+    const auto input = pp::preprocess(text, "indirect-value.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto start = body_begin(input.region);
+    const auto stmt = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts).back();
+    const auto returned = in.ast.get<ast::Return>(stmt.id).value;
+    check(in.ast.is<ast::ScalarAssign>(returned.id), text);
+    if (!in.ast.is<ast::ScalarAssign>(returned.id)) continue;
+    const auto store = in.ast.get<ast::ScalarAssign>(returned.id);
+    const auto at = start + stmt.at + returned.at;
+    const auto narrowed = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
+    check(store.info.category == ast::ValueCategory::prvalue && store.info.type == int_type &&
+          store.lhs.at == 0 && store.rhs.at == in.ast.width(store.lhs.id) + 1 &&
+          input.region.site(at).offset == text.find(lhs, text.find("return")) &&
+          input.region.site(at + store.rhs.at).offset == text.find("4294967337") &&
+          narrowed.conversion == ast::ConversionKind::integral && narrowed.info.type == int_type, text);
+    auto designator = store.lhs.id;
+    if (in.ast.is<ast::Paren>(designator)) designator = in.ast.get<ast::Paren>(designator).operand.id;
+    check(in.ast.is<ast::Unary>(designator) && in.ast.get<ast::Unary>(designator).op == ast::UnaryOp::deref &&
+          in.ast.get<ast::Unary>(designator).info.category == ast::ValueCategory::lvalue, text);
+    const auto lowered = generate(*body, start);
+    check(lowered && ir::verify(lowered->body), text);
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    const auto last = std::ranges::find_last(graph.nodes, ir::Op::store, &ir::Node::op);
+    check(std::ranges::count(graph.nodes, ir::Op::store, &ir::Node::op) == 2 &&
+          std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) == 1, text);
+    if (last.empty()) continue;
+    const auto stored = graph.operands_of(ir::NodeId(last.begin() - graph.nodes.begin())).back();
+    check(graph.value(stored).type == ir::Ty::of(int_type) &&
+          graph.operands_of(graph.terminator(ir::BlockId{0})).back() == stored,
+          "the assignment result needs no second access to the pointee");
+  }
+
   // N3096 §§6.5.13–14. Only one outgoing edge evaluates the assignment.
   for (const bool conjunction : {false, true}) {
     const auto text = std::format("int f(void) {{ int n=0; return n {} (n=1); }}", conjunction ? "&&" : "||");
