@@ -101,8 +101,7 @@ struct OrderedBinary {
   [[=sequenced(1)]] Child rhs;
 };
 
-// Simple and compound assignment: the right operand is sequenced before the left
-// ([expr.assign]).
+// Simple and compound assignment operators. The node specifies operand sequencing.
 enum class AssignOp : u8 { assign, mul, div, rem, add, sub, shl, shr, bit_and, bit_xor, bit_or, trivial_class_copy };
 
 // For a compound assignment `E1 op= E2` ([expr.assign]), `computation` is the type `E1 op E2`
@@ -121,14 +120,16 @@ struct Assign {
   QualType computation;
 };
 
-// A simple C assignment to a nonvolatile scalar outside a bit-field. The store
-// follows the operand value computations. The right operand has already been
-// converted to the unqualified destination type and supplies the prvalue result
-// (N3096 §§6.5.16, 6.5.16.1, N3220 §§6.5.17.1–2).
+// C assignment to a nonvolatile scalar outside a bit-field (N3096 §6.5.16,
+// N3220 §6.5.17). The operand conversions and computation type follow Assign.
+// A compound reads the destination as part of its left operand. The store
+// follows both value computations and supplies the unqualified prvalue.
 struct ScalarAssign {
-  ExprInfo info;
+  ExprInfo info{};
   [[=unsequenced]] Child lhs;
   [[=unsequenced]] Child rhs;
+  AssignOp op = AssignOp::assign;
+  QualType computation = info.type;
 };
 
 // `c ? a : b` ([expr.cond]): the condition is sequenced before the operand that is evaluated,

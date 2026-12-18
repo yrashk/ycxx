@@ -83,6 +83,19 @@ int main() {
   check(Interners::same(a.ast.get<Paren>(generic), {}, selection, {}) && a.intern(selection, 5) == generic,
         "the selected operand and its grouping form survive interning");
 
+  // Hold both operands and the result type fixed while varying the C
+  // assignment operation and the intermediate arithmetic type (#4112).
+  const ScalarAssign simple{s.info, s.lhs, s.rhs};
+  const ScalarAssign add{s.info, s.lhs, s.rhs, AssignOp::add, s.info.type};
+  const ScalarAssign wide{s.info, s.lhs, s.rhs, AssignOp::add, a.intern_type(TBuiltin{Builtin::long_})};
+  const auto compound = a.intern(add, 3);
+  check(simple.op == AssignOp::assign && simple.computation == s.info.type &&
+            a.intern(simple, 3) == a.intern(ScalarAssign{s.info, s.lhs, s.rhs, AssignOp::assign, s.info.type}, 3),
+        "the default C assignment stores the converted right operand");
+  for (const auto& other : {simple, wide})
+    check(!Interners::same(add, {}, other, {}) && a.ast.fp(compound) != a.ast.fp(a.intern(other, 3)),
+          "the operator and computation type each participate in C assignment identity");
+
   // Re-interning a stored node as a new one, with its lists read from the edge pool itself while
   // the pool grows (it never moves).
   Call stored = a.ast.get<Call>(ta.call);

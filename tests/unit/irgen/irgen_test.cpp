@@ -795,6 +795,175 @@ func @u {
 )");
 }
 
+// N3096 §§6.5.16, 6.5.16.2 and [expr.assign]. In "return x += y++;"
+// the C left operand reads x even though its AST is only a LocalRef.
+// The C++ right operand runs first and the result still needs a read.
+void compound_assignment_order() {
+  const auto test = [](bool cxx, std::string_view expected) {
+    World w;
+    Body b{w};
+    const auto x = w.f.entity("x");
+    b.params({{x, w.int_t}});
+    const auto lhs = b.param(x, w.int_t);
+    const auto rhs = b.un(ast::UnaryOp::post_inc, b.pr(w.int_t), b.global(w.f.entity("y"), w.int_t));
+    const auto result = cxx ? b.read(b.assign(ast::AssignOp::add, w.int_t, lhs, rhs), w.int_t)
+                            : b.add(ast::ScalarAssign{b.pr(w.int_t), {lhs, 0}, {rhs, 2}, ast::AssignOp::add, w.int_t});
+    auto body = b.finish(b.block({b.ret(result)}));
+    expect(w, {w.f.entity("update"), w.fn_ii, {{x, w.int_t}}}, body, expected);
+  };
+  test(false, R"(
+func @update {
+^0(%0: !state, %1: int):
+  %2: !state, %3: int* = alloc %0 [int, automatic, indeterminate]
+  %4: !state = store %2, %3, %1 [int, /]
+  %5: !state = obj.begin %4, %3 [int]
+  %6: !state = useq.begin %5
+  %7: int = load %6, %3 [int, /]
+  %8: !state = useq.next %6
+  %9: int* = global [@y]
+  %10: int = load %8, %9 [int, /]
+  %11: int = const [#1]
+  %12: int = add nsw %10, %11
+  %13: !state = store %8, %9, %12 [int, /]
+  %14: !state = useq.end %13
+  %15: int = add nsw %7, %10
+  %16: !state = store %14, %3, %15 [int, /]
+  %17: !state = obj.end %16, %3
+  %18: !state = dealloc %17, %3 [automatic]
+  ret %18, %15
+}
+)");
+  test(true, R"(
+func @update {
+^0(%0: !state, %1: int):
+  %2: !state, %3: int* = alloc %0 [int, automatic, indeterminate]
+  %4: !state = store %2, %3, %1 [int, /]
+  %5: !state = obj.begin %4, %3 [int]
+  %6: int* = global [@y]
+  %7: int = load %5, %6 [int, /]
+  %8: int = const [#1]
+  %9: int = add nsw %7, %8
+  %10: !state = store %5, %6, %9 [int, /]
+  %11: int = load %10, %3 [int, /]
+  %12: int = add nsw %11, %7
+  %13: !state = store %10, %3, %12 [int, /]
+  %14: int = load %13, %3 [int, /]
+  %15: !state = obj.end %13, %3
+  %16: !state = dealloc %15, %3 [automatic]
+  ret %16, %14
+}
+)");
+}
+
+void compound_assignment_values() {
+  // N3096 §§6.3.1.1–3, 6.5.16.2 and [conv.bool]. Both bool and char
+  // promote to int. Only bool must convert a sum of two to true.
+  World w;
+  const auto narrow = [&](QualType type, std::string_view conversion, bool cxx) {
+    Body b{w};
+    const auto lhs = b.global(w.f.entity("value"), type);
+    const auto rhs = b.lit(w.int_t, "1");
+    const auto result_type = cxx ? ast::pointer_to(w.in, type) : type;
+    const auto result = cxx ? b.un(ast::UnaryOp::address_of, b.pr(result_type),
+                                   b.add(ast::Assign{b.lv(type), ast::AssignOp::add, {lhs, 0}, {rhs, 0}, w.int_t}))
+                            : b.add(ast::ScalarAssign{b.pr(type), {lhs, 0}, {rhs, 0}, ast::AssignOp::add, w.int_t});
+    auto body = b.finish(b.block({b.ret(result)}));
+    expect(w, {w.f.entity("narrow"), w.fn(result_type, {}), {}}, body, std::format(R"(
+func @narrow {{
+^0(%0: !state):
+  %1: {0}* = global [@value]
+  %2: {0} = load %0, %1 [{0}, /]
+  %3: int = iconv %2
+  %4: int = const [#1]
+  %5: int = add nsw %3, %4
+  %6: {0} = {1} %5
+  %7: !state = store %0, %1, %6 [{0}, /]
+  ret %7, {2}
+}}
+)", w.type_name(type), conversion, cxx ? "%1" : "%6"));
+  };
+  narrow(w.char_t, "iconv", false);
+  narrow(w.bool_t, "tobool", false);
+  narrow(w.bool_t, "tobool", true);  // &(value += 1)
+
+  // N3096 §§6.5.6, 6.5.16.2. In *p++ += 2 the old pointer supplies
+  // both the read and the write. The pointer itself advances once.
+  const auto pointer = ast::pointer_to(w.in, w.int_t);
+  {
+    Body b{w};
+    const auto next = b.un(ast::UnaryOp::post_inc, b.pr(pointer), b.global(w.f.entity("p"), pointer));
+    const auto lhs = b.un(ast::UnaryOp::deref, b.lv(w.int_t), next);
+    const auto result = b.add(ast::ScalarAssign{b.pr(w.int_t), {lhs, 0}, {b.lit(w.int_t, "2"), 0},
+                                                ast::AssignOp::add, w.int_t});
+    expect(w, {w.f.entity("advance"), w.fn_i, {}}, b.finish(b.block({b.ret(result)})), R"(
+func @advance {
+^0(%0: !state):
+  %1: int** = global [@p]
+  %2: int* = load %0, %1 [int*, /]
+  %3: int = const [#1]
+  %4: int* = ptr_add %2, %3 [int]
+  %5: !state = store %0, %1, %4 [int*, /]
+  %6: int = load %5, %2 [int, /]
+  %7: int = const [#2]
+  %8: int = add nsw %6, %7
+  %9: !state = store %5, %2, %8 [int, /]
+  ret %9, %8
+}
+)");
+  }
+  {
+    // p -= 2U widens the index before negation and steps in units of int.
+    Body b{w};
+    const auto lhs = b.global(w.f.entity("p"), pointer);
+    const auto result = b.add(ast::ScalarAssign{b.pr(pointer), {lhs, 0}, {b.lit(w.unsigned_t, "2"), 0},
+                                                ast::AssignOp::sub, pointer});
+    expect(w, {w.f.entity("back"), w.fn(pointer, {}), {}}, b.finish(b.block({b.ret(result)})), R"(
+func @back {
+^0(%0: !state):
+  %1: int** = global [@p]
+  %2: int* = load %0, %1 [int*, /]
+  %3: unsigned = const [#2]
+  %4: long = iconv %3
+  %5: long = neg %4
+  %6: int* = ptr_add %2, %5 [int]
+  %7: !state = store %0, %1, %6 [int*, /]
+  ret %7, %6
+}
+)");
+  }
+}
+
+// N3096 §§6.5.7, 6.5.16.2 and [expr.shift], [expr.assign]. The count
+// keeps its own promoted type. Only signed C left shift requires a
+// nonnegative left operand and a representable mathematical result.
+void compound_assignment_shifts() {
+  World w;
+  const auto test = [&](QualType type, ast::AssignOp op, std::string_view instruction, bool cxx = false) {
+    Body b{w};
+    const auto lhs = b.global(w.f.entity("bits"), type);
+    const auto rhs = b.lit(w.long_t, "3");
+    const auto update = cxx ? b.assign(op, type, lhs, rhs)
+                            : b.add(ast::ScalarAssign{b.pr(type), {lhs, 0}, {rhs, 0}, op, type});
+    auto body = b.finish(b.block({b.expr(update), b.ret()}));
+    expect(w, {w.f.entity("shift"), w.fn_v, {}}, body, std::format(R"(
+func @shift {{
+^0(%0: !state):
+  %1: {0}* = global [@bits]
+  %2: {0} = load %0, %1 [{0}, /]
+  %3: long = const [#3]
+  %4: {0} = {1} %2, %3
+  %5: !state = store %0, %1, %4 [{0}, /]
+  ret %5
+}}
+)", w.type_name(type), instruction));
+  };
+  test(w.int_t, ast::AssignOp::shl, "shl nsw nonnegative_lhs");
+  test(w.unsigned_t, ast::AssignOp::shl, "shl");
+  test(w.int_t, ast::AssignOp::shr, "ashr");
+  test(w.unsigned_t, ast::AssignOp::shr, "lshr");
+  test(w.int_t, ast::AssignOp::shl, "shl", true);
+}
+
 void division_shifts_and_pointers() {
   // int d(int a, unsigned u, const char* p, char c) {
   //   c += 1000;                       // computed in int, narrowed back to char
@@ -1042,6 +1211,9 @@ int main() {
   globals_and_pointers();
   more_expressions();
   unsequenced();
+  compound_assignment_order();
+  compound_assignment_values();
+  compound_assignment_shifts();
   division_shifts_and_pointers();
   uninitialized_automatics();
   void_return();
