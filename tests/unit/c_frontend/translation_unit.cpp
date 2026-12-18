@@ -893,6 +893,64 @@ void sizeof_typedef_names() {
   reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "[", unsupported_sizeof_operand);
 }
 
+// N3096 §§6.7.6.1, 6.7.6.3, 6.5.2.2 and 6.8.6.4. Written
+// aliases survive declaration processing. The call uses the canonical result.
+void pointer_results() {
+  constexpr std::string_view file = "/c23-unit/labels.c";
+  constexpr std::string_view text =
+      "typedef const char Unit; typedef Unit *Label;\n"
+      "Unit *lookup(int); const char *lookup(int); Label lookup(int);\n"
+      "static Label relay(int code) { return lookup(code); }\n"
+      "const char *label(int code) { return relay(code); }\n";
+  const auto input = pp::preprocess(text, file);
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto tu = c23::analyze_translation_unit(in, ast::x86_64_linux, mode, ast::seed(file), ast::ItemId{1},
+                                                  input.region, &arena);
+    check(input.diags.empty() && tu && tu->functions.size() == 5, text);
+    if (!tu || tu->functions.size() != 5) continue;
+    const auto& functions = tu->functions;
+    const auto character = ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
+    const auto pointer = ast::pointer_to(in, character);
+    const auto written = functions[0].written_return_type;
+    check(in.types.is<ast::TPointer>(written) &&
+          in.types.is<ast::STypedef>(in.types.get<ast::TPointer>(written).pointee) &&
+          in.canonical(written) == pointer && functions[1].written_return_type == pointer &&
+          in.types.is<ast::STypedef>(functions[2].written_return_type) &&
+          functions[2].written_return_type == functions[3].written_return_type,
+          "retain aliases of the pointee and of the complete pointer separately");
+    check(functions[0].declaration.entity == functions[1].declaration.entity &&
+          functions[0].declaration.entity == functions[2].declaration.entity &&
+          functions[3].declaration.linkage == ast::Linkage::internal,
+          "compatible declarations bind one lookup and the wrapper has internal linkage");
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto signature = ast::function_type(in, pointer, std::array{integer}, {.linkage = ast::LangLinkage::c});
+    for (const auto& fn : functions) check(fn.declaration.type == signature, text);
+    for (const auto i : {3, 4}) {
+      check(functions[i].definition.has_value(), text);
+      if (!functions[i].definition) continue;
+      const auto& body = *functions[i].definition;
+      const auto stmt = in.ast.children(in.ast.get<ast::Compound>(body.body.tree).stmts).back();
+      const auto value = in.ast.get<ast::Return>(stmt.id).value;
+      check(in.ast.is<ast::Call>(value.id), "return a matching call without an intervening conversion");
+      if (!in.ast.is<ast::Call>(value.id)) continue;
+      const auto call = in.ast.get<ast::Call>(value.id);
+      const auto args = in.ast.children(call.args);
+      const auto at = body.begin + stmt.at + value.at;
+      const auto offset = text.find(i == 3 ? "lookup(code)" : "relay(code)");
+      check(call.info.type == pointer && call.info.category == ast::ValueCategory::prvalue &&
+            call.function == functions[i - 1].declaration.entity && in.ast.width(value.id) == 4 &&
+            input.region.site(at).offset == offset && args.size() == 1 && args[0].at == 2 &&
+            input.region.site(at + args[0].at).offset == text.find("code", offset), text);
+      if (args.size() != 1) continue;
+      const auto read = in.ast.get<ast::ImplicitConversion>(args.front().id);
+      check(read.info.type == integer && read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+            in.ast.get<ast::LocalRef>(read.operand.id).local == 0, "forward the named int parameter");
+    }
+  }
+}
+
 // N3096 §§6.2.5, 6.2.7, 6.3.2.1 and 6.9.2. Compatible declarations
 // describe one object. Reading it preserves its exact type before promotion.
 void typed_file_objects() {
@@ -977,6 +1035,7 @@ int main() {
   direct_call_statements();
   sizeof_typedef_names();
   typed_file_objects();
+  pointer_results();
   ast::Interners in;
   const auto& target = ast::x86_64_linux;
   const ast::ItemId item{1};
@@ -2284,6 +2343,18 @@ int main() {
           "qualifying the alias makes the pointer slot const without qualifying the int");
   }
 
+  for (const auto text : {"void *identity(void *p) { return p; }",
+                          "const int *view(int *p) { return p; }",
+                          "int *empty(void) { return 0; }",
+                          "const void *erase(const int *p) { return p; }",
+                          "int *get(void); int read(void) { return *get(); }",
+                          "int *get(void); int use(int *); int read(void) { return use(get()); }",
+                          "int *get(void); void ignore(void) { get(); }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/pointer-use.c");
+    const auto functions = analyze(input.region, owner);
+    check(input.diags.empty() && functions && !functions->empty() && functions->back().definition, text);
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem,
                                                     std::optional<ast::u32> primary_token = std::nullopt) {
@@ -2302,6 +2373,46 @@ int main() {
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  for (const auto& [text, token, index] : std::array{
+           std::tuple{"int **get(void);", "*", 2u},
+           std::tuple{"int *const get(void);", "const", 2u},
+           std::tuple{"int *volatile get(void);", "volatile", 2u},
+           std::tuple{"int *object;", ";", 3u},
+           std::tuple{"int *object = 0;", "=", 3u},
+           std::tuple{"int (*get)(void);", "(", 1u}}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_declarator;
+    }, index);
+  }
+  for (const std::string_view text : {"const char *pick(int); char *pick(int);",
+                                      "const char *pick(int); const int *pick(int);",
+                                      "const char *pick(int); int pick(int);"}) {
+    reject.operator()<c23::FunctionDeclarationError>(text, "pick", text.find("pick"), [](auto error) {
+      return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
+    });
+  }
+  for (const auto& [text, token] : std::array{
+           std::pair{"const char *pick(int); char *f(int n) { return pick(n); }", "pick"},
+           std::pair{"const int *pick(int); const char *f(int n) { return pick(n); }", "pick"},
+           std::pair{"int pick(int); const char *f(int n) { return pick(n); }", "pick"},
+           std::pair{"int *f(int n) { return n; }", "n"}}) {
+    reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_pointer_assignment);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>("int *f(void) { return 1; }", "1", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::nonzero_pointer_assignment);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int *get(void); int f(void) { return get(); }", "get", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "const char *pick(int); const char *f(void) { return pick(); }", ")", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::wrong_argument_count);
+  });
+  reject.operator()<c23::IntReturnBodyError>("double *f(void) { return 0; }", "{", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_function_type);
+  });
   reject.operator()<c23::TranslationUnitProblem>(
       "typedef int Alias; typedef long Alias;", "Alias", 12, [](auto problem) {
     return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
