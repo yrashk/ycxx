@@ -1226,6 +1226,104 @@ void static_table_initializers() {
   reject("static const unsigned short a[1] = {1.0};", "1.0", deferred);
 }
 
+// N3096 §§6.6, 6.7.10/17–22. The last initializer for a subobject
+// wins. The largest index reached determines an omitted bound.
+void automatic_array_designators() {
+  using enum c23::IntReturnBodyProblem;
+  constexpr auto file = "/c23-unit/designators.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  for (const bool narrow : {false, true}) {
+    const auto text = std::format(
+        "int f(void) {{ {} = {{ 11, [sizeof(int)] = 33, 44, [1] = 22, 55, "
+        "[1 ? 1 : 9 / 0] = 511, 66, [0] = 77, }}; return sizeof a; }}",
+        narrow ? "const unsigned char a[7]" : "int a[]");
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+    if (!unit || unit->functions.size() != 1 || !unit->functions.front().definition) continue;
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 1 && in.types.is<ast::TArray>(slots.front().type), text);
+    if (slots.size() != 1 || !in.types.is<ast::TArray>(slots.front().type)) continue;
+    const auto type = in.types.get<ast::TArray>(slots.front().type);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+    const auto count = narrow ? 7u : 6u;
+    check(type.elem == (narrow ? ast::with_cv(byte, ast::Cv::const_) : integer) &&
+          type.bound != ast::ConstId::none && ast::int_bits(in, type.bound) == ast::Bits128{count, 0}, text);
+    const auto local = in.ast.get<ast::LocalVar>(slots.front().decl);
+    const auto list = in.ast.get<ast::InitList>(local.init.id);
+    const auto elems = in.ast.children(list.elems);
+    const auto base = fn.begin + 1 + local.init.at;
+    check(list.info.type == slots.front().type && elems.size() == count &&
+          input.region.site(base).offset == text.find("{ 11"), text);
+    if (elems.size() != count) continue;
+    constexpr std::array winners{77, 511, 66, 0, 33, 44, 0};
+    for (unsigned i = 0; i < count; ++i) {
+      auto node = elems[i].id;
+      if (!winners[i]) {
+        check(in.ast.is<ast::ValueInit>(node) && in.ast.get<ast::ValueInit>(node).info.type == (narrow ? byte : integer) &&
+              input.region.site(base + elems[i].at).offset == text.find('}'),
+              "zero-initialize holes and the unwritten tail at the closing brace");
+        continue;
+      }
+      if (narrow) {
+        check(in.ast.is<ast::ImplicitConversion>(node), text);
+        if (!in.ast.is<ast::ImplicitConversion>(node)) continue;
+        const auto cast = in.ast.get<ast::ImplicitConversion>(node);
+        check(cast.info.type == byte && cast.conversion == ast::ConversionKind::integral && cast.operand.at == 0, text);
+        node = cast.operand.id;
+      }
+      check(in.ast.is<ast::Literal>(node) &&
+            in.ast.get<ast::Literal>(node).value == ast::int_value(in, target, integer, winners[i]) &&
+            input.region.site(base + elems[i].at).offset == text.find(std::to_string(winners[i])),
+            "each normalized slot points at its surviving source operand");
+    }
+  }
+
+  constexpr std::string_view limit =
+      "int f(void) { int a[] = { [4095] = 1, [4095] = 2, [0] = 3 }; return sizeof a; }";
+  const auto at_limit = pp::preprocess(session, limit, file);
+  const auto accepted = analyze(at_limit.region);
+  check(at_limit.diags.empty() && accepted && accepted->functions.size() == 1 && accepted->functions.front().definition,
+        "replacing the last permitted element does not consume another expansion slot");
+
+  const auto reject = [&](std::string_view declaration, std::string_view marker, c23::IntReturnBodyProblem expected) {
+    const auto text = std::format("int f(int n) {{ {} return 0; }}", declaration);
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    const auto* error = unit ? nullptr : std::get_if<c23::IntReturnBodyError>(&unit.error().failure);
+    check(input.diags.empty() && error && has_return_problem(*error, expected) && unit.error().at.item == item &&
+          error->token == unit.error().at.offset && input.region.site(error->token).offset == text.rfind(marker), text);
+  };
+  reject("int a[] = { [] = 7 };", "] =", expected_array_designator_index);
+  reject("int a[] = { [n] = 7 };", "n]", expected_array_designator_index);
+  reject("int a[] = { [1 ? 0 : n] = 7 };", "n]", expected_array_designator_index);
+  reject("int a[] = { [9 / 0] = 7 };", "9 /", expected_array_designator_index);
+  reject("int a[] = { [2 };", "};", expected_array_designator_close);
+  reject("int a[] = { [2 = 7 };", "= 7", expected_array_designator_close);
+  reject("int a[] = { [2] 7 };", "7", expected_array_designator_equal);
+  reject("int a[] = { [1 - 2] = 7 };", "1 -", negative_array_designator);
+  reject("int a[4] = { [2 + 2] = 7 };", "2 +", array_designator_out_of_bounds);
+  reject("int a[4] = { [18446744073709551615ULL] = 7 };", "1844", array_designator_out_of_bounds);
+  reject("int a[4] = { [3] = 7, 89 };", "89", unsupported_local_initializer);
+  reject("int a[] = { [2] = 7, [2] = n };", "n }", unsupported_local_initializer);
+  reject("int a[] = { [4096] = 7 };", "4096", unsupported_local_declarator);
+  reject("int a[] = { [4095] = 7, 89 };", "89", unsupported_local_declarator);
+  reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
+}
+
 void file_scope_tentative_int_arrays() {
   using Problem = c23::TranslationUnitProblem;
   const auto& target = ast::x86_64_linux;
@@ -1551,6 +1649,7 @@ int main() {
   direct_call_statements();
   sizeof_typedef_names();
   static_table_initializers();
+  automatic_array_designators();
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 467 C23 cases under `tests/own/c23`
-(13 preprocessing, 40 acceptance, 213 rejection and 201 execution) and 24
+The [standalone runner][#3502] discovers 477 C23 cases under `tests/own/c23`
+(13 preprocessing, 40 acceptance, 219 rejection and 205 execution) and 25
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 465 distinct fixtures to 97 clause entries. These include
-463 standalone C cases and two multi-source directories,
+The inventory maps 475 distinct fixtures to 97 clause entries. These include
+473 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -369,6 +369,15 @@ tails and repeated declarations (N3096 §§6.3.1.3, 6.7.10, 6.9.2 and
 N3220 §§6.3.1.3, 6.7.11, 6.9.3). Redeclarations with plain `char` or
 `unsigned short` elements are incompatible. The C++ control checks
 that 256 narrows for an eight-bit byte but fits an unsigned short.
+
+The [array index designators](../tests/own/c23/initialization/index-designators)
+check that a positional initializer follows the most recent designator.
+A later initializer for the same element overrides the earlier value.
+The greatest initialized index determines an omitted bound, even when
+the final designator selects a lower index (N3096 §6.7.10 and N3220
+§6.7.11, paragraphs 18, 20 and 23). Rejection cases cover invalid indices,
+excess elements and malformed punctuation. The C++ control rejects an
+array designator.
 
 ## Procedural C workloads
 
