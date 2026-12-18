@@ -291,6 +291,12 @@ title = "Linkages of identifiers"
 scope = "leaf"
 owner = 3420
 tests = [
+  "declarations/tentative-array/cpp-peer.run.c",
+  "declarations/tentative-array/omitted-bound-array-c-peer.run.c",
+  "declarations/tentative-array/omitted-bound-array-declaration-only.accept.c",
+  "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
+  "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
+  "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
   "expressions/static-uint-array/static-uint-array.run.c",
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
@@ -319,6 +325,12 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "declarations/tentative-array/function-after-omitted-bound-array.reject.c",
+  "declarations/tentative-array/function-before-omitted-bound-array.reject.c",
+  "declarations/tentative-array/function-name-control.accept.c",
+  "declarations/tentative-array/typedef-after-omitted-bound-array.reject.c",
+  "declarations/tentative-array/typedef-before-omitted-bound-array.reject.c",
+  "declarations/tentative-array/typedef-name-control.accept.c",
   "typedef-chain/alias-after-function.reject.c",
   "typedef-chain/function-conflict.reject.c",
 ]
@@ -397,6 +409,12 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
+  "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
+  "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
+  "declarations/tentative-array/scalar-after-omitted-bound-array.reject.c",
+  "declarations/tentative-array/scalar-before-omitted-bound-array.reject.c",
+  "declarations/tentative-array/scalar-name-control.accept.c",
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
   "external-int/qualifier-conflict.reject.c",
@@ -1026,6 +1044,7 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "declarations/tentative-array/incomplete-size.reject.c",
   "expressions/assignment-values/unevaluated-byte.run.c",
   "expressions/sizeof/direct-pointer-types.run.c",
   "expressions/sizeof/fixed-arrays.run.c",
@@ -1422,6 +1441,12 @@ owner = 3420
 tags = ["implementation-defined"]
 tests = [
   "auto-storage/trailing-comma.reject.c",
+  "declarations/tentative-array/function-after-omitted-bound-array.reject.c",
+  "declarations/tentative-array/function-before-omitted-bound-array.reject.c",
+  "declarations/tentative-array/scalar-after-omitted-bound-array.reject.c",
+  "declarations/tentative-array/scalar-before-omitted-bound-array.reject.c",
+  "declarations/tentative-array/typedef-after-omitted-bound-array.reject.c",
+  "declarations/tentative-array/typedef-before-omitted-bound-array.reject.c",
   "external-int/qualifier-conflict.reject.c",
   "external-int/rank-conflict.reject.c",
   "external-int/signedness-conflict.reject.c",
@@ -1599,6 +1624,11 @@ related = [3420]
 tags = ["unspecified", "conditional"]
 note = "Automatic-storage VLA objects are conditional. Variably modified types and parameter declarations adjusted to pointers remain required. See 6.10.10.4."
 tests = [
+  "declarations/tentative-array/incomplete-size.reject.c",
+  "declarations/tentative-array/omitted-bound-array-declaration-only.accept.c",
+  "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
+  "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
+  "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
   "expressions/static-uint-array/negative-bound.reject.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "variably-modified/file-scope-vm-pointer.reject.c",
@@ -2069,6 +2099,14 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "declarations/tentative-array/cpp-peer.run.c",
+  "declarations/tentative-array/incomplete-size.reject.c",
+  "declarations/tentative-array/omitted-bound-array-c-peer.run.c",
+  "declarations/tentative-array/omitted-bound-array-declaration-only.accept.c",
+  "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
+  "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
+  "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
+  "declarations/tentative-array/scalar-name-control.accept.c",
   "external-int/duplicate-definition.reject.c",
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
