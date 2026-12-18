@@ -162,9 +162,9 @@ void initialized_definition() {
         "restoring the initialized definition reproduces the cold native object");
 }
 
-// N3096 §§6.5.3.3 and 6.7.10. The rejections below include valid C
-// outside the initial signed literal subset, not just invalid programs.
-void initializer_subset() {
+// N3096 §§6.3.1.3, 6.5.3.3 and 6.7.10. The supported targets
+// use low bits for conversions to an unrepresentable signed value.
+void initializer_conversions() {
   pl::Session session;
   source(session, "extern signed int first = +0x1fL;\nint limit = -2147483648;\n");
   auto& in = session.interners();
@@ -174,20 +174,131 @@ void initializer_subset() {
         unit.variables[0].init == ast::int_value(in, ast::x86_64_linux, int_type, 31) &&
         unit.variables[1].init == ast::int_value(in, ast::x86_64_linux, int_type, -2147483648LL),
         "evaluate the written unary sign after assigning the ordinary literal type, including INT_MIN");
-  for (const auto& [text, token] : std::array{
-           std::pair{"int packet_limit = 2147483648;", "2147483648"},
-           std::pair{"int packet_limit = -2147483649;", "-"},
-           std::pair{"int packet_limit = 0x80000000;", "0x80000000"},
-           std::pair{"int packet_limit = 7U;", "7U"},
-           std::pair{"int packet_limit = 7 + 3;", "+"},
-           std::pair{"int packet_limit = (3);", "("},
-           std::pair{"int packet_limit = {3};", "{"},
-           std::pair{"static int packet_limit = 1U;", "1U"}}) {
+  for (const auto& [text, value] : std::array{
+           std::pair{"int packet_limit = 2147483648;", -2147483648LL},
+           std::pair{"int packet_limit = -2147483649;", 2147483647LL},
+           std::pair{"int packet_limit = 0x80000000;", -2147483648LL},
+           std::pair{"int packet_limit = 7U;", 7LL},
+           std::pair{"int packet_limit = 7 + 3;", 10LL},
+           std::pair{"int packet_limit = (3);", 3LL},
+           std::pair{"static int packet_limit = 1U;", 1LL}}) {
     source(session, text);
-    const auto& rejected = session.get<pl::TuFront>(tu);
-    check(rejected.has_errors() && rejected.messages.size() == 1 &&
-          rejected.messages.front().offset == std::string_view(text).find(token) &&
-          !session.get<pl::Tu>({tu}).object, text);
+    const auto& current = session.get<pl::TuUnit>(tu);
+    check(!current.front_failed && current.variables.size() == 1 &&
+          current.variables.front().init == ast::int_value(in, ast::x86_64_linux, int_type, value) &&
+          session.get<pl::Tu>({tu}).object, text);
+  }
+}
+
+// N3096 §§6.2.2, 6.2.8 and 6.9.2. Check the initializer bytes
+// independently of the frontend's interned constant representation.
+void initialized_integer_layout() {
+  namespace obj = ycxx::obj;
+  using S = obj::standard_section;
+  struct Case {
+    std::string_view text;
+    S section;
+    bool local;
+    std::vector<std::uint8_t> bytes;
+  };
+  const std::array cases{
+      Case{"const unsigned char x = 511;", S::rodata, false, {255}},
+      Case{"const int x; extern const int x;", S::rodata, false, {0, 0, 0, 0}},
+      Case{"static const short x; extern const short x = -2;", S::rodata, true, {254, 255}},
+      Case{"static bool x = 256;", S::data, true, {1}},
+      Case{"unsigned short x = {};", S::bss, false, {0, 0}},
+      Case{"unsigned x = -3;", S::data, false, {253, 255, 255, 255}},
+      Case{"const unsigned long long x = (1ULL << 63) | 0x1234U;", S::rodata, false, {52, 18, 0, 0, 0, 0, 0, 128}}};
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session session;
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = target;
+    for (const auto& [text, kind, local, bytes] : cases) {
+      const auto description = std::format("{}: {}", target->triple, text);
+      session.set_source(tu, "value.c", std::string(text), "value.o", {}, config);
+      const auto& native = session.get<pl::Tu>({tu}).object;
+      check(native && native->symbols.size() == 1 && native->symbols.front().section, description);
+      if (!native || native->symbols.size() != 1 || !native->symbols.front().section) continue;
+      const auto& symbol = native->symbols.front();
+      const auto& section = native->sections[*symbol.section];
+      const auto expected = obj::section::standard(kind);
+      check(symbol.name_view() == (target == &ast::aarch64_darwin ? "_x" : "x") &&
+            symbol.bind == (local ? obj::binding::local : obj::binding::global) && symbol.offset == 0 &&
+            section.segment == expected.segment && section.name == expected.name &&
+            section.size() == bytes.size() && section.align_log2 == std::countr_zero(bytes.size()) &&
+            (kind == S::bss ? section.is_zerofill() : section.bytes == bytes), description);
+    }
+  }
+}
+
+// C §6.2.2 and C++ [basic.link]. Taking the address requires storage
+// in both languages. Only C gives this plain const object external linkage.
+void const_linkage() {
+  using enum ycxx::lex::SourceStandard;
+  pl::Session warm;
+  for (const auto standard : {c23, cxx26, c23}) {
+    pp::Config config;
+    config.standard = standard;
+    config.target = &ast::x86_64_linux;
+    warm.set_source(tu, "constant.h", "const int limit = 7 * 6; const int *address(void) { return &limit; }",
+                    "constant.o", {}, config);
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    const auto item = std::ranges::find(unit.entities, std::string_view("limit"), &pl::Entity::name);
+    const auto& native = warm.get<pl::Tu>({tu}).object;
+    check(item != unit.entities.end() &&
+          item->linkage == (standard == c23 ? ast::Linkage::external : ast::Linkage::internal) &&
+          native && std::ranges::any_of(native->symbols, [&](const auto& symbol) {
+            return symbol.defined() && symbol.name_view().contains("limit") &&
+                   symbol.bind == (standard == c23 ? ycxx::obj::binding::global : ycxx::obj::binding::local);
+          }), "a language-only edit changes the const object's linkage");
+  }
+}
+
+// N3096 §§6.5.7 and 6.6. Keep all inputs except compatibility fixed
+// across the first edits, then select an invalid and a skipped operation.
+void resident_initializers() {
+  using enum ast::Compatibility;
+  const auto probe = [](pl::Session& session, ast::Compatibility mode, std::string text, bool valid) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &ast::x86_64_linux;
+    session.set_source(tu, "shift.c", text, "shift.o", {}, config);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto native = session.get<pl::Tu>({tu}).object;
+    if (valid) {
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      const auto expected = text.contains('?') ? 12LL : -2147483648LL;
+      check(!front.has_errors() && native && unit.variables.size() == 1 &&
+            unit.variables.front().init == ast::int_value(session.interners(), ast::x86_64_linux,
+                                                         ast::Builtin::int_, expected), text);
+    } else {
+      check(front.has_errors() && front.messages.size() == 1 &&
+            front.messages.front().offset == text.find("= ") + 2 &&
+            front.messages.front().text.contains(mode == ast::Compatibility::clang
+                                                    ? "unsigned integer overflow" : ": signed integer overflow") &&
+            !native, text);
+    }
+    return native;
+  };
+  pl::Session warm;
+  for (const auto mode : {clang, spec, clang, gcc, clang}) {
+    pl::Session cold;
+    const auto text = "int x = 1 << 31;";
+    check(probe(warm, mode, text, mode == clang) == probe(cold, mode, text, mode == clang),
+          "the same sign-bit initializer agrees in cold and resident compilation");
+  }
+  for (const auto mode : {spec, gcc, clang}) {
+    const auto repaired = "int x = 0 ? 1 / 0 : 12;";
+    const auto first = probe(warm, mode, repaired, true);
+    pl::Session failed;
+    const auto overflow = "int x = 4 << 30;";
+    check(probe(warm, mode, overflow, false) == probe(failed, mode, overflow, false),
+          "overflow beyond the unsigned range fails in every mode");
+    pl::Session cold;
+    check(first && probe(warm, mode, repaired, true) == first && probe(cold, mode, repaired, true) == first,
+          "an invalid edit clears output and repair restores the initial bytes");
   }
 }
 
@@ -707,7 +818,10 @@ int main() {
   main_object();
   tentative_definition();
   initialized_definition();
-  initializer_subset();
+  initializer_conversions();
+  initialized_integer_layout();
+  const_linkage();
+  resident_initializers();
   visible_global_reads();
   nested_global_reads();
   aliased_object();
