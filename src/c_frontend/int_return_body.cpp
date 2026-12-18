@@ -216,8 +216,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                  std::move(value.error().message)});
     return *value;
   };
-  const auto array_initializer = [&](ast::NameId name, ast::QualType element, u32& pos, bool is_static)
+  const auto array_initializer = [&](ast::LocalRec& local, u32& pos, bool is_static)
       -> std::expected<Initializer, IntReturnBodyError> {
+    const auto element = local.type;
     // N3096 §§6.7.6.2, 6.7.10. Check the target and expansion budget
     // before materializing elements, including a large unwritten tail.
     ++pos;
@@ -254,12 +255,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(pos) != r_square) return failure(unsupported_local_declarator, pos);
     }
     ++pos;
+    // N3096 §§6.2.1/7, 6.7.10. Within a designator sizeof sees
+    // the newly declared array. An inferred bound remains incomplete
+    // until the closing brace, even after an earlier designator.
+    sema::Types types(in, target);
+    local.type = count ? types.array(element, count) : types.array_unknown(element);
     if (is_static && (kind(pos) != equal || kind(pos + 1) != l_brace))
       return failure(expected_static_array_initializer, pos + (kind(pos) == equal));
     if (kind(pos) == semi || kind(pos) == comma) {
       if (!count) return failure(missing_local_initializer, pos);
       remaining_elements -= count;
-      return Initializer{sema::Types(in, target).array(element, count)};
+      return Initializer{local.type};
     }
     if (kind(pos) == eof || kind(pos) == r_brace) return failure(expected_semicolon, pos);
     if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
@@ -274,13 +280,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
       if (is_static) {
         ++pos;  // Closing brace of a checked positional list.
-        const auto type = sema::Types(in, target).array(element, count);
-        return Initializer{.type = type, .constant = complete_static_integer_array(in, target, type, constants)};
+        return Initializer{.type = local.type, .constant = complete_static_integer_array(in, target, local.type, constants)};
       }
-      if (!count) count = u32(elements.size());
-      if (!count) return failure(unsupported_local_initializer, pos);
+      if (!count) {
+        if (elements.empty()) return failure(unsupported_local_initializer, pos);
+        count = u32(elements.size());
+        local.type = types.array(element, count);
+      }
       remaining_elements -= count;
-      const auto type = sema::Types(in, target).array(element, count);
+      const auto type = local.type;
       elements.resize(count);
       if (std::ranges::find(elements, ast::Child{}) != elements.end()) {
         const auto zero = builder.add(ast::ValueInit{{value_type, ast::ValueCategory::prvalue, 0}}, 1);
@@ -355,7 +363,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         // Restrict each expression to one literal and an optional unary
         // operator. No evaluation order is observable in this shared InitList.
         if (sema::arithmetic_prefix_operator(kind(pos))) ++pos;
-        if (kind(pos) == identifier && name_at(pos) == name) return failure(self_initializer, pos);
+        if (kind(pos) == identifier && name_at(pos) == local.name) return failure(self_initializer, pos);
         if (kind(pos) != int_lit && kind(pos) != char_lit) return failure(unsupported_local_initializer, pos);
         ++pos;
         const auto value = analyze_int_expression(in, builder, target, region, begin + start, begin + pos);
@@ -479,7 +487,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (scope.nested) scope.previous.emplace_back(name, prior);
       slots.insert_or_assign(name, index);
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
-      const auto init = array ? array_initializer(name, type, pos, is_static)
+      const auto init = array ? array_initializer(locals[index], pos, is_static)
                               : scalar_initializer(name, type, pos, is_static);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);

@@ -515,7 +515,7 @@ private:
           if (slot && *slot < calls_->locals.size()) {
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
-            if (ast::is_array(in_, type) && local.decl != ast::NodeId::none)
+            if (ast::is_array(in_, type) && (unevaluated_ || local.decl != ast::NodeId::none))
               return array_identifier(int_local_designator(builder_, type, *slot).node, type);
             // A scalar is in scope in its own initializer. sizeof needs
             // its type even where an evaluated read would be rejected.
