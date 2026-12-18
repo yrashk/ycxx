@@ -87,6 +87,7 @@ bool invalid_constant_operand(IntExpressionProblem problem) {
     case expected_conditional_colon:
     case invalid_assignment_target:
     case invalid_pointer_compound:
+    case invalid_pointer_order:
     case invalid_update_target:
     case incomplete_sizeof_type: return true;
     default: return false;

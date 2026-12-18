@@ -321,6 +321,7 @@ private:
             case E::nested_too_deeply:
             case E::invalid_assignment_target:
             case E::invalid_pointer_compound:
+            case E::invalid_pointer_order:
             case E::invalid_update_target:
             case E::expected_generic_open_paren:
             case E::expected_generic_comma:
