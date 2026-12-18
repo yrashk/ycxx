@@ -28,10 +28,9 @@ std::optional<CommonBinaryOperator> common_binary_operator(lex::Tk kind) {
     case Tk::lessequal: return ordinary(relational, Cpp::le);
     case Tk::greater: return ordinary(relational, Cpp::gt);
     case Tk::greaterequal: return ordinary(relational, Cpp::ge);
-    // Reserve the rank without selecting C++ ordered shifts for C. The C
-    // reader rejects both tokens until unsequenced shift lowering is available (#3505).
-    case Tk::lessless: return CommonBinaryOperator{shift, Cpp::shl, std::monostate{}};
-    case Tk::greatergreater: return CommonBinaryOperator{shift, Cpp::shr, std::monostate{}};
+    // Only [expr.shift] sequences the left operand before the right.
+    case Tk::lessless: return CommonBinaryOperator{shift, Cpp::shl, ast::BinaryOp::shl};
+    case Tk::greatergreater: return CommonBinaryOperator{shift, Cpp::shr, ast::BinaryOp::shr};
     case Tk::plus: return ordinary(additive, Cpp::add);
     case Tk::minus: return ordinary(additive, Cpp::sub);
     case Tk::star: return ordinary(multiplicative, Cpp::mul);

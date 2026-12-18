@@ -361,7 +361,8 @@ int main() {
           "exactly the token budget reaches the empty return diagnostic");
   }
 
-  auto check_typed_return = [&](std::string_view expression, ast::Builtin common, ir::Op op, bool nsw) {
+  auto check_typed_return = [&](std::string_view expression, ast::Builtin result, ir::Op op, bool nsw,
+                                std::optional<ast::Builtin> count = std::nullopt) {
     const auto input = pp::preprocess(std::format("int answer(void) {{ return {}; }}", expression), "typed.c");
     const auto body = analyze(input.region);
     check(input.diags.empty() && body, expression);
@@ -369,7 +370,7 @@ int main() {
     const auto locals = in.ast.get<ast::Compound>(body->tree);
     const auto statement = in.ast.children(locals.stmts).front();
     const auto ret = in.ast.get<ast::Return>(statement.id);
-    const auto type = ast::builtin(in, common);
+    const auto type = ast::builtin(in, result);
     check(in.ast.is<ast::ImplicitConversion>(ret.value.id), "the int return has its own conversion node");
     if (in.ast.is<ast::ImplicitConversion>(ret.value.id)) {
       const auto c = in.ast.get<ast::ImplicitConversion>(ret.value.id);
@@ -391,11 +392,12 @@ int main() {
     const auto op_id = ir::NodeId(operation - body_ir.nodes.begin());
     const auto operands = body_ir.operands_of(op_id);
     const auto operation_value = body_ir.results_of(op_id).front();
-    check(operands.size() == 2 && std::ranges::all_of(operands, [&](ir::ValueId operand) {
-            return body_ir.value(operand).type == ir::Ty::of(type);
-          }) && body_ir.value(operation_value).type == ir::Ty::of(type) &&
-          ((operation->flags & ir::bit(ir::Flag::nsw)) != 0) == nsw,
-          "L1 arithmetic uses the common type and attaches nsw only to signed arithmetic");
+    const auto rhs = count ? ast::builtin(in, *count) : type;
+    check(operands.size() == 2 && body_ir.value(operands[0]).type == ir::Ty::of(type) &&
+          body_ir.value(operands[1]).type == ir::Ty::of(rhs) && body_ir.value(operation_value).type == ir::Ty::of(type) &&
+          ((operation->flags & ir::bit(ir::Flag::nsw)) != 0) == nsw &&
+          ((operation->flags & ir::bit(ir::Flag::nonnegative_lhs)) != 0) == (op == ir::Op::shl && nsw),
+          "L1 retains independently promoted shift counts and the signed left shift preconditions");
     const auto returned = body_ir.operands_of(ir::NodeId(body_ir.nodes.size() - 1));
     if (returned.size() == 2) {
       const auto& value = body_ir.value(returned[1]);
@@ -412,6 +414,12 @@ int main() {
   check_typed_return("4294967295U + 1U", ast::Builtin::unsigned_int, ir::Op::add, false);
   check_typed_return("1L + 2U", ast::Builtin::long_, ir::Op::add, true);
   check_typed_return("1LL * 2UL", ast::Builtin::unsigned_long_long, ir::Op::mul, false);
+
+  // N3096 §6.5.7. Only signed left shift needs the nonnegative operand check.
+  check_typed_return("1L << 2U", ast::Builtin::long_, ir::Op::shl, true, ast::Builtin::unsigned_int);
+  check_typed_return("1U << 3ULL", ast::Builtin::unsigned_int, ir::Op::shl, false, ast::Builtin::unsigned_long_long);
+  check_typed_return("8L >> 2U", ast::Builtin::long_, ir::Op::ashr, false, ast::Builtin::unsigned_int);
+  check_typed_return("8U >> 2LL", ast::Builtin::unsigned_int, ir::Op::lshr, false, ast::Builtin::long_long);
 
   struct ComparisonCase {
     std::string_view expression;
@@ -1258,7 +1266,6 @@ int main() {
   expect_failure("int f(void) { while (0) { int n=0; } return n; }", c23::IntExpressionProblem::unresolved_identifier, 13);
   expect_failure("int f(void) { int x = 1; return x += 1; }", c23::IntExpressionProblem::unsupported_infix_operator, 8);
   expect_failure("int f(void) { static int x = 1; return x; }", IntReturnBodyProblem::unsupported_statement, 1);
-  expect_failure("int f(void) { return 1 << 2; }", c23::IntExpressionProblem::unsupported_infix_operator, 3);
   expect_failure("int f(void) { return 1uz; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
   expect_failure("int f(void) { return 9223372036854775808; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
   expect_failure("int f(void) { return 1 }", IntReturnBodyProblem::expected_semicolon, 3);

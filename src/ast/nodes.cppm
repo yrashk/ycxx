@@ -62,7 +62,7 @@ struct Unary {
 };
 
 // The binary operators whose operands are unsequenced ([intro.execution]).
-enum class BinaryOp : u8 { mul, div, rem, add, sub, lt, gt, le, ge, eq, ne, bit_and, bit_xor, bit_or };
+enum class BinaryOp : u8 { mul, div, rem, add, sub, lt, gt, le, ge, eq, ne, bit_and, bit_xor, bit_or, shl, shr };
 
 struct Binary {
   static constexpr u8 rewritten_three_way = 0x80;  // The built-in comparison with a synthesized zero.

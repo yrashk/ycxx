@@ -819,6 +819,12 @@ tags = ["implementation-defined"]
 tests = [
   "bit-precise/promotions-and-conversions.run.c",
   "procedural/crc32.run.c",
+  "expressions/shifts/negative-left-in-ice.reject.c",
+  "expressions/shifts/shift-ice.accept.c",
+  "expressions/shifts/shift-unevaluated.accept.c",
+  "expressions/shifts/shift-widths.run.c",
+  "expressions/shifts/wide-count-in-ice.reject.c",
+  "expressions/shifts/width-count-in-ice.reject.c",
 ]
 
 [[clauses]]
@@ -950,6 +956,11 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "expressions/shifts/negative-left-in-ice.reject.c",
+  "expressions/shifts/shift-ice.accept.c",
+  "expressions/shifts/shift-unevaluated.accept.c",
+  "expressions/shifts/wide-count-in-ice.reject.c",
+  "expressions/shifts/width-count-in-ice.reject.c",
   "initialization/aggregate-designators.run.c",
 ]
 
@@ -1166,6 +1177,13 @@ id = "6.7.12"
 title = "Static assertions"
 scope = "leaf"
 owner = 3421
+tests = [
+  "expressions/shifts/negative-left-in-ice.reject.c",
+  "expressions/shifts/shift-ice.accept.c",
+  "expressions/shifts/shift-unevaluated.accept.c",
+  "expressions/shifts/wide-count-in-ice.reject.c",
+  "expressions/shifts/width-count-in-ice.reject.c",
+]
 
 [[clauses]]
 id = "6.7.13.1"

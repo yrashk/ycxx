@@ -137,6 +137,30 @@ int main() {
     literal(add->rhs.id, 2, unsigned_int);
   }
 
+  // N3096 §6.5.7, N3220 §6.5.8. Promote each operand independently,
+  // preserve the left type, and leave operand evaluation unsequenced.
+  if (const auto shift = binary(normalize("'A' << 3ULL"), ast::BinaryOp::shl, 3)) {
+    check(shift->lhs.at == 0 && shift->rhs.at == 2, "shift operands retain their written positions");
+    literal(shift->lhs.id, 65);
+    literal(shift->rhs.id, 3, unsigned_long_long);
+  }
+  if (const auto shift = binary(normalize("1U << 3LL"), ast::BinaryOp::shl, 3, unsigned_int)) {
+    literal(shift->lhs.id, 1, unsigned_int);
+    literal(shift->rhs.id, 3, long_long);
+  }
+  if (const auto shift = binary(normalize("1L >> 1U"), ast::BinaryOp::shr, 3, long_)) {
+    literal(shift->lhs.id, 1, long_);
+    literal(shift->rhs.id, 1, unsigned_int);
+  }
+  if (const auto bitwise = binary(normalize("1 & 2 << 3"), ast::BinaryOp::bit_and, 5)) {
+    check(bitwise->rhs.at == 2, "a shift binds more tightly than bitwise AND");
+    binary(bitwise->rhs.id, ast::BinaryOp::shl, 3);
+  }
+  if (const auto shift = binary(normalize("15 >> 2 >> 1"), ast::BinaryOp::shr, 5)) {
+    binary(shift->lhs.id, ast::BinaryOp::shr, 3);
+    literal(shift->rhs.id, 1);
+  }
+
   // N3096 §6.5.5. Multiplicative operators group left and use the common arithmetic type.
   if (const auto product = binary(normalize("19U / 3 % 2 * 4"), ast::BinaryOp::mul, 7, unsigned_int)) {
     check(product->rhs.at == 6, "the product follows both division and remainder");
@@ -291,10 +315,10 @@ int main() {
   expect_failure("(2+3", IntExpressionProblem::expected_close_paren, 4);
   expect_failure("(2/)", IntExpressionProblem::expected_expression, 3);
   expect_failure("2 % 3.0", IntExpressionProblem::unsupported_literal_type, 2);
-  expect_failure("2<<3", IntExpressionProblem::unsupported_infix_operator, 1);
+  expect_failure("2 <<", IntExpressionProblem::expected_expression, 2);
   expect_failure("1 < 2 &&", IntExpressionProblem::expected_expression, 4);
   expect_failure("1 || absent", IntExpressionProblem::unresolved_identifier, 2);
-  expect_failure("1 & 2 << 3", IntExpressionProblem::unsupported_infix_operator, 3);
+  expect_failure("1 & 2 << 3.0", IntExpressionProblem::unsupported_literal_type, 4);
   expect_failure("2 |", IntExpressionProblem::expected_expression, 2);
   expect_failure("2 ^ 1.0", IntExpressionProblem::unsupported_literal_type, 2);
   expect_failure("1 < 2.0", IntExpressionProblem::unsupported_literal_type, 2);
@@ -346,6 +370,9 @@ int main() {
   expect_width(chain(depth_limit), full_width, "128 flat additions retain their complete source range");
   expect_failure(chain(depth_limit + 1), IntExpressionProblem::nested_too_deeply, full_width);
   expect_failure(chain(4096), IntExpressionProblem::nested_too_deeply, full_width);
+  expect_width(chain(depth_limit, ">>"), full_width, "128 shifts retain their complete source range");
+  expect_failure(chain(depth_limit + 1, ">>"), IntExpressionProblem::nested_too_deeply, full_width);
+  expect_failure("1<<" + surround("1", depth_limit), IntExpressionProblem::nested_too_deeply, 1);
   expect_width(chain(depth_limit, "=="), full_width, "conversion of comparison results adds no source nesting");
   expect_failure(chain(depth_limit + 1, "=="), IntExpressionProblem::nested_too_deeply, full_width);
 

@@ -427,7 +427,7 @@ private:
     if (!left) return left;
     while (const auto op = sema::common_binary_operator(kind())) {
       const auto precedence = std::to_underlying(op->precedence);
-      if (precedence < minimum_precedence || std::holds_alternative<std::monostate>(op->c_op)) break;
+      if (precedence < minimum_precedence) break;
       const u32 right_at = ++pos_;
       u32 right_depth = 0;
       auto right = binary(right_depth, precedence + 1);
@@ -462,11 +462,13 @@ private:
       }
       const bool comparison = op->precedence == BinaryPrecedence::equality ||
                               op->precedence == BinaryPrecedence::relational;
-      // The unqualified int object operands and ordinary integer values always have a
-      // common type (N3096 and N3220 §6.3.1.8). Read objects before converting to that type.
-      const auto type = *ast::usual_arithmetic(in_, target_, left->type, right->type);
+      // Shifts promote independently and return the promoted left type
+      // (N3096 §6.5.7, N3220 §6.5.8). Other arithmetic uses §6.3.1.8.
+      const bool shift = op->precedence == BinaryPrecedence::shift;
+      const auto type = shift ? ast::promoted(in_, target_, left->type)
+                              : *ast::usual_arithmetic(in_, target_, left->type, right->type);
       const auto lhs = convert_int_expression(builder_, *left, type);
-      const auto rhs = convert_int_expression(builder_, *right, type);
+      const auto rhs = convert_int_expression(builder_, *right, shift ? ast::promoted(in_, target_, right->type) : type);
       const auto result_type = comparison ? ast::builtin(in_, ast::Builtin::bool_) : type;
       const ast::ExprInfo info{result_type, ast::ValueCategory::prvalue, 0};
       // The operands are unsequenced, and the shared signed lowering carries their overflow

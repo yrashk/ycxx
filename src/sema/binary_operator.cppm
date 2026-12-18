@@ -16,7 +16,7 @@ enum class BinaryPrecedence : unsigned {
 struct CommonBinaryOperator {
   BinaryPrecedence precedence;
   Sema::BinOp cpp_op;
-  std::variant<ast::BinaryOp, ast::OrderedOp, std::monostate> c_op;
+  std::variant<ast::BinaryOp, ast::OrderedOp> c_op;
 };
 
 // N3096 §6.5.3.3 and [expr.unary.op]. The operand constraints, promotions

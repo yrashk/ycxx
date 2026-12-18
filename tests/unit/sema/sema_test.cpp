@@ -626,7 +626,7 @@ void common_binary_operator_table() {
     Tk token;
     Precedence precedence;
     CppOp cpp;
-    std::variant<BinaryOp, OrderedOp, std::monostate> c;
+    std::variant<BinaryOp, OrderedOp> c;
   };
   constexpr std::array operators{
       Operator{Tk::star, Precedence::multiplicative, CppOp::mul, BinaryOp::mul},
@@ -634,9 +634,8 @@ void common_binary_operator_table() {
       Operator{Tk::percent, Precedence::multiplicative, CppOp::rem, BinaryOp::rem},
       Operator{Tk::plus, Precedence::additive, CppOp::add, BinaryOp::add},
       Operator{Tk::minus, Precedence::additive, CppOp::sub, BinaryOp::sub},
-      // The public shared table identifies C shifts before the C AST represents them.
-      Operator{Tk::lessless, Precedence::shift, CppOp::shl, std::monostate{}},
-      Operator{Tk::greatergreater, Precedence::shift, CppOp::shr, std::monostate{}},
+      Operator{Tk::lessless, Precedence::shift, CppOp::shl, BinaryOp::shl},
+      Operator{Tk::greatergreater, Precedence::shift, CppOp::shr, BinaryOp::shr},
       Operator{Tk::less, Precedence::relational, CppOp::lt, BinaryOp::lt},
       Operator{Tk::greater, Precedence::relational, CppOp::gt, BinaryOp::gt},
       Operator{Tk::lessequal, Precedence::relational, CppOp::le, BinaryOp::le},
@@ -655,7 +654,7 @@ void common_binary_operator_table() {
           std::format("the common operator '{}' has the standard rank and both identities", lex::spelling(token)));
     // [expr.shift], [expr.log.and], [expr.log.or] require sequencing in C++.
     const auto op = sema::Sema::unsequenced_binary_op(cpp);
-    const auto* expected = std::get_if<BinaryOp>(&c);
+    const auto* expected = precedence == Precedence::shift ? nullptr : std::get_if<BinaryOp>(&c);
     check(expected ? op == *expected : op == std::nullopt,
           std::format("the unsequenced AST mapping for '{}'", lex::spelling(token)));
   }
