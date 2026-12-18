@@ -377,13 +377,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!base) return failure(pos, unsupported_declarator);
       const auto* previous = find_object(name);
       if (internal) {
-        // Let the common compatibility check diagnose a changed element
-        // type or qualifier with both declaration sites.
         const bool table_element = (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
                                    element == ast::builtin(in, *base, ast::Cv::const_);
-        if (!table_element && !(previous && previous->linkage == ast::Linkage::internal &&
-                                in.types.is<ast::TArray>(previous->type)))
+        if (!table_element) {
+          // A previous internal array necessarily has an admitted element.
+          // Diagnose the conflict before constructing an invalid type such as void[1].
+          if (previous && previous->linkage == ast::Linkage::internal && in.types.is<ast::TArray>(previous->type))
+            return failure(name_token, incompatible_object_type,
+                           ast::Loc{source_item, previous->first_bound.value_or(previous->first_token)});
           return failure(pos, unsupported_declarator);
+        }
         if (kind(pos + 1) == r_square) {
           const bool complete = previous && previous->first_bound;
           if (kind(pos + 2) == equal) {
