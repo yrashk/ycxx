@@ -1347,24 +1347,36 @@ void static_short_array_tentatives(const ast::Target& target, ast::Compatibility
         "repair restores the original local array, first site and zero bytes");
 }
 
-void static_short_array_initializers(const ast::Target& target, ast::Compatibility mode) {
+void static_table_initializers(const ast::Target& target, ast::Compatibility mode, ast::Builtin kind) {
   namespace obj = ycxx::obj;
   constexpr pl::TuId first{0}, second{1};
   constexpr auto left = "/c23-static-initializer/left.c";
   constexpr auto right = "/c23-static-initializer/right.c";
   constexpr auto header_path = "/c23-static-initializer/payload.h";
-  const std::string aliases = "typedef unsigned short Code;\ntypedef Code Slot;\n";
-  const std::string tentative = "static const Slot table[8];\n";
-  const std::string definition = "static const unsigned short table[8] = { PAYLOAD };\n";
-  const std::string original = aliases + tentative + definition;
-  const std::string reversed = "\n" + aliases + definition + tentative;
-  constexpr auto partial = "-1, -1U, +0x10001UL, -18446744073709551615ULL, 0x1234, 65536,";
-  constexpr auto precise = "65535U, 65535, 1, +1LL, 0x1234, 0, 0, 0";
-  constexpr auto changed = "-1U, +2UL, -18446744073709551615ULL";
-  using Elements = std::array<std::uint16_t, 8>;
-  constexpr Elements expected{65535, 65535, 1, 1, 0x1234, 0, 0, 0};
-  constexpr Elements changed_values{65535, 2, 1, 0, 0, 0, 0, 0};
-  constexpr Elements zeros{};
+  const bool byte = kind == ast::Builtin::unsigned_char;
+  const std::string spelling = byte ? "unsigned char" : "unsigned short";
+  const std::string aliases = "typedef " + spelling + " Code;\ntypedef Code Slot;\n";
+  const auto declarations = [&](unsigned extent, bool definition_first) {
+    const auto tentative = std::format("static const Slot table[{}];\n", extent);
+    const auto definition = std::format("static const {} table[{}] = {{ PAYLOAD }};\n",
+                                        definition_first ? "Slot" : spelling, extent);
+    return definition_first ? "\n" + aliases + definition + tentative : aliases + tentative + definition + tentative;
+  };
+  const auto count = byte ? 19u : 8u;
+  const auto original = declarations(count, false);
+  const auto reversed = declarations(count, true);
+  const auto partial = byte ? "255U, 256, -1, +17L, 0x182U, -18446744073709551615ULL,"
+                            : "-1, -1U, +0x10001UL, -18446744073709551615ULL, 0x1234, 65536,";
+  const auto precise = byte ? "255, 0, 255, 17, 130, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0"
+                            : "65535U, 65535, 1, +1LL, 0x1234, 0, 0, 0";
+  const auto changed = byte ? "255U, 256, -1, +17L, 0x183U, -18446744073709551615ULL,"
+                            : "-1U, +2UL, -18446744073709551615ULL";
+  using Elements = std::vector<std::uint16_t>;
+  auto expected = byte ? Elements{255, 0, 255, 17, 130, 1} : Elements{65535, 65535, 1, 1, 0x1234};
+  auto changed_values = byte ? Elements{255, 0, 255, 17, 131, 1} : Elements{65535, 2, 1};
+  expected.resize(count);
+  changed_values.resize(count);
+  const Elements zeros(count);
   const bool elf = target.object_format == ast::ObjectFormat::elf;
   const bool amd64 = elf && target.architecture == ast::Architecture::x86_64;
   const auto install = [&](pl::Session& session, pl::TuId unit, std::string_view path, std::string text,
@@ -1390,12 +1402,13 @@ void static_short_array_initializers(const ast::Target& target, ast::Compatibili
     std::vector<std::uint8_t> bytes;
     for (const auto word : words) {
       bytes.push_back(static_cast<std::uint8_t>(word));
-      bytes.push_back(static_cast<std::uint8_t>(word >> 8));
+      if (!byte) bytes.push_back(static_cast<std::uint8_t>(word >> 8));
     }
     return symbol.name_view() == (elf ? "table" : "_table") && symbol.bind == obj::binding::local &&
         !symbol.weak && symbol.offset == 0 &&
         section.segment == "__TEXT" && section.name == "__const" && !section.is_zerofill() &&
-        section.bytes == bytes && section.relocs.empty() && section.align_log2 >= (amd64 ? 4 : 1);
+        section.bytes == bytes && section.relocs.empty() &&
+        section.align_log2 == (amd64 && bytes.size() >= 16 ? 4 : byte ? 0 : 1);
   };
   struct Snapshot {
     ast::Fp128 entity, value;
@@ -1410,12 +1423,12 @@ void static_short_array_initializers(const ast::Target& target, ast::Compatibili
     // Ordinary ELF imports preserve the section extent. The symbol size is a writer input (#422).
     if (sema.has_errors() || sema.unit.variables.size() != 1 || !native.errors.empty() || !native.object ||
         !bytes_match(*native.object, words) ||
-        (elf && native.object->symbols.front().object_size != words.size() * sizeof(Elements::value_type)))
+        (elf && native.object->symbols.front().object_size != words.size() * target[kind].size))
       return std::nullopt;
     const auto& variable = sema.unit.variables.front();
     const auto entity = std::ranges::find(sema.unit.entities, variable.entity, &pl::Entity::id);
     if (entity == sema.unit.entities.end() || entity->name != "table" || entity->lang != ast::LangLinkage::c ||
-        entity->linkage != ast::Linkage::internal || !variable.at || variable.init == ast::ConstId::none)
+        entity->linkage != ast::Linkage::internal || !variable.at || variable.align != 0 || variable.init == ast::ConstId::none)
       return std::nullopt;
     const auto found = std::ranges::find_if(sema.declared, [&](const auto& symbol) {
       return symbol.first == variable.entity;
@@ -1423,14 +1436,14 @@ void static_short_array_initializers(const ast::Target& target, ast::Compatibili
     if (found == sema.declared.end()) return std::nullopt;
     const auto first_site = session.byte_offset(unit, found->second);
     const auto definition_site = session.byte_offset(unit, *variable.at);
-    if (first_site != text.find("table") || definition_site != text.find("table[8] =")) return std::nullopt;
+    if (first_site != text.find("table") || definition_site != text.rfind("table", text.find(" = {"))) return std::nullopt;
     auto& in = session.interners();
     const auto type = in.canonical(entity->type);
     if (!in.types.is<ast::TArray>(type) || !in.same_type(type, variable.type) ||
         !in.values.is<ast::VAggregate>(variable.init)) return std::nullopt;
     const auto array = in.types.get<ast::TArray>(type);
     const auto value = in.values.get<ast::VAggregate>(variable.init);
-    const auto element_type = ast::builtin(in, ast::Builtin::unsigned_short);
+    const auto element_type = ast::builtin(in, kind);
     if (value.type != type || array.elem != ast::with_cv(element_type, ast::Cv::const_) ||
         array.bound == ast::ConstId::none || ast::int_bits(in, array.bound) != ast::Bits128{words.size(), 0} ||
         in.seqs.size(value.elems) != words.size()) return std::nullopt;
@@ -1474,7 +1487,7 @@ void static_short_array_initializers(const ast::Target& target, ast::Compatibili
   check(initial && edited && edited->entity == initial->entity && edited->value != initial->value &&
         edited->object != initial->object && edited == inspect(cold, first, original, changed_values) &&
         sibling && inspect(warm, second, original, expected) == sibling,
-        "a shorter edited initializer recomputes the entire zero tail and leaves another root unchanged");
+        "an edited initializer recomputes the entire zero tail and leaves another root unchanged");
 
   header(warm, reversed);
   const auto reordered = inspect(warm, first, reversed, changed_values);
@@ -1484,12 +1497,43 @@ void static_short_array_initializers(const ast::Target& target, ast::Compatibili
         reordered->first_site == reordered->definition_site && reordered == inspect(cold, first, reversed, changed_values),
         "putting the definition before the tentative keeps storage and selects the moved definition site");
 
+  if (byte) {
+    // AMD64 psABI §3.1.2 applies at 16 bytes. Both Arm targets retain
+    // the natural byte alignment, as does AMD64 below the threshold.
+    for (const auto extent : {16u, 15u, 11u}) {
+      const auto smaller = declarations(extent, true);
+      auto words = changed_values;
+      words.resize(extent);
+      header(warm, smaller);
+      const auto resized = inspect(warm, first, smaller, words);
+      pl::Session fresh;
+      header(fresh, smaller);
+      install(fresh, first, left, root(changed));
+      check(reordered && resized && resized->entity == reordered->entity && resized->value != reordered->value &&
+            resized == inspect(fresh, first, smaller, words),
+            "a bound edit recomputes the full aggregate and target alignment in a resident session");
+    }
+  }
+
   header(warm, original);
   install(warm, first, left, root("0"));
   const auto zero_value = inspect(warm, first, original, zeros);
   check(initial && zero_value && zero_value->entity == initial->entity &&
         zero_value->definition_site == initial->definition_site,
         "an explicit all-zero list keeps its distinct definition site and full aggregate");
+
+  const auto only_tentative = aliases + std::format("static const {} table[{}];\nstatic const Slot table[{}];\n",
+                                                    spelling, count, count);
+  header(warm, only_tentative);
+  const auto& tentative = warm.get<pl::TuSema>(first);
+  const auto& native = warm.get<pl::Tu>({first});
+  check(initial && !tentative.has_errors() && tentative.unit.variables.size() == 1 &&
+        warm.interners().entities.fp(tentative.unit.variables.front().entity) == initial->entity &&
+        tentative.unit.variables.front().init == ast::ConstId::none && tentative.unit.variables.front().at &&
+        warm.byte_offset(first, *tentative.unit.variables.front().at) == only_tentative.find("table") &&
+        native.object && native.errors.empty() && bytes_match(*native.object, zeros),
+        "removing the initializer leaves one tentative definition at the first name with zero bytes");
+  header(warm, original);
 
   const auto rejects = [&](std::string_view text, std::size_t offset, std::string_view reason,
                            unsigned earlier_line = 0, unsigned earlier_column = 0) {
@@ -1502,39 +1546,45 @@ void static_short_array_initializers(const ast::Target& target, ast::Compatibili
             message.notes.front().source->file == left && message.notes.front().source->first.line == earlier_line &&
             message.notes.front().source->first.column == earlier_column));
   };
-  constexpr std::string_view declarator = "static const unsigned short table";
+  const auto declarator = "static const " + spelling + " table";
   const auto array_failure = [&](std::string_view suffix, std::string_view token, std::string_view reason) {
-    return rejects(std::string(declarator) + std::string(suffix), declarator.size() + suffix.find(token), reason);
+    return rejects(declarator + std::string(suffix), declarator.size() + suffix.find(token), reason);
   };
   check(array_failure("[2] = {1, 2, -3};\n", "-3", "excess elements in C array initializer"),
         "report the sign of the first excess initializer");
   check(array_failure("[2] = {1,,2};\n", ",2", "expected a C array initializer element") &&
         array_failure("[2] = {1 2};\n", "2}", "expected ',' or '}' after C array initializer element"),
         "diagnose malformed separators at the unexpected token");
+  check(array_failure("[] = {17};\n", "[", "C static const array initializer currently needs a written bound"),
+        "an initialized internal array still requires a written extent");
   check(array_failure("[1] = {1, [0] = 7};\n", "[0]",
-                      "C static const unsigned short array initializer currently needs a nonempty braced list of ordinary integer literals"),
+                      "C static const array initializer currently needs a nonempty braced list of ordinary integer literals"),
         "a later valid designator is explicitly deferred even after all positional elements");
   check(array_failure("[1] = {-18446744073709551615};\n", "184467",
                       "unsupported C integer literal in array initializer"),
         "an unsupported signed decimal magnitude cannot gain a candidate type from its minus sign");
 
-  const auto repeated = std::string(declarator) + "[2];\n" + std::string(declarator) + "[2] = {1};\n" +
-      std::string(declarator) + "[2];\n" + std::string(declarator) + "[2] = {2};\n";
+  const auto repeated = declarator + "[2];\n" + declarator + "[2] = {1};\n" +
+      declarator + "[2];\n" + declarator + "[2] = {2};\n";
   const auto name_column = static_cast<unsigned>(declarator.find("table") + 1);
   check(rejects(repeated, repeated.rfind("table"), "redefinition of initialized C object", 2, name_column),
         "a duplicate definition identifies the prior initializer through an intervening tentative");
-  const auto type_conflict = std::string(declarator) + "[2];\nstatic unsigned short table[2] = {1};\n";
-  const auto bound_conflict = std::string(declarator) + "[2];\n" + std::string(declarator) + "[3] = {1};\n";
+  const auto type_conflict = declarator + "[2];\nstatic " + spelling + " table[2] = {1};\n";
+  const auto other_type = byte ? "unsigned short" : "unsigned char";
+  const auto width_conflict = declarator + "[2];\nstatic const " + other_type + " table[2] = {1};\n";
+  const auto bound_conflict = declarator + "[2];\n" + declarator + "[3] = {1};\n";
   constexpr auto incompatible = "incompatible declarations of C object";
   check(rejects(type_conflict, type_conflict.rfind("table"), incompatible, 1, name_column) &&
+        rejects(width_conflict, width_conflict.rfind("table"), incompatible, 1, name_column) &&
         rejects(bound_conflict, bound_conflict.rfind("table"), incompatible, 1, name_column),
-        "qualification and extent conflicts report the previous written declaration before normalization");
+        "qualification, element type and extent conflicts report the previous written declaration before normalization");
 
   install(warm, first, left, root(partial));
-  check(initial && inspect(warm, first, original, expected) == initial,
+  check(initial && inspect(warm, first, original, expected) == initial &&
+        sibling && inspect(warm, second, original, expected) == sibling,
         "repair restores the previous source sites, aggregate and native data");
 
-  install(warm, first, "/c23-static-initializer/narrowing.cpp", "static const unsigned short table[2] = {-1};\n",
+  install(warm, first, "/c23-static-initializer/narrowing.cpp", declarator + "[2] = {-1};\n",
           ycxx::lex::SourceStandard::cxx26);
   const auto& narrowed = warm.get<pl::TuFront>(first);
   check(narrowed.has_errors() && std::ranges::any_of(narrowed.messages, [](const auto& message) {
@@ -1731,7 +1781,8 @@ int main() {
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
       static_short_array_tentatives(*target, mode);
-      static_short_array_initializers(*target, mode);
+      static_table_initializers(*target, mode, ast::Builtin::unsigned_short);
+      static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
     }
   source_order_of_definitions();
