@@ -7,6 +7,7 @@ import ycxx.ast;
 import ycxx.engine;
 import ycxx.ir;
 import ycxx.irgen;
+import ycxx.obj;
 import ycxx.pipeline;
 import ycxx.pp;
 import ycxx.unit;
@@ -391,6 +392,66 @@ extern "C" {
   }
 }
 
+// AMD64 psABI §3.1.2 aligns an array variable of at least 16 bytes, without
+// changing its type alignment ([expr.alignof]) or the layout of a member.
+void static_array_placement() {
+  namespace obj = ycxx::obj;
+  using S = obj::standard_section;
+  const std::string source = R"cpp(
+using Row = unsigned short[8];
+struct Packet { char tag; Row row; };
+static_assert(alignof(Row) == 2 && sizeof(Packet) == 18);
+struct Cache { mutable int value; };
+extern "C" {
+  extern const unsigned char prefix[13] = {1};
+  extern const unsigned short table[8] = {};
+  extern const unsigned short matrix[3][3] = {{1}};
+  unsigned char bytes[15] = {1};
+  unsigned char writable[16] = {2};
+  const int *slots[2];
+  extern const volatile int registers[4] = {3};
+  extern const Cache caches[4] = {{4}, {3}, {2}, {1}};
+  int next_value();
+  extern const int startup[4] = {next_value()};
+}
+)cpp";
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session session;
+    ycxx::pp::Config config;
+    config.target = target;
+    const pl::TuId tu{0};
+    session.set_source(tu, "arrays.cpp", source, "arrays.o", {}, config);
+    const auto& result = session.get<pl::Tu>({tu});
+    check(result.object.has_value(), pl::Tu::errors(result));
+    if (!result.object) continue;
+    const auto& o = *result.object;
+    auto placement = [&](std::string_view name, S kind, unsigned size) {
+      const auto spelled = target == &ast::aarch64_darwin ? std::format("_{}", name) : std::string(name);
+      const auto label = std::format("{}: {}", target->triple, name);
+      const auto sym = std::ranges::find(o.symbols, std::string_view(spelled), &obj::symbol::name_view);
+      check(sym != o.symbols.end() && sym->defined(), label);
+      if (sym == o.symbols.end() || !sym->defined()) return;
+      const auto& section = o.sections[*sym->section];
+      const auto expected = obj::section::standard(kind);
+      check(section.segment == expected.segment && section.name == expected.name &&
+            sym->offset + size <= section.size(), label);
+      if (target == &ast::x86_64_linux && size >= 16)
+        check(section.align_log2 >= 4 && sym->offset % 16 == 0, label);
+    };
+    // A short prefix in each initialized section exposes missing padding.
+    placement("prefix", S::rodata, 13);
+    placement("table", S::rodata, 16);
+    placement("matrix", S::rodata, 18);
+    placement("bytes", S::data, 15);
+    placement("writable", S::data, 16);
+    // [basic.type.qualifier], [dcl.type.cv], [basic.start.dynamic].
+    placement("slots", S::bss, 16);
+    placement("registers", S::data, 16);
+    placement("caches", S::data, 16);
+    placement("startup", S::bss, 16);
+  }
+}
+
 void dependent_result_mangling() {
   const std::string source = R"cpp(
 namespace detail {
@@ -553,6 +614,7 @@ int main(int argc, char** argv) {
   calls_and_globals();
   hello();
   address_constants();
+  static_array_placement();
   dependent_result_mangling();
   configured_importer_inputs();
   unsupported_is_an_error();
