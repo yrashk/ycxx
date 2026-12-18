@@ -411,7 +411,7 @@ private:
     using enum IntExpressionProblem;
     const u32 begin = pos_;
     BuiltinSpecifiers specs;
-    while (specs.add(kind(), pos_, calls_ ? calls_->lookup_typedef : std::nullopt)) ++pos_;
+    type_specifiers(specs, pos_);
     const auto resolved = specs.resolve(in_);
     if (!resolved) return std::unexpected(IntExpressionError{resolved.error().token, invalid_generic_type});
     if (!*resolved || kind() == Tk::star || kind() == Tk::l_square || kind() == Tk::l_paren)
@@ -725,12 +725,19 @@ private:
     return integer_literal(target_.size_type, layout->size, pos_ - begin);
   }
 
+  // N3096 §§6.7.7–8. A type-name in sizeof, _Generic or a cast observes the
+  // same ordinary identifier scope. Leave a hidden typedef unconsumed.
+  void type_specifiers(BuiltinSpecifiers& specs, u32& next) {
+    const auto lookup = calls_ ? calls_->lookup_typedef : std::nullopt;
+    while (next < end_ && specs.add(region_.tokens[next].kind, next, lookup)) ++next;
+  }
+
   Expression sizeof_type(u32& depth, BuiltinSpecifiers& specs) {
     using enum IntExpressionProblem;
     const u32 begin = pos_;
     const u32 type_at = begin + 2;
     pos_ = type_at + 1;  // The lookahead already consumed the first specifier.
-    while (specs.add(kind(), pos_, calls_ ? calls_->lookup_typedef : std::nullopt)) ++pos_;
+    type_specifiers(specs, pos_);
     const auto type = specs.resolve(in_);
     if (!type) return failure_at(type.error().token, invalid_sizeof_type);
     if (!*type) return failure(invalid_sizeof_type);
@@ -779,20 +786,22 @@ private:
         BuiltinSpecifiers specs;
         u32 next = pos_ + 1;
         using enum IntExpressionProblem;
-        while (next < end_ && specs.add(region_.tokens[next].kind, next)) {
-          if (specs.qualifiers() != ast::Cv::none) return failure_at(next, unsupported_body_int_cast_type);
-          ++next;
-        }
+        type_specifiers(specs, next);
         if (next == pos_ + 1) break;
         const auto type = specs.resolve(in_);
         if (!type) return failure_at(type.error().token, unsupported_body_int_cast_type);
         if (!*type) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
-        auto destination = **type;
-        if (ast::is_void(in_, destination) && next < end_ && region_.tokens[next].kind == Tk::star) {
+        auto destination = in_.canonical(**type);
+        if (destination == ast::builtin(in_, ast::Builtin::void_) && next < end_ &&
+            region_.tokens[next].kind == Tk::star) {
           destination = ast::pointer_to(in_, destination);
           ++next;
-        } else if (!ast::is_integral(*ast::builtin_of(in_, destination))) {
-          return failure_at(pos_ + 1, unsupported_body_int_cast_type);
+        } else {
+          const auto base = ast::builtin_of(in_, destination);
+          if (!base || !ast::is_integral(*base)) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
+          // The cast produces an integer value, never a qualified lvalue
+          // (N3096 §§6.3.2.1, 6.5.4). Keep the written extent below.
+          destination = ast::without_cv(destination);
         }
         if (next == end_ || region_.tokens[next].kind != Tk::r_paren) {
           if (next < end_ && (region_.tokens[next].kind == Tk::star || region_.tokens[next].kind == Tk::l_square))
