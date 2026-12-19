@@ -6885,6 +6885,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   constructor call's for a class with constructors, and one with a destructor is materialized and
   destroyed at the end of the full-expression ([class.temporary]/4, #3718,
   `tests/own/initialization/assign-braced-class.run.cpp`).
+- `x = {}` also resets an ordinary class whose assignment candidates are its defaulted copy
+  and move operators. Copy-list-initialization forms the temporary before ordinary overload
+  resolution. Braced assignment with introduced or other competing overloads follows in #329.
+  [#3138](https://github.com/yrashk/ycxx/issues/3138)
 - What is still unsupported is a limit: "the implicit assignment of 'C' is not supported yet",
   an error also in a requires-expression (`sema::is_limit`). A class whose layout needs virtual
   base support keeps it.

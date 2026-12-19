@@ -295,6 +295,10 @@ On macOS, programs can use implicit copy and move assignment, which assign each 
 with its own operator, an array element by element, also in class templates and local classes.
 [#360](https://github.com/yrashk/ycxx/issues/360)
 
+An ordinary class with only its own defaulted copy and move assignment candidates can reset an
+object with `object = {}`. Copy-list-initialization forms the value assigned to the object.
+[#3138](https://github.com/yrashk/ycxx/issues/3138)
+
 ## new and delete
 
 The facts in this section apply on macOS unless they name another platform.
