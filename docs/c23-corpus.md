@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 406 C23 cases
-(13 preprocessing, 19 acceptance, 179 rejection and 195 execution) and 20
+The [standalone runner][#3502] discovers 422 C23 cases
+(13 preprocessing, 26 acceptance, 186 rejection and 197 execution) and 20
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 404 distinct fixtures to 97 clause entries. These include
-402 standalone C cases and two multi-source directories,
+The inventory maps 420 distinct fixtures to 97 clause entries. These include
+418 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -339,6 +339,10 @@ the test or a skipped right operand in `0 && !p` avoids that read (#3928).
 Pointer ordering cases use positions within one array, including one past
 the end. Independent call counters allow either operand order. The equality
 control distinguishes comparison with a void pointer from ordering.
+
+Omitted-bound array tests distinguish declaration-only objects from tentative
+definitions. Separate C and C++ consumers check zero initialization and writes.
+An earlier sizeof operand still sees an incomplete type.
 
 ## Procedural C workloads
 

@@ -3,8 +3,11 @@ import ycxx.ast;
 import ycxx.ir;
 import ycxx.lex;
 import ycxx.obj;
+import ycxx.obj.elf;
+import ycxx.obj.macho;
 import ycxx.pipeline;
 import ycxx.pp;
+import ycxx.trace;
 import ycxx.unit;
 
 namespace ast = ycxx::ast;
@@ -89,6 +92,126 @@ void tentative_definition() {
   check(!reverted.has_errors() && reverted.declared.size() == 2 && reverted.declared.front().first == survey &&
         reverted_object && reverted_object->symbols.empty(),
         "removing the tentatives removes the native definition and keeps the first declaration");
+}
+
+// N3096 §6.9.2/2,5 and N3220 §6.9.3/2,5. The first tentative
+// declaration supplies storage only after all declarations have been seen.
+void omitted_tentative_array(const ast::Target& target, ast::Compatibility mode) {
+  namespace obj = ycxx::obj;
+  const bool elf = target.object_format == ast::ObjectFormat::elf;
+  const auto install = [&](pl::Session& session, std::string text, bool cpp = false) {
+    pp::Config config;
+    config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, cpp ? "tentative.cpp" : "tentative.c", std::move(text), "tentative.o", {}, config);
+  };
+  const std::string decl = "extern int stamps[];\n";
+  const std::string definition = decl + "int stamps[];\n" + decl + "int stamps[];\n";
+  pl::Session warm;
+  auto& in = warm.interners();
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto incomplete = ast::array_of(in, target, int_type);
+  const auto bound = ast::int_value(in, target, ast::builtin(in, target.size_type), 1);
+  const auto complete = ast::array_of(in, target, int_type, bound);
+
+  install(warm, decl);
+  const auto& before = warm.get<pl::TuSema>(tu);
+  if (before.has_errors() || before.unit.entities.size() != 1) {
+    check(false, "publish the array declaration before a tentative definition exists");
+    return;
+  }
+  const auto entity = before.unit.entities.front().id;
+  const auto& empty = warm.get<pl::Tu>({tu}).object;
+  check(before.unit.entities.front().type == incomplete && before.unit.variables.empty() &&
+        empty && empty->symbols.empty(), "the incomplete extern array allocates no native storage");
+
+  install(warm, definition);
+  const auto& sema = warm.get<pl::TuSema>(tu);
+  check(!sema.has_errors() && sema.declared.size() == 1 && sema.unit.entities.size() == 1 &&
+        sema.unit.variables.size() == 1 && sema.unit.entities.front().id == entity &&
+        sema.unit.entities.front().type == complete && sema.unit.entities.front().lang == ast::LangLinkage::c &&
+        sema.unit.entities.front().linkage == ast::Linkage::external &&
+        warm.byte_offset(tu, sema.declared.front().second) == decl.find("stamps"),
+        "publish a completed array with its original identity, language linkage and declaration site");
+  if (sema.unit.variables.size() == 1) {
+    const auto& variable = sema.unit.variables.front();
+    check(variable.entity == entity && variable.type == complete && variable.init == ast::ConstId::none &&
+          variable.at && warm.byte_offset(tu, *variable.at) == decl.size() + 4,
+          "publish a single zero-initialized array definition at the first tentative name");
+  }
+
+  const auto layout = [&](const obj::object& object) {
+    if (object.symbols.size() != 1) return false;
+    const auto& symbol = object.symbols.front();
+    if (!symbol.section || *symbol.section >= object.sections.size()) return false;
+    const auto& section = object.sections[*symbol.section];
+    return symbol.name_view() == (elf ? "stamps" : "_stamps") && symbol.bind == obj::binding::global &&
+           !symbol.weak && symbol.offset == 0 && section.is_zerofill() && section.zerofill_size == 4 &&
+           section.align_log2 == 2;
+  };
+  const auto image = [&](pl::Session& session) -> std::optional<std::vector<std::uint8_t>> {
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    // Mach-O has no per-symbol extent. Its lone allocation must occupy
+    // precisely the four zero-fill bytes checked by layout.
+    if (!object || !layout(*object) || (elf && object->symbols.front().object_size != 4)) return std::nullopt;
+    if (!elf) return obj::macho::write_object(*object);
+    auto bytes = obj::elf::write_object(*object);
+    if (!bytes) return std::nullopt;
+    return std::move(*bytes);
+  };
+  const auto initial = image(warm);
+  if (!initial) {
+    check(false, std::format("emit one aligned strong four-byte zero-fill array on {}", target.triple));
+    return;
+  }
+  const auto decoded = elf ? obj::elf::read_object(*initial, "tentative.o")
+                           : obj::macho::read_object(*initial, "tentative.o");
+  check(decoded && layout(*decoded), "the serialized array retains its external name, section and alignment");
+
+  const auto moved = "\n" + definition;
+  install(warm, moved);
+  const auto& relocated = warm.get<pl::TuSema>(tu);
+  check(relocated.declared.size() == 1 && relocated.unit.variables.size() == 1 &&
+        relocated.unit.variables.front().entity == entity && relocated.unit.variables.front().at &&
+        warm.byte_offset(tu, relocated.declared.front().second) == moved.find("stamps") &&
+        warm.byte_offset(tu, *relocated.unit.variables.front().at) == moved.find("stamps", 1 + decl.size()),
+        "moving unchanged tokens relocates both array anchors without rebinding the name");
+
+  const auto conflict = decl + "int stamps;\n";
+  install(warm, conflict);
+  const auto& error = warm.get<pl::TuFront>(tu);
+  check(error.has_errors() && !error.messages.empty() && error.messages.front().offset == conflict.rfind("stamps") &&
+        !warm.get<pl::Tu>({tu}).object, "a scalar conflict cannot retain the last good array object");
+
+  install(warm, decl);
+  const auto& reverted = warm.get<pl::TuSema>(tu);
+  const auto& reverted_object = warm.get<pl::Tu>({tu}).object;
+  check(!reverted.has_errors() && reverted.unit.entities.size() == 1 && reverted.unit.variables.empty() &&
+        reverted.unit.entities.front().id == entity && reverted.unit.entities.front().type == incomplete &&
+        reverted_object && reverted_object->symbols.empty(),
+        "removing the tentative declarations removes storage and restores the incomplete type");
+
+  // [dcl.array], [dcl.link]. The C++ declaration never defines a
+  // tentative object. An explicit bound and initializer supply storage.
+  install(warm, "extern \"C\" { extern int stamps[]; }", true);
+  const auto& cpp_decl = warm.get<pl::Tu>({tu}).object;
+  check(cpp_decl && cpp_decl->symbols.empty(), "an incomplete C-linkage declaration in C++ allocates nothing");
+  install(warm, "extern \"C\" { int stamps[1] = {}; }", true);
+  check(image(warm).has_value(), "explicit C++ array storage has the same target layout and C name");
+
+  install(warm, definition);
+  pl::Session cold;
+  install(cold, definition);
+  ycxx::trace::Live capture;
+  cold.get<pl::Tu>({tu}, &capture);
+  const auto events = capture.take();
+  check(std::ranges::any_of(events, [](const ycxx::trace::Event& event) {
+    return event.kind == "TuSema" && !event.running && event.span.file.ends_with("tentative.c") &&
+           ycxx::trace::json_line(event).contains(R"("outcome":"executed")");
+  }), "the completed C translation unit uses the normal semantic query and JSON source span");
+  check(initial && image(warm) == initial && image(cold) == initial,
+        "restoring the tentative definition reproduces the original object bytes in resident and cold sessions");
 }
 
 void initialized_definition() {
@@ -1114,8 +1237,10 @@ int main() {
   resident_static_locals();
   cpp_static_local_controls();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
-    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      omitted_tentative_array(*target, mode);
       static_block_uint_arrays(*target, mode);
+    }
   source_order_of_definitions();
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");

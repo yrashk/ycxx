@@ -1130,6 +1130,107 @@ void static_local_objects() {
         in.ast.get<ast::LocalRef>(result.lhs.id).local == 0, "leaving the nested block restores the outer static");
 }
 
+// N3096 §6.9.2/2,5 and N3220 §6.9.3/2,5. A tentative bound is completed only at the end of the TU.
+void file_scope_tentative_int_arrays() {
+  using Problem = c23::TranslationUnitProblem;
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  constexpr auto file = "/c23-unit/tentative-array.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source = "extern int rows[];\nint rows[];\nextern int rows[];\n"
+                                      "int rows[];\nextern int unused[];\n";
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto incomplete = ast::array_of(in, target, int_type);
+  const auto one = ast::int_value(in, target, ast::builtin(in, target.size_type), 1);
+  const auto complete = ast::array_of(in, target, int_type, one);
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, file);
+    std::vector<ast::QualType> bound_types;
+    const auto bind = [&](ast::NameId name, ast::QualType type, ast::Linkage linkage) {
+      check(linkage == ast::Linkage::external, "both omitted-bound names have external linkage");
+      bound_types.push_back(type);
+      return in.entities.add<ast::EntityId>(ast::mix(ast::seed(file), in.names.fp(name)));
+    };
+    const auto accepted = c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, input.region,
+                                                        &arena, {}, false, c23::BindFileIntObject(bind));
+    const bool two_objects = input.diags.empty() && accepted && accepted->objects.size() == 2;
+    check(two_objects && bound_types == std::vector{incomplete, incomplete},
+          "bind both direct int array names with their incomplete type");
+    if (two_objects) {
+      const auto& rows = accepted->objects[0];
+      const auto& unused = accepted->objects[1];
+      check(rows.type == complete && rows.linkage == ast::Linkage::external && rows.first_tentative && !rows.initializer &&
+            input.region.site(rows.first_token).offset == source.find("rows") &&
+            input.region.site(*rows.first_tentative).offset == source.find("rows", source.find('\n')),
+            "only the tentative definition acquires the one-element target bound and retains both name sites");
+      check(unused.type == incomplete && unused.entity != rows.entity && !unused.first_tentative && !unused.initializer,
+            "the extern-only array stays incomplete");
+    }
+    const auto standalone = pp::preprocess(session, "int bare[];", file);
+    const auto bare = analyze(standalone.region);
+    check(bare && bare->objects.size() == 1 && bare->objects[0].type == complete &&
+          bare->objects[0].first_tentative == bare->objects[0].first_token,
+          "complete a bare tentative definition without any preceding extern");
+    for (const auto& [text, expected] : std::array{
+             std::pair{std::string_view{"int rows[]; int rows;"}, Problem::incompatible_object_type},
+             std::pair{std::string_view{"int rows; int rows[];"}, Problem::incompatible_object_type},
+             std::pair{std::string_view{"int rows[]; int rows(void);"}, Problem::object_name_conflict},
+             std::pair{std::string_view{"int rows[]; typedef int rows;"}, Problem::object_name_conflict},
+             std::pair{std::string_view{"int rows(void); int rows[];"}, Problem::object_name_conflict},
+             std::pair{std::string_view{"typedef int rows; int rows[];"}, Problem::object_name_conflict},
+         }) {
+      const auto conflicting = pp::preprocess(session, text, file);
+      const auto rejected = analyze(conflicting.region);
+      const auto* reason = rejected ? nullptr : std::get_if<Problem>(&rejected.error().failure);
+      check(reason && *reason == expected && rejected.error().previous &&
+            conflicting.region.site(rejected.error().at.offset).offset == text.rfind("rows") &&
+            conflicting.region.site(rejected.error().previous->offset).offset == text.find("rows"), text);
+    }
+    for (const auto& [text, token] : std::array{
+             std::pair{"int rows[3];", "["}, std::pair{"int rows[] = {1};", "="},
+             std::pair{"static int rows[];", "["}, std::pair{"const int rows[];", "["},
+             std::pair{"char rows[];", "["}, std::pair{"int *rows[];", "["},
+             std::pair{"int rows[], other[];", ","}, std::pair{"typedef int Int; Int rows[];", "["}}) {
+      const auto outside = pp::preprocess(session, text, file);
+      const auto rejected = analyze(outside.region);
+      const auto* reason = rejected ? nullptr : std::get_if<Problem>(&rejected.error().failure);
+      check(reason && *reason == Problem::unsupported_declarator &&
+            outside.region.site(rejected.error().at.offset).offset == std::string_view(text).find(token), text);
+    }
+    constexpr std::string_view element =
+        "extern int rows[]; unsigned long bytes(void) { return sizeof rows[0]; } int rows[];";
+    const auto use = pp::preprocess(session, element, file);
+    const auto sized = analyze(use.region);
+    check(sized && sized->objects.size() == 1 && sized->objects.front().type == complete &&
+          sized->functions.size() == 1 && sized->functions.front().definition, element);
+    if (sized && sized->functions.size() == 1 && sized->functions.front().definition) {
+      const auto expr = returned_expression(in, *sized->functions.front().definition);
+      check(in.ast.is<ast::Literal>(expr) &&
+            in.ast.get<ast::Literal>(expr).value == ast::int_value(in, target, target.size_type, 4),
+            "sizeof an element of the incomplete array uses int layout without reading storage");
+    }
+    for (const auto operand : {"rows", "(rows)"}) {
+      const auto text = std::format("int rows[]; int read(void) {{ return sizeof {}; }}", operand);
+      const auto prior = pp::preprocess(session, text, file);
+      const auto rejected = analyze(prior.region);
+      const auto* body = rejected ? nullptr : std::get_if<c23::IntReturnBodyError>(&rejected.error().failure);
+      check(body && has_return_problem(*body, c23::IntExpressionProblem::incomplete_sizeof_type) &&
+            prior.region.site(rejected.error().at.offset).offset == text.rfind(operand),
+            "sizeof before the end of the TU cannot observe the later one-element completion");
+    }
+  }
+}
+
 // N3096 §§6.2.5, 6.2.7, 6.3.2.1 and 6.9.2. Compatible declarations
 // describe one object. Reading it preserves its exact type before promotion.
 void typed_file_objects() {
@@ -1213,6 +1314,7 @@ int main() {
   file_scope_assertions();
   direct_call_statements();
   sizeof_typedef_names();
+  file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();
   file_scope_initializers();

@@ -473,6 +473,16 @@ private:
     return value;
   }
 
+  // N3096 §6.3.2.1. Preserve the source-point type for sizeof even
+  // when the pointer to the first element has a known, complete type.
+  Expression array_identifier(ast::NodeId object, ast::QualType type) {
+    const auto value = ast::adjust_parameter(in_, type);
+    if (!admitted_call_pointer(in_, value)) return failure(IntExpressionProblem::unsupported_identifier_operand);
+    ++pos_;
+    const auto node = builder_.add(ast::builtin_conversion(object, ast::ConversionKind::array_to_pointer, value), 1);
+    return IntExpression{node, value, ast::ValueCategory::prvalue, type};
+  }
+
   Expression primary(u32& depth) {
     using enum IntExpressionProblem;
     switch (kind()) {
@@ -491,16 +501,8 @@ private:
           if (slot && *slot < calls_->locals.size()) {
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
-            if (ast::is_array(in_, type) && local.decl != ast::NodeId::none) {
-              const auto value = ast::adjust_parameter(in_, type);
-              if (!admitted_call_pointer(in_, value))
-                return failure(unsupported_identifier_operand);
-              const auto object = int_local_designator(builder_, type, *slot);
-              const auto conversion = ast::ConversionKind::array_to_pointer;
-              ++pos_;
-              const auto node = builder_.add(ast::builtin_conversion(object.node, conversion, value), 1);
-              return IntExpression{node, value, ast::ValueCategory::prvalue, type};
-            }
+            if (ast::is_array(in_, type) && local.decl != ast::NodeId::none)
+              return array_identifier(int_local_designator(builder_, type, *slot).node, type);
             // A scalar is in scope in its own initializer. sizeof needs
             // its type even where an evaluated read would be rejected.
             if (unevaluated_ && (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type))) {
@@ -516,6 +518,11 @@ private:
             return failure(index.error());
           const auto object = (*calls_->lookup_object)(name);
           if (!object) return failure(unresolved_identifier);
+          // Type-check file-scope arrays in unevaluated operands only.
+          // sizeof_value checks completeness after grouping or subscripting.
+          if (unevaluated_ && ast::is_array(in_, object->info.type))
+            return array_identifier(builder_.add(*object, 1), object->info.type);
+          if (!admitted_integer_object(in_, object->info.type)) return failure(unsupported_identifier_operand);
           ++pos_;
           // Keep the lvalue until its context applies conversion (N3096 §§6.5.1/3, 6.3.2.1/2).
           return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};

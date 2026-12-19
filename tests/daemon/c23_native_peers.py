@@ -436,10 +436,10 @@ int main() {
 """
 
 
-def compile_c_object(world, part):
+def compile_c_object(world, part, profile='spec'):
     work = world.scope
     obj = work / f'ycxx-{part}.o'
-    args = [TARGET, '-std=c23', '-nostdinc', '-c', f'{part}.c', '-o', obj.name]
+    args = [TARGET, '-std=c23', f'-fcompat={profile}', '-nostdinc', '-c', f'{part}.c', '-o', obj.name]
     for env in (world.cold, world.daemon):
         obj.unlink(missing_ok=True)
         result = world.cxx(args, work, env)
@@ -447,7 +447,59 @@ def compile_c_object(world, part):
         if env is world.cold:
             reference = obj.read_bytes()
         else:
-            assert obj.read_bytes() == reference, part
+            assert obj.read_bytes() == reference, (part, profile)
+    return obj
+
+
+# N3096 §6.9.2p2,p5 (#3790). An omitted bound becomes one only when
+# the translation unit contains a tentative definition.
+def tentative_arrays(world, readelf):
+    work = world.scope
+    providers = {}
+    for profile in ('spec', 'gcc', 'clang'):
+        original = {}
+        for define in (False, True, False, True):
+            tentative = 'int rows[];\n' if define else ''
+            (work / 'rows.c').write_text('extern int rows[];\n' + tentative + 'extern int rows[];\n')
+            obj = compile_c_object(world, 'rows', profile)
+            image = obj.read_bytes()
+            original.setdefault(define, image)
+            assert image == original[define], (profile, define)
+            rows = native(work, readelf, '-Ws', obj.name).splitlines()
+            entries = [row.split() for row in rows if row.split()[-1:] == ['rows']]
+            if not define:
+                assert not entries, (profile, entries)
+                continue
+            symbol, = entries
+            assert int(symbol[1], 16) == 0 and symbol[2:6] == ['4', 'OBJECT', 'GLOBAL', 'DEFAULT'], symbol
+            sections = native(work, readelf, '-WS', obj.name).splitlines()
+            section, = [line.partition(']')[2].split() for line in sections
+                        if line.partition(']')[0].strip(' [') == symbol[6]]
+            assert section[:2] == ['.bss', 'NOBITS'] and int(section[4], 16) == 4 and section[-1] == '4', section
+        providers[profile] = f'rows-{profile}.o'
+        obj.replace(work / providers[profile])
+    return providers
+
+
+def consume_arrays(world, compiler, standard, flags, providers):
+    work = world.scope
+    # Force a fresh load after the store even under peer optimization.
+    (work / 'read-rows.c').write_text('''extern int rows[];
+int main(void) {
+    volatile int *p = rows;
+    if (p[0] != 0) return 1;
+    p[0] = 42;
+    return p[0];
+}
+''')
+    native(work, compiler, standard, '-O2', '-pedantic-errors', '-fPIE', *flags,
+           '-c', 'read-rows.c', '-o', 'read-rows.o')
+    for profile, provider in providers.items():
+        inputs = [provider, 'read-rows.o']
+        native(work, compiler, '-no-pie', *inputs, '-o', 'system')
+        execute(work / 'system', 42)
+        driver_image(world, work, profile, ['-nostdlib', *inputs], work / 'native')
+        execute(work / 'native', 42)
 
 
 def internal_objects(world, compiler, standard, flags, readelf):
@@ -519,11 +571,13 @@ def check(world, host, readelf):
         compile_c_object(world, part)
     pid = world.pid()
     symbols(work, readelf, 'ycxx')
+    providers = tentative_arrays(world, readelf)
     for compiler, standard in peers(host):
         version = native(work, compiler, '--version').splitlines()[0]
         print(compiler, version, flush=True)
         # The native ELF reader does not ingest Clang's .llvm_addrsig metadata (#489).
         flags = ['-fno-addrsig'] if 'clang' in version.lower() else []
+        consume_arrays(world, compiler, standard, flags, providers)
         internal_objects(world, compiler, standard, flags, readelf)
         for level in ('-O0', '-O2'):
             cc = [compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags]
