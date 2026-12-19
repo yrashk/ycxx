@@ -16,6 +16,21 @@ import ycxx.stack;
 
 namespace ycxx::c23 {
 
+std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
+    const ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+    ast::ConstId bound, ast::u64 element_bytes) {
+  // N3096 §6.7.6.2. A negative signed value and unsigned negation
+  // can have identical low bits but different validity as extents.
+  const auto& value = in.values.get<ast::VInt>(bound);
+  const auto size = value.bits;
+  const auto type = value.type;
+  if (ast::wide::is_zero(size) || (ast::is_signed(target, *ast::builtin_of(in, type)) && ast::is_negative(size)))
+    return std::unexpected(ArrayBoundProblem::nonpositive);
+  if (size.hi || !ast::array_size_fits(element_bytes, size.lo, ast::max_array_bytes(target, mode)))
+    return std::unexpected(ArrayBoundProblem::too_large);
+  return size.lo;
+}
+
 bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 image_bytes_per_element) {
   const auto cost = 2 * sizeof(ast::ConstId) + image_bytes_per_element;
   if (!ast::array_size_fits(cost, count, remaining)) return false;
@@ -259,16 +274,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto bound = statics->evaluate(std::nullopt, begin + bound_at, begin + pos, LookupTypedef{visible_typedef});
       if (!bound)
         return std::unexpected(IntReturnBodyError{bound.error().token, expected_static_array_bound, bound.error().detail});
-      const auto size = ast::int_bits(in, *bound);
-      const auto type = in.values.get<ast::VInt>(*bound).type;
-      if (ast::wide::is_zero(size) || (ast::is_signed(target, *ast::builtin_of(in, type)) && ast::is_negative(size)))
-        return failure(nonpositive_static_array_bound, bound_at);
       const auto bytes = target[*ast::builtin_of(in, element)].size;
-      if (size.hi || !ast::array_size_fits(bytes, size.lo, ast::max_array_bytes(target, statics->compatibility)))
-        return failure(static_array_bound_too_large, bound_at);
-      if (!charge_dense_initializer(statics->remaining_table_bytes, size.lo, bytes))
+      const auto size = fixed_array_count(in, target, statics->compatibility, *bound, bytes);
+      if (!size) return failure(size.error() == ArrayBoundProblem::nonpositive
+                                   ? nonpositive_static_array_bound : static_array_bound_too_large, bound_at);
+      if (!charge_dense_initializer(statics->remaining_table_bytes, *size, bytes))
         return failure(dense_static_array_initializer_too_large, bound_at);
-      count = u32(size.lo);
+      count = u32(*size);
     } else if (kind(pos) != r_square) {
       const auto bound = array_bound_literal(target, region, begin + pos);
       if (!bound || !fits(*bound)) return failure(unsupported_local_declarator, pos);

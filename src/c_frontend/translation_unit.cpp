@@ -182,7 +182,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
     std::optional<BindFileFunction> bind, bool hosted, std::optional<BindFileIntObject> bind_object,
-    std::optional<BindBlockStatic> bind_block_static) {
+    std::optional<BindEntity> bind_entity) {
   using ast::u32;
   using enum lex::Tk;
   using enum TranslationUnitProblem;
@@ -269,7 +269,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
   const auto lookup_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     const auto found = typedefs.find(name_at(token));
-    if (found == typedefs.end()) return std::nullopt;
+    // Array alias consumers need their own adjustment and storage rules.
+    if (found == typedefs.end() || ast::is_array(in, found->second.type)) return std::nullopt;
     return found->second.type;
   };
   FileScopeDeclarations result;
@@ -278,6 +279,41 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto find_object = [&](ast::NameId name) -> const FileScopeIntObject* {
     const auto object = object_names.find(name);
     return object == object_names.end() ? nullptr : &result.objects[object->second];
+  };
+  const auto register_entity = [&](sema::EntityRec record) {
+    if (bind_entity) return (*bind_entity)(std::move(record));
+    return sema::Entities(in, types).identity(record);
+  };
+  const auto fixed_alias = [&](ast::QualType element, u32& next)
+      -> std::expected<ast::QualType, TranslationUnitError> {
+    // N3096 §§6.6, 6.7.6.2, 6.7.8. An alias creates a type, not
+    // storage. Check the limit without allocating the corresponding image.
+    if (!admitted_integer_value(in, ast::without_cv(in.canonical(element))))
+      return failure(next, unsupported_array_typedef_element);
+    const u32 open = next++;
+    if (kind(next) == r_square) return failure(open, expected_array_typedef_bound);
+    const u32 start = next;
+    for (u32 depth = 0;; ++next) {
+      const auto token = kind(next);
+      if (token == r_square && !depth) break;
+      if (token == eof || token == semi || token == l_brace || token == r_brace)
+        return failure(next, expected_array_typedef_close_bracket);
+      if (token == l_square) ++depth;
+      if (token == r_square) --depth;
+    }
+    const auto bound = static_integer(std::nullopt, start, next, LookupTypedef{lookup_typedef});
+    if (!bound) {
+      const auto at = bound.error().token;
+      if (kind(at) == identifier && !typedefs.contains(name_at(at)) && !find_object(name_at(at)) &&
+          !functions.lookup(name_at(at)))
+        return failure(at, undeclared_array_typedef_bound_name);
+      return failure(at, unsupported_array_typedef_bound);
+    }
+    const auto count = fixed_array_count(in, target, compatibility, *bound, target[*ast::builtin_of(in, element)].size);
+    if (!count) return failure(start, count.error() == ArrayBoundProblem::nonpositive
+                                        ? nonpositive_array_typedef_bound : array_typedef_bound_too_large);
+    ++next;
+    return ast::array_of(in, target, element, *bound);
   };
   const auto object_location = [&](ast::NameId name) -> std::optional<ast::Loc> {
     if (const auto* object = find_object(name)) return ast::Loc{source_item, object->first_token};
@@ -337,7 +373,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
       // Each comma starts another declarator over the original
       // specifiers. A star and its qualifiers belong to that alias alone.
+      const auto first_alias = pos;
       for (;;) {
+        const bool first = pos == first_alias;
         auto alias_type = **type;
         if (kind(pos) == star) {
           if (!ast::builtin_of(in, alias_type)) return failure(pos, unsupported_typedef_declarator);
@@ -349,6 +387,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
         const u32 name_token = pos++;
         const auto name = name_at(name_token);
+        const bool array = kind(pos) == l_square;
+        if (array) {
+          if (!first)
+            return failure(pos, unsupported_typedef_declarator);
+          const auto fixed = fixed_alias(alias_type, pos);
+          if (!fixed) return std::unexpected(fixed.error());
+          alias_type = *fixed;
+          if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
+        }
         if (!declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
         if (const auto function = functions.lookup(name))
           return failure(name_token, ordinary_name_conflict, function->first.at);
@@ -359,11 +406,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!in.same_type(prior->second.type, alias_type))
             return failure(name_token, conflicting_typedef_type, prior->second.at);
         } else {
-          const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner),
-                                         in.names.fp(name));
-          const auto entity = in.entities.add<ast::EntityId>(identity);
-          typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{alias_type, entity}),
-                                               {source_item, name_token}});
+          const auto owner_key = ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner);
+          ast::EntityId entity;
+          if (array) {
+            // A resident world keeps immutable alias targets. Scope identity
+            // includes the canonical type so a bound edit cannot reuse it.
+            const auto canonical = in.canonical(alias_type);
+            const auto scope = register_entity({.kind = sema::EntityKind::namespace_, .lang = ast::LangLinkage::c,
+                .linkage = ast::Linkage::none, .head = ast::mix(owner_key, in.types.fp(canonical))});
+            entity = register_entity({.kind = sema::EntityKind::type_alias, .name = name,
+                .type = canonical, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = scope});
+          } else {
+            entity = in.entities.add<ast::EntityId>(ast::mix(owner_key, in.names.fp(name)));
+          }
+          const auto alias = in.intern_type(ast::STypedef{alias_type, entity});
+          typedefs.emplace(name, TypedefBinding{alias, {source_item, name_token}});
+          if (array) result.array_aliases.push_back({name, alias, entity, name_token});
         }
         if (kind(pos++) == semi) break;
       }
@@ -660,8 +718,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         static_locals.emplace_back(index, token);
         const auto origin = ast::mix(owner, in.types.fp(type));
         auto record = sema::static_local_record(local, type, entity, ordinals[local]++, ast::LangLinkage::c, origin);
-        if (bind_block_static) return (*bind_block_static)(std::move(record));
-        return sema::Entities(in, types).identity(record);
+        return register_entity(std::move(record));
       };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
@@ -718,6 +775,13 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_declarator: return "unsupported C declarator";
       case expected_typedef_name: return "expected a C typedef name";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
+      case unsupported_array_typedef_element: return "C array typedef currently requires an ordinary integer element type";
+      case expected_array_typedef_bound: return "C array typedef currently requires a written fixed bound";
+      case expected_array_typedef_close_bracket: return "expected ']' after C array typedef bound";
+      case unsupported_array_typedef_bound: return "C array typedef bound needs a supported integer constant expression";
+      case undeclared_array_typedef_bound_name: return "use of an undeclared name in a C array typedef bound";
+      case nonpositive_array_typedef_bound: return "C array typedef bound must be positive";
+      case array_typedef_bound_too_large: return "C array typedef bound exceeds the target object-size limit";
       case conflicting_typedef_type: return "conflicting types for C typedef";
       case ordinary_name_conflict: return "C typedef and function use the same name";
       case expected_object_declarator: return "expected a C object declarator after comma";
