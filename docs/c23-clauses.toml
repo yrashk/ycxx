@@ -1340,6 +1340,7 @@ title = "Logical AND operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "constant-comma/logical.run.c",
   "expressions/assignment-values/short-circuit.run.c",
   "expressions/pointer-return-guards/int-result.run.c",
   "expressions/pointer-return-guards/short-circuit.run.c",
@@ -1359,6 +1360,8 @@ title = "Logical OR operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "constant-comma/invalid-left.reject.c",
+  "constant-comma/logical.run.c",
   "expressions/assignment-values/short-circuit.run.c",
   "expressions/pointer-return-guards/int-result.run.c",
   "expressions/pointer-return-guards/short-circuit.run.c",
@@ -1378,6 +1381,10 @@ scope = "leaf"
 owner = 3421
 tests = [
   "byte-range/partial-dynamic.run.c",
+  "constant-comma/conditional.run.c",
+  "constant-comma/invalid-right.reject.c",
+  "constant-comma/nested.run.c",
+  "constant-comma/selected.reject.c",
   "expressions/assignment-values/conditional-middle.run.c",
   "expressions/conditional/conditional-integer-ice.accept.c",
   "expressions/conditional/conditional-missing-colon-semicolon.reject.c",
@@ -1532,6 +1539,12 @@ title = "Comma operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "constant-comma/conditional.run.c",
+  "constant-comma/invalid-left.reject.c",
+  "constant-comma/invalid-right.reject.c",
+  "constant-comma/logical.run.c",
+  "constant-comma/nested.run.c",
+  "constant-comma/selected.reject.c",
   "expressions/assignment-values/comma-order.run.c",
   "expressions/loop-comma/call-separators.run.c",
   "expressions/loop-comma/continue-step.run.c",
@@ -1560,6 +1573,10 @@ owner = 3421
 tags = ["implementation-defined"]
 tests = [
   "block-typedefs/static-initializer.run.c",
+  "constant-comma/conditional.run.c",
+  "constant-comma/logical.run.c",
+  "constant-comma/nested.run.c",
+  "constant-comma/selected.reject.c",
   "expressions/conditional/conditional-integer-ice.accept.c",
   "expressions/shifts/negative-left-in-ice.reject.c",
   "expressions/shifts/shift-ice.accept.c",
@@ -1958,6 +1975,9 @@ tests = [
   "block-typedefs/static-initializer.run.c",
   "byte-range/byte-conversion.run.c",
   "byte-range/partial-dynamic.run.c",
+  "constant-comma/conditional.run.c",
+  "constant-comma/logical.run.c",
+  "constant-comma/nested.run.c",
   "expressions/fixed-char-array/arrays.run.c",
   "expressions/fixed-char-array/composite.run.c",
   "expressions/fixed-char-array/prior-short.reject.c",

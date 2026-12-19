@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 550 C23 cases under `tests/own/c23`
-(13 preprocessing, 48 acceptance, 257 rejection and 232 execution) and 35
+The [standalone runner][#3502] discovers 556 C23 cases under `tests/own/c23`
+(13 preprocessing, 48 acceptance, 260 rejection and 235 execution) and 36
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 548 distinct fixtures to 97 clause entries. These include
-546 standalone C cases and two multi-source directories,
+The inventory maps 554 distinct fixtures to 97 clause entries. These include
+552 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -145,6 +145,13 @@ constants, pointed-to qualifiers and void pointers. They reject incompatible
 operands and assignment to a conditional result in C. A C++ control assigns
 through a conditional with matching pointer lvalues (N3096 §§6.3.2.3,
 6.5.15–16, N3220 §§6.3.2.3, 6.5.16 and 6.5.17.1, C++ [expr.cond]).
+
+The [constant expression fixtures](../tests/own/c23/constant-comma) check
+unevaluated comma expressions in conditional and short-circuit initializers.
+Both operands must satisfy their constraints. The right operand still
+determines the type of the comma expression. A static assertion rejects an
+evaluated comma in C and a C++ control accepts it (N3096 §§6.5.13–15,
+6.5.17 and 6.6, N3220 §§6.5.14–16, 6.5.18 and 6.6).
 
 The [file-scope declarator fixtures](../tests/own/c23/file-declarators)
 mix scalars and arrays in one declaration. They check linkage, repeated

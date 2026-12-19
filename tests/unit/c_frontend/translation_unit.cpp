@@ -90,6 +90,10 @@ void file_scope_assertions() {
       RejectedAssertion{"static_assert(1LL << 64);", Kind::evaluation, "shift count", "1LL"},
       RejectedAssertion{"static_assert(0 || (7U >> 4294967296ULL));", Kind::evaluation, "shift count", "7U"},
       RejectedAssertion{"static_assert(9U << 32ULL);", Kind::evaluation, "shift count", "9U"},
+      RejectedAssertion{"_Static_assert(1 ? 2, 3 : 4);", Kind::unsupported, "constant expression", ","},
+      RejectedAssertion{"_Static_assert(0 || (1, 2));", Kind::unsupported, "constant expression", ","},
+      RejectedAssertion{"_Static_assert(1 && (1, 2));", Kind::unsupported, "constant expression", ","},
+      RejectedAssertion{"_Static_assert(0 ? 1, missing : 2);", Kind::ineligible, "constant expression", "missing"},
       RejectedAssertion{"static_assert((1, 2));", Kind::unsupported, "constant expression", ","},
       RejectedAssertion{"int rows[]; static_assert(sizeof rows == 12); extern int rows[3];",
                         Kind::ineligible, "constant expression", "rows"},
@@ -125,6 +129,19 @@ void file_scope_assertions() {
         check(std::ranges::equal(in.seqs.elements(value.units), expected),
               "preserve the decoded ordinary string and its terminator as a shared VString");
       }
+    }
+
+    // N3096 §§6.5.13–15, 6.6/3. A skipped comma stays inside the
+    // conditional's middle arm even when a message follows the condition.
+    for (const std::string_view input : {
+             R"(_Static_assert(0 ? 1, 2 : 13, "selected");)",
+             "_Static_assert(1 ? 0 ? 3, 4 : 1 : (5, 6));",
+             "_Static_assert(1 || (1, 2));",
+             "_Static_assert(!(0 && (1, 2)));",
+             "_Static_assert(0 ? 1 ? 2, 3 : 4 : 1);"}) {
+      const auto asserted = pp::preprocess(session, input, file);
+      const auto result = analyze(asserted.region);
+      check(asserted.diags.empty() && result && result->static_assertions.size() == 1, input);
     }
 
     // The complete bound is visible to an assertion even when it came
@@ -1420,6 +1437,9 @@ void file_scope_initializers() {
       Case{"unsigned short", B::unsigned_short, "-2", 65534},
       Case{"int", B::int_, "0 ? 2147483647 + 1 : -17", -17},
       Case{"unsigned", B::unsigned_int, "0xffffffffU + 2U", 1},
+      // The skipped comma's final unsigned operand still determines the
+      // common type before conversion of the selected -1 to long.
+      Case{"long", B::long_, "0 ? 1, 2U : -1", 4294967295LL},
       Case{"long", B::long_, "sizeof(7 / 0) + sizeof(long)", 12},
       Case{"unsigned long", B::unsigned_long, "(1UL << 40) + 5", 1099511627781LL},
       Case{"long long", B::long_long, "1 || (1LL << 64)", 1},
@@ -1455,6 +1475,36 @@ void file_scope_initializers() {
     check(local.linkage == ast::Linkage::internal && local.type == ast::builtin(in, kind) &&
           !local.first_tentative && local.initializer && local.initializer->value == value, text);
   }
+  constexpr std::string_view list = "static int left = 0 ? 1, 2 : 13, right = 1 ? 17 : (1, 3);";
+  const auto declarations = pp::preprocess(session, list, file);
+  const auto values = analyze(declarations.region);
+  check(declarations.diags.empty() && values && values->objects.size() == 2 &&
+        values->objects[0].initializer && values->objects[1].initializer &&
+        values->objects[0].initializer->value == ast::int_value(in, target, B::int_, 13) &&
+        values->objects[1].initializer->value == ast::int_value(in, target, B::int_, 17),
+        "only the outer comma separates the initialized file-scope objects");
+  // Both arms can contain a comma. Locate the one actually evaluated.
+  for (const std::string_view text : {"static int x = 1 ? 1, 2 : 13;", "static int x = 0 ? 1 : (2, 3);",
+                                      "static int x = 1 ? 1, 2 : (3, 4);", "static int x = 0 ? 1, 2 : (3, 4);"}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    const auto* problem = unit ? nullptr : std::get_if<c23::TranslationUnitProblem>(&unit.error().failure);
+    const auto selected = text.contains("0 ?") ? text.rfind(',') : text.find(',');
+    check(input.diags.empty() && problem && *problem == c23::TranslationUnitProblem::unsupported_object_initializer &&
+          input.region.site(unit.error().at.offset).offset == selected, text);
+  }
+  // Keep depth logarithmic while checking hundreds of independent
+  // predicates. Each leaf contributes its own value to the folded sum.
+  constexpr int count = 512;
+  const auto balanced = [](this auto&& self, int first, int n) -> std::string {
+    if (n == 1) return std::format("({0} == 0 ? 7, 8 : {0})", first);
+    return std::format("({} + {})", self(first, n / 2), self(first + n / 2, n / 2));
+  };
+  const auto wide = pp::preprocess(session, "static int sum = " + balanced(1, count) + ";", file);
+  const auto folded = analyze(wide.region);
+  check(wide.diags.empty() && folded && folded->objects.size() == 1 && folded->objects.front().initializer &&
+        folded->objects.front().initializer->value == ast::int_value(in, target, B::int_, count * (count + 1) / 2),
+        "each skipped comma leaves the next conditional independent in a balanced sum");
   for (const auto& [expression, anchor, message] : std::array{
            std::tuple{"1 && (7 / 0)", "7", "division by zero"},
            std::tuple{"0 ? 4 : 2147483647 + 1", "2147483647", "signed integer overflow"},

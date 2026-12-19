@@ -146,6 +146,10 @@ public:
     auto expr = use == ExpressionUse::constant_prefix ? expression(depth)
               : stop_at_comma ? assignment(depth) : comma_expression(depth);
     if (!expr) return expr;
+    if (has_constant_comma_) {
+      if (const auto at = evaluated_comma(builder_.commit(expr->node), begin))
+        return failure_at(*at, IntExpressionProblem::unsupported_infix_operator);
+    }
     // The conditional parser consumes its own colons, including nested
     // selections. The caller checks the following ':' or ']'.
     if (use != ExpressionUse::constant_prefix && !complete()) return invalid_continuation();
@@ -1031,9 +1035,7 @@ private:
     const auto begin = pos_;
     auto left = assignment(depth);
     while (left && kind() == Tk::comma) {
-      // N3096 §6.6/3. The closed subset admits comma only in a
-      // statically unevaluated sizeof operand.
-      if (constant_ && !unevaluated_) return failure(IntExpressionProblem::unsupported_infix_operator);
+      if (constant_ && !unevaluated_) has_constant_comma_ = true;
       const auto comma = pos_++;
       if (kind() == Tk::comma) return failure(IntExpressionProblem::expected_expression);
       u32 right_depth = 0;
@@ -1055,6 +1057,48 @@ private:
       left = IntExpression{builder_.add(sequence, pos_ - begin), type};
     }
     return left;
+  }
+
+  // N3096 §6.6/3. Check eligibility after type checking and selection
+  // of generic associations. Commit the closed tree once, even for wide
+  // expressions. Only the shared evaluator can prove an arm is skipped.
+  // An explicit stack also keeps the walk off the recursive parse path.
+  std::optional<u32> evaluated_comma(ast::NodeId root, u32 begin) {
+    const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
+    std::vector<ast::Child> work{{root, begin}};
+    std::optional<u32> first;
+    while (!work.empty()) {
+      const auto [id, at] = work.back();
+      work.pop_back();
+      if (first && at >= *first) continue;
+      const ast::Red node(in_.ast, id, at);
+      const auto visit = [&](ast::Child child) { work.push_back({child.id, at + child.at}); };
+      const auto truth = [&](ast::Child test) {
+        return sema::evaluate_closed_predicate(in_, target_, mode, test.id, {{}, at + test.at});
+      };
+      if (node.is<ast::Conditional>()) {
+        const auto branch = node.get<ast::Conditional>();
+        visit(branch.condition);
+        const auto taken = truth(branch.condition);
+        if (!taken || *taken) visit(branch.then_);
+        if (!taken || !*taken) visit(branch.else_);
+      } else if (node.is<ast::OrderedBinary>()) {
+        const auto op = node.get<ast::OrderedBinary>();
+        visit(op.lhs);
+        if (op.op == ast::OrderedOp::comma) {
+          const auto comma = at + op.rhs.at - 1;
+          if (!first || comma < *first) first = comma;
+        } else if (op.op == ast::OrderedOp::logical_and || op.op == ast::OrderedOp::logical_or) {
+          const auto left = truth(op.lhs);
+          if (!left || *left == (op.op == ast::OrderedOp::logical_and)) visit(op.rhs);
+        } else {
+          visit(op.rhs);
+        }
+      } else {
+        node.for_each_child([&](const ast::Red& child) { work.push_back({child.id(), child.offset()}); });
+      }
+    }
+    return first;
   }
 
   Expression expression(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
@@ -1201,6 +1245,7 @@ private:
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
+  bool has_constant_comma_ = false;
   bool constant_ = false;
   bool unevaluated_ = false;
   u32 effects_ = 0;
