@@ -98,9 +98,9 @@ struct IntExpression {
   ast::ValueCategory category = ast::ValueCategory::prvalue;
   // The type before array conversion for sizeof. Only parentheses carry it forward.
   std::optional<ast::QualType> array_type = std::nullopt;
-  // Keep a written integer literal or nullptr through grouping and the
-  // explicit (void *) cast of zero, never through folding or a store.
-  std::optional<ast::u32> literal_token = std::nullopt;
+  // The written integer literal, nullptr or checked (void *) null cast.
+  // Preserve through grouping, never through arithmetic or a store.
+  std::optional<ast::u32> constant_token = std::nullopt;
 
   bool direct_call() const {
     return ast::kind_of(node) == ast::Nodes::index_of<ast::Call>() ||

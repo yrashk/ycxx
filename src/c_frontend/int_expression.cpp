@@ -161,7 +161,7 @@ public:
       return IntExpression{scalar_truth_value(builder_, *expr, type), type};
     }
     if (is_nullptr(*expr))
-      return failure_at(*expr->literal_token, IntExpressionProblem::unsupported_literal_type);
+      return failure_at(*expr->constant_token, IntExpressionProblem::unsupported_literal_type);
     if (ast::is_pointer(in_, expr->type))
       return failure_at(root_, IntExpressionProblem::unsupported_identifier_operand);
     if (destination)
@@ -253,16 +253,64 @@ private:
   }
 
   bool is_nullptr(const IntExpression& value) const {
-    return value.literal_token && region_.tokens[*value.literal_token].kind == Tk::kw_nullptr;
+    return value.constant_token && region_.tokens[*value.constant_token].kind == Tk::kw_nullptr;
   }
 
-  // N3096 and N3220 §6.3.2.3/3–4. Preserve the literal's own type and
+  // N3096 §6.6. Only a closed integer expression may enter the
+  // evaluator. In particular, neither a read nor an assignment becomes
+  // an integer constant expression just because the result is known.
+  // sizeof already produced an integer literal and _Generic retained
+  // only the selected expression. Keep this check independent of the
+  // caller's draft transaction (direct calls use Builder::try_append).
+  bool integer_constant_zero(IntExpression value) {
+    if (!admitted_integer_value(in_, value.type)) return false;
+    ast::Builder constants(in_);
+    bool comma = false;
+    const auto copy = [&](this auto&& visit, ast::NodeId id) -> ast::NodeId {
+      if (stack::deep()) return ast::NodeId::none;
+      return ast::dispatch<ast::Nodes>(ast::kind_of(id), [&]<class T>(std::type_identity<T>) -> ast::NodeId {
+        if constexpr (std::is_same_v<T, ast::Literal> || std::is_same_v<T, ast::Paren> ||
+                      std::is_same_v<T, ast::ImplicitConversion> || std::is_same_v<T, ast::Unary> ||
+                      std::is_same_v<T, ast::Binary> || std::is_same_v<T, ast::OrderedBinary> ||
+                      std::is_same_v<T, ast::Conditional>) {
+          auto node = builder_.get<T>(id);
+          if constexpr (std::is_same_v<T, ast::OrderedBinary>) comma |= node.op == ast::OrderedOp::comma;
+          if constexpr (std::is_same_v<T, ast::ImplicitConversion>) {
+            using enum ast::ConversionKind;
+            if (node.conversion != integral && node.conversion != boolean && node.conversion != to_void)
+              return ast::NodeId::none;
+          } else if (!admitted_integer_value(in_, node.info.type)) return ast::NodeId::none;
+          bool valid = true;
+          ast::for_each_ref(node, [&](auto& ref) {
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(ref)>, ast::NodeId>) {
+              if (valid) {
+                ref = visit(ref);
+                valid = ref != ast::NodeId::none;
+              }
+            }
+          });
+          if (valid) return constants.add(node, builder_.width(id));
+        }
+        return ast::NodeId::none;
+      });
+    };
+    value.node = copy(value.node);
+    if (value.node == ast::NodeId::none) return false;
+    if (comma && evaluated_comma(constants.commit(value.node), 0)) return false;
+    const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
+    const auto result = integer_constant_value(in_, target_, mode, constants, value, value.type, {});
+    return result && ast::wide::is_zero(ast::int_bits(in_, *result));
+  }
+
+  // Both drafts §6.3.2.3/3–4. Retain the original typed operand and
   // source span below the conversion to the exact destination pointer.
   std::optional<IntExpression> null_pointer(IntExpression value, ast::QualType to, u32 prefix = 0) {
-    if (!value.literal_token) return std::nullopt;
-    const auto& token = region_.tokens[*value.literal_token];
-    if (token.kind != Tk::kw_nullptr && (token.kind != Tk::int_lit || region_.literal(token).value != 0))
+    if (value.constant_token) {
+      const auto& token = region_.tokens[*value.constant_token];
+      if (token.kind == Tk::int_lit && region_.literal(token).value != 0) return std::nullopt;
+    } else if (!integer_constant_zero(value)) {
       return std::nullopt;
+    }
     auto conversion = ast::builtin_conversion(value.node, ast::ConversionKind::null_pointer, to);
     conversion.operand.at = prefix;
     return IntExpression{builder_.add(conversion, prefix + builder_.width(value.node)), to};
@@ -271,11 +319,8 @@ private:
   Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at) {
     using enum IntExpressionProblem;
     const auto type = ast::without_cv(destination);
-    if (value.literal_token) {
-      const auto converted = null_pointer(value, type);
-      if (!converted) return failure_at(*value.literal_token, nonzero_pointer_assignment);
-      return *converted;
-    }
+    if (const auto converted = null_pointer(value, type)) return *converted;
+    if (value.constant_token) return failure_at(*value.constant_token, nonzero_pointer_assignment);
     if (!ast::is_pointer(in_, value.type)) return failure_at(at, unsupported_pointer_assignment);
     const auto from = ast::pointee_of(in_, value.type);
     const auto to = ast::pointee_of(in_, type);
@@ -363,11 +408,10 @@ private:
         // parameter. A prototype keeps narrow values at their own rank.
         // Target-specific register extension belongs to ABI lowering.
         ast::NodeId value;
-        if (pointer_param && argument.literal_token) {
-          const auto converted = null_pointer(argument, param);
-          if (!converted) return fail(*argument.literal_token, nonzero_pointer_argument);
+        if (const auto converted = pointer_param ? null_pointer(argument, param) : std::nullopt) {
           value = converted->node;
         } else if (pointer_param) {
+          if (argument.constant_token) return fail(*argument.constant_token, nonzero_pointer_argument);
           if (null_only) return fail(begin, unsupported_prototype);
           if (!ast::is_pointer(in_, argument.type)) return fail(at, pointer_argument_requires_address);
           const auto from = ast::pointee_of(in_, argument.type);
@@ -378,7 +422,7 @@ private:
           value = convert_pointer(argument, param);
         } else {
           if (!boolean_destination(param)) {
-            if (is_nullptr(argument)) return fail(*argument.literal_token, nullptr_requires_pointer);
+            if (is_nullptr(argument)) return fail(*argument.constant_token, nullptr_requires_pointer);
             if (ast::is_pointer(in_, argument.type))
               return fail(at, region_.tokens[at].kind == Tk::amp ? incompatible_address_argument : unsupported_argument);
           }
@@ -567,7 +611,7 @@ private:
         const auto type = sema::select_integer_literal_type(target_, literal);
         if (!type) return failure(unsupported_integer_constant);
         auto value = integer_value(*type, literal.value);
-        value.literal_token = pos_ - 1;
+        value.constant_token = pos_ - 1;
         return value;
       }
       case Tk::l_paren: {
@@ -582,7 +626,7 @@ private:
         // Parentheses preserve the operand's value category (N3096 §6.5.1/6, N3220 §6.5.2/6).
         const ast::ExprInfo info{inner->type, inner->category, 0};
         return IntExpression{builder_.add(ast::Paren{info, {inner->node, 1}}, pos_ - begin), inner->type,
-                             inner->category, inner->array_type, inner->literal_token};
+                             inner->category, inner->array_type, inner->constant_token};
       }
       case Tk::kw__Generic: return generic_selection(depth);
       case Tk::char_lit: return character_constant();
@@ -640,8 +684,8 @@ private:
   bool convert_null_operand(IntExpression& left, IntExpression& right) {
     const bool lp = ast::is_pointer(in_, left.type);
     const bool rp = ast::is_pointer(in_, right.type);
-    if (lp && rp && !left.literal_token && !right.literal_token) return true;
-    const bool on_right = lp && (!rp || right.literal_token);
+    if (lp && rp && !left.constant_token && !right.constant_token) return true;
+    const bool on_right = lp && (!rp || right.constant_token);
     auto& constant = on_right ? right : left;
     const auto converted = null_pointer(constant, ast::without_cv(on_right ? left.type : right.type));
     if (!converted) return false;
@@ -904,7 +948,7 @@ private:
       }
       const bool boolean_cast = cast && boolean_destination(casts.back().type);
       if (is_nullptr(*operand) && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
-        return failure_at(*operand->literal_token, IntExpressionProblem::unsupported_literal_type);
+        return failure_at(*operand->constant_token, IntExpressionProblem::unsupported_literal_type);
       if (!cast && region_.tokens[at].kind == Tk::kw_sizeof) {
         operand = sizeof_value(operand->array_type.value_or(operand->type), at, operand_at);
         if (!operand) return operand;
@@ -928,12 +972,13 @@ private:
         if (ast::is_pointer(in_, type)) {
           if (constant_ && !saved && at < first_sizeof)
             return failure_at(at, IntExpressionProblem::unsupported_body_int_cast_type);
-          if (!operand->literal_token)
-            return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
           auto converted = null_pointer(*operand, type, operand_at - at);
-          if (!converted)
-            return failure_at(*operand->literal_token, IntExpressionProblem::nonzero_null_pointer_cast);
-          converted->literal_token = operand->literal_token;
+          if (!converted) {
+            if (operand->constant_token)
+              return failure_at(*operand->constant_token, IntExpressionProblem::nonzero_null_pointer_cast);
+            return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
+          }
+          converted->constant_token = at;
           operand = *converted;
           continue;
         }
@@ -1023,7 +1068,7 @@ private:
         if (pointer && (is_nullptr(*value) || ast::is_pointer(in_, value->type)))
           return failure_at(target.operator_at, invalid_pointer_compound);
         if (target.op != A::assign || !boolean_destination(type)) {
-          if (is_nullptr(*value)) return failure_at(*value->literal_token, unsupported_literal_type);
+          if (is_nullptr(*value)) return failure_at(*value->constant_token, unsupported_literal_type);
           if (ast::is_pointer(in_, value->type)) return failure_at(rhs, unsupported_identifier_operand);
         }
         if (target.op == A::assign) {
@@ -1205,8 +1250,8 @@ private:
       if (op->precedence == BinaryPrecedence::equality && (lp || rp)) {
         if (!convert_null_operand(*left, *right)) {
           const auto& constant = lp ? *right : *left;
-          if (constant.literal_token)
-            return failure_at(*constant.literal_token, IntExpressionProblem::nonzero_pointer_comparison);
+          if (constant.constant_token)
+            return failure_at(*constant.constant_token, IntExpressionProblem::nonzero_pointer_comparison);
           return failure_at(lp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
         }
         lp = rp = true;
