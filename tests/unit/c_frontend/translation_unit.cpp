@@ -1221,13 +1221,17 @@ void direct_call_statements() {
     reject(text, unsupported_prototype, text.rfind("inspect"));
   for (const std::string_view text : {"int f(int *p) { return p == (1U); }",
                                       "int f(int *p) { return 1 != p; }"})
-    reject(text, c23::IntExpressionProblem::nonzero_pointer_comparison, text.find('1'));
+    reject(text, c23::IntExpressionProblem::invalid_pointer_equality_operand, text.find('1'));
+  {
+    constexpr std::string_view computed = "int check(int *p) {\n    return p == 2 * 3 - 5;\n}";
+    reject(computed, c23::IntExpressionProblem::invalid_pointer_equality_operand, computed.find('2'));
+  }
   for (const std::string_view text : {"int f(int *p, int n) { return p == n; }",
                                       "int f(int *p, int n) { return n != p; }"})
-    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.rfind('n'));
+    reject(text, c23::IntExpressionProblem::invalid_pointer_equality_operand, text.rfind('n'));
   for (const std::string_view text : {"int f(int *p, int n) { return p == 0+n; }",
                                       "int f(int *p, int n) { return 0+n != p; }"})
-    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.find('0'));
+    reject(text, c23::IntExpressionProblem::invalid_pointer_equality_operand, text.find('0'));
   {
     constexpr std::string_view text = "int f(void) { return nullptr; }";
     reject(text, c23::IntExpressionProblem::unsupported_literal_type, text.find("nullptr"));
