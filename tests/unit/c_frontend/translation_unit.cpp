@@ -1149,7 +1149,7 @@ void static_local_objects() {
 // N3096 §6.9.2/2,5 and N3220 §6.9.3/2,5. A tentative bound is completed only at the end of the TU.
 // N3096 §§6.3.1.3, 6.5.3.3 and 6.7.10. Reduction to unsigned short
 // can hide a wrong operand type. Check the typed operation separately.
-void short_table_initializers() {
+void static_table_initializers() {
   using Problem = c23::TranslationUnitProblem;
   using B = ast::Builtin;
   const auto& target = ast::x86_64_linux;
@@ -1188,21 +1188,6 @@ void short_table_initializers() {
 
   // The shared budget includes target bytes once per object plus two
   // ConstId copies per initialized element. Keep the dense list tiny.
-  const auto near_limit = [](unsigned count) {
-    return std::format("static const unsigned short space[{}]; typedef unsigned short Word; "
-                       "static const Word a[1]; static const Word a[1] = {{-1U,}}; static const Word a[1];", count);
-  };
-  const auto exact = near_limit(134217723);
-  const auto input = pp::preprocess(session, exact, file);
-  const auto result = analyze(input.region);
-  check(input.diags.empty() && result && result->objects.size() == 2, exact);
-  if (result && result->objects.size() == 2) {
-    const auto& object = result->objects.back();
-    check(object.first_tentative == object.first_token && object.first_bound == object.first_token &&
-          input.region.site(object.first_token).offset == exact.find("a[1]") && object.initializer &&
-          input.region.site(object.initializer->definition_token).offset == exact.find("a[1] ="),
-          "retain the tentative site and the separate initialized definition at the budget limit");
-  }
   const auto reject = [&](std::string_view text, std::string_view token, Problem problem) {
     const auto source = pp::preprocess(session, text, file);
     const auto unit = analyze(source.region);
@@ -1210,7 +1195,26 @@ void short_table_initializers() {
     check(source.diags.empty() && reason && *reason == problem &&
           source.region.site(unit.error().at.offset).offset == text.find(token), text);
   };
-  reject(near_limit(134217724), "{", Problem::dense_array_initializer_too_large);
+  for (const auto& [spelling, limit] : std::array{
+           std::pair{"unsigned short", 134217723u}, std::pair{"unsigned char", 268435447u}}) {
+    const auto near_limit = [&](unsigned count) {
+      return std::format("static const {0} space[{1}]; typedef {0} Word; "
+                         "static const Word a[1]; static const Word a[1] = {{-1U,}}; static const Word a[1];",
+                         spelling, count);
+    };
+    const auto exact = near_limit(limit);
+    const auto input = pp::preprocess(session, exact, file);
+    const auto result = analyze(input.region);
+    check(input.diags.empty() && result && result->objects.size() == 2, exact);
+    if (result && result->objects.size() == 2) {
+      const auto& object = result->objects.back();
+      check(object.first_tentative == object.first_token && object.first_bound == object.first_token &&
+            input.region.site(object.first_token).offset == exact.find("a[1]") && object.initializer &&
+            input.region.site(object.initializer->definition_token).offset == exact.find("a[1] ="),
+            "retain the tentative site and the separate initialized definition at the budget limit");
+    }
+    reject(near_limit(limit + 1), "{", Problem::dense_array_initializer_too_large);
+  }
   reject("static const unsigned short a[] = {1};", "[", Problem::omitted_static_const_array_initializer_bound);
   reject("static const unsigned short a[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
   reject("static const unsigned short a[1] = {,1};", ",", Problem::expected_array_initializer_element);
@@ -1403,6 +1407,10 @@ void file_scope_tentative_int_arrays() {
           "a later fixed declaration cannot retroactively complete a sizeof operand");
 
     for (const auto& [text, expected] : std::array{
+             std::pair{std::string_view{"static const unsigned char rows[1]; static void rows[1];"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef void V; static const unsigned short rows[1]; static const V rows[1];"},
+                       Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows[]; int rows;"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows; int rows[];"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows[]; int rows(void);"}, Problem::object_name_conflict},
@@ -1422,7 +1430,9 @@ void file_scope_tentative_int_arrays() {
              std::pair{"int rows[] = {1};", "="}, std::pair{"static int rows[];", "["},
              std::pair{"static unsigned short rows[3];", "["},
              std::pair{"const unsigned short rows[3];", "["},
-             std::pair{"static const unsigned char rows[3];", "["},
+             std::pair{"static const signed char rows[3];", "["},
+             std::pair{"const unsigned char rows[3];", "["},
+             std::pair{"static const unsigned char rows[3], other[3];", ","},
              std::pair{"static const unsigned short rows[3], other[3];", ","},
              std::pair{"const int rows[];", "["},
              std::pair{"char rows[];", "["}, std::pair{"int *rows[];", "["},
@@ -1540,7 +1550,7 @@ int main() {
   file_scope_assertions();
   direct_call_statements();
   sizeof_typedef_names();
-  short_table_initializers();
+  static_table_initializers();
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();

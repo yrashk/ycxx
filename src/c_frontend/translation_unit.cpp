@@ -373,15 +373,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // magnitude before conversion to size_t or native data allocation.
       const bool internal = storage == ast::Storage::static_;
       const auto element = in.canonical(**type);
-      const auto base = internal ? ast::Builtin::unsigned_short : ast::Builtin::int_;
+      const auto base = ast::builtin_of(in, element);
+      if (!base) return failure(pos, unsupported_declarator);
       const auto* previous = find_object(name);
       if (internal) {
-        // Parse a changed qualifier on a redeclaration so the common
-        // compatibility check below can identify both declaration sites.
-        if (element != ast::builtin(in, base, ast::Cv::const_) &&
-            !(previous && previous->linkage == ast::Linkage::internal &&
-              in.types.is<ast::TArray>(previous->type) && ast::without_cv(element) == ast::builtin(in, base)))
+        const bool table_element = (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
+                                   element == ast::builtin(in, *base, ast::Cv::const_);
+        if (!table_element) {
+          // A previous internal array necessarily has an admitted element.
+          // Diagnose the conflict before constructing an invalid type such as void[1].
+          if (previous && previous->linkage == ast::Linkage::internal && in.types.is<ast::TArray>(previous->type))
+            return failure(name_token, incompatible_object_type,
+                           ast::Loc{source_item, previous->first_bound.value_or(previous->first_token)});
           return failure(pos, unsupported_declarator);
+        }
         if (kind(pos + 1) == r_square) {
           const bool complete = previous && previous->first_bound;
           if (kind(pos + 2) == equal) {
@@ -392,7 +397,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // N3096 §6.9.2/3. Internal tentative definitions must be complete.
           return failure(pos, complete ? omitted_static_const_array_bound : incomplete_internal_tentative_array);
         }
-      } else if (**type != ast::builtin(in, base)) {
+      } else if (**type != ast::builtin(in, ast::Builtin::int_)) {
         return failure(pos, unsupported_declarator);
       }
       ++pos;
@@ -403,7 +408,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!bound) return failure(pos, unsupported_object_array_bound);
         if (kind(pos + 1) != r_square) return failure(pos + 1, unsupported_object_array_bound);
         if (!*bound) return failure(pos, invalid_object_array_bound);
-        const auto width = target[base].size;
+        const auto width = target[*base].size;
         if (!ast::array_size_fits(width, *bound, ast::max_array_bytes(target, compatibility)))
           return failure(pos, object_array_bound_too_large);
         // Read-only data needs real bytes. Charge each definition once,
@@ -637,10 +642,10 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C static const array tentative definition requires a complete type";
       case omitted_static_const_array_bound: return "C static const array currently requires a written bound";
       case omitted_static_const_array_initializer_bound:
-        return "C static const unsigned short array initializer currently needs a written bound";
+        return "C static const array initializer currently needs a written bound";
       case empty_initializer_for_incomplete_array: return "an incomplete C array cannot have an empty initializer";
       case unsupported_static_const_array_initializer:
-        return "C static const unsigned short array initializer currently needs a nonempty braced list of ordinary integer literals";
+        return "C static const array initializer currently needs a nonempty braced list of ordinary integer literals";
       case expected_array_initializer_element: return "expected a C array initializer element";
       case expected_array_initializer_separator: return "expected ',' or '}' after C array initializer element";
       case expected_array_initializer_end: return "expected ';' after C array initializer";
