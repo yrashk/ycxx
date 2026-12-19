@@ -691,6 +691,12 @@ id = "6.3.2.2"
 title = "void"
 scope = "leaf"
 owner = 3421
+tests = [
+  "void-comma/arithmetic.reject.c",
+  "void-comma/final.reject.c",
+  "void-comma/return.run.c",
+  "void-comma/separator.reject.c",
+]
 
 [[clauses]]
 id = "6.3.2.3"
@@ -997,6 +1003,7 @@ tests = [
   "unary-address/one-past.run.c",
   "unary-address/single-index.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
+  "void-comma/selected.run.c",
   "writable-arrays/local-access.run.c",
 ]
 
@@ -1039,6 +1046,8 @@ tests = [
   "pointer-stores/stddef-null.run.c",
   "procedural/factorial.run.c",
   "procedural/fibonacci.run.c",
+  "void-comma/argument.run.c",
+  "void-comma/separator.reject.c",
 ]
 
 [[clauses]]
@@ -1220,6 +1229,7 @@ tests = [
   "update-values/unevaluated-update.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "variably-modified/typedef-bound-evaluation.run.c",
+  "void-comma/unevaluated.run.c",
 ]
 
 [[clauses]]
@@ -1298,6 +1308,7 @@ tests = [
   "switch-ice/arithmetic.run.c",
   "unary-address/one-past.run.c",
   "update-values/pointer-results.run.c",
+  "void-comma/arithmetic.reject.c",
 ]
 
 [[clauses]]
@@ -1426,6 +1437,7 @@ tests = [
   "static-assertions/skipped-undeclared.reject.c",
   "switch-ice/skipped.run.c",
   "update-values/sequenced-updates.run.c",
+  "void-comma/selected.run.c",
 ]
 
 [[clauses]]
@@ -1473,6 +1485,7 @@ tests = [
   "switch-ice/nested.run.c",
   "switch-ice/skipped-name.reject.c",
   "switch-ice/skipped.run.c",
+  "void-comma/selected.run.c",
 ]
 
 [[clauses]]
@@ -1633,6 +1646,11 @@ tests = [
   "expressions/value-comma/short-circuit.run.c",
   "expressions/value-comma/sizeof-decay.run.c",
   "update-values/sequenced-updates.run.c",
+  "void-comma/argument.run.c",
+  "void-comma/final.reject.c",
+  "void-comma/return.run.c",
+  "void-comma/selected.run.c",
+  "void-comma/unevaluated.run.c",
 ]
 
 [[clauses]]
@@ -2535,6 +2553,8 @@ tests = [
   "pointer-results/storage.run.c",
   "string-compare/guarded-terminal-loop.run.c",
   "string-compare/missing-return-value.reject.c",
+  "void-comma/final.reject.c",
+  "void-comma/return.run.c",
 ]
 
 [[clauses]]
