@@ -92,14 +92,17 @@ def observe(args, verified, pins):
     sys.path.insert(0, str(REPO))
     from tests.driver import toolchain
 
-    compilers = toolchain.discover(REPO, standard='c23')
+    # Discovery runs here, but compilation runs in each private case
+    # directory. Preserve the driver symlink spelling for argv[0].
+    discovered = toolchain.discover(REPO, standard='c23')
+    compilers = {name: replace(c, exe=str(Path(c.exe).absolute())) if c.available else c
+                 for name, c in discovered.items()}
     tools = {name: {'path': compiler.exe, 'version': compiler.version,
                     'unavailable': None if compiler.available else compiler.why_missing}
              for name, compiler in compilers.items()}
     peers = {name: checked_peer(compilers[name], pins[name], toolchain, args.timeout)
              for name in ('gcc', 'clang')}
     paths = {name: tool['path'] if tool['status'] == 'eligible' else None for name, tool in peers.items()}
-    compilers = dict(compilers)
     for name, path in paths.items():
         compilers[name] = replace(compilers[name], exe=path, why_missing='' if path else peers[name]['status'])
     filecheck = None
