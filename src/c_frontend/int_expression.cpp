@@ -592,9 +592,10 @@ private:
       case Tk::kw_nullptr: {
         if (constant_ && !unevaluated_) return failure(unsupported_literal_type);
         // N3096 §6.4.4.5/4, N3220 §6.4.4.6/4.
-        const auto type = ast::builtin(in_, ast::Builtin::nullptr_t);
-        const auto node = builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0},
-                                                    in_.intern_value(ast::VNullptr{})}, 1);
+        sema::Types types(in_, target_);
+        sema::Values values(in_, types);
+        const auto type = types.builtin(ast::Builtin::nullptr_t);
+        const auto node = builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, values.null_pointer(type)}, 1);
         return IntExpression{node, type, ast::ValueCategory::prvalue, std::nullopt, pos_++};
       }
       case Tk::float_lit: return failure(unsupported_literal_type);
