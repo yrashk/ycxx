@@ -335,33 +335,38 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (is_typedef) {
       // A typedef introduces a synonym in the ordinary identifier namespace
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
-      if (kind(pos) == star) {
-        if (!ast::builtin_of(in, **type)) return failure(pos, unsupported_typedef_declarator);
-        ++pos;
-        *type = pointer_after_star(in, **type, tokens, pos);
+      // Each comma starts another declarator over the original
+      // specifiers. A star and its qualifiers belong to that alias alone.
+      for (;;) {
+        auto alias_type = **type;
+        if (kind(pos) == star) {
+          if (!ast::builtin_of(in, alias_type)) return failure(pos, unsupported_typedef_declarator);
+          ++pos;
+          alias_type = pointer_after_star(in, alias_type, tokens, pos);
+        }
+        if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
+          return failure(pos, unsupported_typedef_declarator);
+        if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
+        const u32 name_token = pos++;
+        const auto name = name_at(name_token);
+        if (!declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
+        if (const auto function = functions.lookup(name))
+          return failure(name_token, ordinary_name_conflict, function->first.at);
+        if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
+        if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
+          // Same-type redefinitions keep the original binding and location
+          // (N3096 §6.7/3, N3220 §6.7.1/4).
+          if (!in.same_type(prior->second.type, alias_type))
+            return failure(name_token, conflicting_typedef_type, prior->second.at);
+        } else {
+          const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner),
+                                         in.names.fp(name));
+          const auto entity = in.entities.add<ast::EntityId>(identity);
+          typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{alias_type, entity}),
+                                               {source_item, name_token}});
+        }
+        if (kind(pos++) == semi) break;
       }
-      if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
-        return failure(pos, unsupported_typedef_declarator);
-      if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
-      const u32 name_token = pos++;
-      const auto name = name_at(name_token);
-      if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
-      if (const auto function = functions.lookup(name))
-        return failure(name_token, ordinary_name_conflict, function->first.at);
-      if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
-      if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
-        // Same-type redefinitions keep the original binding and location
-        // (N3096 §6.7/3, N3220 §6.7.1/4).
-        if (!in.same_type(prior->second.type, **type))
-          return failure(name_token, conflicting_typedef_type, prior->second.at);
-      } else {
-        const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner),
-                                       in.names.fp(name));
-        const auto entity = in.entities.add<ast::EntityId>(identity);
-        typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{**type, entity}),
-                                             {source_item, name_token}});
-      }
-      ++pos;
       continue;
     }
     if (kind(pos) == star && ast::builtin_of(in, **type)) {

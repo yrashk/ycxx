@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 562 C23 cases under `tests/own/c23`
-(13 preprocessing, 49 acceptance, 263 rejection and 237 execution) and 37
+The [standalone runner][#3502] discovers 571 C23 cases under `tests/own/c23`
+(13 preprocessing, 50 acceptance, 268 rejection and 240 execution) and 38
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 560 distinct fixtures to 97 clause entries. These include
-558 standalone C cases and two multi-source directories,
+The inventory maps 569 distinct fixtures to 97 clause entries. These include
+567 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -104,6 +104,13 @@ compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+The [pointer typedef fixtures](../tests/own/c23/pointer-typedefs) mix
+pointer and integer declarators at file and block scope. They check where
+`const` applies, which pointers can be reassigned, and which objects can be
+modified through them. Other cases cover shadowing, repeated declarations
+and conflicting names (N3096 §§6.2.1, 6.2.3, 6.7, 6.7.6.1 and 6.7.8,
+N3220 §§6.2.1, 6.2.3, 6.7.1, 6.7.7.2 and 6.7.9).
 
 The [block typedef fixtures](../tests/own/c23/block-typedefs) check chains
 of integer aliases, repeated declarations of the same type and how leaving
