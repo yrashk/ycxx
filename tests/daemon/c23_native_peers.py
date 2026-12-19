@@ -88,6 +88,19 @@ int check_retained(void);
 int check_guards(void);
 unsigned long guarded_byte(const unsigned char *, unsigned long);
 int byte_order(unsigned char *, const unsigned char *);
+int receive_truth(NarrowBool);
+NarrowBool pointer_truth(const void *);
+int test_truth(const unsigned char *p, int expected) {
+    NarrowBool initialized = p;
+    _Bool assigned = !expected;
+    assigned = p;
+    if (initialized != expected) return 38;
+    if ((_Bool)p != expected) return 39;
+    if (assigned != expected) return 40;
+    if (receive_truth(p) != expected) return 41;
+    if (pointer_truth(p) != expected) return 43;
+    return 0;
+}
 int test_guards(unsigned char *before, unsigned char *p, const unsigned char *end) {
     if (guarded_byte(0, 0x100000001UL) != 1) return 32;
     if (!p || guarded_byte(p, 0x100000001UL) != 0x100000008UL) return 33;
@@ -247,6 +260,8 @@ unsigned char as_byte(int n) { return n; }
 short as_short(int n) { return n; }
 unsigned short as_unsigned_short(int n) { return n; }
 NarrowBool as_truth(unsigned long n) { return n; }
+int receive_truth(NarrowBool flag) { return flag; }
+NarrowBool pointer_truth(const void *p) { return p; }
 void retain_text(char *p, const char *q) { save_text(p, q); }
 int verify_text(const char *p, const char *q) {
     return p[0] == 'A' && p[1] == 0 && p[2] == 'B' && p[3] == 0 && q[0] == 0;
@@ -339,11 +354,22 @@ int relay(int a, int b, int c, int d, int e, int f, int g) {
 # whose low 32 bits are zero. The native freestanding link needs no libc.
 # N3096 §6.5.8 (#4118). Compare adjacent bytes across that boundary in
 # one mapping, then compare to the one-past pointer without loading it.
+# N3096 §§6.3.1.2, 6.5.2.2, 6.5.4, 6.5.16.1, 6.7.10 and 6.8.6.4 (#4176).
+# Supply both pointers from a separate object so neither the null nor
+# the high-address truth value is known when compiling the conversions.
 HOOKS = """#ifdef HIGH_ADDRESS
 #define _GNU_SOURCE
 #include <sys/mman.h>
 #endif
 int test_guards(unsigned char *, unsigned char *, const unsigned char *);
+int test_truth(const unsigned char *, int);
+static int check_mapping(unsigned char *before, unsigned char *p, const unsigned char *end) {
+    int result = test_truth(0, 0);
+    if (result) return result;
+    result = test_truth(p, 1);
+    if (result) return result;
+    return test_guards(before, p, end);
+}
 int check_guards(void) {
 #ifdef HIGH_ADDRESS
     // Give Linux a hint only. Never replace an existing mapping.
@@ -354,7 +380,7 @@ int check_guards(void) {
         if (base == MAP_FAILED) continue;
         if (base && (unsigned long)(base + 4096) == boundary) {
             base[4096] = 7;
-            int result = test_guards(base + 4095, base + 4096, base + 8192);
+            int result = check_mapping(base + 4095, base + 4096, base + 8192);
             munmap(base, 8192);
             return result;
         }
@@ -363,7 +389,7 @@ int check_guards(void) {
     return 34;
 #else
     unsigned char bytes[2] = {0, 7};
-    return test_guards(bytes, bytes + 1, bytes + 2);
+    return check_mapping(bytes, bytes + 1, bytes + 2);
 #endif
 }
 static unsigned int ticks;
@@ -425,9 +451,9 @@ def symbols(work, readelf, owner):
                 'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram',
                 'leading_byte', 'byte_word', 'retain_text', 'narrow_args', 'as_char', 'as_signed_byte',
                 'as_byte', 'as_short', 'as_unsigned_short', 'as_truth', 'guarded_byte', 'byte_order',
-                'exchange_elements')
+                'exchange_elements', 'receive_truth', 'pointer_truth')
     for part, defined, imported in (
-        ('caller', (*caller, 'test_guards'),
+        ('caller', (*caller, 'test_guards', 'test_truth'),
          (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained', 'check_guards')),
         ('provider', (*provider, 'verify_text'), (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',
                                                       'restore_mutable', 'restore_const', 'save_text')),
