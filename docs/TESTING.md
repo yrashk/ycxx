@@ -243,6 +243,44 @@ tools/test --openmp-arb /path/to/Examples --require-oracles \
   --openmp-case synchronization/sources/barrier_regions.1.c
 ```
 
+### External C test inventories
+
+Use `tools/fetch-c23-suites` to prepare the run-only external C test cache for #3426.
+The cache defaults to `c23/` under `$YCXX_SUITES` or under
+`${XDG_DATA_HOME:-$HOME/.local/share}/ycxx/suites`.
+
+```sh
+tools/fetch-c23-suites
+tools/fetch-c23-suites gcc --cache /path/outside/the/checkout
+tools/fetch-c23-suites clang --archive /path/to/llvm-project-23.1.6.src.tar.xz
+python3 -m unittest discover -s tools/c23-suites
+```
+
+The pin file records each release revision, compressed archive size, archive SHA-256 and
+inventory SHA-256. Fetching verifies the compressed bytes before extracting allowlisted test
+files, supporting fixtures and license metadata. The cache records every retained path and
+source digest in `inventory.json`. A cache directory is keyed by the release revision and
+inventory SHA-256. Source files retain their upstream bytes and relative paths. Cache reads verify
+the complete inventory against its pin. [Pins and allowlists](../tools/c23-suites/pins.json)
+
+| Suite | Pinned revision | Initial inventory |
+| --- | --- | --- |
+| GCC 16.2.0 | `78d4ac73dd391005b895a6148cd9831e28e1208b` | 285 `gcc.dg/c23*.c`, 0 `gcc.dg/c2x*.c`, 565 `gcc.dg/cpp`, 203 `gcc.dg/compat`, 3,918 `gcc.c-torture` C files |
+| Clang 23.1.6 | `5b10d2d74929eae78912771222c9855af97496f4` | 321 Preprocessor, 83 Lexer, 114 Parser, 1,163 Sema, 5,770 CodeGen C files |
+| c-testsuite | `5c7275656d751de0e68b2d340a95b5681858ed07` | 220 single-executable C sources and expected-output files |
+
+The counts describe source files selected by case path. The cache retains four additional
+`gcc.dg` sources included by the C23 tests. Multi-source inputs, auxiliary files, test options,
+target prerequisites and non-C23 expectations require case classification before execution.
+GCC and Clang test files are external-only under DECISIONS §2.4. The c-testsuite harness is MIT
+licensed. Its case license notice refers to per-case origin metadata. At this pin the metadata
+names 150 SCC tests and 69 TinyCC tests. `tests/single-exec/00001.c` has no origin file and stays
+unclassified in the inventory pending provenance review. The suite's `portable` tag does not
+specify C23 acceptance. Its standard tags identify older C dialects.
+
+The cache has no compiler verdicts. The C23 oracle runner and license and applicability
+classification are tracked in [#3426](https://github.com/yrashk/ycxx/issues/3426).
+
 ### Another target
 
 The host names (`darwin-arm64`, `linux-x86_64`, `linux-arm64`, `wasm32-wasip1`, `wasm64-wasip1`,
