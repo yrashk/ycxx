@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import tarfile
@@ -122,6 +123,33 @@ class FetchSuites(unittest.TestCase):
         manifest.write_text(json.dumps(altered))
         with self.assertRaisesRegex(ValueError, 'cache inventory SHA-256 differs'):
             FETCH['fetch']('suite', self.pin, self.cache, None)
+
+    def test_unexpected_empty_directory_is_rejected(self):
+        destination, _ = FETCH['fetch']('suite', self.pin, self.cache, self.write_archive(self.data))
+        (destination / 'tests/extra').mkdir()
+        with self.assertRaisesRegex(ValueError, 'unexpected directory'):
+            FETCH['read_cache'](destination, self.pin)
+
+    def test_cache_scan_error_is_not_silently_skipped(self):
+        destination, _ = FETCH['fetch']('suite', self.pin, self.cache, self.write_archive(self.data))
+        scan = os.scandir
+
+        def interrupted(path):
+            if Path(path) == destination / 'tests':
+                raise OSError('synthetic scan failure')
+            return scan(path)
+
+        with mock.patch('os.scandir', interrupted):
+            with self.assertRaisesRegex(OSError, 'synthetic scan failure'):
+                FETCH['read_cache'](destination, self.pin)
+
+    def test_oversized_cache_inventory_is_rejected_before_decoding(self):
+        destination, _ = FETCH['fetch']('suite', self.pin, self.cache, self.write_archive(self.data))
+        with (destination / 'inventory.json').open('r+b') as manifest:
+            manifest.truncate(16 * 1024 * 1024 + 1)
+        with mock.patch('json.loads', side_effect=AssertionError('oversized inventory reached JSON decoder')):
+            with self.assertRaisesRegex(ValueError, 'cache inventory too large'):
+                FETCH['read_cache'](destination, self.pin)
 
     def test_unexpected_cached_file_is_rejected_before_open(self):
         destination, _ = FETCH['fetch']('suite', self.pin, self.cache, self.write_archive(self.data))
