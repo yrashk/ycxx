@@ -1501,6 +1501,7 @@ int main() {
         "int f(void) { switch (0UL) { "
         "case 1 ? 0 ? 7 : 3 : 8: ; case 0 ? 8 : 0 ? 5 : 6: ; "
         "case 1 || (9 / 0): ; case 0 && (1 << 32): ; "
+        "case 0 ? 1, 2 : 13: ; case 1 ? 17 : (2, 3): ; "
         "case (unsigned char)(250 + 20): ; case 0U - 1: ; "
         "case 1ULL << 40: ; } return 0; }";
     const auto input = pp::preprocess(text, "computed.c");
@@ -1514,7 +1515,7 @@ int main() {
       std::vector<ast::ConstId> values;
       for (const auto label : labels) values.push_back(in.ast.get<ast::Case>(label.id).value);
       std::vector<ast::ConstId> expected;
-      for (const auto value : {3L, 6L, 1L, 0L, 14L, 4294967295L, 1099511627776L})
+      for (const auto value : {3L, 6L, 1L, 0L, 13L, 17L, 14L, 4294967295L, 1099511627776L})
         expected.push_back(ast::int_value(in, target, type, value));
       check(values == expected, "fold each selected operand at its own width before widening the case");
     }
@@ -2016,6 +2017,8 @@ int main() {
                  IntReturnBodyProblem::duplicate_case, 11);
   expect_failure("int f(void) { switch(0U) { case 0 - 1: ; case (1ULL << 32) - 1: ; } return 0; }",
                  IntReturnBodyProblem::duplicate_case, 12);
+  expect_failure("int f(void) { switch(0) { case 1 ? 1, 2 : 13: ; } return 0; }",
+                 IntReturnBodyProblem::unsupported_case_value, 10);
   expect_failure("int f(void) { switch(0) { case 1 ? 2 : 3 break; } return 0; }",
                  IntReturnBodyProblem::expected_case_colon, 12);
   expect_failure("int f(void) { switch(0) { case : ; } return 0; }",
