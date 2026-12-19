@@ -601,6 +601,8 @@ void direct_call_statements() {
     constexpr std::string_view discarded =
         "int take(int); void f(void) { take(_Generic(1, int: 2, signed int: 3)); }";
     reject(discarded, c23::IntExpressionProblem::duplicate_generic_type, discarded.find("signed"));
+    constexpr std::string_view arms = "void check(int *p) {\n    1 ? p : 1;\n}";
+    reject(arms, c23::IntExpressionProblem::invalid_pointer_conditional, arms.find('?'));
     constexpr std::string_view frozen = "int f(const unsigned short n) { return n=1; }";
     reject(frozen, c23::IntExpressionProblem::invalid_assignment_target, frozen.find('='));
     constexpr std::string_view arity = "bool check(bool); int f(void) { return check(); }";
