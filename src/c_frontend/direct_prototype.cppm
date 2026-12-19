@@ -10,6 +10,7 @@ export namespace ycxx::c23 {
 
 struct ParameterArray {
   ast::u32 open;  // closing bracket at ParameterDeclaration::end - 1
+  ast::u32 bound_token;  // after bracket qualifiers, at ] when omitted
   // The declaration token of the earlier parameter used as a bound, if named.
   std::optional<ast::u32> bound_parameter;
 };

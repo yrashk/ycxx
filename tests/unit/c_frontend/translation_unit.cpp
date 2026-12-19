@@ -3878,7 +3878,9 @@ int main() {
   }
   for (const auto& [cv, bound] : std::array{
            std::pair{ast::Cv::none, ""}, std::pair{ast::Cv::const_, ""},
-           std::pair{ast::Cv::none, "2"}, std::pair{ast::Cv::const_, "2"}}) {
+           std::pair{ast::Cv::none, "2"}, std::pair{ast::Cv::const_, "2"},
+           std::pair{ast::Cv::none, "const"}, std::pair{ast::Cv::const_, "const"},
+           std::pair{ast::Cv::none, "const 2"}, std::pair{ast::Cv::const_, "const const 2"}}) {
     const auto text = std::format(
         "int first({0}int [{1}]); int first({0}int *); int first({0}int values[{1}]) {{ return *values; }}",
         cv == ast::Cv::none ? "" : "const ", bound);
@@ -3888,22 +3890,36 @@ int main() {
     if (!tu || tu->size() != 3 || !tu->back().definition) continue;
     const auto& definition = *tu->back().definition;
     const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, cv));
+    const auto object = std::string_view(bound).starts_with("const") ? ast::with_cv(pointer, ast::Cv::const_) : pointer;
+    const auto signature = ast::function_type(in, ast::builtin(in, ast::Builtin::int_), std::array{pointer},
+                                               {.linkage = ast::LangLinkage::c});
     const auto slots = in.seqs.elements(definition.body.locals);
-    check(slots.size() == 1 && slots[0].type == pointer && in.names.spelling(slots[0].name) == "values" &&
+    check(slots.size() == 1 && slots[0].type == object && in.names.spelling(slots[0].name) == "values" &&
           slots[0].flags == sema::local_flag::parameter, "the adjusted parameter occupies the pointer slot");
-    for (const auto& entry : *tu) {
+    for (std::size_t i = 0; i < tu->size(); ++i) {
+      const auto& entry = (*tu)[i];
       const auto parameters = in.seqs.elements(entry.declaration.params);
       check(entry.group.identity == tu->front().group.identity &&
-            entry.declaration.type == tu->front().declaration.type && parameters.size() == 1 &&
-            parameters[0].type == pointer, "all three declarators share an adjusted function type and identity");
+            entry.declaration.type == signature && parameters.size() == 1 &&
+            parameters[0].type == (i == 1 ? pointer : object), text);
     }
     const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, definition));
     const auto deref = in.ast.get<ast::Unary>(read.operand.id);
     const auto address = in.ast.get<ast::ImplicitConversion>(deref.operand.id);
     check(deref.op == ast::UnaryOp::deref && deref.info.type == ast::builtin(in, ast::Builtin::int_, cv) &&
           address.conversion == ast::ConversionKind::lvalue_to_rvalue && address.info.type == pointer &&
-          in.ast.get<ast::LocalRef>(address.operand.id).local == 0,
+          in.ast.get<ast::LocalRef>(address.operand.id).local == 0 &&
+          in.ast.get<ast::LocalRef>(address.operand.id).info.type == object,
           "indirection reads an adjusted pointer parameter without a second array decay");
+  }
+
+  // Bracket const leaves the elements writable. Element const leaves
+  // the adjusted pointer writable.
+  for (const auto text : {"int f(int a[const 2]) { return ++a[0]; }",
+                          "int f(const int a[2]) { ++a; return *a; }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/parameter-qualification.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
   }
 
   // N3096 §§6.7.3 and 6.7.6.3. Qualification of an array typedef
@@ -5011,6 +5027,29 @@ int main() {
       return error.problem == c23::PrototypeProblem::invalid_array_bound && error.token == 6;
     }, 6);
   }
+  for (const auto text : {"int q(int values[const const 0]);", "int q(int values[const const 0]) { return 0; }"}) {
+    reject.operator()<c23::PrototypeError>(text, "0", {}, [](auto error) {
+      return error.problem == c23::PrototypeProblem::invalid_array_bound && error.token == 8;
+    }, 8);
+  }
+  reject.operator()<c23::PrototypeError>("int q(int a[const const *]) { return 0; }", "*", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::star_array_parameter_definition;
+  }, 8);
+  reject.operator()<c23::PrototypeError>("int q(int n, int a[const n]) { return 0; }", "[", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_array_parameter_definition;
+  }, 8);
+  reject.operator()<c23::PrototypeError>("int q(int a[const missing]);", "missing", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter;
+  }, 7);
+  reject.operator()<c23::IntReturnBodyError>("void f(int a[const 2]) { a = 0; }", "a", {}, [](auto error) {
+    return has_return_problem(error, unsupported_while_assignment_target);
+  }, 11);
+  reject.operator()<c23::IntReturnBodyError>("void f(int a[const]) { ++a; }", "a", {}, [](auto error) {
+    return has_return_problem(error, unsupported_for_step_target);
+  }, 11);
+  reject.operator()<c23::IntReturnBodyError>("void f(const int a[const 2]) { a[0] = 1; }", "[", {}, [](auto error) {
+    return has_return_problem(error, unmodifiable_indexed_target);
+  }, 13);
   reject.operator()<c23::PrototypeError>("int q(int n, int values[n]) { return 0; }", "[", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_array_parameter_definition;
   });
