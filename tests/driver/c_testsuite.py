@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 import tempfile
 
 from .toolchain import has_unlocated_process_error
-from .transcript import Transcript
+from .transcript import C_SUITE_STREAM_LIMIT, Transcript
 
 
 BASELINE_REVISION = '5c7275656d751de0e68b2d340a95b5681858ed07'
@@ -82,7 +82,7 @@ def run_one(case, root, compiler, timeout, compatibility, emulator):
     if reason:
         return {'verdict': 'unsupported', 'evidence': 'unsupported', 'reason': reason}
 
-    transcript = Transcript()
+    transcript = Transcript(split_limit=C_SUITE_STREAM_LIMIT)
     flags = {'ycxx': (f'-fcompat={compatibility}',), 'clang': ('-fno-caret-diagnostics',)}.get(compiler.name, ())
     statuses = {}
     with tempfile.TemporaryDirectory(prefix='ycxx-c-testsuite-') as directory:
@@ -107,6 +107,9 @@ def run_one(case, root, compiler, timeout, compatibility, emulator):
                 result = transcript.run(phase, command, cwd=work, timeout=timeout)
             statuses[phase] = result.status
             verdict = status_for(result, phase)
+            if phase != 'run' and result.capture_error:
+                return {'verdict': result.capture_error, 'evidence': result.capture_error,
+                        'exit_status': statuses, 'transcript': transcript.output()}
             if phase == 'run' and result.lifecycle_error:
                 return {'verdict': 'lifecycle-error', 'evidence': 'lifecycle-error',
                         'output_matches': actual == expected, 'exit_status': statuses,
