@@ -264,6 +264,12 @@ scope = "leaf"
 owner = 3420
 tests = [
   "auto-storage/mixed-declarators.run.c",
+  "block-typedefs/array-bound.run.c",
+  "block-typedefs/hidden-value.reject.c",
+  "block-typedefs/object.run.c",
+  "block-typedefs/parameter.reject.c",
+  "block-typedefs/restore.run.c",
+  "block-typedefs/static-initializer.run.c",
   "for-loops/body-local-in-step.reject.c",
   "for-loops/expired-for-index.reject.c",
   "for-loops/nested-for-shadow.run.c",
@@ -334,6 +340,11 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/alias-first.reject.c",
+  "block-typedefs/object-first.reject.c",
+  "block-typedefs/object.run.c",
+  "block-typedefs/parameter.reject.c",
+  "block-typedefs/restore.run.c",
   "declarations/tentative-array/function-after-omitted-bound-array.reject.c",
   "declarations/tentative-array/function-before-omitted-bound-array.reject.c",
   "declarations/tentative-array/function-name-control.accept.c",
@@ -353,6 +364,7 @@ tags = ["implementation-defined"]
 tests = [
   "auto-storage/nested-first-store.run.c",
   "auto-storage/pointer-and-array.run.c",
+  "block-typedefs/static-initializer.run.c",
   "expressions/static-uint-array/static-uint-array.run.c",
   "expressions/static-uint-array/values.run.c",
   "internal-objects/tentative.run.c",
@@ -851,6 +863,8 @@ title = "Primary expressions"
 scope = "preamble"
 owner = 3421
 tests = [
+  "block-typedefs/expression.reject.c",
+  "block-typedefs/hidden-value.reject.c",
   "expressions/loop-comma/unknown-later-target.reject.c",
   "for-loops/body-local-in-step.reject.c",
   "for-loops/expired-for-index.reject.c",
@@ -1104,6 +1118,8 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/array-bound.run.c",
+  "block-typedefs/static-initializer.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
@@ -1150,6 +1166,7 @@ title = "Cast operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "block-typedefs/static-initializer.run.c",
   "expressions/integer-casts/indexed-character.run.c",
   "expressions/integer-casts/missing-cast-close.reject.c",
   "expressions/integer-casts/missing-cast-operand.reject.c",
@@ -1517,6 +1534,7 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/static-initializer.run.c",
   "expressions/conditional/conditional-integer-ice.accept.c",
   "expressions/shifts/negative-left-in-ice.reject.c",
   "expressions/shifts/shift-ice.accept.c",
@@ -1558,6 +1576,12 @@ owner = 3420
 tags = ["implementation-defined"]
 tests = [
   "auto-storage/trailing-comma.reject.c",
+  "block-typedefs/alias-first.reject.c",
+  "block-typedefs/chain.run.c",
+  "block-typedefs/changed.reject.c",
+  "block-typedefs/object-first.reject.c",
+  "block-typedefs/parameter.reject.c",
+  "block-typedefs/repeat.accept.c",
   "declarations/fixed-tentative-array/conflict-after-omission.reject.c",
   "declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c",
   "declarations/short-tables/bound.reject.c",
@@ -1753,6 +1777,7 @@ related = [3420]
 tags = ["unspecified", "conditional"]
 note = "Automatic-storage VLA objects are conditional. Variably modified types and parameter declarations adjusted to pointers remain required. See 6.10.10.4."
 tests = [
+  "block-typedefs/array-bound.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
@@ -1844,6 +1869,11 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/chain.run.c",
+  "block-typedefs/expression.reject.c",
+  "block-typedefs/object.run.c",
+  "block-typedefs/repeat.accept.c",
+  "block-typedefs/restore.run.c",
   "declarations/short-tables/aliases.accept.c",
   "declarations/short-tables/repeated.accept.c",
   "initialization/byte-tables/partial.accept.c",
@@ -1888,6 +1918,8 @@ tests = [
   "auto-storage/missing-initializer.reject.c",
   "auto-storage/mixed-declarators.run.c",
   "auto-storage/pointer-and-array.run.c",
+  "block-typedefs/array-bound.run.c",
+  "block-typedefs/static-initializer.run.c",
   "byte-range/byte-conversion.run.c",
   "byte-range/partial-dynamic.run.c",
   "expressions/fixed-char-array/arrays.run.c",
@@ -2087,6 +2119,8 @@ title = "Compound statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "block-typedefs/object.run.c",
+  "block-typedefs/restore.run.c",
   "switch/final-labels.run.c",
 ]
 

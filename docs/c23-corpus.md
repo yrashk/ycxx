@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 521 C23 cases under `tests/own/c23`
-(13 preprocessing, 45 acceptance, 242 rejection and 221 execution) and 31
+The [standalone runner][#3502] discovers 533 C23 cases under `tests/own/c23`
+(13 preprocessing, 46 acceptance, 248 rejection and 226 execution) and 32
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 519 distinct fixtures to 97 clause entries. These include
-517 standalone C cases and two multi-source directories,
+The inventory maps 531 distinct fixtures to 97 clause entries. These include
+529 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -104,6 +104,15 @@ compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+The [block typedef fixtures](../tests/own/c23/block-typedefs) check chains
+of integer aliases, repeated declarations of the same type and how leaving
+a block restores outer type, object and function names. A static initializer
+uses a local alias in both a cast and `sizeof`. An array bound sees the outer
+typedef until the array declarator is complete. The rejection cases
+cover same-scope conflicts and using a typedef as a value, including when
+it hides a parameter (N3096 §§6.2.1, 6.2.3, 6.5.1, 6.7 and 6.7.8,
+N3220 §§6.2.1, 6.2.3, 6.5.2, 6.7.1 and 6.7.9).
 
 The [loop scope fixtures](../tests/own/c23/loop-scope) check shadowing,
 initialization on each iteration and visibility between declarators. The
