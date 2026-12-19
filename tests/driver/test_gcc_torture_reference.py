@@ -225,6 +225,22 @@ class ObservationContract(unittest.TestCase):
                     self.assertEqual(observed["stages"]["run"]["combined_hex"], data.hex())
 
     @patch.object(adapter.Transcript, "run", autospec=True)
+    def test_lifecycle_error_preserves_zero_exit_and_combined_bytes(self, launch):
+        data = b"ok\r\n\x00\xff"
+        launch.side_effect = [
+            Run(0, "", "", 0.0),
+            Run(0, "", "", 0.0),
+            Run(0, "", "", 0.0, combined=data, lifecycle_error=True),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_fixture(root, "input.c", SCREENED)
+            observed = adapter.observe(root / "input.c", "/synthetic/pinned/gcc", timeout=7)
+        self.assertEqual(observed["verdict"], "lifecycle-error")
+        self.assertEqual(observed["stages"]["run"]["exit"], 0)
+        self.assertEqual(observed["stages"]["run"]["combined_hex"], data.hex())
+
+    @patch.object(adapter.Transcript, "run", autospec=True)
     def test_missing_pinned_compiler_never_launches(self, launch):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
