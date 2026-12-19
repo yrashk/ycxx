@@ -65,6 +65,8 @@ def observe(source, compiler, timeout):
                 result = transcript.run(stage, argv, cwd=work, timeout=timeout, env={'LC_ALL': 'C'},
                                         combined_limit=limit)
                 stages[stage] = {'argv': argv, 'exit': result.status, 'combined_hex': result.combined.hex()}
+                if result.lifecycle_error:
+                    return {'verdict': 'lifecycle-error', 'stages': stages}
                 if len(result.combined) > limit:
                     return {'verdict': 'output-limit', 'stages': stages}
             else:
