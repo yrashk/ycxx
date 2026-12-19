@@ -234,8 +234,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                  std::move(value.error().message)});
     return *value;
   };
-  const auto array_initializer = [&](ast::LocalRec& local, u32& pos, bool is_static)
+  const auto array_initializer = [&](u32 index, u32 name_token, u32& pos, bool is_static)
       -> std::expected<Initializer, IntReturnBodyError> {
+    auto& local = locals[index];
     const auto element = local.type;
     // N3096 §§6.7.6.2, 6.7.10. Check the target and expansion budget
     // before materializing elements, including a large unwritten tail.
@@ -273,6 +274,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(pos) != r_square) return failure(unsupported_local_declarator, pos);
     }
     ++pos;
+    // The bound sees any outer typedef until the declarator ends.
+    slots.insert_or_assign(local.name, Binding{name_token, index});
     // N3096 §§6.2.1/7, 6.7.10. Within a designator sizeof sees
     // the newly declared array. An inferred bound remains incomplete
     // until the closing brace, even after an earlier designator.
@@ -530,9 +533,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         ++scope.automatic_count;
       }
       if (scope.nested) scope.previous.emplace_back(name, prior);
-      slots.insert_or_assign(name, Binding{name_token, index});
+      if (!array) slots.insert_or_assign(name, Binding{name_token, index});
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
-      const auto init = array ? array_initializer(locals[index], pos, is_static)
+      const auto init = array ? array_initializer(index, name_token, pos, is_static)
                               : scalar_initializer(name, type, pos, is_static);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
