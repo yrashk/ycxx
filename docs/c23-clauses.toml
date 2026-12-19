@@ -283,6 +283,9 @@ tests = [
   "sizeof-alias/parameter-shadow.run.c",
   "static-locals/nested.run.c",
   "string-compare/byte-out-of-scope.reject.c",
+  "typedef-casts/block.run.c",
+  "typedef-casts/hidden.reject.c",
+  "typedef-casts/parameter.run.c",
   "typedef-chain/hidden-parameter-type.reject.c",
   "typedef-chain/parameter-scope.run.c",
   "typedef-chain/unknown-base.reject.c",
@@ -501,6 +504,7 @@ tests = [
   "narrow-abi/c-provider.run.c",
   "narrow-abi/nested-conversions.run.c",
   "narrow-locals/boolean-width.run.c",
+  "typedef-casts/boolean.run.c",
   "update-values/boolean-update.run.c",
 ]
 
@@ -530,6 +534,8 @@ tests = [
   "string-compare/automatic-promotion.run.c",
   "switch-ice/converted-duplicate.reject.c",
   "switch/unsigned-case.run.c",
+  "typedef-casts/precedence.run.c",
+  "typedef-casts/qualified.run.c",
   "update-values/narrow-wrap.run.c",
 ]
 
@@ -842,6 +848,8 @@ tests = [
   "sizeof-alias/missing-name.reject.c",
   "static-assertions/skipped-undeclared.reject.c",
   "switch-ice/skipped-name.reject.c",
+  "typedef-casts/block.run.c",
+  "typedef-casts/parameter.run.c",
 ]
 
 [[clauses]]
@@ -865,6 +873,7 @@ tests = [
   "expressions/generic/generic-selected.run.c",
   "expressions/generic/generic-unevaluated-division.run.c",
   "expressions/generic/generic-unselected-assignment-constraint.reject.c",
+  "typedef-casts/qualified.run.c",
 ]
 
 [[clauses]]
@@ -1127,6 +1136,13 @@ tests = [
   "pointer-stores/replaced-local.run.c",
   "procedural/string-compare.run.c",
   "switch-ice/arithmetic.run.c",
+  "typedef-casts/block.run.c",
+  "typedef-casts/boolean.run.c",
+  "typedef-casts/hidden.reject.c",
+  "typedef-casts/parameter.run.c",
+  "typedef-casts/precedence.run.c",
+  "typedef-casts/qualified.run.c",
+  "typedef-casts/void-operand.reject.c",
 ]
 
 [[clauses]]
@@ -1571,6 +1587,8 @@ tests = [
   "expressions/sizeof/incompatible-specifiers.reject.c",
   "expressions/sizeof/integer-names.run.c",
   "narrow-locals/unsigned-bool.reject.c",
+  "typedef-casts/rank.reject.c",
+  "typedef-casts/signedness.reject.c",
   "typedef-chain/hidden-parameter-type.reject.c",
   "typedef-chain/unknown-base.reject.c",
 ]
@@ -1759,6 +1777,9 @@ tests = [
   "expressions/sizeof/incomplete-void-sizeof.reject.c",
   "expressions/sizeof/integer-names.run.c",
   "expressions/sizeof/named-declarator-sizeof.reject.c",
+  "typedef-casts/qualified.run.c",
+  "typedef-casts/rank.reject.c",
+  "typedef-casts/signedness.reject.c",
 ]
 
 [[clauses]]
@@ -1777,6 +1798,9 @@ tests = [
   "pointer-typedef/repeated-aliases.accept.c",
   "sizeof-alias/earlier-chain.run.c",
   "sizeof-alias/inherited-qualification.run.c",
+  "typedef-casts/boolean.run.c",
+  "typedef-casts/precedence.run.c",
+  "typedef-casts/qualified.run.c",
   "typedef-chain/changed-qualification.reject.c",
   "typedef-chain/changed-signedness.reject.c",
   "typedef-chain/const-parameter-store.reject.c",
