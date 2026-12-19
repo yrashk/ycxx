@@ -134,6 +134,39 @@ class CTestsuite(unittest.TestCase):
         self.assertIn("combined output: b'xxxx'", row['transcript'])
         self.assertNotIn('x' * 32, row['transcript'])
 
+    def test_bounded_run_rejects_ignored_sigchld_before_spawn(self):
+        with (mock.patch.object(signal, 'getsignal', return_value=signal.SIG_IGN) as disposition,
+              mock.patch.object(transcript.subprocess, 'Popen', side_effect=AssertionError('unexpected spawn')) as spawn):
+            with self.assertRaises(RuntimeError):
+                transcript.Transcript().run('run', ['fixture'], combined_limit=0)
+            disposition.assert_called_with(signal.SIGCHLD)
+            spawn.assert_not_called()
+
+    def test_lost_leader_is_unregistered_without_signalling_its_group(self):
+        # Give the bounded reader real EOF without starting any processes.
+        reader, writer = os.pipe()
+        os.close(writer)
+        with (os.fdopen(reader, 'rb') as stream,
+              mock.patch.object(signal, 'getsignal', return_value=signal.SIG_DFL),
+              mock.patch.object(transcript, '_live', set()) as live,
+              mock.patch.object(transcript.subprocess, 'Popen') as spawn,
+              mock.patch.object(transcript, '_killpg') as kill,
+              mock.patch.object(transcript, '_wait_leader') as wait):
+            proc = spawn.return_value
+            proc.pid = 12345
+            proc.stdout = stream
+
+            def lost_leader(leader, deadline, timeout):
+                self.assertIs(leader, proc)
+                self.assertIn(proc.pid, live)
+                raise ChildProcessError('leader already reaped')
+
+            wait.side_effect = lost_leader
+            with self.assertRaisesRegex(ChildProcessError, 'leader already reaped'):
+                transcript.Transcript().run('run', ['fixture'], combined_limit=0)
+            self.assertNotIn(proc.pid, live)
+            kill.assert_not_called()
+
     def compiler_with_child(self, *, wait):
         self.add('00002')
         compiler = StubCompiler()
