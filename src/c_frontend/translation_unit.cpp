@@ -524,6 +524,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto bound = array_bound_literal(target, region, at);
       if (!bound) return failure(at, PrototypeError{at, PrototypeProblem::unsupported_array_bound, {}});
       if (!*bound) return failure(at, PrototypeError{at, PrototypeProblem::invalid_array_bound, {}});
+      const auto element = ast::pointee_of(in, parameter.object_type);
+      const auto layout = sema::scalar_placement(target, types.rec(element));
+      if (!layout) return failure(at, PrototypeError{at, PrototypeProblem::unsupported_array_bound, {}});
+      if (!ast::array_size_fits(layout->size, *bound, ast::max_array_bytes(target, compatibility)))
+        return failure(at, object_array_bound_too_large);
     }
     pos = prototype->next_token;
     const bool definition = kind(pos) == l_brace;
