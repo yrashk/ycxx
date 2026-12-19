@@ -2436,6 +2436,37 @@ void file_scope_string_arrays() {
   reject(duplicate, "route", duplicate_initialized_object, duplicate.find("route[3]"));
 }
 
+// Replay a single literal token so the scanner sees a wide bound without
+// preprocessing a large file. At the limit, parsing stops at the second
+// adjacent literal. One token over, the draft budget rejects the first.
+void file_array_bound_token_budget() {
+  using Problem = c23::TranslationUnitProblem;
+  constexpr auto file = "/c23-unit/file-array-budget.c";
+  constexpr ast::ItemId item{1};
+  constexpr ast::u32 start = 4;
+  constexpr ast::u32 limit = ast::max_node_index / 8;
+  auto input = pp::preprocess("extern int a[1];", file);
+  auto& tokens = input.region.tokens;
+  const auto literal = tokens[start];
+  tokens.insert(tokens.begin() + start + 1, limit, literal);
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto verify = [&](ast::u32 at) {
+    for (const bool alias : {false, true}) {
+      tokens.front().kind = alias ? lex::Tk::kw_typedef : lex::Tk::kw_extern;
+      const auto result = c23::analyze_translation_unit(in, ast::x86_64_linux, ast::Compatibility::spec,
+                                                         ast::seed(file), item, input.region, &arena);
+      const auto* problem = result ? nullptr : std::get_if<Problem>(&result.error().failure);
+      const auto expected = alias ? Problem::unsupported_array_typedef_bound : Problem::unsupported_object_array_bound;
+      check(problem && *problem == expected && result.error().at == ast::Loc{item, at} && !result.error().previous,
+            alias ? "array typedef bound token budget" : "file object bound token budget");
+    }
+  };
+  verify(start);
+  tokens.erase(tokens.begin() + start + limit);
+  verify(start + 1);
+}
+
 void file_scope_tentative_int_arrays() {
   using Problem = c23::TranslationUnitProblem;
   const auto& target = ast::x86_64_linux;
@@ -2881,6 +2912,7 @@ int main() {
   fixed_array_typedefs();
   fixed_parameter_array_limits();
   file_scope_string_arrays();
+  file_array_bound_token_budget();
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();
