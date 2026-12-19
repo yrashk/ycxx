@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 502 C23 cases under `tests/own/c23`
-(13 preprocessing, 42 acceptance, 231 rejection and 216 execution) and 28
+The [standalone runner][#3502] discovers 511 C23 cases under `tests/own/c23`
+(13 preprocessing, 42 acceptance, 237 rejection and 219 execution) and 29
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 500 distinct fixtures to 97 clause entries. These include
-498 standalone C cases and two multi-source directories,
+The inventory maps 509 distinct fixtures to 97 clause entries. These include
+507 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -115,6 +115,13 @@ The [fixed parameter fixtures](../tests/own/c23/fixed-parameters) check
 positive literal bounds, pointer adjustment, element qualifiers and rejection
 of zero bounds. Without `static`, a parameter bound imposes no minimum
 argument length (N3096 §§6.7.6.2–3, N3220 §§6.7.7.3–4).
+
+The [pointer conditional fixtures](../tests/own/c23/pointer-conditional)
+check which operand runs and how the result type accounts for null pointer
+constants, pointed-to qualifiers and void pointers. They reject incompatible
+operands and assignment to a conditional result in C. A C++ control assigns
+through a conditional with matching pointer lvalues (N3096 §§6.3.2.3,
+6.5.15–16, N3220 §§6.3.2.3, 6.5.16 and 6.5.17.1, C++ [expr.cond]).
 
 The [integer element fixtures](../tests/own/c23/integer-elements) check
 array sizes, pointer strides and conversions for signed char, bool, and the
