@@ -266,6 +266,9 @@ tests = [
   "array-alias/conditional.accept.c",
   "array-alias/later.reject.c",
   "array-alias/unselected.reject.c",
+  "array-consumers/hidden-type.reject.c",
+  "array-consumers/hidden.run.c",
+  "array-consumers/restored.run.c",
   "auto-storage/mixed-declarators.run.c",
   "block-typedefs/array-bound.run.c",
   "block-typedefs/hidden-value.reject.c",
@@ -1147,6 +1150,9 @@ tests = [
   "array-alias/conditional.accept.c",
   "array-alias/later.reject.c",
   "array-alias/repeat.accept.c",
+  "array-consumers/bound.run.c",
+  "array-consumers/hidden.run.c",
+  "array-consumers/restored.run.c",
   "block-typedefs/array-bound.run.c",
   "block-typedefs/static-initializer.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
@@ -1441,6 +1447,7 @@ title = "General"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-consumers/write.reject.c",
   "byte-range/write-const-byte.reject.c",
   "compound-values/chain.run.c",
   "compound-values/const.reject.c",
@@ -1875,6 +1882,7 @@ tests = [
   "array-alias/oversized.reject.c",
   "array-alias/repeat.accept.c",
   "array-alias/zero.reject.c",
+  "array-consumers/bound.run.c",
   "block-typedefs/array-bound.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
@@ -1923,6 +1931,12 @@ title = "Function declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "array-consumers/adjusted.run.c",
+  "array-consumers/element.reject.c",
+  "array-consumers/hidden.run.c",
+  "array-consumers/qualification.reject.c",
+  "array-consumers/signatures.accept.c",
+  "array-consumers/write.reject.c",
   "first-native/empty-parameter-list.reject.c",
   "fixed-parameters/adjusted.run.c",
   "fixed-parameters/conflicting.reject.c",
@@ -1970,6 +1984,9 @@ tests = [
   "array-alias/conditional.accept.c",
   "array-alias/literal.accept.c",
   "array-alias/repeat.accept.c",
+  "array-consumers/adjusted.run.c",
+  "array-consumers/bound.run.c",
+  "array-consumers/signatures.accept.c",
   "block-typedefs/chain.run.c",
   "block-typedefs/expression.reject.c",
   "block-typedefs/object.run.c",

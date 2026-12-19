@@ -269,8 +269,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
   const auto lookup_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     const auto found = typedefs.find(name_at(token));
-    // Array alias consumers need their own adjustment and storage rules.
-    if (found == typedefs.end() || ast::is_array(in, found->second.type)) return std::nullopt;
+    if (found == typedefs.end()) return std::nullopt;
     return found->second.type;
   };
   FileScopeDeclarations result;
@@ -368,6 +367,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     auto type = specifiers.resolve(in);
     if (!type) return failure(type.error().token, type.error());
     if (!*type) return failure(pos, missing_type_specifier);
+    // An array synonym is visible in type names and parameters. Storage
+    // and further declarator derivations need separate handling.
+    if (ast::is_array(in, **type))
+      return failure(pos, is_typedef ? unsupported_typedef_declarator : unsupported_declarator);
     if (is_typedef) {
       // A typedef introduces a synonym in the ordinary identifier namespace
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.

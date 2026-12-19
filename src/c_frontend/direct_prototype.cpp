@@ -153,6 +153,8 @@ private:
     }
 
     auto type = **base;
+    if (ast::is_array(in_, type) && kind() == Tk::star)
+      return failure(PrototypeProblem::unsupported_parameter_declarator, token());
     while (take(Tk::star)) type = pointer_after_star(in_, type, tokens_, pos_);
 
     std::optional<u32> name;
@@ -174,6 +176,9 @@ private:
       if (in_.canonical(type) != type) adjusted = ast::pointer_to(in_, type);
       return ParameterDeclaration{adjusted, begin, token(), name, *array};
     }
+    // N3096 §§6.7.3, 6.7.6.3/6. A typedef can supply the array
+    // without written brackets. Canonical adjustment keeps element cv.
+    if (ast::is_array(in_, type)) type = ast::adjust_parameter(in_, type);
     return ParameterDeclaration{type, begin, token(), name};
   }
 

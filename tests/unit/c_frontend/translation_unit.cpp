@@ -1175,6 +1175,9 @@ void sizeof_typedef_names() {
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
   reject("typedef int *P; int probe(void) { return sizeof(P *); }", "*", unsupported_sizeof_operand);
+  reject("typedef int Row[3]; int probe(void) { return sizeof(Row *); }", "*", unsupported_sizeof_operand);
+  reject("typedef int Row[3]; int probe(void) { return sizeof(Row[2]); }", "[", unsupported_sizeof_operand);
+  reject("int probe(void) { return sizeof(Row); } typedef int Row[3];", "Row", unresolved_identifier);
   reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "[", unsupported_sizeof_operand);
 }
 
@@ -1900,6 +1903,22 @@ void fixed_array_typedefs() {
         verify(tu->array_aliases[0], "Check", ast::Builtin::unsigned_char, 2, 2);
         verify(tu->array_aliases[1], "Row", ast::Builtin::unsigned_short, 3, 6);
         check(tu->array_aliases[0].entity != tu->array_aliases[1].entity, "each array name owns its type synonym");
+      }
+
+      const auto layout_text = std::format(
+          "typedef long Row[3]; static_assert(sizeof(const Row) == {}); "
+          "int bytes(Row values) {{ return sizeof(values); }}", 3 * (*target)[ast::Builtin::long_].size);
+      const auto layout_input = pp::preprocess(session, layout_text, file);
+      const auto layout = analyze(layout_input.region);
+      check(layout_input.diags.empty() && layout && layout->static_assertions.size() == 1 &&
+            layout->functions.size() == 1 && layout->functions.front().definition, layout_text);
+      if (layout && layout->functions.size() == 1 && layout->functions.front().definition) {
+        const auto result = returned_expression(in, *layout->functions.front().definition);
+        const auto size = ast::int_value(in, *target, target->size_type, target->pointer_size);
+        const auto literal = in.ast.is<ast::ImplicitConversion>(result)
+            ? in.ast.get<ast::ImplicitConversion>(result).operand.id : result;
+        check(in.ast.is<ast::Literal>(literal) && in.ast.get<ast::Literal>(literal).value == size,
+              "sizeof on the adjusted parameter uses the target pointer size");
       }
 
       // The last representable extent depends on the actual element size.
@@ -2984,6 +3003,11 @@ int main() {
              SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T volatile); }", 2, 5},
              SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
              SizeCase{"typedef void T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
+             SizeCase{"typedef short Row[3]; unsigned long f(void) { return sizeof(Row); }", 6, 4},
+             SizeCase{"typedef short Row[3]; unsigned long f(void) { return sizeof(const Row); }", 6, 5},
+             SizeCase{"typedef short Row[3]; unsigned long f(Row Row) { return sizeof(Row); }", 8, 4},
+             SizeCase{"typedef short Row[3]; unsigned long f(char Row) { return sizeof(Row); }", 1, 4},
+             SizeCase{"typedef short Row[3]; unsigned long f(void) { { int Row; } return sizeof(Row); }", 6, 4},
              SizeCase{"typedef const int *P; unsigned long f(void) { return sizeof(P); }", 8, 4},
              SizeCase{"unsigned long f(void) { unsigned char b=0; return sizeof(b=511); }", 1, 6},
              SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof (1, a); }", 8, 6},
@@ -3164,6 +3188,30 @@ int main() {
           address.conversion == ast::ConversionKind::lvalue_to_rvalue && address.info.type == pointer &&
           in.ast.get<ast::LocalRef>(address.operand.id).local == 0,
           "indirection reads an adjusted pointer parameter without a second array decay");
+  }
+
+  // N3096 §§6.7.3 and 6.7.6.3. Qualification of an array typedef
+  // belongs to the element. Adjustment discards the extent alone.
+  for (const auto cv : {ast::Cv::none, ast::Cv::const_}) {
+    const auto text = std::format(
+        "typedef int Row[3]; typedef {0}int Other[5]; "
+        "int read({0}Row); int read(Other); int read({0}int *); "
+        "int read({0}Row values) {{ values++; return values[0]; }}",
+        cv == ast::Cv::none ? "" : "const ");
+    const auto input = pp::preprocess(session, text, "/c23-unit/array-alias-param.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 4 && tu->back().definition, text);
+    if (!tu || tu->size() != 4 || !tu->back().definition) continue;
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, cv));
+    for (const auto& fn : *tu) {
+      const auto params = in.seqs.elements(fn.declaration.params);
+      check(fn.group.identity == tu->front().group.identity &&
+            fn.declaration.type == tu->front().declaration.type &&
+            params.size() == 1 && in.canonical(params[0].type) == pointer, text);
+    }
+    const auto slots = in.seqs.elements(tu->back().definition->body.locals);
+    check(slots.size() == 1 && slots[0].type == pointer && in.names.spelling(slots[0].name) == "values" &&
+          slots[0].flags == sema::local_flag::parameter, "array alias adjusts to a modifiable pointer object");
   }
 
   // N3096 §§6.3.1.3, 6.5.2.2 and 6.8.6.4. Read each parameter in its own
@@ -3987,6 +4035,26 @@ int main() {
       return problem == conflicting_typedef_type;
     }, 16);
   }
+  reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(Row *p);", "*", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
+  }, 11);
+  reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(Row a[2]);", "[", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
+  }, 12);
+  reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(int Row, Row other);", "Row", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+  }, 13);
+  reject.operator()<c23::FunctionDeclarationError>(
+      "typedef int Row[3]; int f(const Row); int f(int *);", "f", 24, [](auto error) {
+    return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
+  }, 15);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef int Row[3]; int f(const Row a) { a[0] = 4; return 0; }", "[", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
+  }, 16);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int Row[3]; Row object;", "object", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_declarator;
+  }, 8);
   reject.operator()<c23::TranslationUnitProblem>("typedef int *Alias[2];", "[", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_array_typedef_element;
   }, 4);
