@@ -134,6 +134,54 @@ class CTestsuite(unittest.TestCase):
         self.assertIn("combined output: b'xxxx'", row['transcript'])
         self.assertNotIn('x' * 32, row['transcript'])
 
+    def split_run(self, limit, stdout, stderr, *, raw_stdout_to=None, delay=0, timeout=5):
+        program = (f'import os, time\nos.write(1, {stdout!r})\nos.write(2, {stderr!r})\n'
+                   f'time.sleep({delay})\n')
+        return transcript.Transcript(split_limit=limit).run(
+            'compile', [sys.executable, '-c', program], cwd=self.root,
+            timeout=timeout, raw_stdout_to=raw_stdout_to)
+
+    def test_split_output_allows_each_stream_to_reach_the_limit(self):
+        result = self.split_run(4, b'out!', b'err!')
+        self.assertEqual(result.status, 0)
+        self.assertEqual((result.stdout, result.stderr), ('out!', 'err!'))
+        self.assertFalse(result.output_limit)
+        self.assertFalse(result.lifecycle_error)
+
+    def test_split_output_stops_on_either_stream(self):
+        excess = b'x' * 64
+        for stream, out, err in (('stdout', excess, b''), ('stderr', b'', excess)):
+            with self.subTest(stream=stream):
+                result = self.split_run(4, out, err, delay=4, timeout=2)
+                self.assertTrue(result.output_limit)
+                self.assertEqual(result.status, -signal.SIGKILL)
+                self.assertIn(getattr(result, stream), ('xxxx', 'xxxxx'))
+
+    def test_split_output_counts_bytes_before_decoding(self):
+        result = self.split_run(3, b'', b'\xc3\xa9\xc3\xa9')
+        self.assertTrue(result.output_limit)
+
+    def test_split_raw_stdout_preserves_bytes_and_bounds_the_file(self):
+        data = b'\xff\x00\r\n'
+        exact = self.root / 'exact.out'
+        result = self.split_run(4, data, b'warn', raw_stdout_to=exact)
+        self.assertEqual(result.status, 0)
+        self.assertFalse(result.output_limit)
+        self.assertEqual((result.stdout, result.stderr), ('', 'warn'))
+        self.assertEqual(exact.read_bytes(), data)
+
+        excess = self.root / 'excess.out'
+        result = self.split_run(4, data * 16, b'', raw_stdout_to=excess)
+        self.assertTrue(result.output_limit)
+        self.assertEqual(result.stdout, '')
+        self.assertIn(excess.read_bytes(), (data, data + data[:1]))
+
+    def test_split_timeout_is_not_an_output_limit(self):
+        result = self.split_run(4, b'ok', b'', delay=4, timeout=1)
+        self.assertIsNone(result.status)
+        self.assertFalse(result.output_limit)
+        self.assertFalse(result.lifecycle_error)
+
     def test_bounded_run_rejects_ignored_sigchld_before_spawn(self):
         with (mock.patch.object(signal, 'getsignal', return_value=signal.SIG_IGN) as disposition,
               mock.patch.object(transcript.subprocess, 'Popen', side_effect=AssertionError('unexpected spawn')) as spawn):
@@ -204,6 +252,31 @@ time.sleep({4 if wait else 0})
         (self.root / 'release').touch()
         time.sleep(0.3)
         self.assertFalse((self.root / 'survived').exists())
+
+    def test_compiler_zero_exit_with_surviving_child_stops_before_link(self):
+        compiler = self.compiler_with_child(wait=False)
+        with mock.patch.object(compiler, 'build', return_value=[sys.executable, '-c', compiler.program]):
+            result = self.run_cases(compiler)
+        self.check_child_cleanup()
+        row = result['cases'][0]['compilers']['ycxx']
+        self.assertEqual(row['exit_status'], {'compile': 0})
+        self.assertEqual(row['verdict'], 'lifecycle-error')
+        self.assertEqual(row['evidence'], 'lifecycle-error')
+
+    def test_split_failure_flags_override_successful_compiler_exits(self):
+        self.add('00002')
+        for phase in ('compile', 'link'):
+            for flag, verdict in (('output_limit', 'output-limit'), ('lifecycle_error', 'lifecycle-error')):
+                stages = [Run(0, '', '', 0)] if phase == 'link' else []
+                stages.append(Run(0, '', '', 0, **{flag: True}))
+                with self.subTest(phase=phase, flag=flag):
+                    with mock.patch.object(c_testsuite.Transcript, 'run', side_effect=stages):
+                        result = self.run_cases(StubCompiler())
+                    row = result['cases'][0]['compilers']['ycxx']
+                    self.assertEqual(row['verdict'], verdict)
+                    self.assertEqual(row['evidence'], verdict)
+                    statuses = {'compile': 0, 'link': 0} if phase == 'link' else {'compile': 0}
+                    self.assertEqual(row['exit_status'], statuses)
 
     def test_exact_output_with_surviving_child_is_not_verified(self):
         result = self.run_cases(self.compiler_with_child(wait=False))
