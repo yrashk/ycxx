@@ -189,15 +189,17 @@ def guarded_main():
                 wait([job], timeout=.05)
             if interrupted is not None:
                 transcript.kill_all()
-        if interrupted is not None:
-            return 128 + interrupted
-        status = job.result()
-        for report in reports:
-            print(report)
-        return status
     finally:
         for sig, handler in handlers.items():
             signal.signal(sig, handler)
+    # Commands have finished. Restore normal interrupt semantics before
+    # writing the report, which may itself block on a full output pipe.
+    if interrupted is not None:
+        return 128 + interrupted
+    status = job.result()
+    for report in reports:
+        print(report)
+    return status
 
 
 if __name__ == '__main__':
