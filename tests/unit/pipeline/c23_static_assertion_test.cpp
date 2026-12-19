@@ -1,9 +1,12 @@
 import std;
 import ycxx.ast;
+import ycxx.engine;
+import ycxx.ir.lower;
 import ycxx.lex;
 import ycxx.obj;
 import ycxx.pipeline;
 import ycxx.pp;
+import ycxx.sema;
 import ycxx.unit;
 
 namespace pl = ycxx::pipeline;
@@ -11,6 +14,60 @@ namespace pp = ycxx::pp;
 using ycxx::unit::check;
 
 namespace {
+
+namespace ast = ycxx::ast;
+
+// N3096 §§6.2.1p7, 6.5.3.4, 6.6, 6.7p3, 6.7.6.2 and 6.7.8 (#3889).
+// Read the alias through the same declaration and layout queries as a consumer.
+struct FixedArrayTypedefProbe {
+  struct Array {
+    ast::Fp128 type;
+    ast::Builtin element;
+    ast::Bits128 count;
+    std::uint64_t size;
+    std::uint64_t alignment;
+    bool operator==(const Array&) const = default;
+  };
+  struct Alias {
+    Array array;
+    std::string name;
+    ast::Loc at;
+    bool operator==(const Alias&) const = default;
+  };
+  using Key = pl::TuId;
+  using Value = std::vector<Alias>;
+
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.has_errors()) co_return Value{};
+    const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
+    const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    const auto& target = *source.config.target;
+    auto& world = *pl::universe().world_for(target);
+    auto& in = world.ins;
+    pl::QueryLayout layout(cx, shapes, index, target, source.config.compatibility);
+    Value aliases;
+    for (const auto& [entity, at] : front.declared) {
+      const auto* alias = world.entities.find(entity);
+      if (!alias || alias->kind != ycxx::sema::EntityKind::type_alias) continue;
+      const auto canonical = in.canonical(alias->type);
+      if (!in.types.is<ast::TArray>(canonical)) continue;
+      const auto& array = in.types.get<ast::TArray>(canonical);
+      const auto element = ast::builtin_of(in, array.elem);
+      if (!element || array.bound == ast::ConstId::none || !in.values.is<ast::VInt>(array.bound) ||
+          alias->lang != ast::LangLinkage::c || alias->linkage != ast::Linkage::none)
+        co_return Value{};
+      const auto& bound = in.values.get<ast::VInt>(array.bound);
+      const auto extent = layout.type(canonical);
+      if (bound.type != ast::builtin(in, target.size_type) || extent.kind != ycxx::ir::TypeKind::array)
+        co_return Value{};
+      aliases.push_back({{in.types.fp(canonical), *element, bound.bits, extent.size, extent.align},
+                         std::string(in.names.spelling(alias->name)), at});
+    }
+    co_return aliases;
+  }
+};
 
 constexpr pl::TuId program{0}, assertion_only{1};
 constexpr auto header_path = "/c23-assert/limits.h";
@@ -153,6 +210,189 @@ void shift_compatibility_controls() {
   }
 }
 
+void fixed_array_typedef_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId tu{0};
+  constexpr auto root = "/c23-fixed-array-typedef/packet.c";
+  constexpr auto include = "/c23-fixed-array-typedef/width.h";
+  constexpr std::string_view text =
+      "#include \"width.h\"\n"
+      "typedef unsigned char PacketCheck[sizeof(PacketWidth) == 2 ? LIMIT : -1];\n"
+      "typedef unsigned char Reference[LIMIT + 0UL];\n"
+      "typedef unsigned char PacketCheck[LIMIT + 0L];\n"
+      "typedef PacketWidth Words[2];\n";
+  constexpr auto original_header = "typedef unsigned short PacketWidth;\n#define LIMIT 2\n";
+  constexpr auto changed = "typedef unsigned short PacketWidth;\n#define LIMIT 3\n";
+  constexpr auto invalid_header = "typedef unsigned int PacketWidth;\n#define LIMIT 3\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto set_source = [&](pl::Session& session, std::string_view contents) {
+    session.set_source(tu, root, std::string(contents), "packet.o", {}, config);
+  };
+  const auto set_header = [&](pl::Session& session, std::string contents) {
+    session.db().set<pp::FileContent>(pp::path_id(include), std::move(contents));
+  };
+  struct Snapshot {
+    FixedArrayTypedefProbe::Array bytes;
+    FixedArrayTypedefProbe::Array words;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto observe = [&](pl::Session& session, std::uint64_t count) -> std::optional<Snapshot> {
+    const auto& aliases = session.get<FixedArrayTypedefProbe>(tu);
+    const auto& object = session.get<pl::Tu>({tu});
+    if (aliases.size() != 3 || !object.errors.empty() || !object.object) return std::nullopt;
+    constexpr std::array<std::string_view, 3> names{"PacketCheck", "Reference", "Words"};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      if (aliases[i].name != names[i] || session.byte_offset(tu, aliases[i].at) != text.find(names[i]))
+        return std::nullopt;
+    }
+    const auto& bytes = aliases[0].array;
+    const auto& words = aliases[2].array;
+    const auto& short_layout = target[ast::Builtin::unsigned_short];
+    if (bytes != aliases[1].array || bytes.type == words.type ||
+        bytes.element != ast::Builtin::unsigned_char || bytes.count != ast::Bits128{count, 0} ||
+        bytes.size != count || bytes.alignment != 1 || words.element != ast::Builtin::unsigned_short ||
+        words.count != ast::Bits128{2, 0} || words.size != 2u * short_layout.size ||
+        words.alignment != short_layout.align || !object.object->symbols.empty() ||
+        !std::ranges::all_of(object.object->sections, [](const auto& section) { return section.size() == 0; }))
+      return std::nullopt;
+    return Snapshot{bytes, words};
+  };
+
+  pl::Session warm;
+  set_source(warm, text);
+  set_header(warm, original_header);
+  const auto before = observe(warm, 2);
+  const auto original_object = warm.get<pl::Tu>({tu}).object;
+  check(before.has_value(), "fixed C array typedefs use normalized array types and emit no data or symbols");
+
+  set_header(warm, changed);
+  const auto edited = observe(warm, 3);
+  pl::Session cold;
+  set_source(cold, text);
+  set_header(cold, changed);
+  check(before && edited && edited == observe(cold, 3) && edited->bytes.type != before->bytes.type &&
+        edited->words == before->words && warm.get<pl::Tu>({tu}).object == original_object,
+        "an extent edit changes only the affected array type and agrees with cold compilation");
+
+  const auto rejects = [&](pl::Session& session, std::string_view cause, unsigned line, std::size_t column) {
+    const auto& front = session.get<pl::TuFront>(tu);
+    if (!front.has_errors() || front.messages.size() != 1 || session.get<pl::Tu>({tu}).object)
+      return false;
+    const auto& problem = front.messages.front();
+    return problem.text == cause && problem.where == std::format("{}:{}:{}", root, line, column);
+  };
+  set_header(warm, invalid_header);
+  pl::Session invalid_cold;
+  set_source(invalid_cold, text);
+  set_header(invalid_cold, invalid_header);
+  const auto expression_column = text.substr(text.find("typedef unsigned char")).find("sizeof") + 1;
+  constexpr auto positive_bound = "C array typedef bound must be positive";
+  check(rejects(warm, positive_bound, 2, expression_column) &&
+        rejects(invalid_cold, positive_bound, 2, expression_column),
+        "a typedef-width edit selects the negative conditional arm in both cold and resident compilation");
+
+  constexpr std::string_view conflict = "typedef unsigned char PacketCheck[4];\n";
+  set_header(warm, original_header);
+  set_source(warm, std::string(text) + std::string(conflict));
+  const auto& conflicting = warm.get<pl::TuFront>(tu);
+  const auto name_column = conflict.find("PacketCheck") + 1;
+  check(rejects(warm, "conflicting types for C typedef", 6, name_column) &&
+        conflicting.messages.front().notes.size() == 1 && conflicting.messages.front().notes.front().source &&
+        conflicting.messages.front().notes.front().source->file == root &&
+        conflicting.messages.front().notes.front().source->first.line == 2 &&
+        conflicting.messages.front().notes.front().source->first.column == name_column,
+        "different fixed extents conflict at the later alias with a note on its first declaration");
+
+  constexpr std::string_view declarator = "typedef unsigned short Invalid[";
+  const auto bound_column = declarator.size() + 1;
+  const auto reject_bound = [&](std::string_view bound, std::string_view cause) {
+    set_source(warm, std::format("{}{}];\n", declarator, bound));
+    return rejects(warm, cause, 1, bound_column);
+  };
+  check(reject_bound("0", positive_bound), "a zero C array typedef bound fails the constraint at the bound");
+  check(reject_bound("1.5", "C array typedef bound needs a supported integer constant expression"),
+        "a floating C array typedef bound fails before array normalization");
+  check(reject_bound("0 ? 2UL : -1", "C array typedef bound exceeds the target object-size limit"),
+        "a conditional converted to unsigned is checked at its full width before normalizing the extent");
+  set_source(warm, std::format("{}sizeof(Future)];\ntypedef unsigned int Future;\n", declarator));
+  check(rejects(warm, "use of an undeclared name in a C array typedef bound", 1,
+                bound_column + std::string_view("sizeof(").size()),
+        "a later typedef is invisible while resolving the earlier bound operand");
+
+  set_source(warm, text);
+  const auto repaired = observe(warm, 2);
+  check(before && repaired == before && warm.get<pl::Tu>({tu}).object == original_object,
+        "repair restores the earlier alias publication and declaration-only object");
+}
+
+void fixed_array_typedef_byte_limits(const ast::Target& target) {
+  constexpr pl::TuId tu{0};
+  constexpr auto root = "/c23-fixed-array-typedef/extent.c";
+  constexpr std::string_view declaration = "typedef {} Limit[{}];\n";
+  constexpr std::uint64_t clang_boundary = std::uint64_t{1} << 61;
+  constexpr std::uint64_t spec_boundary = std::uint64_t{1} << 63;
+  struct Extent {
+    std::string_view element;
+    std::string_view bound;
+    ast::Builtin builtin;
+    std::uint64_t count;
+    std::uint64_t bytes;
+  };
+  constexpr std::array extents{
+      Extent{"unsigned char", "(1ULL << 61) - 1", ast::Builtin::unsigned_char, clang_boundary - 1, clang_boundary - 1},
+      Extent{"unsigned char", "1ULL << 61", ast::Builtin::unsigned_char, clang_boundary, clang_boundary},
+      Extent{"unsigned long long", "1ULL << 58", ast::Builtin::unsigned_long_long, std::uint64_t{1} << 58, clang_boundary},
+      Extent{"unsigned char", "(1ULL << 63) - 1", ast::Builtin::unsigned_char, spec_boundary - 1, spec_boundary - 1},
+      Extent{"unsigned short", "1ULL << 62", ast::Builtin::unsigned_short, std::uint64_t{1} << 62, spec_boundary},
+  };
+  for (const auto& extent : extents) {
+    const std::string text = std::format(declaration, extent.element, extent.bound);
+    const auto observe = [&](pl::Session& session, ast::Compatibility mode)
+        -> std::optional<FixedArrayTypedefProbe::Array> {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = &target;
+      config.compatibility = mode;
+      session.set_source(tu, root, text, "extent.o", {}, config);
+      const auto& front = session.get<pl::TuFront>(tu);
+      const auto& aliases = session.get<FixedArrayTypedefProbe>(tu);
+      const auto& object = session.get<pl::Tu>({tu});
+      const auto limit = mode == ast::Compatibility::clang ? clang_boundary : spec_boundary;
+      if (extent.bytes >= limit) {
+        const auto bound_at = std::format("{}:1:{}", root, text.find(extent.bound) + 1);
+        check(front.has_errors() && front.messages.size() == 1 &&
+              front.messages.front().text == "C array typedef bound exceeds the target object-size limit" &&
+              front.messages.front().where == bound_at && aliases.empty() && !object.object,
+              "a fixed array typedef exceeding the active byte limit has a located range diagnostic");
+        return std::nullopt;
+      }
+      const auto& element_layout = target[extent.builtin];
+      const bool valid = !front.has_errors() && aliases.size() == 1 && aliases.front().name == "Limit" &&
+          aliases.front().array.element == extent.builtin && aliases.front().array.count == ast::Bits128{extent.count, 0} &&
+          aliases.front().array.size == extent.bytes && aliases.front().array.alignment == element_layout.align &&
+          object.errors.empty() && object.object && object.object->symbols.empty() &&
+          std::ranges::all_of(object.object->sections, [](const auto& section) { return section.size() == 0; });
+      check(valid, "an admitted large array typedef retains its target layout without emitting native storage");
+      if (!valid) return std::nullopt;
+      return aliases.front().array;
+    };
+
+    pl::Session resident;
+    const auto baseline = observe(resident, ast::Compatibility::spec);
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::clang, ast::Compatibility::gcc}) {
+      pl::Session cold;
+      const auto warm_result = observe(resident, mode);
+      check(warm_result == observe(cold, mode) && (!warm_result || warm_result == baseline),
+            "switching the same C input's compatibility mode agrees with a fresh compilation");
+    }
+    observe(resident, ast::Compatibility::clang);
+    check(observe(resident, ast::Compatibility::spec) == baseline,
+          "restoring specification mode after Clang mode restores the earlier fixed array result");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -198,5 +438,10 @@ int main() {
         repaired_trace == pl::TuFront::show(cold.get<pl::TuFront>(program)) &&
         repaired_trace.contains("limits.h:3:1"),
         "repair restores cold native output and updates the assertion's location");
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+      fixed_array_typedef_edits(*target, mode);
+    fixed_array_typedef_byte_limits(*target);
+  }
   return ycxx::unit::result("pipeline.c23_static_assertion");
 }
