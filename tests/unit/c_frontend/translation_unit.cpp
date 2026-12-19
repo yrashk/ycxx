@@ -946,18 +946,22 @@ void sizeof_typedef_names() {
   }
 
   using enum c23::IntExpressionProblem;
-  const auto reject = [&](std::string_view source, std::string_view token, c23::IntExpressionProblem expected) {
+  const auto reject = [&](std::string_view source, std::string_view token, c23::IntExpressionProblem expected,
+                          std::string_view anchor = "sizeof") {
     const auto invalid = pp::preprocess(session, source, file);
     const auto rejected = analyze(invalid.region);
     const auto* problem = rejected ? nullptr : std::get_if<c23::IntReturnBodyError>(&rejected.error().failure);
     check(invalid.diags.empty() && problem && has_return_problem(*problem, expected) &&
           rejected.error().at.offset < invalid.region.tokens.size() &&
           invalid.region.spelling(invalid.region.tokens[rejected.error().at.offset]) == token &&
-          invalid.region.locs[rejected.error().at.offset].offset == source.find(token, source.find("sizeof")), source);
+          invalid.region.locs[rejected.error().at.offset].offset == source.find(token, source.find(anchor) + anchor.size()), source);
   };
   reject("int probe(void) { return sizeof(Later); } typedef long Later;", "Later", unresolved_identifier);
   reject("typedef long Capacity; int probe(void) { return sizeof Capacity; }", "Capacity", unresolved_identifier);
-  reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", "Capacity", unresolved_identifier);
+  // N3096 §6.5.4. (Capacity) starts a cast. The outer closing
+  // parenthesis is where its required operand is missing.
+  reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", ")", expected_expression,
+         "sizeof((Capacity)");
   reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
