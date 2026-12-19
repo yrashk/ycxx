@@ -184,11 +184,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       else slots.erase(name);
     }
   };
-  const auto scalar_alias = [&](u32 offset) -> std::optional<ast::QualType> {
+  const auto object_alias = [&](u32 offset) -> std::optional<ast::QualType> {
     const auto alias = visible_typedef(begin + offset);
     if (!alias) return std::nullopt;
     const auto type = in.canonical(*alias);
-    if (!admitted_integer_object(in, type) && !admitted_call_pointer(in, type)) return std::nullopt;
+    if (!admitted_integer_object(in, type) && !admitted_call_pointer(in, type) && !ast::is_array(in, type))
+      return std::nullopt;
     return alias;
   };
   const auto starts_declaration = [&](u32 at) {
@@ -196,7 +197,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            kind(at) == kw_int || kind(at) == kw_long ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
            kind(at) == kw_bool || kind(at) == kw_const || kind(at) == kw_void ||
-           (kind(at) == identifier && scalar_alias(at));
+           (kind(at) == identifier && object_alias(at));
   };
   u32 remaining_elements = max_array_elements;
   // A single token can generate a literal node per decoded byte.
@@ -252,19 +253,23 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                  std::move(value.error().message)});
     return *value;
   };
-  const auto array_initializer = [&](u32 index, u32 name_token, u32& pos, bool is_static)
+  const auto array_initializer = [&](u32 index, u32 name_token, u32& pos, bool is_static,
+                                     std::optional<ast::u64> alias_bound)
       -> std::expected<Initializer, IntReturnBodyError> {
     auto& local = locals[index];
     const auto element = local.type;
     // N3096 §§6.7.6.2, 6.7.10. Check the target and expansion budget
     // before materializing elements, including a large unwritten tail.
-    ++pos;
+    if (!alias_bound) ++pos;
     const auto fits = [&](ast::u64 count) {
       return count && count <= remaining_elements &&
              ast::array_size_fits(target[*ast::builtin_of(in, element)].size, count, ast::ptrdiff_max_bytes(target));
     };
     u32 count = 0;
-    if (is_static) {
+    if (alias_bound) {
+      if (!fits(*alias_bound)) return failure(unsupported_local_declarator, name_token);
+      count = u32(*alias_bound);
+    } else if (is_static) {
       // Check the original constant before conversion to size_t. Static
       // tables store constant handles without per-element InitList edges.
       const auto bound_at = pos;
@@ -288,7 +293,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       ++pos;
       if (kind(pos) != r_square) return failure(unsupported_local_declarator, pos);
     }
-    ++pos;
+    if (!alias_bound) ++pos;
     // The bound sees any outer typedef until the declarator ends.
     slots.insert_or_assign(local.name, Binding{name_token, index});
     // N3096 §§6.2.1/7, 6.7.10. Within a designator sizeof sees
@@ -482,7 +487,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     u32 pos = at;
     bool is_static = false, is_typedef = false;
     while (kind(pos) == kw_static || kind(pos) == kw_typedef ||
-           specs.add(kind(pos), pos, LookupTypedef{scalar_alias})) {
+           specs.add(kind(pos), pos, LookupTypedef{object_alias})) {
       if (kind(pos) == kw_typedef) {
         if (for_init || is_static || is_typedef) return failure(unsupported_local_declarator, pos);
         is_typedef = true;
@@ -535,7 +540,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       if (same_scope) return failure(duplicate_local_name, pos);
       ++pos;
-      const bool array = kind(pos) == l_square;
+      // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies
+      // the same element and extent as a written fixed declarator.
+      std::optional<ast::u64> alias_bound;
+      if (ast::is_array(in, type)) {
+        if (is_static) return failure(unsupported_local_declarator, name_token);
+        if (kind(pos) == l_square) return failure(unsupported_local_declarator, pos);
+        const auto shape = sema::Types(in, target).rec(type);
+        alias_bound = shape.bound;
+        type = shape.inner;
+      }
+      const bool array = alias_bound || kind(pos) == l_square;
       if (array && is_static && type != ast::builtin(in, ast::Builtin::unsigned_int, ast::Cv::const_))
         return failure(unsupported_static_array_type, at + (kind(at) == kw_static));
       // The same integer object types can stand alone or form an array
@@ -552,7 +567,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (scope.nested) scope.previous.emplace_back(name, prior);
       if (!array) slots.insert_or_assign(name, Binding{name_token, index});
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
-      const auto init = array ? array_initializer(index, name_token, pos, is_static)
+      const auto init = array ? array_initializer(index, name_token, pos, is_static, alias_bound)
                               : scalar_initializer(name, type, pos, is_static);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 591 C23 cases under `tests/own/c23`
-(13 preprocessing, 54 acceptance, 280 rejection and 244 execution) and 40
+The [standalone runner][#3502] discovers 599 C23 cases under `tests/own/c23`
+(13 preprocessing, 54 acceptance, 283 rejection and 249 execution) and 41
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 589 distinct fixtures to 97 clause entries. These include
-587 standalone C cases and two multi-source directories,
+The inventory maps 597 distinct fixtures to 97 clause entries. These include
+595 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -118,6 +118,13 @@ with the alias adjusts to a pointer and retains the element qualifiers.
 Other cases check name hiding, incompatible declarations and writes through
 a pointer to const (N3096 §§6.2.1, 6.5.3.4, 6.7.3, 6.7.6.3 and 6.7.8,
 N3220 §§6.2.1, 6.5.4.4, 6.7.4, 6.7.7.4 and 6.7.9).
+
+The [automatic array fixtures](../tests/own/c23/alias-objects) use array
+typedefs in block and `for` declarations. They check separate storage for
+each declarator, shadowing, pointer conversion, designated and string
+initializers, zero-filled tails and rejection of writes to const elements
+(N3096 §§6.2.1, 6.3.2.1, 6.7.3, 6.7.8, 6.7.10 and 6.8.5.3,
+N3220 §§6.2.1, 6.3.2.1, 6.7.4, 6.7.9, 6.7.11 and 6.8.6.4).
 
 The [pointer typedef fixtures](../tests/own/c23/pointer-typedefs) mix
 pointer and integer declarators at file and block scope. They check where
