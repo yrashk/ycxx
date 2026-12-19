@@ -110,10 +110,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }
-    if (!param.name) return std::unexpected(IntReturnBodyError{param.end, unnamed_parameter});
-    const auto name = in.names.intern(region.name(region.tokens[*param.name]));
-    // Shared IR generation initializes the first body locals from the value parameters in order.
-    slots.emplace(name, Binding{0, u32(locals.size())});
+    // N3096 §6.9.1. An unnamed parameter still occupies its shared IR
+    // argument slot. As in C++ and ParamSema, its spelling is empty.
+    const auto spelling = param.name ? region.name(region.tokens[*param.name]) : std::string_view{};
+    const auto name = in.names.intern(spelling);
+    if (param.name) slots.emplace(name, Binding{0, u32(locals.size())});
     locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, sema::local_flag::parameter});
   }
 

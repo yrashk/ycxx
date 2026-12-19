@@ -16,7 +16,6 @@ enum class IntReturnBodyProblem {
   body_too_large,
   unsupported_function_type,
   unsupported_parameter_type,
-  unnamed_parameter,
   unsupported_local_declarator,
   duplicate_local_name,
   missing_local_initializer,
