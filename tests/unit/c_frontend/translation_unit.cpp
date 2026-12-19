@@ -718,7 +718,8 @@ void direct_call_statements() {
     for (const auto& [other, width, conversion] : std::array{
              Arm{"p", 1, K::lvalue_to_rvalue}, Arm{"q", 1, K::qualification},
              Arm{"v", 1, K::qualification}, Arm{"(0UL)", 3, K::null_pointer},
-             Arm{"nullptr", 1, K::null_pointer}, Arm{"(void *)0", 5, K::null_pointer}}) {
+             Arm{"nullptr", 1, K::null_pointer}, Arm{"(void *)0", 5, K::null_pointer},
+             Arm{"5UL - 5UL", 3, K::null_pointer}, Arm{"(void *)(5UL - 5UL)", 9, K::null_pointer}}) {
       for (const bool reverse : {false, true}) {
         const bool erased = other == "v";
         const auto text = std::format(
@@ -1063,6 +1064,67 @@ void direct_call_statements() {
               input.region.site(site).offset == text.find(keyword ? "nullptr" : "0"), text);
       }
     }
+  }
+  // N3096 §§6.3.2.3/3, 6.6. Proving zero must preserve the written
+  // integer computation beneath each null pointer conversion.
+  {
+    constexpr std::string_view text =
+        "int inspect(const int *); int f(void) { const int *p = 5UL - 5UL; "
+        "p = 5UL - 5UL; inspect(5UL - 5UL); inspect((void *)(5UL - 5UL)); return 5UL - 5UL == p; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (tu && tu->size() == 2 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto pointer = ast::pointer_to(in, ast::builtin(in, B::int_, ast::Cv::const_));
+      const auto argument = [&](unsigned i) {
+        const auto call = in.ast.get<ast::Call>(in.ast.get<ast::ExprStmt>(stmts[i].id).expr.id);
+        const auto args = in.ast.children(call.args);
+        check(call.function == tu->front().declaration.entity && args.size() == 1 && args[0].at == 2, text);
+        return args.empty() ? ast::NodeId::none : args[0].id;
+      };
+      check(slots.size() == 1 && stmts.size() == 5, text);
+      if (slots.size() == 1 && stmts.size() == 5) {
+        const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init.id;
+        const auto discard = in.ast.get<ast::ImplicitConversion>(in.ast.get<ast::ExprStmt>(stmts[1].id).expr.id);
+        const auto store = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+        const auto pred = in.ast.get<ast::ImplicitConversion>(returned_expression(in, fn));
+        const auto cmp = in.ast.get<ast::Binary>(pred.operand.id);
+        const auto null = in.ast.get<ast::ImplicitConversion>(init);
+        const auto diff = in.ast.get<ast::Binary>(null.operand.id);
+        check(null.conversion == K::null_pointer && null.info.type == pointer && null.operand.at == 0 &&
+              in.ast.width(init) == 3 && diff.op == ast::BinaryOp::sub && diff.rhs.at == 2 &&
+              diff.info.type == ast::builtin(in, B::unsigned_long) && cmp.op == ast::BinaryOp::eq &&
+              cmp.rhs.at == 4 && init == store.rhs.id && init == argument(2) && init == cmp.lhs.id, text);
+        const auto outer = in.ast.get<ast::ImplicitConversion>(argument(3));
+        const auto cast = in.ast.get<ast::ImplicitConversion>(outer.operand.id);
+        check(outer.conversion == K::null_pointer && outer.info.type == pointer && outer.operand.at == 0 &&
+              in.ast.width(outer.operand.id) == 9 && cast.conversion == K::null_pointer &&
+              cast.info.type == ast::pointer_to(in, ast::builtin(in, B::void_)) && cast.operand.at == 4 &&
+              in.ast.get<ast::Paren>(cast.operand.id).operand.id == null.operand.id, text);
+      }
+    }
+  }
+  for (const auto zero : {"false", "'\\0'", "-0", "(unsigned char)256", "sizeof(int) - sizeof(int)",
+                          "0 && (1 / 0)", "1 ? 0 : (1 / 0)", "0 ? 1, 2 : 0"}) {
+    const auto text = std::format("int *f(void) {{ return {}; }}", zero);
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto result = in.ast.get<ast::ImplicitConversion>(returned_expression(in, *tu->front().definition));
+    check(result.conversion == K::null_pointer && result.info.type == ast::pointer_to(in, ast::builtin(in, B::int_)),
+          text);
+  }
+  for (const auto expr : {"n - n", "0 * n", "(1, 0)", "(n = 0)", "1 + 1", "1 / 0"}) {
+    const auto text = std::format("int *f(int n) {{ return {}; }}", expr);
+    reject(text, c23::IntExpressionProblem::unsupported_pointer_assignment, text.find(expr));
+  }
+  {
+    constexpr std::string_view text = "int inspect(int *); int f(int n) { return inspect(n - n); }";
+    reject(text, pointer_argument_requires_address, text.find("n - n"));
   }
   // N3096 §§6.3.2.3, 6.5.4, 6.5.9, 6.5.16.1 and 6.7.10.
   // An explicit void-pointer cast is part of the written null constant.
