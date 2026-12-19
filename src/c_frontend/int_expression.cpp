@@ -773,7 +773,8 @@ private:
     if (!*type) return failure(invalid_sizeof_type);
     auto operand = in_.canonical(**type);
     if (kind() == Tk::star) {
-      if (ast::is_pointer(in_, operand)) return failure(unsupported_sizeof_operand);
+      if (ast::is_pointer(in_, operand) || ast::is_array(in_, operand))
+        return failure(unsupported_sizeof_operand);
       ++pos_;
       operand = pointer_after_star(in_, operand, std::span(region_.tokens).first(end_), pos_);
     }
@@ -781,6 +782,9 @@ private:
     if (kind() != Tk::r_paren) return failure(unsupported_sizeof_operand);
     ++pos_;
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
+    // As for a named array object, sizeof preserves the complete
+    // array type supplied by a typedef (N3096 §§6.5.3.4, 6.7.8).
+    if (ast::is_array(in_, operand)) return sizeof_value(operand, begin, type_at);
     const auto element = ast::is_pointer(in_, operand) ? ast::pointee_of(in_, operand) : operand;
     const auto base = ast::builtin_of(in_, element);
     if (!base || (*base != ast::Builtin::void_ && !ast::is_integral(*base)))
