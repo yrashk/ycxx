@@ -158,14 +158,14 @@ public:
       return pointer_store_value(*expr, *destination, begin);
     if (destination && boolean_destination(*destination))
       return IntExpression{integer_store_value(in_, builder_, *expr, *destination), ast::without_cv(*destination)};
-    if (is_nullptr(*expr))
-      return failure_at(*expr->literal_token, IntExpressionProblem::unsupported_literal_type);
     if (use == ExpressionUse::scalar_condition) {
-      // N3096 §§6.8.4.1, 6.8.5 and N3220 §§6.8.5.2, 6.8.6.1.
-      // A switch still requests an integer for its own promotions.
+      // N3096 §§6.2.5, 6.3.1.2, 6.8.4.1, 6.8.5. The scalar types
+      // include nullptr_t. A switch still requires an integer.
       const auto type = ast::builtin(in_, ast::Builtin::bool_);
       return IntExpression{scalar_truth_value(builder_, *expr, type), type};
     }
+    if (is_nullptr(*expr))
+      return failure_at(*expr->literal_token, IntExpressionProblem::unsupported_literal_type);
     if (ast::is_pointer(in_, expr->type))
       return failure_at(root_, IntExpressionProblem::unsupported_identifier_operand);
     if (destination)
@@ -886,7 +886,7 @@ private:
         continue;
       }
       const bool boolean_cast = cast && boolean_destination(casts.back().type);
-      if (is_nullptr(*operand) && !boolean_cast)
+      if (is_nullptr(*operand) && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
         return failure_at(*operand->literal_token, IntExpressionProblem::unsupported_literal_type);
       if (!cast && region_.tokens[at].kind == Tk::kw_sizeof) {
         operand = sizeof_value(operand->array_type.value_or(operand->type), at, operand_at);
@@ -1139,7 +1139,6 @@ private:
     if (!else_expr) return else_expr;
     depth = 1 + std::max({depth, then_depth, else_depth});
     if (depth > max_depth) return failure_at(question, nested_too_deeply);
-    if (is_nullptr(condition)) return failure_at(question, unsupported_infix_operator);
     const bool pointers = ast::is_pointer(in_, then_expr->type) || ast::is_pointer(in_, else_expr->type);
     if (pointers) {
       if (!convert_null_operand(*then_expr, *else_expr) ||
@@ -1190,8 +1189,6 @@ private:
         }
         lp = rp = true;
       }
-      if (is_nullptr(*left) || is_nullptr(*right))
-        return failure_at(right_at - 1, IntExpressionProblem::unsupported_infix_operator);
       if (const auto* ordered = std::get_if<ast::OrderedOp>(&op->c_op)) {
         // && and || share the C++ short-circuit node. Test each operand
         // independently, without applying the usual arithmetic conversions.
@@ -1204,6 +1201,8 @@ private:
         left = predicate_result(node, type);
         continue;
       }
+      if (is_nullptr(*left) || is_nullptr(*right))
+        return failure_at(right_at - 1, IntExpressionProblem::unsupported_infix_operator);
       if (lp || rp) {
         // N3096 §§6.5.6, 6.5.8–9. Ordering and subtraction require
         // compatible pointees. Only equality admits mixed void/object
