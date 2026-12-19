@@ -1033,6 +1033,115 @@ int main() {
           "L1 reads through the loaded address and returns the resulting int");
   }
 
+  // N3096 §6.5.3.3. C negation yields int.
+  auto check_pointer_negation = [&] {
+    constexpr std::string_view text = "int answer(int ignored, const int *const p) { return (!(p)); }";
+    const auto input = pp::preprocess(text, "pointer-negation.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, "parse qualified pointer formals");
+    if (!parsed) return;
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(body.has_value(), "a pointer operand is valid for C logical negation");
+    if (!body) return;
+
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(statements.size() == 1 && in.ast.is<ast::Return>(statements.front().id), "one return statement");
+    if (statements.size() != 1 || !in.ast.is<ast::Return>(statements.front().id)) return;
+    const auto returned = in.ast.get<ast::Return>(statements.front().id).value;
+    check(in.ast.is<ast::Paren>(returned.id), "retain the group around the negation result");
+    if (!in.ast.is<ast::Paren>(returned.id)) return;
+    const auto expression = in.ast.get<ast::Paren>(returned.id);
+    check(expression.info.type == int_type && expression.operand.at == 1 && in.ast.width(returned.id) == 6 &&
+          in.ast.is<ast::ImplicitConversion>(expression.operand.id),
+          "the grouped negation already has C int type before the return");
+    if (!in.ast.is<ast::ImplicitConversion>(expression.operand.id)) return;
+    const auto result = in.ast.get<ast::ImplicitConversion>(expression.operand.id);
+    check(result.info.type == int_type && result.info.category == ast::ValueCategory::prvalue &&
+          result.conversion == ast::ConversionKind::integral && result.operand.at == 0 &&
+          in.ast.is<ast::Unary>(result.operand.id), "convert the truth operation to an int at the written !");
+    if (!in.ast.is<ast::Unary>(result.operand.id)) return;
+    const auto negated = in.ast.get<ast::Unary>(result.operand.id);
+    const auto truth = in.ast.get<ast::ImplicitConversion>(negated.operand.id);
+    const auto read = in.ast.get<ast::ImplicitConversion>(truth.operand.id);
+    const auto grouped = in.ast.get<ast::Paren>(read.operand.id);
+    const auto pointer = ast::pointer_to(in, ast::with_cv(int_type, ast::Cv::const_), ast::Cv::const_);
+    const auto ref = in.ast.get<ast::LocalRef>(grouped.operand.id);
+    const auto bang = start + statements.front().at + returned.at + expression.operand.at;
+    const auto group = bang + negated.operand.at + truth.operand.at + read.operand.at;
+    const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
+    check(negated.op == ast::UnaryOp::not_ && negated.info.type == bool_type &&
+          truth.conversion == ast::ConversionKind::boolean && truth.info.type == bool_type &&
+          read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          read.info.type == ast::without_cv(pointer) && grouped.info.type == pointer &&
+          ref.local == 1 && ref.info.type == pointer && ref.info.category == ast::ValueCategory::lvalue &&
+          in.ast.width(expression.operand.id) == 4 && input.region.locs[bang].offset == text.find('!') &&
+          input.region.locs[group].offset == text.find("(p)") &&
+          input.region.locs[group + grouped.operand.at].offset == text.find("(p)") + 1,
+          "read the full pointer in its written group and preserve the qualified parameter slot and source spans");
+  };
+  check_pointer_negation();
+
+  // N3096 §§6.7.10/11, 6.5.13/4. In both cases the declaration leaves p
+  // indeterminate. Either store before the first read or skip it entirely.
+  for (const bool assigned : {true, false}) {
+    const auto text = assigned ? "int f(int *q) { int *p; p = q; return !p; }"
+                               : "int f(int *q) { int *p; return 0 && !p; }";
+    const auto input = pp::preprocess(text, "pointer-first-store.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, text);
+    if (!parsed) continue;
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(body.has_value(), text);
+    if (!body) continue;
+    const auto locals = in.seqs.elements(body->locals);
+    check(locals.size() == 2 && locals[1].type == ast::pointer_to(in, int_type) &&
+          (locals[1].flags & ast::local_flag::indeterminate) &&
+          in.ast.get<ast::LocalVar>(locals[1].decl).init == ast::Child{}, text);
+    if (locals.size() != 2) continue;
+    auto declaration = decl;
+    declaration.type = parsed->function_type;
+    const std::array parameters{ast::ParamSema{ast::EntityId::none, locals[0].type, locals[0].name,
+                                               ast::NodeId::none, 0}};
+    declaration.params = in.intern_seq(std::span<const ast::ParamSema>(parameters));
+    const auto lowered = irgen::function_ir(in, irgen::FunctionInput{entity, declaration, *body, item, start}, facts);
+    check(lowered && ir::verify(lowered->body), text);
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    const auto entry = ir::BlockId{0};
+    std::vector<ir::NodeId> slots, stores, loads;
+    for (auto id : graph.nodes_of(entry)) {
+      if (graph.node(id).op == ir::Op::alloc) slots.push_back(id);
+      if (graph.node(id).op == ir::Op::store) stores.push_back(id);
+      if (graph.node(id).op == ir::Op::load) loads.push_back(id);
+    }
+    check(slots.size() == 2 && graph.imms_of(slots.back())[2] == std::to_underlying(ir::Init::indeterminate),
+          "the pointer slot receives no implicit zero fill");
+    if (slots.size() != 2) continue;
+    const auto q = graph.results_of(slots.front()).back();
+    const auto p = graph.results_of(slots.back()).back();
+    if (assigned) {
+      check(stores.size() == 2 && loads.size() == 2 && graph.operands_of(stores[0])[1] == q &&
+            graph.operands_of(loads[0]).back() == q && graph.operands_of(stores[1])[1] == p &&
+            graph.operands_of(stores[1]).back() == graph.results_of(loads[0]).back() &&
+            graph.operands_of(loads[1]).back() == p &&
+            graph.operands_of(loads[1]).front() == graph.results_of(stores[1]).front(),
+            "the read for !p follows the store of q to p in the state chain");
+    } else {
+      const auto edges = graph.succs_of(graph.terminator(entry));
+      check(stores.size() == 1 && graph.operands_of(stores.front())[1] == q && loads.empty() &&
+            edges.size() == 2 && std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) == 1 &&
+            std::ranges::any_of(graph.nodes_of(edges.front().target), [&](auto id) {
+              return graph.node(id).op == ir::Op::load && graph.operands_of(id).back() == p;
+            }), "only the untaken true edge of 0 && !p contains a read of p");
+    }
+  }
+
   // N3096 §§6.5.2.4, 6.5.3.2, 6.5.9 and 6.5.16.2. Only the
   // pointer changes. The dereference uses its previous value.
   for (const auto relation : {ast::BinaryOp::ne, ast::BinaryOp::eq}) {
@@ -1907,6 +2016,17 @@ int main() {
                  IntReturnBodyProblem::missing_comma_operand, 12);
   expect_failure("int f(void) { int i=0; i++, missing++; return i; }",
                  IntReturnBodyProblem::unsupported_for_step_target, 9);
+  // The final permitted operand is present. Propagate its target error
+  // past the preceding operations and point beyond the prefix operator.
+  {
+    std::string updates;
+    for (unsigned i = 0; i < 127; ++i) updates += "n++, ";
+    updates += "++absent";
+    expect_failure("int f(void) { int n=0; " + updates + "; return n; }",
+                   IntReturnBodyProblem::unsupported_for_step_target, 6 + 3 * 127 + 1);
+    expect_failure("int f(void) { int n=0; for (; n; " + updates + ") {} return n; }",
+                   IntReturnBodyProblem::unsupported_for_step_target, 11 + 3 * 127 + 1);
+  }
   {
     std::string chain = "int f(void) { int n=0; n++";
     for (unsigned i = 1; i < 128; ++i) chain += ", n++";

@@ -152,18 +152,53 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     u32 at = 0;
     ast::ConstId constant = ast::ConstId::none;
   };
-  const auto array_initializer = [&](ast::NameId name, ast::QualType element, u32& pos)
+  const auto initializer_end = [&](u32 pos) {
+    // Only an outer comma separates declarators or elements. A conditional's middle
+    // operand is an expression even without parentheses (N3096 §6.5.15).
+    u32 depth = 0, questions = 0;
+    while (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace) {
+      if (!depth && (kind(pos) == r_square || (!questions && kind(pos) == comma))) break;
+      if (kind(pos) == l_paren || kind(pos) == l_square) ++depth;
+      if ((kind(pos) == r_paren || kind(pos) == r_square) && depth) --depth;
+      if (!depth && kind(pos) == question) ++questions;
+      if (!depth && questions && kind(pos) == colon) --questions;
+      ++pos;
+    }
+    return pos;
+  };
+  const auto array_initializer = [&](ast::NameId name, ast::QualType element, u32& pos, bool is_static)
       -> std::expected<Initializer, IntReturnBodyError> {
-    // Only explicit positive literal bounds and inferred bounds (N3096
-    // §§6.7.6.2, 6.7.10). Check the target and expansion budget before
-    // materializing elements, including a large unwritten tail.
+    // N3096 §§6.7.6.2, 6.7.10. Check the target and expansion budget
+    // before materializing elements, including a large unwritten tail.
     ++pos;
     const auto fits = [&](ast::u64 count) {
       return count && count <= remaining_elements &&
              ast::array_size_fits(target[*ast::builtin_of(in, element)].size, count, ast::ptrdiff_max_bytes(target));
     };
     u32 count = 0;
-    if (kind(pos) != r_square) {
+    if (is_static) {
+      // Check the original constant before conversion to size_t. Static
+      // tables store constant handles without per-element InitList edges.
+      const auto bound_at = pos;
+      pos = initializer_end(pos);
+      if (kind(pos) != r_square) return failure(expected_static_array_bound_close, pos);
+      if (pos == bound_at) return failure(expected_static_array_bound, pos);
+      const auto bound = statics->evaluate(std::nullopt, begin + bound_at, begin + pos);
+      if (!bound)
+        return std::unexpected(IntReturnBodyError{bound.error().token, expected_static_array_bound, bound.error().detail});
+      const auto size = ast::int_bits(in, *bound);
+      const auto type = in.values.get<ast::VInt>(*bound).type;
+      if (ast::wide::is_zero(size) || (ast::is_signed(target, *ast::builtin_of(in, type)) && ast::is_negative(size)))
+        return failure(nonpositive_static_array_bound, bound_at);
+      const auto bytes = target[*ast::builtin_of(in, element)].size;
+      if (size.hi || !ast::array_size_fits(bytes, size.lo, ast::max_array_bytes(target, statics->compatibility)))
+        return failure(static_array_bound_too_large, bound_at);
+      const auto cost = 2 * sizeof(ast::ConstId) + bytes;
+      if (!ast::array_size_fits(cost, size.lo, statics->remaining_table_bytes))
+        return failure(dense_static_array_initializer_too_large, bound_at);
+      statics->remaining_table_bytes -= cost * size.lo;
+      count = u32(size.lo);
+    } else if (kind(pos) != r_square) {
       if (kind(pos) != int_lit) return failure(unsupported_local_declarator, pos);
       const auto& literal = region.literal(tokens[pos]);
       if (literal.bad || literal.ud_suffix != lex::no_name || !sema::select_integer_literal_type(target, literal) ||
@@ -174,6 +209,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(pos) != r_square) return failure(unsupported_local_declarator, pos);
     }
     ++pos;
+    if (is_static && (kind(pos) != equal || kind(pos + 1) != l_brace))
+      return failure(expected_static_array_initializer, pos + (kind(pos) == equal));
     if (kind(pos) == semi || kind(pos) == comma) {
       if (!count) return failure(missing_local_initializer, pos);
       remaining_elements -= count;
@@ -187,8 +224,18 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // char). Keep qualifiers on the array element through decay and reads.
     const auto value_type = ast::without_cv(element);
     std::vector<ast::Child> elements;
+    std::vector<ast::ConstId> constants;
     const bool braced = kind(pos) == l_brace;
     const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
+      if (is_static) {
+        ++pos;  // Closing brace of a checked positional list.
+        sema::Types types(in, target);
+        const auto type = types.array(element, count);
+        const auto zero = ast::int_value(in, target, value_type, 0);
+        constants.resize(count, zero);
+        sema::Values values(in, types);
+        return Initializer{.type = type, .constant = values.aggregate(type, constants)};
+      }
       if (!count) count = u32(elements.size());
       if (!count) return failure(unsupported_local_initializer, pos);
       remaining_elements -= count;
@@ -232,18 +279,29 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     if (!braced) return failure(unsupported_local_initializer, pos);
     while (kind(pos) != r_brace) {
-      if (count && elements.size() == count) return failure(unsupported_local_initializer, pos);
-      if (!fits(elements.size() + 1)) return failure(unsupported_local_declarator, pos);
-      // Restrict each expression to one literal and an optional unary
-      // operator. No evaluation order is observable in this shared InitList.
       const u32 start = pos;
-      if (sema::arithmetic_prefix_operator(kind(pos))) ++pos;
-      if (kind(pos) == identifier && name_at(pos) == name) return failure(self_initializer, pos);
-      if (kind(pos) != int_lit && kind(pos) != char_lit) return failure(unsupported_local_initializer, pos);
-      ++pos;
-      const auto value = analyze_int_expression(in, builder, target, region, begin + start, begin + pos);
-      if (!value) return std::unexpected(expression_error(value.error()));
-      elements.push_back({convert_int_expression(builder, *value, value_type), start - init});
+      if (is_static) {
+        if (constants.size() == count) return failure(excess_static_array_initializer_elements, pos);
+        pos = initializer_end(pos);
+        if (start == pos) return failure(unsupported_local_initializer, pos);
+        const auto value = statics->evaluate(value_type, begin + start, begin + pos);
+        if (!value)
+          return std::unexpected(IntReturnBodyError{value.error().token, nonconstant_static_array_initializer,
+                                                     value.error().detail});
+        constants.push_back(*value);
+      } else {
+        if (count && elements.size() == count) return failure(unsupported_local_initializer, pos);
+        if (!fits(elements.size() + 1)) return failure(unsupported_local_declarator, pos);
+        // Restrict each expression to one literal and an optional unary
+        // operator. No evaluation order is observable in this shared InitList.
+        if (sema::arithmetic_prefix_operator(kind(pos))) ++pos;
+        if (kind(pos) == identifier && name_at(pos) == name) return failure(self_initializer, pos);
+        if (kind(pos) != int_lit && kind(pos) != char_lit) return failure(unsupported_local_initializer, pos);
+        ++pos;
+        const auto value = analyze_int_expression(in, builder, target, region, begin + start, begin + pos);
+        if (!value) return std::unexpected(expression_error(value.error()));
+        elements.push_back({convert_int_expression(builder, *value, value_type), start - init});
+      }
       if (kind(pos) == r_brace) break;
       if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
       ++pos;
@@ -267,22 +325,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
       return Initializer{type, builder.add(ast::ValueInit{info}, 2), init};
     }
-    // Only an outer comma separates declarators. A conditional's middle
-    // operand is an expression even without parentheses (N3096 §6.5.15).
-    u32 depth = 0, questions = 0;
-    while (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace) {
-      if (!depth && !questions && kind(pos) == comma) break;
-      if (kind(pos) == l_paren || kind(pos) == l_square) ++depth;
-      if ((kind(pos) == r_paren || kind(pos) == r_square) && depth) --depth;
-      if (!depth && kind(pos) == question) ++questions;
-      if (!depth && questions && kind(pos) == colon) --questions;
-      ++pos;
-    }
+    pos = initializer_end(pos);
     if (pos == init) return failure(missing_local_initializer, init);
     if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
 
     if (is_static) {
-      const auto constant = statics->initialize(type, begin + init, begin + pos);
+      const auto constant = statics->evaluate(type, begin + init, begin + pos);
       if (!constant) {
         const auto& error = constant.error();
         if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem)) {
@@ -355,7 +403,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (prior && *prior >= scope.first) return failure(duplicate_local_name, pos);
       ++pos;
       const bool array = kind(pos) == l_square;
-      if (array ? is_static || !admitted_array_element(in, type) : !pointer && !admitted_integer_object(in, type))
+      if (array && is_static && type != ast::builtin(in, ast::Builtin::unsigned_int, ast::Cv::const_))
+        return failure(unsupported_static_array_type, at + (kind(at) == kw_static));
+      if (array ? !admitted_array_element(in, type) : !pointer && !admitted_integer_object(in, type))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
@@ -367,7 +417,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (scope.nested) scope.previous.emplace_back(name, prior);
       slots.insert_or_assign(name, index);
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
-      const auto init = array ? array_initializer(name, type, pos) : scalar_initializer(name, type, pos, is_static);
+      const auto init = array ? array_initializer(name, type, pos, is_static)
+                              : scalar_initializer(name, type, pos, is_static);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
       auto& local = locals[index];
@@ -375,7 +426,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (is_static) {
         // N3096 §6.2.4/3. Initialization precedes program startup. There
         // is no initializer expression or guard to run at block entry.
-        local.entity = statics->bind(name, type, index, begin + name_token);
+        local.entity = statics->bind(name, local.type, index, begin + name_token);
         local.decl = builder.add(ast::StaticVar{index, {}, init->constant, ast::EntityId::none, false},
                                  pos + 1 - name_token);
         vars.push_back({local.decl, name_token - at});
@@ -511,28 +562,28 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §6.5.17, N3220 §6.5.18. Each comma sequences two discarded
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
-  const auto operation = [&](u32 at, u32 end_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
-    const auto first = operation_operand(at, end_at, true);
-    if (!first) return std::unexpected(first.error());
-    auto [chain, pos] = *first;
+  const auto operation = [&](u32 at, u32 end_at) -> ParsedNode {
+    auto parsed = operation_operand(at, end_at, true);
+    if (!parsed) return parsed;
     const ast::ExprInfo info{ast::builtin(in, ast::Builtin::void_), ast::ValueCategory::prvalue, 0};
-    for (u32 count = 1; pos < end_at; ++count) {
+    for (u32 count = 1; parsed->second < end_at; ++count) {
       // Bound the left spine for recursive consumers of the shared AST.
-      if (count == 128) return failure(too_many_comma_operands, pos);
-      const auto right = pos + 1;
+      if (count == 128) return failure(too_many_comma_operands, parsed->second);
+      const auto right = parsed->second + 1;
       if (right == end_at || kind(right) == comma) return failure(missing_comma_operand, right);
-      const auto next = operation_operand(right, end_at, false);
-      if (!next) return std::unexpected(next.error());
-      pos = next->second;
-      chain = builder.add(ast::OrderedBinary{info, ast::OrderedOp::comma, {chain, 0}, {next->first, right - at}},
-                          pos - at);
+      auto next = operation_operand(right, end_at, false);
+      if (!next) return next;
+      const auto chain = builder.add(ast::OrderedBinary{info, ast::OrderedOp::comma,
+                                                       {parsed->first, 0}, {next->first, right - at}},
+                                     next->second - at);
+      *parsed = {chain, next->second};
     }
-    return chain;
+    return parsed;
   };
   const auto operation_statement = [&](u32 at, u32 semicolon) -> ParsedNode {
-    const auto value = operation(at, semicolon);
-    if (!value) return std::unexpected(value.error());
-    const auto statement = builder.add(ast::ExprStmt{{*value, 0}}, semicolon + 1 - at);
+    auto value = operation(at, semicolon);
+    if (!value) return value;
+    const auto statement = builder.add(ast::ExprStmt{{value->first, 0}}, semicolon + 1 - at);
     return success(std::pair{statement, semicolon + 1});
   };
 
@@ -552,12 +603,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto condition = [&](u32 condition_at, u32 close_paren) -> std::expected<ast::NodeId, IntReturnBodyError> {
     const auto calls = call_context();
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
-                                             ResolveIntLocal{resolve}, &calls);
+                                             ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);
     if (!test) return std::unexpected(expression_error(test.error()));
-    // Convert the controlling full expression by comparing its value with zero in its
-    // own type (N3096 §§6.8, 6.8.4.1, 6.8.5; N3220 §§6.8.1, 6.8.5.2, 6.8.6.1).
-    const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
-    return success(int_truth_value(builder, *test, bool_type));
+    return success(test->node);
   };
 
   // Bound recursive statement consumers as well as descent. The outer
@@ -723,7 +771,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (step_at != close) {
         const auto value = operation(step_at, close);
         if (!value) return std::unexpected(value.error());
-        increment = {*value, step_at - at};
+        increment = {value->first, step_at - at};
       }
       const auto body = parse(close + 1, nesting + 1, &loop_context);
       if (!body) return std::unexpected(body.error());

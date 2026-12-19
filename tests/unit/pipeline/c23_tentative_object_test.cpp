@@ -3,8 +3,11 @@ import ycxx.ast;
 import ycxx.ir;
 import ycxx.lex;
 import ycxx.obj;
+import ycxx.obj.elf;
+import ycxx.obj.macho;
 import ycxx.pipeline;
 import ycxx.pp;
+import ycxx.trace;
 import ycxx.unit;
 
 namespace ast = ycxx::ast;
@@ -89,6 +92,126 @@ void tentative_definition() {
   check(!reverted.has_errors() && reverted.declared.size() == 2 && reverted.declared.front().first == survey &&
         reverted_object && reverted_object->symbols.empty(),
         "removing the tentatives removes the native definition and keeps the first declaration");
+}
+
+// N3096 §6.9.2/2,5 and N3220 §6.9.3/2,5. The first tentative
+// declaration supplies storage only after all declarations have been seen.
+void omitted_tentative_array(const ast::Target& target, ast::Compatibility mode) {
+  namespace obj = ycxx::obj;
+  const bool elf = target.object_format == ast::ObjectFormat::elf;
+  const auto install = [&](pl::Session& session, std::string text, bool cpp = false) {
+    pp::Config config;
+    config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, cpp ? "tentative.cpp" : "tentative.c", std::move(text), "tentative.o", {}, config);
+  };
+  const std::string decl = "extern int stamps[];\n";
+  const std::string definition = decl + "int stamps[];\n" + decl + "int stamps[];\n";
+  pl::Session warm;
+  auto& in = warm.interners();
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto incomplete = ast::array_of(in, target, int_type);
+  const auto bound = ast::int_value(in, target, ast::builtin(in, target.size_type), 1);
+  const auto complete = ast::array_of(in, target, int_type, bound);
+
+  install(warm, decl);
+  const auto& before = warm.get<pl::TuSema>(tu);
+  if (before.has_errors() || before.unit.entities.size() != 1) {
+    check(false, "publish the array declaration before a tentative definition exists");
+    return;
+  }
+  const auto entity = before.unit.entities.front().id;
+  const auto& empty = warm.get<pl::Tu>({tu}).object;
+  check(before.unit.entities.front().type == incomplete && before.unit.variables.empty() &&
+        empty && empty->symbols.empty(), "the incomplete extern array allocates no native storage");
+
+  install(warm, definition);
+  const auto& sema = warm.get<pl::TuSema>(tu);
+  check(!sema.has_errors() && sema.declared.size() == 1 && sema.unit.entities.size() == 1 &&
+        sema.unit.variables.size() == 1 && sema.unit.entities.front().id == entity &&
+        sema.unit.entities.front().type == complete && sema.unit.entities.front().lang == ast::LangLinkage::c &&
+        sema.unit.entities.front().linkage == ast::Linkage::external &&
+        warm.byte_offset(tu, sema.declared.front().second) == decl.find("stamps"),
+        "publish a completed array with its original identity, language linkage and declaration site");
+  if (sema.unit.variables.size() == 1) {
+    const auto& variable = sema.unit.variables.front();
+    check(variable.entity == entity && variable.type == complete && variable.init == ast::ConstId::none &&
+          variable.at && warm.byte_offset(tu, *variable.at) == decl.size() + 4,
+          "publish a single zero-initialized array definition at the first tentative name");
+  }
+
+  const auto layout = [&](const obj::object& object) {
+    if (object.symbols.size() != 1) return false;
+    const auto& symbol = object.symbols.front();
+    if (!symbol.section || *symbol.section >= object.sections.size()) return false;
+    const auto& section = object.sections[*symbol.section];
+    return symbol.name_view() == (elf ? "stamps" : "_stamps") && symbol.bind == obj::binding::global &&
+           !symbol.weak && symbol.offset == 0 && section.is_zerofill() && section.zerofill_size == 4 &&
+           section.align_log2 == 2;
+  };
+  const auto image = [&](pl::Session& session) -> std::optional<std::vector<std::uint8_t>> {
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    // Mach-O has no per-symbol extent. Its lone allocation must occupy
+    // precisely the four zero-fill bytes checked by layout.
+    if (!object || !layout(*object) || (elf && object->symbols.front().object_size != 4)) return std::nullopt;
+    if (!elf) return obj::macho::write_object(*object);
+    auto bytes = obj::elf::write_object(*object);
+    if (!bytes) return std::nullopt;
+    return std::move(*bytes);
+  };
+  const auto initial = image(warm);
+  if (!initial) {
+    check(false, std::format("emit one aligned strong four-byte zero-fill array on {}", target.triple));
+    return;
+  }
+  const auto decoded = elf ? obj::elf::read_object(*initial, "tentative.o")
+                           : obj::macho::read_object(*initial, "tentative.o");
+  check(decoded && layout(*decoded), "the serialized array retains its external name, section and alignment");
+
+  const auto moved = "\n" + definition;
+  install(warm, moved);
+  const auto& relocated = warm.get<pl::TuSema>(tu);
+  check(relocated.declared.size() == 1 && relocated.unit.variables.size() == 1 &&
+        relocated.unit.variables.front().entity == entity && relocated.unit.variables.front().at &&
+        warm.byte_offset(tu, relocated.declared.front().second) == moved.find("stamps") &&
+        warm.byte_offset(tu, *relocated.unit.variables.front().at) == moved.find("stamps", 1 + decl.size()),
+        "moving unchanged tokens relocates both array anchors without rebinding the name");
+
+  const auto conflict = decl + "int stamps;\n";
+  install(warm, conflict);
+  const auto& error = warm.get<pl::TuFront>(tu);
+  check(error.has_errors() && !error.messages.empty() && error.messages.front().offset == conflict.rfind("stamps") &&
+        !warm.get<pl::Tu>({tu}).object, "a scalar conflict cannot retain the last good array object");
+
+  install(warm, decl);
+  const auto& reverted = warm.get<pl::TuSema>(tu);
+  const auto& reverted_object = warm.get<pl::Tu>({tu}).object;
+  check(!reverted.has_errors() && reverted.unit.entities.size() == 1 && reverted.unit.variables.empty() &&
+        reverted.unit.entities.front().id == entity && reverted.unit.entities.front().type == incomplete &&
+        reverted_object && reverted_object->symbols.empty(),
+        "removing the tentative declarations removes storage and restores the incomplete type");
+
+  // [dcl.array], [dcl.link]. The C++ declaration never defines a
+  // tentative object. An explicit bound and initializer supply storage.
+  install(warm, "extern \"C\" { extern int stamps[]; }", true);
+  const auto& cpp_decl = warm.get<pl::Tu>({tu}).object;
+  check(cpp_decl && cpp_decl->symbols.empty(), "an incomplete C-linkage declaration in C++ allocates nothing");
+  install(warm, "extern \"C\" { int stamps[1] = {}; }", true);
+  check(image(warm).has_value(), "explicit C++ array storage has the same target layout and C name");
+
+  install(warm, definition);
+  pl::Session cold;
+  install(cold, definition);
+  ycxx::trace::Live capture;
+  cold.get<pl::Tu>({tu}, &capture);
+  const auto events = capture.take();
+  check(std::ranges::any_of(events, [](const ycxx::trace::Event& event) {
+    return event.kind == "TuSema" && !event.running && event.span.file.ends_with("tentative.c") &&
+           ycxx::trace::json_line(event).contains(R"("outcome":"executed")");
+  }), "the completed C translation unit uses the normal semantic query and JSON source span");
+  check(initial && image(warm) == initial && image(cold) == initial,
+        "restoring the tentative definition reproduces the original object bytes in resident and cold sessions");
 }
 
 void initialized_definition() {
@@ -930,6 +1053,132 @@ void cpp_static_local_controls() {
   check(symbol("_ZZ5statevE5value", obj::binding::global, true), "inline C++ statics retain weak linkage");
 }
 
+void static_block_uint_arrays(const ast::Target& target, ast::Compatibility mode) {
+  // N3096 §§6.2.2p6, 6.2.4p3 and 6.7.10. N3220 §§6.2.2p6, 6.2.4p3 and 6.7.11.
+  constexpr pl::TuId left{0}, right{1};
+  const std::string first =
+      "typedef unsigned int Word;\n"
+      "static unsigned long first(unsigned long i) {\n"
+      "  static const Word table[5] = {0x89abcdefU, -1, 17U,};\n"
+      "  return table[i];\n"
+      "}\n"
+      "unsigned long left_lookup(unsigned long i) { return first(i); }\n";
+  const std::string second =
+      "unsigned long second(unsigned long i) {\n"
+      "  static const unsigned int table[5] = {0xfedcba98U, 31U,};\n"
+      "  return table[i];\n"
+      "}\n";
+  const std::string third =
+      "static unsigned long first(unsigned long i) {\n"
+      "  static const unsigned int table[5] = {0x13579bdfU, 29U,};\n"
+      "  return table[i];\n"
+      "}\n"
+      "unsigned long right_lookup(unsigned long i) { return first(i); }\n";
+  const auto original = first + second;
+  auto edited = "\n" + original;
+  edited.replace(edited.find("17U"), 3, "19U");
+  auto expanded = edited;
+  expanded.replace(expanded.find("table[5]"), 8, "table[6]");
+  const auto install = [&](pl::Session& session, pl::TuId unit, std::string_view text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    const auto name = unit == left ? "/c23-block-array/left" : "/c23-block-array/right";
+    session.set_source(unit, std::string(name) + ".c", std::string(text), std::string(name) + ".o", {}, config);
+  };
+
+  using Words = std::array<std::uint32_t, 5>;
+  const auto inspect = [&](pl::Session& session, pl::TuId unit, std::string_view text,
+                           std::string_view owner, std::span<const std::uint32_t> words) -> std::optional<ast::Fp128> {
+    const auto& sema = session.get<pl::TuSema>(unit);
+    const auto& native = session.get<pl::Tu>({unit});
+    if (sema.has_errors() || !native.object || !native.errors.empty()) return std::nullopt;
+    const auto& entities = sema.unit.entities;
+    const auto function = std::ranges::find(entities, owner, &pl::Entity::name);
+    if (function == entities.end()) return std::nullopt;
+    const auto table = std::ranges::find_if(entities, [&](const auto& entity) {
+      return entity.local_function == function->id && entity.name == "table";
+    });
+    if (table == entities.end() || table->lang != ast::LangLinkage::c || table->linkage != ast::Linkage::none)
+      return std::nullopt;
+    const auto data = std::ranges::find(sema.unit.variables, table->id, &pl::Variable::entity);
+    if (data == sema.unit.variables.end() || !data->at ||
+        session.byte_offset(unit, *data->at) != text.find(" table[", text.find(owner)) + 1)
+      return std::nullopt;
+    auto& in = session.interners();
+    const auto type = in.canonical(table->type);
+    if (!in.same_type(type, data->type) || !in.types.is<ast::TArray>(type) || data->init == ast::ConstId::none)
+      return std::nullopt;
+    const auto array = in.types.get<ast::TArray>(type);
+    const auto element = ast::builtin(in, ast::Builtin::unsigned_int);
+    if (array.elem != ast::with_cv(element, ast::Cv::const_) || array.bound == ast::ConstId::none ||
+        ast::int_bits(in, array.bound) != ast::Bits128{words.size(), 0} ||
+        !in.values.is<ast::VAggregate>(data->init) || data->dynamic || data->guarded) return std::nullopt;
+    const auto value = in.values.get<ast::VAggregate>(data->init);
+    if (value.type != ast::without_cv(type) ||
+        !std::ranges::equal(in.seqs.elements(value.elems), words, {}, std::identity{},
+                            [&](auto word) { return ast::int_value(in, target, element, word); }))
+      return std::nullopt;
+
+    std::vector<std::uint8_t> bytes;
+    for (auto word : words)
+      for (unsigned shift = 0; shift != 32; shift += 8)
+        bytes.push_back(static_cast<std::uint8_t>(word >> shift));
+    const auto& object = *native.object;
+    const auto matches = std::ranges::count_if(object.symbols, [&](const auto& symbol) {
+      if (!symbol.section || *symbol.section >= object.sections.size() ||
+          symbol.bind != ycxx::obj::binding::local || symbol.weak || symbol.offset % 4 != 0 ||
+          (target.object_format == ast::ObjectFormat::elf && symbol.object_size != bytes.size())) return false;
+      const auto& section = object.sections[*symbol.section];
+      return section.segment == "__TEXT" && section.name == "__const" && !section.is_zerofill() &&
+          section.align_log2 >= 2 && symbol.offset <= section.bytes.size() &&
+          bytes.size() <= section.bytes.size() - symbol.offset &&
+          std::equal(bytes.begin(), bytes.end(), section.bytes.begin() + static_cast<std::ptrdiff_t>(symbol.offset));
+    });
+    return matches == 1 ? std::optional{in.entities.fp(table->id)} : std::nullopt;
+  };
+
+  constexpr Words first_values{0x89abcdefU, 0xffffffffU, 17U};
+  constexpr Words edited_values{0x89abcdefU, 0xffffffffU, 19U};
+  constexpr std::array<std::uint32_t, 6> expanded_values{0x89abcdefU, 0xffffffffU, 19U};
+  constexpr Words second_values{0xfedcba98U, 31U};
+  constexpr Words third_values{0x13579bdfU, 29U};
+  pl::Session warm;
+  install(warm, left, original);
+  install(warm, right, third);
+  const auto a = inspect(warm, left, original, "first", first_values);
+  const auto b = inspect(warm, left, original, "second", second_values);
+  const auto c = inspect(warm, right, third, "first", third_values);
+  const auto before = warm.get<pl::Tu>({left}).object;
+  const auto other = warm.get<pl::Tu>({right}).object;
+  check(a && b && c && a != b && b != c && a != c,
+        "same-spelled block arrays, including in same-spelled private functions across TUs, own distinct storage");
+
+  install(warm, left, edited);
+  pl::Session cold;
+  install(cold, left, edited);
+  const auto after = warm.get<pl::Tu>({left}).object;
+  check(a && b && after && after != before && after == cold.get<pl::Tu>({left}).object &&
+        inspect(warm, left, edited, "first", edited_values) == a &&
+        inspect(cold, left, edited, "first", edited_values) == a &&
+        inspect(warm, left, edited, "second", second_values) == b &&
+        other && warm.get<pl::Tu>({right}).object == other,
+        "an initializer edit changes the owning object and preserves the other arrays and cold identity");
+  install(warm, left, expanded);
+  install(cold, left, expanded);
+  const auto resized = warm.get<pl::Tu>({left}).object;
+  const auto resized_id = inspect(warm, left, expanded, "first", expanded_values);
+  check(resized && resized != after && resized == cold.get<pl::Tu>({left}).object && resized_id &&
+        resized_id == inspect(cold, left, expanded, "first", expanded_values) &&
+        inspect(warm, left, expanded, "second", second_values) == b &&
+        inspect(warm, right, third, "first", third_values) == c && warm.get<pl::Tu>({right}).object == other,
+        "increasing the bound grows the zero tail and preserves the other objects in cold and resident builds");
+  install(warm, left, original);
+  check(before && warm.get<pl::Tu>({left}).object == before && inspect(warm, left, original, "first", first_values) == a,
+        "repair restores the original static bytes, owner and declaration site");
+}
+
 void source_order_of_definitions() {
   pl::Session warm;
   source(warm, "int front_count;\nint rear_count;\n");
@@ -987,6 +1236,11 @@ int main() {
   static_case_entry();
   resident_static_locals();
   cpp_static_local_controls();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      omitted_tentative_array(*target, mode);
+      static_block_uint_arrays(*target, mode);
+    }
   source_order_of_definitions();
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");

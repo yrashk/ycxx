@@ -87,7 +87,7 @@ struct FileScopeIntObject {
   ast::NameId name;
   ast::EntityId entity;
   ast::Linkage linkage;
-  ast::QualType type;  // First declaration, preserving any written typedef.
+  ast::QualType type;  // First scalar spelling or array type after end-of-TU completion.
   ast::u32 first_token;
   std::optional<ast::u32> first_tentative;
   std::optional<FileScopeIntInitializer> initializer;
