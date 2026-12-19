@@ -2725,6 +2725,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Check preprocessing acceptance without diagnostic pattern matching.**
+  Require a single literal no-diagnostics comment and a successful reference
+  run with empty stderr. Leave recipes that require diagnostic wording
+  unsupported under DECISIONS §2.4. Learned on #3426.
+
+- **Validate external test operands in their original positions.** Removing
+  `%s` before checking a Clang invocation made `-o %s -` look like the
+  allowed `-o -`. Check the operand before substituting the authenticated
+  input. Learned on #3426.
+
 - **Make a mixed-language peer test prove both language modes.** A C23 companion can check
   `__STDC_VERSION__` and `__cplusplus` before exporting an ordinary C symbol. Give its C++
   companion the same filename stem and call both functions to expose peer object overwrites.
