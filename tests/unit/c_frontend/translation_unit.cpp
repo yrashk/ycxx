@@ -1079,18 +1079,22 @@ void sizeof_typedef_names() {
   }
 
   using enum c23::IntExpressionProblem;
-  const auto reject = [&](std::string_view source, std::string_view token, c23::IntExpressionProblem expected) {
+  const auto reject = [&](std::string_view source, std::string_view token, c23::IntExpressionProblem expected,
+                          std::string_view anchor = "sizeof") {
     const auto invalid = pp::preprocess(session, source, file);
     const auto rejected = analyze(invalid.region);
     const auto* problem = rejected ? nullptr : std::get_if<c23::IntReturnBodyError>(&rejected.error().failure);
     check(invalid.diags.empty() && problem && has_return_problem(*problem, expected) &&
           rejected.error().at.offset < invalid.region.tokens.size() &&
           invalid.region.spelling(invalid.region.tokens[rejected.error().at.offset]) == token &&
-          invalid.region.locs[rejected.error().at.offset].offset == source.find(token, source.find("sizeof")), source);
+          invalid.region.locs[rejected.error().at.offset].offset == source.find(token, source.find(anchor) + anchor.size()), source);
   };
   reject("int probe(void) { return sizeof(Later); } typedef long Later;", "Later", unresolved_identifier);
   reject("typedef long Capacity; int probe(void) { return sizeof Capacity; }", "Capacity", unresolved_identifier);
-  reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", "Capacity", unresolved_identifier);
+  // N3096 §6.5.4. (Capacity) starts a cast. The outer closing
+  // parenthesis is where its required operand is missing.
+  reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", ")", expected_expression,
+         "sizeof((Capacity)");
   reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
@@ -3217,6 +3221,9 @@ int main() {
       }
     }
   }
+  auto pointer_config = config;
+  pointer_config.standard = lex::SourceStandard::c23;
+  pp::Session pointer_session(host, pointer_config);
   for (const auto text : {
            "int f(int *p) { if (p) return 1; return 0; }",
            "int f(const void *p, int *q) { return _Generic(p && q, int: 1) + _Generic(q || p, int: 2); }",
@@ -3239,7 +3246,7 @@ int main() {
            "int f(int n) { for (n |= 1; n; n /= 2) n &= 15; return n; }",
            "void use(void *); void f(unsigned int *p) { use(p); }",
            "void use(unsigned int *); void f(void *p) { use(p); }"}) {
-    const auto input = pp::preprocess(session, text, "/c23-unit/unsigned-pointer.c");
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/unsigned-pointer.c");
     const auto tu = analyze(input.region, owner);
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
@@ -4220,8 +4227,14 @@ int main() {
       "int f(void) { if (1) { int x = 1; } else { return x; } return 0; }", "x", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(void) { { return 1; } }", "}", {}, [](auto error) {
-    return error.token == 11 && has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
-  });
+  {
+    constexpr std::string_view text = "int f(void) { { return 1; } }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/nested-return.c");
+    const auto functions = analyze(input.region, owner);
+    check(input.diags.empty() && functions && functions->size() == 1 && functions->front().definition, text);
+  }
+  reject.operator()<c23::IntReturnBodyError>("int f(int n) { { if (n) return 1; } }", "}", {}, [](auto error) {
+    return error.token == 16 && has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
+  }, 16);
   return unit::result("c23.translation_unit");
 }
