@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Report native-host C23 results for authenticated external test suites."""
+
+import argparse
+from dataclasses import replace
+import json
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+
+
+TOOLS = Path(__file__).resolve().parent
+REPO = TOOLS.parent
+SUITES = ('c-testsuite', 'gcc', 'clang', 'gcc-torture')
+CACHE_NAMES = {'gcc-torture': 'gcc'}
+RELEASE = re.compile(r'(?<![.\w])[0-9]+\.[0-9]+\.[0-9]+(?![.\w])')
+CLANG_REVISION = re.compile(r'(?<![0-9A-Za-z])[0-9a-fA-F]{12,40}(?![0-9A-Za-z])')
+
+
+def positive_integer(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError('expected a positive integer')
+    return number
+
+
+def verify_cache(cache, suites):
+    if cache.is_relative_to(REPO):
+        raise ValueError('the external test cache must be outside the repository')
+    fetch = runpy.run_path(str(TOOLS / 'fetch-c23-suites'))
+    pins = json.loads(fetch['PINS'].read_text(encoding='utf-8'))
+    verified = {}
+    authenticated = {}
+    for name in suites:
+        cache_name = CACHE_NAMES.get(name, name)
+        if cache_name not in authenticated:
+            pin = pins[cache_name]
+            root = cache / f'{cache_name}-{pin["revision"]}-{pin["inventory_sha256"]}'
+            if not root.exists():
+                raise ValueError(f'missing pinned cache at {root}. '
+                                 f'Run tools/fetch-c23-suites {cache_name} --cache {cache}')
+            authenticated[cache_name] = root, pin, fetch['read_cache'](root, pin)
+        verified[name] = authenticated[cache_name]
+    for peer in ('gcc', 'clang'):
+        if not pins.get(peer, {}).get('version'):
+            raise ValueError(f'missing pinned {peer} reference version')
+    return verified, pins
+
+
+def default_target(exe, timeout):
+    try:
+        result = subprocess.run([exe, '-dumpmachine'], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return (result.stdout.strip() or None) if result.returncode == 0 else None
+
+
+def checked_peer(compiler, pin, toolchain, timeout):
+    record = {'path': None, 'version': compiler.version, 'required_version': pin['version']}
+    if not compiler.available:
+        return {**record, 'status': 'tool-unavailable', 'reason': compiler.why_missing}
+    # The compiler is probed here and invoked from a private case directory.
+    # Keep the chosen driver's symlink spelling while making its path absolute.
+    record['path'] = str(Path(compiler.exe).absolute())
+    version = RELEASE.search(compiler.version)
+    if not version or version[0] != pin['version']:
+        return {**record, 'status': 'version-mismatch'}
+    if compiler.name == 'clang':
+        required_revision = pin['revision']
+        # Packaged Clang banners can also contain all-digit build timestamps.
+        revision = next((part.lower() for part in CLANG_REVISION.findall(compiler.version)
+                         if not part.isdecimal()), None)
+        record.update(required_revision=required_revision, revision=revision)
+        if revision is None:
+            return {**record, 'status': 'revision-unverified'}
+        if not required_revision.startswith(revision):
+            return {**record, 'status': 'revision-mismatch'}
+    target = default_target(record['path'], timeout)
+    if target is None:
+        return {**record, 'status': 'target-unverified'}
+    record['target'] = target
+    # Darwin's default triple can include an OS version after the target name.
+    normalized = re.sub(r'(apple-darwin)[0-9.]+\Z', r'\1', target)
+    status = 'eligible' if toolchain.TARGETS.get(normalized) == toolchain.HOST else 'target-mismatch'
+    return {**record, 'status': status}
+
+
+def observe(args, verified, pins):
+    sys.path.insert(0, str(REPO))
+    from tests.driver import toolchain
+
+    compilers = toolchain.discover(REPO, standard='c23')
+    tools = {name: {'path': compiler.exe, 'version': compiler.version,
+                    'unavailable': None if compiler.available else compiler.why_missing}
+             for name, compiler in compilers.items()}
+    peers = {name: checked_peer(compilers[name], pins[name], toolchain, args.timeout)
+             for name in ('gcc', 'clang')}
+    paths = {name: tool['path'] if tool['status'] == 'eligible' else None for name, tool in peers.items()}
+    compilers = dict(compilers)
+    for name, path in paths.items():
+        compilers[name] = replace(compilers[name], exe=path, why_missing='' if path else peers[name]['status'])
+    filecheck = None
+    if 'clang' in verified:
+        filecheck = (shutil.which(args.filecheck) if args.filecheck else
+                     shutil.which('FileCheck-23') or shutil.which('FileCheck'))
+        if args.filecheck and not filecheck:
+            raise ValueError(f'FileCheck is not executable: {args.filecheck}')
+        if filecheck:
+            filecheck = str(Path(filecheck).absolute())
+        tools['FileCheck'] = {'path': filecheck,
+                              'version': (toolchain._version(filecheck) or '(no --version)') if filecheck else ''}
+    reports = {}
+    for name, (root, pin, files) in verified.items():
+        if name == 'gcc-torture':
+            from tests.driver import gcc_torture_reference
+
+            result = gcc_torture_reference.run(root, pin, files, compilers=paths, timeout=args.timeout)
+            result['peer_toolchains'] = peers
+        elif name == 'clang':
+            from tests.driver import clang_c23_oracles
+
+            result = clang_c23_oracles.run(root, pin['revision'], files, clang=compilers['clang'].exe,
+                                           filecheck=filecheck, timeout=args.timeout, ycxx=compilers['ycxx'],
+                                           compatibility=args.compat)
+        else:
+            if name == 'gcc':
+                from tests.driver import gcc_c23_oracles as adapter
+            else:
+                from tests.driver import c_testsuite as adapter
+            result = adapter.run(root, pin['revision'], files, compilers,
+                                 jobs=args.jobs, timeout=args.timeout, compatibility=args.compat)
+        reports[name] = {'cache': str(root), 'upstream_revision': pin['revision'], 'upstream_version': pin.get('version'),
+                         'archive_sha256': pin['sha256'],
+                         'inventory_sha256': pin['inventory_sha256'],
+                         'verified_file_count': len(files), 'result': result}
+    return {'standard': 'c23', 'host': toolchain.HOST, 'cache': str(args.cache),
+            'ycxx_compatibility': args.compat, 'jobs': args.jobs, 'timeout_seconds': args.timeout,
+            'tools': tools, 'peer_toolchains': peers, 'suites': reports}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('suite', choices=(*SUITES, 'all'))
+    parser.add_argument('--cache', type=Path, required=True, help='existing external cache directory')
+    parser.add_argument('--filecheck', help='LLVM FileCheck command or path for the Clang suite')
+    parser.add_argument('--compat', choices=('spec', 'gcc', 'clang'), default='spec', help='YCXX compatibility profile')
+    parser.add_argument('-j', '--jobs', type=positive_integer, default=1, help='parallel cases in c-testsuite and GCC')
+    parser.add_argument('--timeout', type=positive_integer, default=60, help='per-command timeout in seconds')
+    args = parser.parse_args(argv)
+    try:
+        args.cache = args.cache.resolve()
+        verified, pins = verify_cache(args.cache, SUITES if args.suite == 'all' else (args.suite,))
+        report = observe(args, verified, pins)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
