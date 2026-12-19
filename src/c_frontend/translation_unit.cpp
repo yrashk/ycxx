@@ -12,6 +12,7 @@ import ycxx.diagnostics;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
+import ycxx.sema.binary_operator;
 import ycxx.sema.closed_predicate;
 
 namespace ycxx::c23 {
@@ -211,6 +212,50 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return *value;
   };
   sema::Types types(in, target);
+  // N3096 §6.7.10/1,3,5,11–12,17–22 and N3220 §6.7.11. Admit
+  // positional integer literals with one optional sign. Distinguish
+  // other valid expressions and designators from malformed punctuation.
+  const auto static_array_list = [&](ast::QualType type, u32& next)
+      -> std::expected<ast::ConstId, TranslationUnitError> {
+    if (kind(next) != l_brace) return failure(next, unsupported_static_const_array_initializer);
+    if (kind(next + 1) == r_brace) return failure(next + 1, unsupported_static_const_array_initializer);
+    const auto array = types.rec(type);
+    // The first declaration already counts the native bytes, even
+    // when a later declaration supplies the initializer.
+    if (!charge_dense_initializer(remaining_table_bytes, array.bound, 0))
+      return failure(next, dense_array_initializer_too_large);
+    const auto element = ast::without_cv(array.inner);
+    std::vector<ast::ConstId> elements;
+    ++next;
+    do {
+      const auto first = next;
+      if (kind(next) == plus || kind(next) == minus) ++next;
+      if (kind(next) == comma || kind(next) == r_brace || kind(next) == semi || kind(next) == eof)
+        return failure(next, expected_array_initializer_element);
+      if (kind(next) != int_lit) return failure(next, unsupported_static_const_array_initializer);
+      const auto after = kind(++next);
+      if (after != comma && after != r_brace) {
+        if (sema::common_binary_operator(after) || sema::assignment_operator(after) || after == question ||
+            after == l_square || after == l_paren || after == period || after == arrow ||
+            after == plusplus || after == minusminus)
+          return failure(next, unsupported_static_const_array_initializer);
+        return failure(next, expected_array_initializer_separator);
+      }
+      if (elements.size() == array.bound) return failure(first, excess_array_initializer_elements);
+      auto value = static_integer(element, first, next);
+      if (!value) {
+        auto& error = value.error();
+        if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
+          return failure(error.token, *problem == IntExpressionProblem::invalid_integer_constant
+              ? invalid_object_initializer_literal : unsupported_array_initializer_literal);
+        return failure(error.token, ObjectInitializerError{std::move(error.detail)});
+      }
+      elements.push_back(*value);
+      if (after == comma) ++next;
+    } while (kind(next) != r_brace);
+    if (kind(++next) != semi) return failure(next, expected_array_initializer_end);
+    return complete_static_integer_array(in, target, type, elements);
+  };
   FileScopeFunctions functions(in, owner);
   std::unordered_map<ast::NameId, TypedefBinding> typedefs;
   const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
@@ -337,10 +382,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             !(previous && previous->linkage == ast::Linkage::internal &&
               in.types.is<ast::TArray>(previous->type) && ast::without_cv(element) == ast::builtin(in, base)))
           return failure(pos, unsupported_declarator);
-        // N3096 §6.9.2/3. Internal tentative definitions must be complete.
-        if (kind(pos + 1) == r_square)
-          return failure(pos, previous && previous->first_bound ? omitted_static_const_array_bound
-                                                                : incomplete_internal_tentative_array);
+        if (kind(pos + 1) == r_square) {
+          const bool complete = previous && previous->first_bound;
+          if (kind(pos + 2) == equal) {
+            if (!complete && kind(pos + 3) == l_brace && kind(pos + 4) == r_brace)
+              return failure(pos + 3, empty_initializer_for_incomplete_array);
+            return failure(pos, omitted_static_const_array_initializer_bound);
+          }
+          // N3096 §6.9.2/3. Internal tentative definitions must be complete.
+          return failure(pos, complete ? omitted_static_const_array_bound : incomplete_internal_tentative_array);
+        }
       } else if (**type != ast::builtin(in, base)) {
         return failure(pos, unsupported_declarator);
       }
@@ -366,8 +417,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ++pos;
       }
       ++pos;
-      if (internal && kind(pos) == equal) return failure(pos, unsupported_static_const_array_initializer);
-      if (kind(pos) != semi) return failure(pos, unsupported_declarator);
+      if (kind(pos) != semi && !(internal && kind(pos) == equal)) return failure(pos, unsupported_declarator);
     }
     if (kind(pos) == semi || kind(pos) == equal) {
       // For ordinary integer objects compatibility requires the same type,
@@ -414,7 +464,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          ast::Loc{source_item, declared.initializer->definition_token});
         const u32 initializer = ++pos;
         const auto value_type = ast::without_cv(canonical);
-        if (kind(pos) == l_brace) {
+        if (array) {
+          const auto value = static_array_list(in.canonical(declared.type), pos);
+          if (!value) return std::unexpected(value.error());
+          declared.initializer = FileScopeIntInitializer{name_token, *value};
+        } else if (kind(pos) == l_brace) {
           // Empty initialization supplies arithmetic zero (§6.7.10).
           if (kind(pos + 1) != r_brace) return failure(pos, unsupported_object_initializer);
           pos += 2;
@@ -582,8 +636,18 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incomplete_internal_tentative_array:
         return "C static const array tentative definition requires a complete type";
       case omitted_static_const_array_bound: return "C static const array currently requires a written bound";
+      case omitted_static_const_array_initializer_bound:
+        return "C static const unsigned short array initializer currently needs a written bound";
+      case empty_initializer_for_incomplete_array: return "an incomplete C array cannot have an empty initializer";
       case unsupported_static_const_array_initializer:
-        return "initializers for C static const unsigned short arrays are currently unsupported";
+        return "C static const unsigned short array initializer currently needs a nonempty braced list of ordinary integer literals";
+      case expected_array_initializer_element: return "expected a C array initializer element";
+      case expected_array_initializer_separator: return "expected ',' or '}' after C array initializer element";
+      case expected_array_initializer_end: return "expected ';' after C array initializer";
+      case excess_array_initializer_elements: return "excess elements in C array initializer";
+      case invalid_object_initializer_literal: return "invalid C integer literal in file-scope initializer";
+      case unsupported_array_initializer_literal: return "unsupported C integer literal in array initializer";
+      case dense_array_initializer_too_large: return "C array initializer exceeds the dense materialization limit";
       case static_array_budget_exceeded: return "C static array exceeds the remaining translation-unit storage budget";
       case invalid_object_array_bound: return "a C array bound must be positive";
       case object_array_bound_too_large: return "C array exceeds the target object-size limit";

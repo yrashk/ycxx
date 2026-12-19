@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 445 C23 cases under `tests/own/c23`
-(13 preprocessing, 32 acceptance, 199 rejection and 201 execution) and 22
+The [standalone runner][#3502] discovers 456 C23 cases under `tests/own/c23`
+(13 preprocessing, 36 acceptance, 206 rejection and 201 execution) and 23
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 443 distinct fixtures to 97 clause entries. These include
-441 standalone C cases and two multi-source directories,
+The inventory maps 454 distinct fixtures to 97 clause entries. These include
+452 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -357,6 +357,13 @@ aliased element types. Repeated declarations must agree on the bound and
 element qualification. A tentative definition with internal linkage needs
 a complete type, and a written constant bound must be positive
 (N3096 §§6.7.6.2, 6.9.2 and N3220 §§6.7.7.3, 6.9.3).
+
+The [short table initializers](../tests/own/c23/initialization/short-tables)
+cover full and partial positional lists, trailing commas and signed and
+unsigned operands converted to `unsigned short` (N3096 §6.7.10 and N3220
+§6.7.11). The rejection cases locate malformed separators, excess entries,
+incompatible declarations and a second definition after an intervening
+tentative declaration. A C++ control checks list-initialization narrowing.
 
 ## Procedural C workloads
 

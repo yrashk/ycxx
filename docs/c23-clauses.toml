@@ -376,6 +376,7 @@ tests = [
   "first-native/scalar-call.run.c",
   "for-loops/unsigned-for-wrap.run.c",
   "index-update/unsigned-index-updates.run.c",
+  "initialization/short-tables/qualifier.reject.c",
   "narrow-abi/plain-vs-signed.reject.c",
   "narrow-abi/plain-vs-unsigned.reject.c",
   "static-assertions/unsigned-wrap.accept.c",
@@ -511,6 +512,7 @@ tests = [
   "expressions/integer-casts/scalar-conversions.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
   "indirect-stores/converted-result.run.c",
+  "initialization/short-tables/converted.accept.c",
   "integer-initializers/conversions.run.c",
   "narrow-abi/c-caller.run.c",
   "narrow-abi/c-provider.run.c",
@@ -716,6 +718,8 @@ owner = 3418
 related = [3423]
 tests = [
   "bit-precise/literal-suffix-type.accept.c",
+  "initialization/short-tables/converted.accept.c",
+  "initialization/short-tables/exact.accept.c",
 ]
 
 [[clauses]]
@@ -1047,6 +1051,7 @@ tests = [
   "expressions/pointer-return-guards/select.run.c",
   "expressions/pointer-return-guards/void-negation.reject.c",
   "first-native/scalar-call.run.c",
+  "initialization/short-tables/converted.accept.c",
 ]
 
 [[clauses]]
@@ -1444,6 +1449,7 @@ tests = [
   "expressions/shifts/wide-count-in-ice.reject.c",
   "expressions/shifts/width-count-in-ice.reject.c",
   "initialization/aggregate-designators.run.c",
+  "initialization/short-tables/converted.accept.c",
   "integer-initializers/arithmetic.run.c",
   "integer-initializers/call.reject.c",
   "integer-initializers/division.reject.c",
@@ -1488,6 +1494,8 @@ tests = [
   "external-int/qualifier-conflict.reject.c",
   "external-int/rank-conflict.reject.c",
   "external-int/signedness-conflict.reject.c",
+  "initialization/short-tables/bound.reject.c",
+  "initialization/short-tables/qualifier.reject.c",
   "internal-objects/incompatible.reject.c",
   "internal-objects/qualifiers.reject.c",
   "loop-scope/same-block-redeclaration.reject.c",
@@ -1682,6 +1690,8 @@ tests = [
   "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
   "expressions/static-uint-array/negative-bound.reject.c",
+  "initialization/short-tables/bound.reject.c",
+  "initialization/short-tables/qualifier.reject.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "variably-modified/file-scope-vm-pointer.reject.c",
   "variably-modified/static-vla-object.reject.c",
@@ -1733,6 +1743,7 @@ tags = ["implementation-defined"]
 tests = [
   "declarations/short-tables/aliases.accept.c",
   "declarations/short-tables/repeated.accept.c",
+  "initialization/short-tables/partial.accept.c",
   "pointer-typedef/read-through-alias.run.c",
   "pointer-typedef/repeated-aliases.accept.c",
   "sizeof-alias/earlier-chain.run.c",
@@ -1786,6 +1797,14 @@ tests = [
   "initialization/empty-initializer.run.c",
   "initialization/nonconstant-array-designator.reject.c",
   "initialization/out-of-bounds-designator.reject.c",
+  "initialization/short-tables/converted.accept.c",
+  "initialization/short-tables/doubled-comma.reject.c",
+  "initialization/short-tables/exact.accept.c",
+  "initialization/short-tables/excess.reject.c",
+  "initialization/short-tables/leading-comma.reject.c",
+  "initialization/short-tables/missing-comma.reject.c",
+  "initialization/short-tables/partial.accept.c",
+  "initialization/short-tables/repeated.accept.c",
   "initialization/unknown-member-designator.reject.c",
   "integer-initializers/arithmetic.run.c",
   "integer-initializers/call.reject.c",
@@ -2140,6 +2159,7 @@ owner = 3420
 tests = [
   "external-int/duplicate-definition.reject.c",
   "first-native/link/c-to-c",
+  "initialization/short-tables/duplicate.reject.c",
   "internal-objects/duplicate.reject.c",
 ]
 
@@ -2180,6 +2200,8 @@ tests = [
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
   "external-int/tentative.run.c",
+  "initialization/short-tables/duplicate.reject.c",
+  "initialization/short-tables/repeated.accept.c",
   "integer-initializers/empty.run.c",
   "internal-objects/duplicate.reject.c",
   "internal-objects/initialized.run.c",
