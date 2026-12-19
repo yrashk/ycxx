@@ -2351,10 +2351,31 @@ int main() {
 
   // N3096 §§6.7.6.2, 6.7.6.3. Adjust the parameter before checking
   // compatibility or allocating its slot, retaining the element qualifiers.
-  for (const auto cv : {ast::Cv::none, ast::Cv::const_}) {
+  {
+    constexpr std::string_view text = "int q(int *a[2]);";
+    const auto input = pp::preprocess(session, text, "/c23-unit/array-prototype.c");
+    const auto tu = analyze(input.region, owner);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, ast::pointer_to(in, integer));
+    const auto signature = ast::function_type(in, integer, std::array{pointer}, {.linkage = ast::LangLinkage::c});
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().declaration.type == signature,
+          "a fixed array of pointers adjusts to a pointer to pointer");
+    const auto prototype = c23::parse_direct_prototype(in, integer, ast::Compatibility::spec,
+                                                      std::span(input.region.tokens).subspan(2), 2);
+    check(prototype && prototype->parameters.size() == 1 && prototype->next_token == 10, text);
+    if (prototype && prototype->parameters.size() == 1) {
+      const auto& param = prototype->parameters.front();
+      check(param.begin == 3 && param.name == 5 && param.array && param.array->open == 6 &&
+            !param.array->bound_parameter && param.end == 9 && param.object_type == pointer,
+            "retain the entire declarator without treating the literal as a parameter reference");
+    }
+  }
+  for (const auto& [cv, bound] : std::array{
+           std::pair{ast::Cv::none, ""}, std::pair{ast::Cv::const_, ""},
+           std::pair{ast::Cv::none, "2"}, std::pair{ast::Cv::const_, "2"}}) {
     const auto text = std::format(
-        "int first({0}int []); int first({0}int *); int first({0}int values[]) {{ return *values; }}",
-        cv == ast::Cv::none ? "" : "const ");
+        "int first({0}int [{1}]); int first({0}int *); int first({0}int values[{1}]) {{ return *values; }}",
+        cv == ast::Cv::none ? "" : "const ", bound);
     const auto input = pp::preprocess(session, text, "/c23-unit/array-definition.c");
     const auto tu = analyze(input.region, owner);
     check(input.diags.empty() && tu && tu->size() == 3 && tu->back().definition, text);
@@ -3344,9 +3365,14 @@ int main() {
   reject.operator()<c23::PrototypeError>("int q(int n, int values[n + 1]);", "+", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_array_bound;
   });
-  reject.operator()<c23::PrototypeError>("int q(int *a[2]);", "2", {}, [](auto error) {
+  reject.operator()<c23::PrototypeError>("int q(int values[2 + 1]);", "+", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_array_bound;
   });
+  for (const auto text : {"int q(int values[0]);", "int q(int values[0]) { return 0; }"}) {
+    reject.operator()<c23::PrototypeError>(text, "0", {}, [](auto error) {
+      return error.problem == c23::PrototypeProblem::invalid_array_bound && error.token == 6;
+    }, 6);
+  }
   reject.operator()<c23::PrototypeError>("int q(int n, int values[n]) { return 0; }", "[", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_array_parameter_definition;
   });
