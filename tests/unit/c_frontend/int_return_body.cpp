@@ -2079,6 +2079,17 @@ int main() {
                  IntReturnBodyProblem::missing_comma_operand, 12);
   expect_failure("int f(void) { int i=0; i++, missing++; return i; }",
                  IntReturnBodyProblem::unsupported_for_step_target, 9);
+  // The final permitted operand is present. Propagate its target error
+  // past the preceding operations and point beyond the prefix operator.
+  {
+    std::string updates;
+    for (unsigned i = 0; i < 127; ++i) updates += "n++, ";
+    updates += "++absent";
+    expect_failure("int f(void) { int n=0; " + updates + "; return n; }",
+                   IntReturnBodyProblem::unsupported_for_step_target, 6 + 3 * 127 + 1);
+    expect_failure("int f(void) { int n=0; for (; n; " + updates + ") {} return n; }",
+                   IntReturnBodyProblem::unsupported_for_step_target, 11 + 3 * 127 + 1);
+  }
   {
     std::string chain = "int f(void) { int n=0; n++";
     for (unsigned i = 1; i < 128; ++i) chain += ", n++";
