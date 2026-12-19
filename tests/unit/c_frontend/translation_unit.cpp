@@ -651,6 +651,73 @@ void direct_call_statements() {
   const auto nullptr_type = ast::builtin(in, B::nullptr_t);
   const auto nullptr_value = values.null_pointer(nullptr_type);
 
+  // N3096 §§6.3.1.2, 6.5.2.2, 6.5.4, 6.5.16.1, 6.7.10 and 6.8.6.4.
+  // Each context must test the original pointer at its full width.
+  for (const auto& [operand, kind] : std::array{
+           std::pair{"p", B::int_}, std::pair{"v", B::void_}, std::pair{"nullptr", B::nullptr_t}}) {
+    const auto text = std::format(
+        "void take(_Bool); bool f(const int *const p, const void *v) {{ "
+        "const bool first = {0}; bool flag = (_Bool){0}; flag = {0}; take({0}); return {0}; }}", operand);
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& fn = *tu->back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    const auto boolean = ast::builtin(in, B::bool_);
+    check(slots.size() == 4 && slots[2].type == ast::with_cv(boolean, ast::Cv::const_) &&
+          slots[3].type == boolean && stmts.size() == 5, text);
+    if (slots.size() != 4 || stmts.size() != 5) continue;
+    const auto truth = [&](ast::NodeId id, ast::u32 prefix = 0) {
+      check(in.ast.is<ast::ImplicitConversion>(id), text);
+      if (!in.ast.is<ast::ImplicitConversion>(id)) return;
+      const auto test = in.ast.get<ast::ImplicitConversion>(id);
+      check(test.conversion == K::boolean && test.info.type == boolean &&
+            test.info.category == ast::ValueCategory::prvalue && test.operand.at == prefix &&
+            in.ast.width(id) == prefix + 1, text);
+      if (kind == B::nullptr_t) {
+        check(in.ast.is<ast::Literal>(test.operand.id) &&
+              in.ast.get<ast::Literal>(test.operand.id).value == nullptr_value &&
+              in.ast.get<ast::Literal>(test.operand.id).info.type == nullptr_type, text);
+      } else {
+        const auto read = in.ast.get<ast::ImplicitConversion>(test.operand.id);
+        check(read.conversion == K::lvalue_to_rvalue &&
+              read.info.type == ast::pointer_to(in, ast::builtin(in, kind, ast::Cv::const_)) &&
+              in.ast.get<ast::LocalRef>(read.operand.id).local == (kind == B::int_ ? 0u : 1u), text);
+      }
+    };
+    truth(in.ast.get<ast::LocalVar>(slots[2].decl).init.id);
+    truth(in.ast.get<ast::LocalVar>(slots[3].decl).init.id, 3);
+    const auto assignment = in.ast.get<ast::ExprStmt>(stmts[2].id).expr;
+    const auto discard = in.ast.get<ast::ImplicitConversion>(assignment.id);
+    const auto store = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+    check(discard.conversion == K::to_void && store.info.type == boolean && store.rhs.at == 2, text);
+    truth(store.rhs.id);
+    const auto call = in.ast.get<ast::Call>(in.ast.get<ast::ExprStmt>(stmts[3].id).expr.id);
+    const auto args = in.ast.children(call.args);
+    check(call.function == tu->front().declaration.entity && args.size() == 1 && args.front().at == 2, text);
+    if (args.size() == 1) truth(args.front().id);
+    truth(returned_expression(in, fn));
+  }
+  {
+    constexpr std::string_view text = "bool f(int n, int *p, int *q) { return n ? p++ : q++; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto result = in.ast.get<ast::ImplicitConversion>(returned_expression(in, *tu->front().definition));
+      const auto choice = in.ast.get<ast::Conditional>(result.operand.id);
+      check(result.conversion == K::boolean && choice.info.type == ast::pointer_to(in, ast::builtin(in, B::int_)) &&
+            in.ast.get<ast::Unary>(choice.then_.id).op == ast::UnaryOp::post_inc &&
+            in.ast.get<ast::Unary>(choice.else_.id).op == ast::UnaryOp::post_inc,
+            "keep each pointer update in its selected arm before testing the result");
+    }
+  }
+  for (const std::string_view text : {"int f(int *p) { int n = 0; return n = p; }",
+                                      "int f(int *p) { bool b = false; return b -= p; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.rfind('p'));
+
   // N3096 §§6.3.2.3 and 6.5.9. Preserve the source order and convert
   // just the null operand to the other operand's exact pointer type.
   for (const bool left : {false, true}) {

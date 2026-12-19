@@ -152,6 +152,8 @@ public:
     const auto destination = calls_ ? calls_->destination : std::nullopt;
     if (destination && ast::is_pointer(in_, *destination))
       return pointer_store_value(*expr, *destination, begin);
+    if (destination && boolean_destination(*destination))
+      return IntExpression{integer_store_value(in_, builder_, *expr, *destination), ast::without_cv(*destination)};
     if (is_nullptr(*expr))
       return failure_at(*expr->literal_token, IntExpressionProblem::unsupported_literal_type);
     if (use == ExpressionUse::scalar_condition) {
@@ -242,6 +244,12 @@ private:
     const auto kind = ast::without_cv(ast::pointee_of(in_, from.type)) == ast::without_cv(ast::pointee_of(in_, to))
                           ? ast::ConversionKind::qualification : ast::ConversionKind::pointer;
     return builder_.add(ast::builtin_conversion(from.node, kind, to), builder_.width(from.node));
+  }
+
+  // N3096 §§6.3.1.2, 6.5.16.1. Among integer destinations, only
+  // bool accepts an object pointer or nullptr by assignment conversion.
+  bool boolean_destination(ast::QualType type) const {
+    return ast::builtin_of(in_, type) == ast::Builtin::bool_;
   }
 
   bool is_nullptr(const IntExpression& value) const {
@@ -367,9 +375,11 @@ private:
             return fail(at, discarded_pointer_qualifiers);
           value = convert_pointer(argument, param);
         } else {
-          if (is_nullptr(argument)) return fail(*argument.literal_token, nullptr_requires_pointer);
-          if (ast::is_pointer(in_, argument.type))
-            return fail(at, region_.tokens[at].kind == Tk::amp ? incompatible_address_argument : unsupported_argument);
+          if (!boolean_destination(param)) {
+            if (is_nullptr(argument)) return fail(*argument.literal_token, nullptr_requires_pointer);
+            if (ast::is_pointer(in_, argument.type))
+              return fail(at, region_.tokens[at].kind == Tk::amp ? incompatible_address_argument : unsupported_argument);
+          }
           value = integer_store_value(in_, builder_, argument, param);
         }
         args.push_back({value, at - begin});
@@ -866,7 +876,8 @@ private:
         operand = IntExpression{builder_.add(address, pos_ - at), type};
         continue;
       }
-      if (is_nullptr(*operand))
+      const bool boolean_cast = cast && boolean_destination(casts.back().type);
+      if (is_nullptr(*operand) && !boolean_cast)
         return failure_at(*operand->literal_token, IntExpressionProblem::unsupported_literal_type);
       if (!cast && region_.tokens[at].kind == Tk::kw_sizeof) {
         operand = sizeof_value(operand->array_type.value_or(operand->type), at, operand_at);
@@ -880,7 +891,7 @@ private:
         operand = dereference(*operand, at, operand_at - at);
         continue;
       }
-      if (pointer && region_.tokens[at].kind != Tk::exclaim)
+      if (pointer && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
         return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
       if (cast) {
         const auto type = casts.back().type;
@@ -902,8 +913,7 @@ private:
         }
         // N3096 §§6.3.1.2–3. Test bool in the full source width. Signed
         // narrowing uses the same low-bit policy as return conversion.
-        const auto conversion = type == ast::builtin(in_, ast::Builtin::bool_)
-                                    ? ast::ConversionKind::boolean : ast::ConversionKind::integral;
+        const auto conversion = boolean_cast ? ast::ConversionKind::boolean : ast::ConversionKind::integral;
         const auto node = scalar_conversion(builder_, *operand, type, conversion, operand_at - at);
         operand = IntExpression{node, type};
         continue;
@@ -977,8 +987,10 @@ private:
       } else {
         if (pointer && (is_nullptr(*value) || ast::is_pointer(in_, value->type)))
           return failure_at(target.operator_at, invalid_pointer_compound);
-        if (is_nullptr(*value)) return failure_at(*value->literal_token, unsupported_literal_type);
-        if (ast::is_pointer(in_, value->type)) return failure_at(rhs, unsupported_identifier_operand);
+        if (target.op != A::assign || !boolean_destination(type)) {
+          if (is_nullptr(*value)) return failure_at(*value->literal_token, unsupported_literal_type);
+          if (ast::is_pointer(in_, value->type)) return failure_at(rhs, unsupported_identifier_operand);
+        }
         if (target.op == A::assign) {
           converted = integer_store_value(in_, builder_, *value, type);
         } else if (pointer) {
