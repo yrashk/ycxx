@@ -695,6 +695,76 @@ void pointer_distances() {
   }
 }
 
+// N3096 §§6.5.13–14 and [expr.log.and], [expr.log.or]. Both languages
+// short-circuit, even though their logical expressions have different types.
+void pointer_short_circuit() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session session;
+    for (const bool cpp : {false, true}) {
+      for (const bool both : {true, false}) {
+        pp::Config config;
+        config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+        config.target = target;
+        const auto text = std::format("const char *probe(void); int selected(const char *p) {{ return p {} probe(); }}",
+                                      both ? "&&" : "||");
+        const auto file = cpp ? "selected.cpp" : "selected.c";
+        const auto description = std::format("{} on {}: {}", file, target->triple, text);
+        session.set_source(tu, file, cpp ? "extern \"C\" { " + text + " }" : text, "selected.o", {}, config);
+        const auto& unit = session.get<pl::TuUnit>(tu);
+        check(!unit.front_failed && unit.functions.size() == 1 && session.get<pl::Tu>({tu}).object, description);
+        if (unit.functions.size() != 1) continue;
+        const pl::FnKey key{tu, unit.functions.front().entity};
+        const auto& result = session.get<pl::FunctionIr>(key);
+        check(result.body && ir::verify(*result.body), description);
+        if (!result.body) continue;
+        const auto& graph = *result.body;
+        auto& in = session.interners();
+        const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_));
+        const auto truth = [&](ir::ValueId value, ir::Op source) {
+          if (graph.value(value).param) return false;
+          const auto id = ir::NodeId(graph.value(value).def);
+          const auto args = graph.operands_of(id);
+          return graph.node(id).op == ir::Op::tobool && args.size() == 1 &&
+                 graph.value(args.front()).type == ir::Ty::of(pointer) && !graph.value(args.front()).param &&
+                 graph.nodes[graph.value(args.front()).def].op == source;
+        };
+        const auto branch = graph.terminator(ir::BlockId{0});
+        const auto edges = graph.succs_of(branch);
+        const auto test = graph.operands_of(branch);
+        check(graph.node(branch).op == ir::Op::cond_br && edges.size() == 2 && test.size() == 1 &&
+              truth(test.front(), ir::Op::load) && std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) == 1,
+              description);
+        if (edges.size() != 2) continue;
+        bool called = false, tested = false;
+        for (auto node : graph.nodes_of(edges[both ? 0 : 1].target)) {
+          if (graph.node(node).op == ir::Op::call) called = true;
+          if (graph.node(node).op == ir::Op::tobool && truth(graph.results_of(node).front(), ir::Op::call)) tested = true;
+        }
+        check(called && tested, description);
+
+        const auto& lowered = session.get<pl::Lower>(key);
+        check(lowered.body.has_value(), description);
+        if (!lowered.body) continue;
+        const auto& f = lowered.body->f;
+        int comparisons = 0;
+        for (std::uint32_t i = 0; i < f.nodes.size(); ++i) {
+          const auto id = ir::NodeId(i);
+          if (f.node(id).op != l2::Op::icmp || f.imms_of(id).front() != std::to_underlying(ir::Pred::ne)) continue;
+          const auto args = f.operands_of(id);
+          if (f.type(args.front()) != l2::Type::ptr || f.type(args.back()) != l2::Type::ptr ||
+              f.value(args.back()).param) continue;
+          const auto zero = ir::NodeId(f.value(args.back()).def);
+          if (f.node(zero).op == l2::Op::const_ && f.imms_of(zero).front() == 0) ++comparisons;
+        }
+        check(comparisons == 2, "compare both full pointer values to null before any conversion to C int");
+      }
+    }
+  }
+}
+
 // N3096 §§6.5.2.2 and 6.8.6.4, [expr.call] and [stmt.return].
 // Neither frontend needs to reinterpret the pointer as an integer.
 void pointer_return_abi() {
@@ -848,6 +918,7 @@ int main(int argc, char** argv) {
     narrow_locals();
     narrow_abi();
     pointer_distances();
+    pointer_short_circuit();
     pointer_return_abi();
     resident_pointer_results();
   }

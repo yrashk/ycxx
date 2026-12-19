@@ -77,8 +77,8 @@ using Expression = std::expected<IntExpression, IntExpressionError>;
 
 // Read an lvalue at its own type before converting. A written cast also
 // retains its type-name span when the source and destination types agree.
-ast::NodeId integer_conversion(ast::Builder& builder, IntExpression from, ast::QualType to,
-                               ast::ConversionKind conversion, u32 prefix = 0) {
+ast::NodeId scalar_conversion(ast::Builder& builder, IntExpression from, ast::QualType to,
+                              ast::ConversionKind conversion, u32 prefix = 0) {
   auto value = from.node;
   const auto width = builder.width(value);
   if (from.category == ast::ValueCategory::lvalue) {
@@ -147,6 +147,12 @@ public:
       return pointer_store_value(*expr, *destination, begin);
     if (is_nullptr(*expr))
       return failure_at(*expr->literal_token, IntExpressionProblem::unsupported_literal_type);
+    if (use == ExpressionUse::scalar_condition) {
+      // N3096 §§6.8.4.1, 6.8.5 and N3220 §§6.8.5.2, 6.8.6.1.
+      // A switch still requests an integer for its own promotions.
+      const auto type = ast::builtin(in_, ast::Builtin::bool_);
+      return IntExpression{scalar_truth_value(builder_, *expr, type), type};
+    }
     if (ast::is_pointer(in_, expr->type))
       return failure_at(root_, IntExpressionProblem::unsupported_identifier_operand);
     if (destination)
@@ -827,7 +833,8 @@ private:
         operand = dereference(*operand, at, operand_at - at);
         continue;
       }
-      if (pointer) return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
+      if (pointer && region_.tokens[at].kind != Tk::exclaim)
+        return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
       if (cast) {
         const auto type = casts.back().type;
         casts.pop_back();
@@ -850,7 +857,7 @@ private:
         // narrowing uses the same low-bit policy as return conversion.
         const auto conversion = type == ast::builtin(in_, ast::Builtin::bool_)
                                     ? ast::ConversionKind::boolean : ast::ConversionKind::integral;
-        const auto node = integer_conversion(builder_, *operand, type, conversion, operand_at - at);
+        const auto node = scalar_conversion(builder_, *operand, type, conversion, operand_at - at);
         operand = IntExpression{node, type};
         continue;
       }
@@ -858,7 +865,7 @@ private:
       const bool logical = op == ast::UnaryOp::not_;
       const auto type = logical ? ast::builtin(in_, ast::Builtin::bool_)
                                 : ast::promoted(in_, target_, operand->type);
-      const auto value = logical ? int_truth_value(builder_, *operand, type)
+      const auto value = logical ? scalar_truth_value(builder_, *operand, type)
                                  : convert_int_expression(builder_, *operand, type);
       const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
       const auto node = builder_.add(ast::Unary{info, op, {value, 1}}, pos_ - at);
@@ -1016,11 +1023,10 @@ private:
     if (depth > max_depth) return failure_at(question, nested_too_deeply);
     if (is_nullptr(condition) || is_nullptr(*then_expr) || is_nullptr(*else_expr))
       return failure_at(question, unsupported_infix_operator);
-    if (ast::is_pointer(in_, condition.type)) return failure_at(begin, unsupported_identifier_operand);
     if (ast::is_pointer(in_, then_expr->type)) return failure_at(then_at, unsupported_identifier_operand);
     if (ast::is_pointer(in_, else_expr->type)) return failure_at(else_at, unsupported_identifier_operand);
     const auto type = *ast::usual_arithmetic(in_, target_, then_expr->type, else_expr->type);
-    const auto test = int_truth_value(builder_, condition, ast::builtin(in_, ast::Builtin::bool_));
+    const auto test = scalar_truth_value(builder_, condition, ast::builtin(in_, ast::Builtin::bool_));
     const auto true_value = convert_int_expression(builder_, *then_expr, type);
     const auto false_value = convert_int_expression(builder_, *else_expr, type);
     const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
@@ -1064,6 +1070,18 @@ private:
       }
       if (is_nullptr(*left) || is_nullptr(*right))
         return failure_at(right_at - 1, IntExpressionProblem::unsupported_infix_operator);
+      if (const auto* ordered = std::get_if<ast::OrderedOp>(&op->c_op)) {
+        // && and || share the C++ short-circuit node. Test each operand
+        // independently, without applying the usual arithmetic conversions.
+        const auto type = ast::builtin(in_, ast::Builtin::bool_);
+        const auto lhs = scalar_truth_value(builder_, *left, type);
+        const auto rhs = scalar_truth_value(builder_, *right, type);
+        const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+        const auto node = builder_.add(ast::OrderedBinary{info, *ordered, {lhs, 0}, {rhs, right_at - begin}},
+                                       pos_ - begin);
+        left = predicate_result(node, type);
+        continue;
+      }
       if (lp || rp) {
         // N3096 §§6.5.6, 6.5.9. Keep the source order for either form of
         // pointer addition. Shared lowering supplies element scaling.
@@ -1079,18 +1097,6 @@ private:
         if (!equality && (!(offset || difference) || ast::is_void(in_, element)))
           return failure_at(rp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
         left = pointer_binary(*left, *right, std::get<ast::BinaryOp>(op->c_op), begin, right_at);
-        continue;
-      }
-      if (const auto* ordered = std::get_if<ast::OrderedOp>(&op->c_op)) {
-        // && and || share the C++ short-circuit node. Test each operand
-        // independently, without applying the usual arithmetic conversions.
-        const auto type = ast::builtin(in_, ast::Builtin::bool_);
-        const auto lhs = int_truth_value(builder_, *left, type);
-        const auto rhs = int_truth_value(builder_, *right, type);
-        const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
-        const auto node = builder_.add(ast::OrderedBinary{info, *ordered, {lhs, 0}, {rhs, right_at - begin}},
-                                       pos_ - begin);
-        left = predicate_result(node, type);
         continue;
       }
       const bool comparison = op->precedence == BinaryPrecedence::equality ||
@@ -1157,7 +1163,7 @@ ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder,
   // destination width as two's complement.
   const auto type = ast::without_cv(destination);
   if (ast::builtin_of(in, type) == ast::Builtin::bool_ && ast::without_cv(value.type) != type)
-    return int_truth_value(builder, value, type);
+    return scalar_truth_value(builder, value, type);
   return convert_int_expression(builder, value, type);
 }
 
@@ -1168,11 +1174,13 @@ IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type
 }
 
 ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, ast::QualType to) {
-  return integer_conversion(builder, from, to, ast::ConversionKind::integral);
+  return scalar_conversion(builder, from, to, ast::ConversionKind::integral);
 }
 
-ast::NodeId int_truth_value(ast::Builder& builder, IntExpression from, ast::QualType bool_type) {
-  return integer_conversion(builder, from, bool_type, ast::ConversionKind::boolean);
+ast::NodeId scalar_truth_value(ast::Builder& builder, IntExpression from, ast::QualType bool_type) {
+  // Both drafts §§6.3.1.2, 6.3.2.1. The shared Boolean conversion
+  // tests the pointer itself for null, without an intermediate integer.
+  return scalar_conversion(builder, from, bool_type, ast::ConversionKind::boolean);
 }
 
 }  // namespace ycxx::c23

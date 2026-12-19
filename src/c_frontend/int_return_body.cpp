@@ -603,12 +603,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto condition = [&](u32 condition_at, u32 close_paren) -> std::expected<ast::NodeId, IntReturnBodyError> {
     const auto calls = call_context();
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
-                                             ResolveIntLocal{resolve}, &calls);
+                                             ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);
     if (!test) return std::unexpected(expression_error(test.error()));
-    // Convert the controlling full expression by comparing its value with zero in its
-    // own type (N3096 §§6.8, 6.8.4.1, 6.8.5; N3220 §§6.8.1, 6.8.5.2, 6.8.6.1).
-    const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
-    return success(int_truth_value(builder, *test, bool_type));
+    return success(test->node);
   };
 
   // Bound recursive statement consumers as well as descent. The outer

@@ -2174,7 +2174,17 @@ int main() {
       }
     }
   }
+  auto pointer_config = config;
+  pointer_config.standard = lex::SourceStandard::c23;
+  pp::Session pointer_session(host, pointer_config);
   for (const auto text : {
+           "int f(int *p) { if (p) return 1; return 0; }",
+           "int f(const void *p, int *q) { return _Generic(p && q, int: 1) + _Generic(q || p, int: 2); }",
+           "int f(int *p) { while (p) break; do { if (!p) break; } while (p); for (; p; ) break; return !!p; }",
+           "int f(int *p) { int *q = p; if (q) { int q = 0; return !q; } return q ? 2 : 3; }",
+           "int f(void) { static const unsigned int a[2] = {3,4}; while (a) break; return !a; }",
+           "int f(int *p) { return p ? *p : 0; }",
+           "int f(int *p) { return !(p = 0) || p; }",
            "int read(const unsigned int *p) { return p[0] == 42U; } "
            "int f(void) { unsigned int a[] = {42U}; return read(a); }",
            "void set(unsigned int *const p) { p[0] = 1; }",
@@ -2189,7 +2199,7 @@ int main() {
            "int f(int n) { for (n |= 1; n; n /= 2) n &= 15; return n; }",
            "void use(void *); void f(unsigned int *p) { use(p); }",
            "void use(unsigned int *); void f(void *p) { use(p); }"}) {
-    const auto input = pp::preprocess(session, text, "/c23-unit/unsigned-pointer.c");
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/unsigned-pointer.c");
     const auto tu = analyze(input.region, owner);
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
@@ -2935,9 +2945,20 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int g(int); int f(int *p) { return g(p); }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { if (p) return 1; return 0; }", "p", {}, [](auto error) {
-    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int *p) { if (p) { int *p = !p; } return 0; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
   });
+  // A scalar truth context does not relax the operand rules for other operators.
+  for (const auto text : {"int f(int *p) { switch (p) { default: return 1; } return 0; }",
+                          "int f(int *p) { if (~p) return 1; return 0; }",
+                          "int f(int *p) { return !+p; }", "int f(int *p) { return p && (1 | p); }",
+                          "int f(int *p) { return p ? p : 1; }", "int f(int *p) { return p ? 2 : p; }",
+                          "int f(int *p) { return p || (1 % p); }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
   reject.operator()<c23::IntReturnBodyError>("int f(int *) { return 0; }", ")", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
   });

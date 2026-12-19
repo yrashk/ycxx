@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 391 C23 cases
-(13 preprocessing, 19 acceptance, 173 rejection and 186 execution) and 18
+The [standalone runner][#3502] discovers 399 C23 cases
+(13 preprocessing, 19 acceptance, 176 rejection and 191 execution) and 19
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 389 distinct fixtures to 97 clause entries. These include
-387 standalone C cases and two multi-source directories,
+The inventory maps 397 distinct fixtures to 97 clause entries. These include
+395 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -327,6 +327,14 @@ A C++ control exercises dynamic initialization.
 
 Block-scope constant unsigned tables exercise array decay, converted values,
 zero-filled tails, bounds, and separate storage across translation units.
+
+Pointer condition checks cover C integer results, single evaluation,
+skipped calls and the integer-only switch constraint. The frontend records
+an omitted automatic initializer on the local declaration (#3971). It does
+not track definite assignment on every path. In particular, `int *p;`
+followed by `return !p;` can compile despite the undefined read (N3096
+§6.3.2.1p2). This is outside portable rejection coverage. A store before
+the test or a skipped right operand in `0 && !p` avoids that read (#3928).
 
 ## Procedural C workloads
 
