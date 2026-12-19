@@ -126,9 +126,56 @@ YCXX C23 fixtures require the matching stage in `tests/features/ycxx.txt`
 (`c23-syntax`, `c23-preprocess` or `c23-run`). Before a stage is enabled its
 fixtures appear as UNSUPPORTED. The JSON report records each source
 standard, and reports the configured C oracle separately when C23 cases
-are selected. This slice covers a single C translation unit per fixture.
+are selected. Each C23 fixture has one root translation unit.
+A `.run.c` test can name regular sibling files ending in `.c`, `.cpp` or
+`.C` on separate `// PEER: name` lines. The selected Clang peer compiles
+them in C23 or C++26 mode by suffix. The compiler under test links the
+resulting objects with the C root. Changing a companion selects the root
+for affected testing. See the mixed-object rules below.
 Mixed-input, ABI and incremental cases are tracked in the
 [C23 epic](https://github.com/yrashk/ycxx/issues/3414).
+
+### Procedural C workloads
+
+Run the two YCXX checks from the repository root on x86-64 Linux with at least four
+available CPUs (#4082). Keep the JSON Lines output even when a check fails.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_procedural.py build/bin/ycxx
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_procedural_edits.py build/bin/ycxx
+```
+
+The first command runs 11 workloads, including a C library with a C++ consumer,
+in the spec, gcc and clang profiles. It emits 66 cold and resident results and
+uses one daemon across the matrix. The second emits 33 workload and profile
+results, each with a private daemon. Both require all rows to pass.
+
+The edit check first compares unmodified executables and diagnostics across
+one and four cold workers, a resident build and a warm repeat. It checks trace
+worker IDs against the requested limits. A small job may use fewer workers.
+Only a passing baseline proceeds to edits on disposable copies. The harness
+changes the final successful return in `main`, compares a located error and a
+repaired image with cold builds, and checks restoration. Watch mode must
+rebuild after a header edit and its reversal, with exit codes 41, 43 and 41.
+The mixed case renames both C functions through the shared header. The final
+build must reproduce the original image on the same daemon.
+
+Run the peer and reciprocal ABI checks separately with GCC 16.2.0 and
+Clang 23.1.6. The defaults are `gcc-16`, `g++-16`, `clang-23` and
+`clang++-23`. Set `YCXX_GCC`, `YCXX_GXX`, `YCXX_CLANG` and `YCXX_CLANGXX`
+to select other paths to those compilers.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_procedural_peers.py build/bin/ycxx
+```
+
+The 44 peer results cover all 11 workloads at `-O0` and `-O2` with both
+compilers. The 48 ABI results exchange the mixed workload's C objects and
+C++ consumer in both directions, with the same four peer settings and all
+three YCXX profiles cold and resident. The C++ compiler links the program.
+A resident result requires matching cold object and executable hashes.
+Each JSON record includes the input hashes and compiler versions available
+for that attempt. Missing tools and failed baselines remain failed rows.
 
 ### Published OpenMP examples
 
@@ -409,10 +456,12 @@ or reject test with any warning marker must get warnings exactly at its warning 
   clean run from the same revision, repeating the option for each shard.
   Run `tools/feature-map/feature-map groups` to survey the suite's named checks, stdout
   snapshots, numbered return values and feature-map attribution.
-  `PEER: name.cpp` (repeatable): the oracle Clang compiles `name.cpp`, next to the test and not a
-  test itself, to an object linked with the test: a mixed-object ABI test (DECISIONS §5.4). The
-  peer can call back into the test's functions. `PEER-WITH: apple-clang` compiles the peers with
-  Apple Clang (`xcrun clang++`) instead, for tests of `-fclass-call-abi=apple` (§1.6).
+  Repeated `PEER: name.c` or `PEER: name.cpp` directives add companion objects to the link in
+  declaration order for mixed-object ABI tests (DECISIONS §5.4). The peer compiler uses C23
+  for a lowercase `.c` suffix and C++26 for C++ sources, including uppercase `.C`. Companions
+  go next to the test and can call back into its functions. The oracle Clang is the default
+  peer. `PEER-WITH: apple-clang` selects Apple Clang (`xcrun clang++`) for tests of
+  `-fclass-call-abi=apple` (§1.6).
 - Preprocess tests: `ORACLE: gcc` (default Clang); `PP-COMPARE: exact` keeps whitespace
   (default: line markers and blank lines dropped, whitespace runs collapsed).
   Repeated `PP-EXPECT: text` lines specify the expected preprocessing tokens directly.
