@@ -5779,11 +5779,11 @@ class Gen {
   }
 
   // Pointer arithmetic ([expr.add]): pointer ± integer, integer + pointer, pointer - pointer.
-  ValueId pointer_arith(ast::BinaryOp op, ast::QualType t, At l, ValueId x, At r, ValueId y) {
-    bool lp = cls(info(l).type) == TypeClass::pointer, rp = cls(info(r).type) == TypeClass::pointer;
-    if (lp && rp) return pure(ir::Op::ptr_diff, t, {x, y}, {word(ty(facts_.pointee(info(l).type)))});
+  ValueId pointer_arith(ast::BinaryOp op, ast::QualType t, ast::QualType l, ValueId x, ast::QualType r, ValueId y) {
+    bool lp = cls(l) == TypeClass::pointer, rp = cls(r) == TypeClass::pointer;
+    if (lp && rp) return pure(ir::Op::ptr_diff, t, {x, y}, {word(ty(facts_.pointee(l)))});
     ValueId p = lp ? x : y, i = lp ? y : x;
-    ast::QualType it = lp ? info(r).type : info(l).type;
+    ast::QualType it = lp ? r : l;
     if (op == ast::BinaryOp::sub) i = negated_index(it, i);
     return pure(ir::Op::ptr_add, t, {p, i}, {word(ty(facts_.pointee(t)))});
   }
@@ -5865,7 +5865,8 @@ class Gen {
         return pure(ir::Op::icmp, t, {x, y}, {std::to_underlying(p)});
       }
       case add: case sub:
-        if (cls(t) == TypeClass::pointer || cls(ot) == TypeClass::pointer) return pointer_arith(bn.op, t, l, x, r, y);
+        if (cls(t) == TypeClass::pointer || cls(ot) == TypeClass::pointer)
+          return pointer_arith(bn.op, t, info(l).type, x, info(r).type, y);
         return arith(bn.op, t, x, y);
       default: return arith(bn.op, t, x, y);
     }
@@ -7508,8 +7509,13 @@ class Gen {
     using enum ast::AssignOp;
     if (cls(destination) == TypeClass::pointer) {
       if (op != add && op != sub) unsupported(a, "on a pointer");
-      const ValueId index = op == add ? rhs : negated_index(rhs_type, rhs);
-      return pure(ir::Op::ptr_add, destination, {old, index}, {word(ty(facts_.pointee(destination)))});
+      return pointer_arith(op == add ? ast::BinaryOp::add : ast::BinaryOp::sub,
+                           destination, destination, old, rhs_type, rhs);
+    }
+    if (op == add && cls(destination) == TypeClass::bool_ && cls(computation) == TypeClass::pointer) {
+      const auto offset = arithmetic(destination, facts_.int_type(), old);
+      const auto sum = pointer_arith(ast::BinaryOp::add, computation, facts_.int_type(), offset, rhs_type, rhs);
+      return pure(ir::Op::tobool, destination, {sum});
     }
     const ValueId lhs = arithmetic(destination, computation, old);
     ValueId result{};
