@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,63 @@ from test_fetch import FETCH, archive, pin
 
 
 RUN = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'test-c23-suites'))
+
+
+class RunnerLifecycle(unittest.TestCase):
+    def test_sigterm_cancels_command_and_discards_report(self):
+        # Isolate both signal handlers and Transcript's permanent stop flag.
+        worker = """
+import os
+from pathlib import Path
+import runpy
+import signal
+import sys
+import tempfile
+
+guarded = runpy.run_path(sys.argv[1])['guarded_main']
+
+def synthetic_main(*, publish=print):
+    from tests.driver.transcript import Transcript
+
+    with tempfile.TemporaryDirectory(dir='.', prefix='work-') as work:
+        command = [sys.executable, '-B', '../block.py', str(os.getpid())]
+        result = Transcript().run('run', command, cwd=work, timeout=20, combined_limit=65536)
+    Path('cleaned').write_text(str(result.status))
+    publish('{"unexpected": true}')
+    return 0
+
+guarded.__globals__['main'] = synthetic_main
+signals = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
+before = list(map(signal.getsignal, signals))
+status = guarded()
+if list(map(signal.getsignal, signals)) != before:
+    raise RuntimeError('signal handlers were not restored')
+raise SystemExit(status)
+"""
+        # Have the command interrupt its runner only once it is running.
+        blocker = """
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+Path('../ready').write_text(str(os.getpid()))
+os.kill(int(sys.argv[1]), signal.SIGTERM)
+time.sleep(20)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'block.py').write_text(blocker)
+            runner = RUN['REPO'] / 'tools/test-c23-suites'
+            result = subprocess.run([sys.executable, '-B', '-c', worker, str(runner)],
+                                    cwd=root, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
+            self.assertEqual(result.stdout, b'')
+            self.assertEqual((root / 'cleaned').read_text(), str(-signal.SIGKILL))
+            self.assertEqual(list(root.glob('work-*')), [])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((root / 'ready').read_text()), 0)
 
 
 class ReportSuites(unittest.TestCase):
