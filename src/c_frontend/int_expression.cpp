@@ -542,9 +542,9 @@ private:
             return failure(index.error());
           const auto object = (*calls_->lookup_object)(name);
           if (!object) return failure(unresolved_identifier);
-          // Type-check file-scope arrays in unevaluated operands only.
-          // sizeof_value checks completeness after grouping or subscripting.
-          if (unevaluated_ && ast::is_array(in_, object->info.type))
+          // N3096 §6.3.2.1/3. File and block arrays use the same decay.
+          // sizeof_value still checks the source-point bound before decay.
+          if (ast::is_array(in_, object->info.type))
             return array_identifier(builder_.add(*object, 1), object->info.type);
           if (!admitted_integer_object(in_, object->info.type)) return failure(unsupported_identifier_operand);
           ++pos_;

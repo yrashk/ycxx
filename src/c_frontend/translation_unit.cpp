@@ -222,14 +222,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §6.7.10/1,3,5,11–12,17–22 and N3220 §6.7.11. Admit
   // positional integer literals with one optional sign. Distinguish
   // other valid expressions and designators from malformed punctuation.
-  const auto static_array_list = [&](ast::QualType type, u32& next)
+  const auto static_array_list = [&](ast::QualType type, ast::Linkage linkage, u32& next)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     if (kind(next) != l_brace) return failure(next, unsupported_static_const_array_initializer);
     if (kind(next + 1) == r_brace) return failure(next + 1, unsupported_static_const_array_initializer);
     const auto array = types.rec(type);
-    // The first declaration already counts the native bytes, even
-    // when a later declaration supplies the initializer.
-    if (!charge_dense_initializer(remaining_table_bytes, array.bound, 0))
+    // Internal tables already paid for the image on first declaration.
+    // External tentative arrays use compact zero fill until a list appears.
+    const auto bytes = linkage == ast::Linkage::internal ? 0 : target[*ast::builtin_of(in, array.inner)].size;
+    if (!charge_dense_initializer(remaining_table_bytes, array.bound, bytes))
       return failure(next, dense_array_initializer_too_large);
     const auto element = ast::without_cv(array.inner);
     std::vector<ast::ConstId> elements;
@@ -441,9 +442,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (character_array) {
           if (kind(pos) != equal && !(storage == ast::Storage::extern_ && declarator_end(pos)))
             return failure(pos, unsupported_declarator);
-        } else if (!declarator_end(pos) &&
-                   !(kind(pos) == equal && (internal || (kind(pos + 1) == l_brace && kind(pos + 2) == r_brace))))
-          return failure(pos, unsupported_declarator);
+        } else if (!declarator_end(pos)) {
+          // N3096 §§6.2.7, 6.7.10. A previous declaration may supply
+          // the bound. Keep the dedicated incomplete {} diagnostic below.
+          const bool complete = types.rec(object_type).bound_value != ast::ConstId::none ||
+                                (previous && previous->first_bound);
+          if (kind(pos) != equal || (!internal && !(kind(pos + 1) == l_brace &&
+                                                   (complete || kind(pos + 2) == r_brace))))
+            return failure(pos, unsupported_declarator);
+        }
       }
       if (!declarator_end(pos) && kind(pos) != equal) return failure(pos, unsupported_declarator);
       // For ordinary integer objects compatibility requires the same type,
@@ -529,7 +536,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // zero-fill storage as a tentative array of the composite type.
           declared.initializer = FileScopeIntInitializer{name_token, ast::ConstId::none};
         } else if (array) {
-          const auto value = static_array_list(in.canonical(declared.type), pos);
+          const auto value = static_array_list(in.canonical(declared.type), declared.linkage, pos);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         } else if (kind(pos) == l_brace) {
@@ -726,7 +733,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_string_array_initializer: return "expected an ordinary C string literal initializer";
       case string_array_too_short: return "C character array is too small for the string contents";
       case unsupported_static_const_array_initializer:
-        return "C static const array initializer currently needs a nonempty braced list of ordinary integer literals";
+        return "C array initializer currently needs a nonempty braced list of ordinary integer literals";
       case expected_array_initializer_element: return "expected a C array initializer element";
       case expected_array_initializer_separator: return "expected ',' or '}' after C array initializer element";
       case expected_array_initializer_end: return "expected ',' or ';' after C array initializer";

@@ -1640,7 +1640,7 @@ void static_table_initializers(const ast::Target& target, ast::Compatibility mod
   check(array_failure("[] = {17};\n", "[", "C static const array initializer currently needs a written bound"),
         "an initialized internal array still requires a written extent");
   check(array_failure("[1] = {1, [0] = 7};\n", "[0]",
-                      "C static const array initializer currently needs a nonempty braced list of ordinary integer literals"),
+                      "C array initializer currently needs a nonempty braced list of ordinary integer literals"),
         "a later valid designator is explicitly deferred even after all positional elements");
   check(array_failure("[1] = {-18446744073709551615};\n", "184467",
                       "unsupported C integer literal in array initializer"),
