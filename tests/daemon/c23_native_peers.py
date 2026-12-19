@@ -585,12 +585,23 @@ def check(world, host, readelf):
                 native(work, *cc, '-c', f'{part}.c', '-o', f'peer-{part}.o')
             native(work, *cc, '-DHIGH_ADDRESS', '-c', 'hooks.c', '-o', 'mapped-hooks.o')
             symbols(work, readelf, 'peer')
+            # A non-PIE reference to a string literal can use R_X86_64_32,
+            # which the native reader does not yet accept (#489). Keep the
+            # non-PIE system control and compare both linkers on the same
+            # PC-relative caller. The output executable remains non-PIE.
+            native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fPIE', *flags,
+                   '-c', 'caller.c', '-o', 'relative-caller.o')
             for caller, provider in (('ycxx', 'peer'), ('peer', 'ycxx')):
                 inputs = [f'{caller}-caller.o', f'{provider}-provider.o']
                 print(level, *inputs, flush=True)
                 native(work, compiler, '-no-pie', *inputs, 'mapped-hooks.o', '-o', 'system')
                 execute(work / 'system', 42)
-                driver_image(world, work, 'spec', ['-nostdlib', *inputs, 'peer-hooks.o'], work / 'native')
+                inputs.append('peer-hooks.o')
+                if caller == 'peer':
+                    inputs[0] = 'relative-caller.o'
+                native(work, compiler, '-no-pie', *inputs, '-o', 'relative-system')
+                execute(work / 'relative-system', 42)
+                driver_image(world, work, 'spec', ['-nostdlib', *inputs], work / 'native')
                 execute(work / 'native', 42)
     world.same_daemon('C23 native peer objects', pid)
 
