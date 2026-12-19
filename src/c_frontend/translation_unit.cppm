@@ -22,6 +22,22 @@ enum class TranslationUnitProblem {
   expected_declaration_end,
   object_name_conflict,
   incompatible_object_type,
+  unsupported_object_array_bound,
+  incomplete_internal_tentative_array,
+  omitted_static_const_array_bound,
+  omitted_static_const_array_initializer_bound,
+  empty_initializer_for_incomplete_array,
+  unsupported_static_const_array_initializer,
+  expected_array_initializer_element,
+  expected_array_initializer_separator,
+  expected_array_initializer_end,
+  excess_array_initializer_elements,
+  invalid_object_initializer_literal,
+  unsupported_array_initializer_literal,
+  dense_array_initializer_too_large,
+  static_array_budget_exceeded,
+  invalid_object_array_bound,
+  object_array_bound_too_large,
   unsupported_mixed_object_linkage,
   unsupported_object_initializer,
   invalid_object_initializer,
@@ -87,10 +103,12 @@ struct FileScopeIntObject {
   ast::NameId name;
   ast::EntityId entity;
   ast::Linkage linkage;
-  ast::QualType type;  // First declaration, preserving any written typedef.
+  ast::QualType type;  // First scalar spelling or array type after end-of-TU completion.
   ast::u32 first_token;
   std::optional<ast::u32> first_tentative;
   std::optional<FileScopeIntInitializer> initializer;
+  // Identifier of the first declaration that supplied a written bound.
+  std::optional<ast::u32> first_bound = std::nullopt;
 };
 
 struct FileScopeDeclarations {

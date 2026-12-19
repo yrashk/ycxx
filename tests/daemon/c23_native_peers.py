@@ -80,6 +80,17 @@ int leading_byte(unsigned char *);
 unsigned long byte_word(const unsigned char *, unsigned int);
 void retain_text(char *, const char *);
 int check_retained(void);
+int check_guards(void);
+unsigned long guarded_byte(const unsigned char *, unsigned long);
+int byte_order(unsigned char *, const unsigned char *);
+int test_guards(unsigned char *before, unsigned char *p, const unsigned char *end) {
+    if (guarded_byte(0, 0x100000001UL) != 1) return 32;
+    if (!p || guarded_byte(p, 0x100000001UL) != 0x100000008UL) return 33;
+    if (!(before < p) || before >= p || !(p > before) || p <= before) return 35;
+    if (byte_order(before, p) != 3 || byte_order(p, before) != 12) return 36;
+    if (byte_order(p, p) != 10 || byte_order(p, end) != 3) return 37;
+    return 0;
+}
 void publish_text(void) { retain_text("A\\0B", ""); }
 int check_narrow(int high) {
     if (narrow_args(-97, -128, high + 255, -32768, high + 65535, high,
@@ -144,6 +155,8 @@ int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
     int keys[] = {-15, -3, -3, -3, -3, 18, 99};
     int narrow = check_narrow(65536);
+    int guards = check_guards();
+    if (guards) return guards;
     if (narrow) return narrow;
     publish_text();
     if (check_bytes() != 0) return 24;
@@ -182,6 +195,14 @@ void save_const(const void *);
 void restore_mutable(int *);
 void restore_const(const int *);
 void save_text(char *, const char *);
+unsigned long guarded_byte(const unsigned char *p, unsigned long base) {
+    unsigned long fallback = base % 2;
+    if (!p) return ((fallback));
+    return base + p[0];
+}
+int byte_order(unsigned char *a, const unsigned char *b) {
+    return (a < b) + 2 * (a <= b) + 4 * (a > b) + 8 * (a >= b);
+}
 int narrow_args(char a, signed char b, unsigned char c, short d, unsigned short e, _Bool reg_flag,
                 char g, signed char h, unsigned char i, short j, unsigned short k, NarrowBool stack_flag) {
     if (a != -97 || b != -128 || c != 255 || d != -32768 || e != 65535) return -1;
@@ -281,7 +302,39 @@ int relay(int a, int b, int c, int d, int e, int f, int g) {
 # Keep the observation in a separate peer object. Every full expression
 # in check_ticks contributes digits even for a discarded integer result.
 # N3096 §6.3.2.3. Compare both forwarded pointers to distinct live elements.
-HOOKS = """static unsigned int ticks;
+# N3096 §§6.5.3.3, 6.8.4.1 and 6.8.6.4 (#3928). In the system-linked
+# executable, exercise both sides of the ABI with a live nonnull pointer
+# whose low 32 bits are zero. The native freestanding link needs no libc.
+# N3096 §6.5.8 (#4118). Compare adjacent bytes across that boundary in
+# one mapping, then compare to the one-past pointer without loading it.
+HOOKS = """#ifdef HIGH_ADDRESS
+#define _GNU_SOURCE
+#include <sys/mman.h>
+#endif
+int test_guards(unsigned char *, unsigned char *, const unsigned char *);
+int check_guards(void) {
+#ifdef HIGH_ADDRESS
+    // Give Linux a hint only. Never replace an existing mapping.
+    for (unsigned long high = 1; high <= 16; ++high) {
+        unsigned long boundary = high << 32;
+        unsigned char *base = mmap((void *)(boundary - 4096), 8192, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (base == MAP_FAILED) continue;
+        if (base && (unsigned long)(base + 4096) == boundary) {
+            base[4096] = 7;
+            int result = test_guards(base + 4095, base + 4096, base + 8192);
+            munmap(base, 8192);
+            return result;
+        }
+        munmap(base, 8192);
+    }
+    return 34;
+#else
+    unsigned char bytes[2] = {0, 7};
+    return test_guards(bytes, bytes + 1, bytes + 2);
+#endif
+}
+static unsigned int ticks;
 void void_tick(int digit) { ticks = ticks * 10 + digit; }
 int value_tick(int digit) {
     ticks = ticks * 10 + digit;
@@ -339,9 +392,10 @@ def symbols(work, readelf, owner):
     provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
                 'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram',
                 'leading_byte', 'byte_word', 'retain_text', 'narrow_args', 'as_char', 'as_signed_byte',
-                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth')
+                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth', 'guarded_byte', 'byte_order')
     for part, defined, imported in (
-        ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained')),
+        ('caller', (*caller, 'test_guards'),
+         (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained', 'check_guards')),
         ('provider', (*provider, 'verify_text'), (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',
                                                       'restore_mutable', 'restore_const', 'save_text')),
     ):
@@ -382,10 +436,10 @@ int main() {
 """
 
 
-def compile_c_object(world, part):
+def compile_c_object(world, part, profile='spec'):
     work = world.scope
     obj = work / f'ycxx-{part}.o'
-    args = [TARGET, '-std=c23', '-nostdinc', '-c', f'{part}.c', '-o', obj.name]
+    args = [TARGET, '-std=c23', f'-fcompat={profile}', '-nostdinc', '-c', f'{part}.c', '-o', obj.name]
     for env in (world.cold, world.daemon):
         obj.unlink(missing_ok=True)
         result = world.cxx(args, work, env)
@@ -393,7 +447,83 @@ def compile_c_object(world, part):
         if env is world.cold:
             reference = obj.read_bytes()
         else:
-            assert obj.read_bytes() == reference, part
+            assert obj.read_bytes() == reference, (part, profile)
+    return obj
+
+
+# N3096 §§6.2.7p3–4, 6.7.6.2p6 and 6.9.2p2,p5 (#3790, #3789).
+# Complete a tentative definition with one element only if the composite
+# type still has no bound. Keep the same source and output paths across edits.
+def tentative_arrays(world, readelf):
+    work = world.scope
+    providers = {}
+    declared = 'extern int rows[];\nextern int rows[];\n'
+    single = 'extern int rows[];\nint rows[];\nextern int rows[];\n'
+    four = 'int rows[];\nextern int rows[4];\n'
+    edits = [
+        (declared, 0), (single, 1), (declared, 0), (single, 1),
+        ('extern int rows[3];\nextern int rows[];\n', 0),
+        ('extern int rows[3];\nint rows[];\n', 3),
+        ('int rows[];\nextern int rows[3];\n', 3),
+        (four, 4),
+        ('int rows[5];\nint rows[5];\n', 5),
+        ('int rows[];\nextern int rows[32];\n', 32),
+        (four, 4), (single, 1),
+    ]
+    for profile in ('spec', 'gcc', 'clang'):
+        original = {}
+        for text, count in edits:
+            (work / 'rows.c').write_text(text)
+            obj = compile_c_object(world, 'rows', profile)
+            image = obj.read_bytes()
+            original.setdefault(text, image)
+            assert image == original[text], (profile, text)
+            rows = native(work, readelf, '-Ws', obj.name).splitlines()
+            entries = [row.split() for row in rows if row.split()[-1:] == ['rows']]
+            if not count:
+                assert not entries, (profile, text, entries)
+                continue
+            symbol, = entries
+            size = 4 * count
+            if int(symbol[1], 16) != 0 or symbol[2:6] != [str(size), 'OBJECT', 'GLOBAL', 'DEFAULT']:
+                raise AssertionError((profile, text, symbol))
+            sections = native(work, readelf, '-WS', obj.name).splitlines()
+            section, = [line.partition(']')[2].split() for line in sections
+                        if line.partition(']')[0].strip(' [') == symbol[6]]
+            # AMD64 psABI §3.1.2 increases variable alignment, not object size.
+            if section[:2] != ['.bss', 'NOBITS'] or int(section[4], 16) != size:
+                raise AssertionError((profile, text, section))
+            alignment = int(section[-1])
+            assert (alignment >= 16 if size >= 16 else alignment == 4), (profile, text, section)
+            # Only link verified YCXX definitions. Clang 23 can emit one int
+            # when the bound first appears on the later extern declaration.
+            if text in (single, four):
+                provider = f'rows-{profile}-{count}.o'
+                (work / provider).write_bytes(image)
+                providers[profile, count] = provider
+    return providers
+
+
+def consume_arrays(world, compiler, standard, flags, providers):
+    work = world.scope
+    # Force a fresh load after the store even under peer optimization.
+    (work / 'read-rows.c').write_text('''extern int rows[];
+int main(void) {
+    volatile int *p = rows;
+    if (p[LAST] != 0) return 1;
+    p[LAST] = 42;
+    return p[LAST];
+}
+''')
+    for count in (1, 4):
+        native(work, compiler, standard, '-O2', '-pedantic-errors', '-fPIE', *flags,
+               f'-DLAST={count - 1}', '-c', 'read-rows.c', '-o', 'read-rows.o')
+        for profile in ('spec', 'gcc', 'clang'):
+            inputs = [providers[profile, count], 'read-rows.o']
+            native(work, compiler, '-no-pie', *inputs, '-o', 'system')
+            execute(work / 'system', 42)
+            driver_image(world, work, profile, ['-nostdlib', *inputs], work / 'native')
+            execute(work / 'native', 42)
 
 
 def internal_objects(world, compiler, standard, flags, readelf):
@@ -465,16 +595,19 @@ def check(world, host, readelf):
         compile_c_object(world, part)
     pid = world.pid()
     symbols(work, readelf, 'ycxx')
+    providers = tentative_arrays(world, readelf)
     for compiler, standard in peers(host):
         version = native(work, compiler, '--version').splitlines()[0]
         print(compiler, version, flush=True)
         # The native ELF reader does not ingest Clang's .llvm_addrsig metadata (#489).
         flags = ['-fno-addrsig'] if 'clang' in version.lower() else []
+        consume_arrays(world, compiler, standard, flags, providers)
         internal_objects(world, compiler, standard, flags, readelf)
         for level in ('-O0', '-O2'):
+            cc = [compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags]
             for part in ('caller', 'provider', 'hooks'):
-                native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags,
-                       '-c', f'{part}.c', '-o', f'peer-{part}.o')
+                native(work, *cc, '-c', f'{part}.c', '-o', f'peer-{part}.o')
+            native(work, *cc, '-DHIGH_ADDRESS', '-c', 'hooks.c', '-o', 'mapped-hooks.o')
             symbols(work, readelf, 'peer')
             # A non-PIE reference to a string literal can use R_X86_64_32,
             # which the native reader does not yet accept (#489). Keep the
@@ -483,14 +616,15 @@ def check(world, host, readelf):
             native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fPIE', *flags,
                    '-c', 'caller.c', '-o', 'relative-caller.o')
             for caller, provider in (('ycxx', 'peer'), ('peer', 'ycxx')):
-                inputs = [f'{caller}-caller.o', f'{provider}-provider.o', 'peer-hooks.o']
+                inputs = [f'{caller}-caller.o', f'{provider}-provider.o']
                 print(level, *inputs, flush=True)
-                native(work, compiler, '-no-pie', *inputs, '-o', 'system')
+                native(work, compiler, '-no-pie', *inputs, 'mapped-hooks.o', '-o', 'system')
                 execute(work / 'system', 42)
+                inputs.append('peer-hooks.o')
                 if caller == 'peer':
                     inputs[0] = 'relative-caller.o'
-                    native(work, compiler, '-no-pie', *inputs, '-o', 'relative-system')
-                    execute(work / 'relative-system', 42)
+                native(work, compiler, '-no-pie', *inputs, '-o', 'relative-system')
+                execute(work / 'relative-system', 42)
                 driver_image(world, work, 'spec', ['-nostdlib', *inputs], work / 'native')
                 execute(work / 'native', 42)
     world.same_daemon('C23 native peer objects', pid)

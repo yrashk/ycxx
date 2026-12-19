@@ -1033,6 +1033,115 @@ int main() {
           "L1 reads through the loaded address and returns the resulting int");
   }
 
+  // N3096 §6.5.3.3. C negation yields int.
+  auto check_pointer_negation = [&] {
+    constexpr std::string_view text = "int answer(int ignored, const int *const p) { return (!(p)); }";
+    const auto input = pp::preprocess(text, "pointer-negation.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, "parse qualified pointer formals");
+    if (!parsed) return;
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(body.has_value(), "a pointer operand is valid for C logical negation");
+    if (!body) return;
+
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(statements.size() == 1 && in.ast.is<ast::Return>(statements.front().id), "one return statement");
+    if (statements.size() != 1 || !in.ast.is<ast::Return>(statements.front().id)) return;
+    const auto returned = in.ast.get<ast::Return>(statements.front().id).value;
+    check(in.ast.is<ast::Paren>(returned.id), "retain the group around the negation result");
+    if (!in.ast.is<ast::Paren>(returned.id)) return;
+    const auto expression = in.ast.get<ast::Paren>(returned.id);
+    check(expression.info.type == int_type && expression.operand.at == 1 && in.ast.width(returned.id) == 6 &&
+          in.ast.is<ast::ImplicitConversion>(expression.operand.id),
+          "the grouped negation already has C int type before the return");
+    if (!in.ast.is<ast::ImplicitConversion>(expression.operand.id)) return;
+    const auto result = in.ast.get<ast::ImplicitConversion>(expression.operand.id);
+    check(result.info.type == int_type && result.info.category == ast::ValueCategory::prvalue &&
+          result.conversion == ast::ConversionKind::integral && result.operand.at == 0 &&
+          in.ast.is<ast::Unary>(result.operand.id), "convert the truth operation to an int at the written !");
+    if (!in.ast.is<ast::Unary>(result.operand.id)) return;
+    const auto negated = in.ast.get<ast::Unary>(result.operand.id);
+    const auto truth = in.ast.get<ast::ImplicitConversion>(negated.operand.id);
+    const auto read = in.ast.get<ast::ImplicitConversion>(truth.operand.id);
+    const auto grouped = in.ast.get<ast::Paren>(read.operand.id);
+    const auto pointer = ast::pointer_to(in, ast::with_cv(int_type, ast::Cv::const_), ast::Cv::const_);
+    const auto ref = in.ast.get<ast::LocalRef>(grouped.operand.id);
+    const auto bang = start + statements.front().at + returned.at + expression.operand.at;
+    const auto group = bang + negated.operand.at + truth.operand.at + read.operand.at;
+    const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
+    check(negated.op == ast::UnaryOp::not_ && negated.info.type == bool_type &&
+          truth.conversion == ast::ConversionKind::boolean && truth.info.type == bool_type &&
+          read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          read.info.type == ast::without_cv(pointer) && grouped.info.type == pointer &&
+          ref.local == 1 && ref.info.type == pointer && ref.info.category == ast::ValueCategory::lvalue &&
+          in.ast.width(expression.operand.id) == 4 && input.region.locs[bang].offset == text.find('!') &&
+          input.region.locs[group].offset == text.find("(p)") &&
+          input.region.locs[group + grouped.operand.at].offset == text.find("(p)") + 1,
+          "read the full pointer in its written group and preserve the qualified parameter slot and source spans");
+  };
+  check_pointer_negation();
+
+  // N3096 §§6.7.10/11, 6.5.13/4. In both cases the declaration leaves p
+  // indeterminate. Either store before the first read or skip it entirely.
+  for (const bool assigned : {true, false}) {
+    const auto text = assigned ? "int f(int *q) { int *p; p = q; return !p; }"
+                               : "int f(int *q) { int *p; return 0 && !p; }";
+    const auto input = pp::preprocess(text, "pointer-first-store.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, text);
+    if (!parsed) continue;
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(body.has_value(), text);
+    if (!body) continue;
+    const auto locals = in.seqs.elements(body->locals);
+    check(locals.size() == 2 && locals[1].type == ast::pointer_to(in, int_type) &&
+          (locals[1].flags & ast::local_flag::indeterminate) &&
+          in.ast.get<ast::LocalVar>(locals[1].decl).init == ast::Child{}, text);
+    if (locals.size() != 2) continue;
+    auto declaration = decl;
+    declaration.type = parsed->function_type;
+    const std::array parameters{ast::ParamSema{ast::EntityId::none, locals[0].type, locals[0].name,
+                                               ast::NodeId::none, 0}};
+    declaration.params = in.intern_seq(std::span<const ast::ParamSema>(parameters));
+    const auto lowered = irgen::function_ir(in, irgen::FunctionInput{entity, declaration, *body, item, start}, facts);
+    check(lowered && ir::verify(lowered->body), text);
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    const auto entry = ir::BlockId{0};
+    std::vector<ir::NodeId> slots, stores, loads;
+    for (auto id : graph.nodes_of(entry)) {
+      if (graph.node(id).op == ir::Op::alloc) slots.push_back(id);
+      if (graph.node(id).op == ir::Op::store) stores.push_back(id);
+      if (graph.node(id).op == ir::Op::load) loads.push_back(id);
+    }
+    check(slots.size() == 2 && graph.imms_of(slots.back())[2] == std::to_underlying(ir::Init::indeterminate),
+          "the pointer slot receives no implicit zero fill");
+    if (slots.size() != 2) continue;
+    const auto q = graph.results_of(slots.front()).back();
+    const auto p = graph.results_of(slots.back()).back();
+    if (assigned) {
+      check(stores.size() == 2 && loads.size() == 2 && graph.operands_of(stores[0])[1] == q &&
+            graph.operands_of(loads[0]).back() == q && graph.operands_of(stores[1])[1] == p &&
+            graph.operands_of(stores[1]).back() == graph.results_of(loads[0]).back() &&
+            graph.operands_of(loads[1]).back() == p &&
+            graph.operands_of(loads[1]).front() == graph.results_of(stores[1]).front(),
+            "the read for !p follows the store of q to p in the state chain");
+    } else {
+      const auto edges = graph.succs_of(graph.terminator(entry));
+      check(stores.size() == 1 && graph.operands_of(stores.front())[1] == q && loads.empty() &&
+            edges.size() == 2 && std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) == 1 &&
+            std::ranges::any_of(graph.nodes_of(edges.front().target), [&](auto id) {
+              return graph.node(id).op == ir::Op::load && graph.operands_of(id).back() == p;
+            }), "only the untaken true edge of 0 && !p contains a read of p");
+    }
+  }
+
   // N3096 §§6.5.2.4, 6.5.3.2, 6.5.9 and 6.5.16.2. Only the
   // pointer changes. The dereference uses its previous value.
   for (const auto relation : {ast::BinaryOp::ne, ast::BinaryOp::eq}) {
@@ -1353,6 +1462,33 @@ int main() {
     check(input.diags.empty() && analyze(input.region), text);
   }
 
+  // N3096 §§6.8.4.2, 6.8.6.4. Every switch entry, including the
+  // unmatched path, reaches a return without a following statement.
+  for (const auto text : {
+           "int f(void) { switch (3) { case 1 + 2: return 7; default: return 9; } }",
+           "int f(void) { switch (2) { default: return 9; case 1: case 2: return 7; } }",
+           "int f(void) { switch (0) { case 1: default: return 7; } }"}) {
+    const auto input = pp::preprocess(text, "terminal-switch.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), text);
+  }
+
+  // Check the nonvoid fallthrough guard at the function's closing
+  // brace. These bodies are analyzed only.
+  for (const auto text : {
+           "int f(void) { switch (0) { case 1: return 7; } }",
+           "int f(void) { switch (1) { case 1: break; default: return 9; } }",
+           "int f(void) { switch (0) { case 1: return 7; default: } }",
+           "int f(void) { switch (0) { case 1: return 7; default: if (0) return 9; } }"}) {
+    const auto input = pp::preprocess(text, "switch-fallthrough.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && !body && has_problem(body.error(), IntReturnBodyProblem::unsupported_statement) &&
+          body.error().token == body_end(input.region) - 1, text);
+  }
+
   // N3096 §§6.2.1, 6.8.4.2. A completed inner scope leaves its
   // local slots in the body, but a later label bypasses no live binding.
   for (const auto text : {
@@ -1383,6 +1519,36 @@ int main() {
             in.ast.get<ast::Case>(labels[1].id).value == ast::int_value(in, target, type, -1),
             "converted long cases hold UINT_MAX and negative one");
     }
+  }
+
+  // N3096 §§6.6, 6.8.4.2. Resolve nested conditional colons before
+  // consuming the label colon. Convert only after evaluating the ICE.
+  {
+    constexpr std::string_view text =
+        "int f(void) { switch (0UL) { "
+        "case 1 ? 0 ? 7 : 3 : 8: ; case 0 ? 8 : 0 ? 5 : 6: ; "
+        "case 1 || (9 / 0): ; case 0 && (1 << 32): ; "
+        "case (unsigned char)(250 + 20): ; case 0U - 1: ; "
+        "case 1ULL << 40: ; } return 0; }";
+    const auto input = pp::preprocess(text, "computed.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      const auto sw = in.ast.get<ast::Switch>(stmts.front().id);
+      const auto labels = in.ast.children(in.ast.get<ast::Compound>(sw.body.id).stmts);
+      const auto type = ast::builtin(in, ast::Builtin::unsigned_long);
+      std::vector<ast::ConstId> values;
+      for (const auto label : labels) values.push_back(in.ast.get<ast::Case>(label.id).value);
+      std::vector<ast::ConstId> expected;
+      for (const auto value : {3L, 6L, 1L, 0L, 14L, 4294967295L, 1099511627776L})
+        expected.push_back(ast::int_value(in, target, type, value));
+      check(values == expected, "fold each selected operand at its own width before widening the case");
+    }
+    const auto promoted = pp::preprocess(
+        "int f(void) { switch ((unsigned char)0) { case 0 - 1: ; case 250 + 5: ; } return 0; }", "promoted.c");
+    check(promoted.diags.empty() && analyze(promoted.region),
+          "promoting the control to int keeps negative one and 255 distinct");
   }
 
   // N3096 §§6.8.1, 6.8.4.2. Case values use the promoted controlling
@@ -1875,6 +2041,12 @@ int main() {
                  IntReturnBodyProblem::duplicate_case, 11);
   expect_failure("int f(void) { switch(0L) { case -1u: ; case 4294967295L: ; } return 0; }",
                  IntReturnBodyProblem::duplicate_case, 11);
+  expect_failure("int f(void) { switch(0U) { case 0 - 1: ; case (1ULL << 32) - 1: ; } return 0; }",
+                 IntReturnBodyProblem::duplicate_case, 12);
+  expect_failure("int f(void) { switch(0) { case 1 ? 2 : 3 break; } return 0; }",
+                 IntReturnBodyProblem::expected_case_colon, 12);
+  expect_failure("int f(void) { switch(0) { case : ; } return 0; }",
+                 IntReturnBodyProblem::unsupported_case_value, 7);
   // YCXX currently cannot lower jumps past active initialized declarations.
   // Shadowing changes the declaration count even if the set of names is unchanged.
   expect_failure("int f(void) { int n=0; switch(n) { case 0: int n=2; case 1: break; } return n; }",

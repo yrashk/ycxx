@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 384 C23 cases
-(13 preprocessing, 19 acceptance, 168 rejection and 184 execution) and 17
+The [standalone runner][#3502] discovers 495 C23 cases under `tests/own/c23`
+(13 preprocessing, 41 acceptance, 228 rejection and 213 execution) and 27
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 382 distinct fixtures to 97 clause entries. These include
-380 standalone C cases and two multi-source directories,
+The inventory maps 493 distinct fixtures to 97 clause entries. These include
+491 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -110,6 +110,11 @@ initialization on each iteration and visibility between declarators. The
 rejection controls cover duplicate declarations in one block and a name used
 after its block ends (N3096 §§6.2.1, 6.2.4, 6.5.1, 6.7 and 6.8, N3220
 §§6.2.1, 6.2.4, 6.5.2, 6.7.1 and 6.8.1).
+
+The [fixed parameter fixtures](../tests/own/c23/fixed-parameters) check
+positive literal bounds, pointer adjustment, element qualifiers and rejection
+of zero bounds. Without `static`, a parameter bound imposes no minimum
+argument length (N3096 §§6.7.6.2–3, N3220 §§6.7.7.3–4).
 
 The [array range fixtures](../tests/own/c23/array-range) check inferred
 bounds, omitted elements, both orders of pointer addition and the value
@@ -196,8 +201,11 @@ nearest break destination. They also check null statements and body scope
 
 The switch cases (#4099) exercise promotion, converted duplicates,
 fallthrough, trailing labels and the nearest break and continue targets.
-Computed case expressions and jumps past initialized declarations still
-need separate coverage.
+The [computed labels](../tests/own/c23/switch-ice) exercise nested
+conditionals, short-circuit evaluation, integer casts, unevaluated operands
+of `sizeof` and duplicate detection after conversion to the promoted
+control type (N3096 §§6.6 and 6.8.4.2, N3220 §§6.6 and 6.8.5.3).
+Jumps past initialized declarations still need separate coverage.
 
 The sizeof group (#3593, #3619, #3771) covers integer and pointer
 type names, operand precedence, array and string bounds, and suppression
@@ -211,6 +219,12 @@ Value-producing commas require separate controls.
 The typedef-chain group (#3498) pairs earlier file-scope aliases with
 function declarations and definitions. It checks the ordinary name space,
 prototype scope, inherited qualifiers and a C++ caller.
+
+The [typedef cast cases](../tests/own/c23/typedef-casts) check cast
+precedence, qualification and conversion to bool from a wide integer.
+When a parameter or local object hides the typedef, the same parentheses
+group an expression. The conversion checks assume eight-bit bytes and
+16-bit shorts (N3096 §§6.2.1, 6.5.4 and N3220 §§6.2.1, 6.5.5).
 
 Pointer typedef cases (#3515) distinguish qualification of a pointer
 from qualification of its target. The run cases include array decay into
@@ -324,6 +338,62 @@ Numeric cases assume eight-bit bytes, 16-bit shorts and 32-bit `unsigned int`.
 Block-scope static integer tests cover persistence across calls, shadowing,
 constant initialization and independent storage in a C and C++ header pair.
 A C++ control exercises dynamic initialization.
+
+Block-scope constant unsigned tables exercise array decay, converted values,
+zero-filled tails, bounds, and separate storage across translation units.
+
+Pointer condition checks cover C integer results, single evaluation,
+skipped calls and the integer-only switch constraint. The frontend records
+an omitted automatic initializer on the local declaration (#3971). It does
+not track definite assignment on every path. In particular, `int *p;`
+followed by `return !p;` can compile despite the undefined read (N3096
+§6.3.2.1p2). This is outside portable rejection coverage. A store before
+the test or a skipped right operand in `0 && !p` avoids that read (#3928).
+
+Pointer ordering cases use positions within one array, including one past
+the end. Independent call counters allow either operand order. The equality
+control distinguishes comparison with a void pointer from ordering.
+
+Omitted-bound array tests distinguish declaration-only objects from tentative
+definitions. Separate C and C++ consumers check zero initialization and writes.
+An earlier sizeof operand still sees an incomplete type.
+
+Composite array tests check the bound visible at each declaration. The
+Clang case with an undersized definition is syntax-only in the portable
+suite. Native storage checks use YCXX providers with separate peer consumers.
+
+The [short table declarations](../tests/own/c23/declarations/short-tables)
+check file-scope `static const unsigned short` arrays with direct and
+aliased element types. Repeated declarations must agree on the bound and
+element qualification. A tentative definition with internal linkage needs
+a complete type, and a written constant bound must be positive
+(N3096 §§6.7.6.2, 6.9.2 and N3220 §§6.7.7.3, 6.9.3).
+
+The [short table initializers](../tests/own/c23/initialization/short-tables)
+cover full and partial positional lists, trailing commas and signed and
+unsigned operands converted to `unsigned short` (N3096 §6.7.10 and N3220
+§6.7.11). The rejection cases locate malformed separators, excess entries,
+incompatible declarations and a second definition after an intervening
+tentative declaration. A C++ control checks list-initialization narrowing.
+
+The [byte table cases](../tests/own/c23/initialization/byte-tables)
+cover conversion to `unsigned char` at the eight-bit boundary, omitted
+tails and repeated declarations (N3096 §§6.3.1.3, 6.7.10, 6.9.2 and
+N3220 §§6.3.1.3, 6.7.11, 6.9.3). Redeclarations with plain `char` or
+`unsigned short` elements are incompatible. The C++ control checks
+that 256 narrows for an eight-bit byte but fits an unsigned short.
+
+The [array index designators](../tests/own/c23/initialization/index-designators)
+check that a positional initializer follows the most recent designator.
+A later initializer for the same element overrides the earlier value.
+The greatest initialized index determines an omitted bound, even when
+the final designator selects a lower index (N3096 §6.7.10 and N3220
+§6.7.11, paragraphs 18, 20 and 23). Within a designator, `sizeof` sees
+the new array even when it hides an outer array of a different size.
+An array with an inferred bound remains incomplete until its initializer
+ends. Rejection cases also cover invalid indices, excess elements and
+malformed punctuation. The C++ control rejects an
+array designator.
 
 ## Procedural C workloads
 

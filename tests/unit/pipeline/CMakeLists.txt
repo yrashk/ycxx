@@ -10,6 +10,7 @@ endif()
 
 # The pipeline's cells (#63): what a second build and an edit re-execute, and incremental == cold.
 ycxxc_unit_test(pipeline_incremental incremental_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_zero_fill zero_fill_test.cpp ycxxc_pipeline ycxxc_trace ycxxc_new)
 add_test(NAME unit.tuning_profile_schema
   COMMAND python3 -B ${PROJECT_SOURCE_DIR}/tools/gen-tuning-profile-schema --check)
 
@@ -18,7 +19,7 @@ ycxxc_unit_test(pipeline_aarch64_runtime aarch64_runtime_test.cpp ycxxc_pipeline
 ycxxc_unit_test(pipeline_c23_array_prototype c23_array_prototype_test.cpp ycxxc_pipeline)
 ycxxc_unit_test(pipeline_c23_address_call c23_address_call_test.cpp ycxxc_pipeline)
 ycxxc_unit_test(pipeline_c23_static_assertion c23_static_assertion_test.cpp ycxxc_pipeline)
-ycxxc_unit_test(pipeline_c23_tentative_object c23_tentative_object_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_c23_tentative_object c23_tentative_object_test.cpp ycxxc_pipeline ycxxc_trace)
 ycxxc_unit_test(pipeline_c23_typedef_chain c23_typedef_chain_test.cpp ycxxc_pipeline)
 ycxxc_unit_test(pipeline_c23_while_assignment c23_while_assignment_test.cpp ycxxc_pipeline)
 add_test(NAME unit.linux_ycxx_static
