@@ -1266,7 +1266,7 @@ void integer_typedef_casts() {
 
 // N3096 §§6.2.1, 6.2.3, 6.7 and 6.7.8. Typedef names participate
 // in ordinary lookup but never occupy a parameter or automatic slot.
-void block_integer_typedefs() {
+void block_scalar_typedefs() {
   constexpr auto file = "/c23-unit/block-typedefs.c";
   constexpr ast::ItemId item{1};
   const auto& target = ast::x86_64_linux;
@@ -1332,6 +1332,41 @@ void block_integer_typedefs() {
           "sizeof sees the restored block alias and then the file-scope alias in the next definition");
   }
 
+  // N3096 §§6.7.6.1 and 6.7.8. Each star qualifies just its declarator.
+  constexpr std::string_view mixed =
+      "typedef int *const Fixed, Value, *Link; typedef Value *Link;\n"
+      "int read(void) {\n"
+      "  typedef Value *const Locked, Number, *P; typedef Link P;\n"
+      "  typedef const Number *View; Number n = 1; P p = &n, q = p;\n"
+      "  Locked lock = q; View view = lock;\n"
+      "  { typedef short P; P inner = 2; }\n"
+      "  P after = q; Fixed last = after; last[0] = 3; return view[0];\n"
+      "}";
+  const auto pointers = pp::preprocess(session, mixed, file);
+  const auto aliases = analyze(pointers.region);
+  check(pointers.diags.empty() && aliases && aliases->functions.size() == 1 &&
+        aliases->functions.front().definition, mixed);
+  if (aliases && aliases->functions.size() == 1 && aliases->functions.front().definition) {
+    const auto& body = aliases->functions.front().definition->body;
+    const auto slots = in.seqs.elements(body.locals);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, integer);
+    const auto fixed = ast::with_cv(pointer, ast::Cv::const_);
+    const auto view = ast::pointer_to(in, ast::with_cv(integer, ast::Cv::const_));
+    check(slots.size() == 8 && slots[0].type == integer && slots[1].type == pointer &&
+          slots[2].type == pointer && slots[3].type == fixed && slots[4].type == view &&
+          slots[5].type == ast::builtin(in, ast::Builtin::short_) &&
+          slots[6].type == pointer && slots[7].type == fixed,
+          "mixed typedefs add no slots and restore the pointer alias after a nested scalar declaration");
+    if (slots.size() == 8) {
+      const auto init = in.ast.get<ast::LocalVar>(slots[4].decl).init.id;
+      check(in.ast.is<ast::ImplicitConversion>(init) &&
+            in.ast.get<ast::ImplicitConversion>(init).conversion == ast::ConversionKind::qualification &&
+            in.ast.get<ast::ImplicitConversion>(init).info.type == view,
+            "initializing a pointer to const through aliases adds qualification to the pointee");
+    }
+  }
+
   const auto reject = [&](std::string_view source, std::string_view token, auto reason) {
     const auto bad = pp::preprocess(session, source, file);
     const auto rejected = analyze(bad.region);
@@ -1344,9 +1379,18 @@ void block_integer_typedefs() {
                             "void f(void) { typedef int T; int T; }", "void f(void) { typedef int T; T T; }",
                             "void f(void) { typedef int T; typedef unsigned T; }",
                             "void f(void) { typedef int T; typedef const int T; }",
+                            "void f(void) { typedef int *T, T; }",
+                            "void f(void) { typedef int *T; typedef int *const T; }",
+                            "void f(void) { typedef int *T; typedef const int *T; }",
+                            "void f(void) { int T; typedef int U, *T; }",
                             "void f(void) { int T; typedef int U, T; }"})
     reject(source, "T", duplicate_local_name);
-  reject("void f(void) { typedef int *P; }", "*", unsupported_local_declarator);
+  reject("void f(void) { typedef int **P; }", "*", unsupported_local_declarator);
+  reject("void f(void) { typedef int *P; P *q; }", "*", unsupported_local_declarator);
+  reject("void f(void) { typedef int *P; P a[2]; }", "[", unsupported_local_declarator);
+  reject("void f(void) { typedef int *P; static P p; }", "static", unsupported_local_declarator);
+  reject("void f(int *q) { typedef const int *P; P p = q; p[0] = 1; }", "[", unmodifiable_indexed_target);
+  reject("typedef int *P; void f(int *q) { const P p = q; p = q; }", "p", unsupported_while_assignment_target);
   reject("void f(void) { typedef int A[2]; }", "[", unsupported_local_declarator);
   reject("void f(void) { typedef int T = 2; }", "=", unsupported_local_declarator);
   reject("int value; int f(void) { typedef short value; return value; }", "value",
@@ -2329,7 +2373,7 @@ int main() {
   direct_call_statements();
   sizeof_typedef_names();
   integer_typedef_casts();
-  block_integer_typedefs();
+  block_scalar_typedefs();
   static_table_initializers();
   automatic_array_designators();
   fixed_parameter_array_limits();
@@ -3617,10 +3661,10 @@ int main() {
       check(false, "keep the written parameters in the prototype and definition");
     }
   }
-  const auto typedef_only = pp::preprocess("typedef int Alias;", "typedef-only.c");
+  const auto typedef_only = pp::preprocess("typedef int Alias, Other;", "typedef-only.c");
   const auto empty_alias_unit = analyze(typedef_only.region, owner);
   check(typedef_only.diags.empty() && empty_alias_unit && empty_alias_unit->empty(),
-        "a translation-unit root containing only a supported typedef is valid");
+        "a translation-unit root containing only a typedef list is valid");
   const auto qualifiers = pp::preprocess(
       "typedef const int Alias; int q(Alias const x); int q(int); typedef void Empty; int zero(Empty); int zero(void);",
       "typedef-cv.c");
@@ -3868,9 +3912,15 @@ int main() {
       "typedef const int *P; int f(P p) { p[0]=2; return 0; }", "[", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
   }, 14);
-  reject.operator()<c23::TranslationUnitProblem>("typedef int Alias, Other;", ",", {}, [](auto problem) {
-    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
-  }, 3);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int Alias, ;", ";", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::expected_typedef_name;
+  }, 4);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *P, *P, P;", "P", 13, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+  }, 8);
+  reject.operator()<c23::TranslationUnitProblem>("int Clash; typedef int T, *Clash;", "Clash", 4, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::object_name_conflict;
+  }, 8);
   reject.operator()<c23::PrototypeError>(
       "typedef int Alias; int f(int Alias, Alias other);", "Alias", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
