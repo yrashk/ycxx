@@ -218,6 +218,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return *value;
   };
   sema::Types types(in, target);
+  const auto declarator_end = [&](u32 token) { return kind(token) == semi || kind(token) == comma; };
   // N3096 §6.7.10/1,3,5,11–12,17–22 and N3220 §6.7.11. Admit
   // positional integer literals with one optional sign. Distinguish
   // other valid expressions and designators from malformed punctuation.
@@ -259,7 +260,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       elements.push_back(*value);
       if (after == comma) ++next;
     } while (kind(next) != r_brace);
-    if (kind(++next) != semi) return failure(next, expected_array_initializer_end);
+    if (!declarator_end(++next)) return failure(next, expected_array_initializer_end);
     return complete_static_integer_array(in, target, type, elements);
   };
   FileScopeFunctions functions(in, owner);
@@ -372,84 +373,89 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
       return failure(pos, unsupported_declarator);
     if (kind(pos) != identifier) return failure(pos, expected_function_name);
-    const u32 name_token = pos++;
-    const auto name = name_at(name_token);
-    const bool array = kind(pos) == l_square;
-    const bool character_array = array && storage != ast::Storage::static_ &&
-                                 **type == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
-    if (array) {
-      // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
-      // magnitude before conversion to size_t or native data allocation.
-      const bool internal = storage == ast::Storage::static_;
-      const auto element = in.canonical(**type);
-      const auto base = ast::builtin_of(in, element);
-      if (!base) return failure(pos, unsupported_declarator);
-      const auto* previous = find_object(name);
-      if (internal) {
-        const bool table_element = (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
-                                   element == ast::builtin(in, *base, ast::Cv::const_);
-        if (!table_element) {
-          // A previous internal array necessarily has an admitted element.
-          // Diagnose the conflict before constructing an invalid type such as void[1].
-          if (previous && previous->linkage == ast::Linkage::internal && in.types.is<ast::TArray>(previous->type))
-            return failure(name_token, incompatible_object_type,
-                           ast::Loc{source_item, previous->first_bound.value_or(previous->first_token)});
-          return failure(pos, unsupported_declarator);
-        }
-        if (kind(pos + 1) == r_square) {
-          const bool complete = previous && previous->first_bound;
-          if (kind(pos + 2) == equal) {
-            if (!complete && kind(pos + 3) == l_brace && kind(pos + 4) == r_brace)
-              return failure(pos + 3, empty_initializer_for_incomplete_array);
-            return failure(pos, omitted_static_const_array_initializer_bound);
+    // N3096 §§6.7, 6.7.6. Each init-declarator starts from the
+    // same specifiers. Publish its binding before the next declarator.
+    const bool is_function = kind(pos + 1) == l_paren;
+    while (!is_function) {
+      auto object_type = **type;
+      const u32 name_token = pos++;
+      const auto name = name_at(name_token);
+      const bool array = kind(pos) == l_square;
+      const bool character_array = array && storage != ast::Storage::static_ &&
+                                   object_type == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
+      if (array) {
+        // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
+        // magnitude before conversion to size_t or native data allocation.
+        const bool internal = storage == ast::Storage::static_;
+        const auto element = in.canonical(object_type);
+        const auto base = ast::builtin_of(in, element);
+        if (!base) return failure(pos, unsupported_declarator);
+        const auto* previous = find_object(name);
+        if (internal) {
+          const bool table_element = (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
+                                     element == ast::builtin(in, *base, ast::Cv::const_);
+          if (!table_element) {
+            // A previous internal array necessarily has an admitted element.
+            // Diagnose the conflict before constructing an invalid type such as void[1].
+            if (previous && previous->linkage == ast::Linkage::internal && in.types.is<ast::TArray>(previous->type))
+              return failure(name_token, incompatible_object_type,
+                             ast::Loc{source_item, previous->first_bound.value_or(previous->first_token)});
+            return failure(pos, unsupported_declarator);
           }
-          // N3096 §6.9.2/3. Internal tentative definitions must be complete.
-          return failure(pos, complete ? omitted_static_const_array_bound : incomplete_internal_tentative_array);
-        }
-      } else if (!character_array && **type != ast::builtin(in, ast::Builtin::int_) &&
-                 **type != ast::builtin(in, ast::Builtin::unsigned_int)) {
-        return failure(pos, unsupported_declarator);
-      }
-      ++pos;
-      if (kind(pos) == r_square) {
-        *type = types.array_unknown(**type);
-      } else {
-        const auto bound = array_bound_literal(target, region, pos);
-        if (!bound) return failure(pos, unsupported_object_array_bound);
-        if (kind(pos + 1) != r_square) return failure(pos + 1, unsupported_object_array_bound);
-        if (!*bound) return failure(pos, invalid_object_array_bound);
-        const auto width = target[*base].size;
-        if (!ast::array_size_fits(width, *bound, ast::max_array_bytes(target, compatibility)))
-          return failure(pos, object_array_bound_too_large);
-        // Read-only data needs real bytes. Charge each definition once,
-        // sharing the TU storage budget with initialized block statics.
-        if (internal && !previous) {
-          if (!ast::array_size_fits(width, *bound, remaining_table_bytes))
-            return failure(pos, static_array_budget_exceeded);
-          remaining_table_bytes -= width * *bound;
-        }
-        *type = types.array(element, *bound);
-        ++pos;
-      }
-      ++pos;
-      if (character_array) {
-        if (kind(pos) != equal && !(storage == ast::Storage::extern_ && kind(pos) == semi))
+          if (kind(pos + 1) == r_square) {
+            const bool complete = previous && previous->first_bound;
+            if (kind(pos + 2) == equal) {
+              if (!complete && kind(pos + 3) == l_brace && kind(pos + 4) == r_brace)
+                return failure(pos + 3, empty_initializer_for_incomplete_array);
+              return failure(pos, omitted_static_const_array_initializer_bound);
+            }
+            // N3096 §6.9.2/3. Internal tentative definitions must be complete.
+            return failure(pos, complete ? omitted_static_const_array_bound : incomplete_internal_tentative_array);
+          }
+        } else if (!character_array && object_type != ast::builtin(in, ast::Builtin::int_) &&
+                   object_type != ast::builtin(in, ast::Builtin::unsigned_int)) {
           return failure(pos, unsupported_declarator);
-      } else if (kind(pos) != semi &&
-                 !(kind(pos) == equal && (internal || (kind(pos + 1) == l_brace && kind(pos + 2) == r_brace))))
-        return failure(pos, unsupported_declarator);
-    }
-    if (kind(pos) == semi || kind(pos) == equal) {
+        }
+        ++pos;
+        if (kind(pos) == r_square) {
+          object_type = types.array_unknown(object_type);
+        } else {
+          const auto bound = array_bound_literal(target, region, pos);
+          if (!bound) return failure(pos, unsupported_object_array_bound);
+          if (kind(pos + 1) != r_square) return failure(pos + 1, unsupported_object_array_bound);
+          if (!*bound) return failure(pos, invalid_object_array_bound);
+          const auto width = target[*base].size;
+          if (!ast::array_size_fits(width, *bound, ast::max_array_bytes(target, compatibility)))
+            return failure(pos, object_array_bound_too_large);
+          // Read-only data needs real bytes. Charge each definition once,
+          // sharing the TU storage budget with initialized block statics.
+          if (internal && !previous) {
+            if (!ast::array_size_fits(width, *bound, remaining_table_bytes))
+              return failure(pos, static_array_budget_exceeded);
+            remaining_table_bytes -= width * *bound;
+          }
+          object_type = types.array(element, *bound);
+          ++pos;
+        }
+        ++pos;
+        if (character_array) {
+          if (kind(pos) != equal && !(storage == ast::Storage::extern_ && declarator_end(pos)))
+            return failure(pos, unsupported_declarator);
+        } else if (!declarator_end(pos) &&
+                   !(kind(pos) == equal && (internal || (kind(pos + 1) == l_brace && kind(pos + 2) == r_brace))))
+          return failure(pos, unsupported_declarator);
+      }
+      if (!declarator_end(pos) && kind(pos) != equal) return failure(pos, unsupported_declarator);
       // For ordinary integer objects compatibility requires the same type,
       // including qualification, through typedefs (N3096 §§6.2.7, 6.7/4).
       // Check the prior declaration even for a currently unsupported scalar.
       const auto* prior = find_object(name);
-      if (prior && !ast::is_void(in, **type) && !in.same_type(prior->type, **type) &&
-          !types.differs_only_by_missing_array_bound(prior->type, **type)) {
+      if (prior && !ast::is_void(in, object_type) && !in.same_type(prior->type, object_type) &&
+          !types.differs_only_by_missing_array_bound(prior->type, object_type)) {
         const auto previous = array ? prior->first_bound.value_or(prior->first_token) : prior->first_token;
         return failure(name_token, incompatible_object_type, ast::Loc{source_item, previous});
       }
-      const auto canonical = in.canonical(**type);
+      const auto canonical = in.canonical(object_type);
       if (!array && !admitted_integer_object(in, canonical)) return failure(pos, unsupported_declarator);
       const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
                                               prior ? prior->linkage : ast::Linkage::external);
@@ -467,13 +473,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             : ast::seed("ycxx.c23.ordinary.external_int_object");
         const auto entity = bind_object ? (*bind_object)(name, canonical, linkage)
             : in.entities.add<ast::EntityId>(ast::mix(scope, in.names.fp(name)));
-        result.objects.push_back({name, entity, linkage, **type, name_token, std::nullopt, std::nullopt});
+        result.objects.push_back({name, entity, linkage, object_type, name_token, std::nullopt, std::nullopt});
       }
       auto& declared = result.objects[object->second];
       // The composite type keeps the first visible bound in either order
       // (N3096 §6.2.7/3–4, N3220 §6.2.7/3,5). Earlier uses keep their type.
       if (array && !declared.first_bound && types.rec(canonical).bound_value != ast::ConstId::none) {
-        declared.type = **type;
+        declared.type = object_type;
         declared.first_bound = name_token;
       }
       // An initializer defines the object, including with extern. Otherwise
@@ -502,7 +508,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!charge_dense_initializer(remaining_table_bytes, destination.bound, 1))
             return failure(pos, dense_array_initializer_too_large);
           do { ++pos; } while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued));
-          if (kind(pos) != semi) return failure(pos, unsupported_string_array_initializer);
+          if (!declarator_end(pos)) return failure(pos, unsupported_string_array_initializer);
           // Named storage is independent of the string object. The shared
           // aggregate completion supplies the terminator (if any) and padding.
           sema::Values values(in, types);
@@ -518,7 +524,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // must be complete here. End-of-TU completion is too late.
           if (!declared.first_bound) return failure(pos, empty_initializer_for_incomplete_array);
           pos += 2;
-          if (kind(pos) != semi) return failure(pos, unsupported_object_initializer);
+          if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
           // A real definition (even with extern), with the same compact
           // zero-fill storage as a tentative array of the composite type.
           declared.initializer = FileScopeIntInitializer{name_token, ast::ConstId::none};
@@ -530,11 +536,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // Empty initialization supplies arithmetic zero (§6.7.10).
           if (kind(pos + 1) != r_brace) return failure(pos, unsupported_object_initializer);
           pos += 2;
-          if (kind(pos) != semi) return failure(pos, unsupported_object_initializer);
+          if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
           declared.initializer = FileScopeIntInitializer{name_token, ast::int_value(in, target, value_type, 0)};
         } else {
           pos = constant_expression_end(region, initializer);
-          if (kind(pos) != semi) return failure(pos, unsupported_object_initializer);
+          if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
           if (pos - initializer > ast::max_node_index / 8) return failure(initializer, unsupported_object_initializer);
           auto value = static_integer(canonical, initializer, pos);
           if (!value) {
@@ -549,10 +555,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       } else if (!declared.first_tentative && storage != ast::Storage::extern_) {
         declared.first_tentative = name_token;
       }
-      ++pos;
-      continue;
+      if (kind(pos++) == semi) break;
+      if (kind(pos) != identifier) return failure(pos, expected_object_declarator);
+      if (kind(pos + 1) == l_paren) return failure(pos + 1, unsupported_declarator);
     }
-    if (kind(pos) != l_paren) return failure(pos, unsupported_declarator);
+    if (!is_function) continue;
+    const u32 name_token = pos++;
+    const auto name = name_at(name_token);
     if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
     if (const auto alias = typedefs.find(name); alias != typedefs.end())
       return failure(name_token, ordinary_name_conflict, alias->second.at);
@@ -699,6 +708,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
       case conflicting_typedef_type: return "conflicting types for C typedef";
       case ordinary_name_conflict: return "C typedef and function use the same name";
+      case expected_object_declarator: return "expected a C object declarator after comma";
       case expected_function_name: return "expected a C function name";
       case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
       case expected_declaration_end: return "expected ';' or a C function body";
@@ -719,7 +729,7 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C static const array initializer currently needs a nonempty braced list of ordinary integer literals";
       case expected_array_initializer_element: return "expected a C array initializer element";
       case expected_array_initializer_separator: return "expected ',' or '}' after C array initializer element";
-      case expected_array_initializer_end: return "expected ';' after C array initializer";
+      case expected_array_initializer_end: return "expected ',' or ';' after C array initializer";
       case excess_array_initializer_elements: return "excess elements in C array initializer";
       case invalid_object_initializer_literal: return "invalid C integer literal in file-scope initializer";
       case unsupported_array_initializer_literal: return "unsupported C integer literal in array initializer";
