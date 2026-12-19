@@ -1916,6 +1916,52 @@ void string_array_edits(const ast::Target& target) {
         "C++ accepts the same initializer with room for its terminator");
 }
 
+// N3096 §§6.7, 6.7.6 and 6.9.2. A change to a middle array
+// declarator shifts the following scalar without changing its identity.
+void resident_object_list() {
+  constexpr std::string_view original = "int left = 7, cells[3] = {}, right = 9;";
+  constexpr std::string_view edited = "int left = 7, cells[12] = {}, right = 11;";
+  pl::Session warm;
+  const auto inspect = [&](pl::Session& session, std::string_view text, unsigned count, int last) {
+    source(session, std::string(text));
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& vars = sema.unit.variables;
+    const auto object = session.get<pl::Tu>({tu}).object;
+    check(!sema.has_errors() && vars.size() == 3 && object && object->symbols.size() == 3, text);
+    if (vars.size() != 3 || !object) return object;
+    auto& in = session.interners();
+    const auto& target = ast::x86_64_linux;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto bound = ast::int_value(in, target, target.size_type, count);
+    check(vars[0].init == ast::int_value(in, target, integer, 7) &&
+          vars[1].type == ast::array_of(in, target, integer, bound) && vars[1].init == ast::ConstId::none &&
+          vars[2].type == integer && vars[2].init == ast::int_value(in, target, integer, last), text);
+    constexpr std::array names{"left", "cells", "right"};
+    for (std::size_t i = 0; i < names.size(); ++i)
+      check(vars[i].at && session.byte_offset(tu, *vars[i].at) == text.find(names[i]), text);
+    const auto array = std::ranges::find(object->symbols, std::string_view("cells"), &ycxx::obj::symbol::name_view);
+    check(array != object->symbols.end() && array->object_size == 4 * count && array->section &&
+          object->sections[*array->section].is_zerofill(), text);
+    return object;
+  };
+  const auto first = inspect(warm, original, 3, 9);
+  const auto& vars = warm.get<pl::TuSema>(tu).unit.variables;
+  if (!first || vars.size() != 3) return;
+  const auto right = vars.back().entity;
+  const auto changed = inspect(warm, edited, 12, 11);
+  pl::Session cold;
+  const auto& after = warm.get<pl::TuSema>(tu).unit.variables;
+  check(changed && changed != first && after.size() == 3 && after.back().entity == right &&
+        changed == inspect(cold, edited, 12, 11), "the edited list matches fresh compilation");
+
+  const std::string broken = "int left = 7, cells[12] = {}, ;";
+  source(warm, broken);
+  const auto& front = warm.get<pl::TuFront>(tu);
+  check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == broken.find(';') &&
+        !warm.get<pl::Tu>({tu}).object, "a missing last name prevents emission of the partial list");
+  check(inspect(warm, original, 3, 9) == first, "repair restores all three original definitions");
+}
+
 void source_order_of_definitions() {
   pl::Session warm;
   source(warm, "int front_count;\nint rear_count;\n");
@@ -1985,6 +2031,7 @@ int main() {
     }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     string_array_edits(*target);
+  resident_object_list();
   source_order_of_definitions();
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");

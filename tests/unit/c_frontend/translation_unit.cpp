@@ -1877,6 +1877,53 @@ void file_scope_tentative_int_arrays() {
           "complete a bare tentative definition without any preceding extern");
     const auto three = ast::int_value(in, target, ast::builtin(in, target.size_type), 3);
     const auto fixed = ast::array_of(in, target, int_type, three);
+    // N3096 §§6.2.2, 6.7 and 6.9.2. Each declarator starts from the
+    // common specifiers and inherits linkage and prior bounds by name.
+    constexpr std::string_view mixed =
+        "static int hidden; extern int visible, hidden = 7, data[3]; "
+        "int value = 2, other = 3, data[] = {}, width = sizeof((1, 2)), tail;";
+    const auto list = pp::preprocess(session, mixed, file);
+    const auto declarations = analyze(list.region);
+    check(list.diags.empty() && declarations && declarations->objects.size() == 7, mixed);
+    if (declarations && declarations->objects.size() == 7) {
+      const auto& group = declarations->objects;
+      const auto& hidden = group[0];
+      const auto& visible = group[1];
+      const auto& data = group[2];
+      check(hidden.linkage == ast::Linkage::internal && hidden.first_tentative == hidden.first_token &&
+            hidden.initializer && hidden.initializer->value == ast::int_value(in, target, int_type, 7) &&
+            list.region.site(hidden.initializer->definition_token).offset == mixed.find("hidden =") &&
+            visible.linkage == ast::Linkage::external && !visible.first_tentative && !visible.initializer,
+            "only the visible prior static declaration gives its extern declarator internal linkage");
+      check(data.type == fixed && data.linkage == ast::Linkage::external && data.first_bound == data.first_token &&
+            !data.first_tentative && data.initializer && data.initializer->value == ast::ConstId::none &&
+            list.region.site(data.first_token).offset == mixed.find("data[3]") &&
+            list.region.site(data.initializer->definition_token).offset == mixed.find("data[]"),
+            "the incomplete definition takes its bound from the earlier list");
+      for (const auto& [index, name, value] : std::array{
+               std::tuple{3u, "value", 2}, std::tuple{4u, "other", 3}, std::tuple{5u, "width", 4}}) {
+        const auto& entry = group[index];
+        check(entry.type == int_type && entry.initializer && entry.initializer->definition_token == entry.first_token &&
+              entry.initializer->value == ast::int_value(in, target, int_type, value) &&
+              list.region.site(entry.first_token).offset == mixed.find(name), name);
+      }
+      check(group[6].type == int_type && group[6].first_tentative == group[6].first_token &&
+            !group[6].initializer && list.region.site(group[6].first_token).offset == mixed.find("tail"),
+            "the final tentative scalar follows the nested comma and its initializer");
+    }
+    for (const std::string_view text : {
+             "int rows[], other[];",
+             "static const unsigned char rows[3], other[3];",
+             "static const unsigned short rows[3] = {1, 2}, other[3] = {3, 4};",
+             R"(const char rows[] = "abc", other[2] = "xy";)"}) {
+      const auto arrays = pp::preprocess(session, text, file);
+      const auto result = analyze(arrays.region);
+      check(arrays.diags.empty() && result && result->objects.size() == 2 &&
+            result->objects[0].entity != result->objects[1].entity &&
+            (!text.starts_with("int ") || (result->objects[0].type == complete && result->objects[1].type == complete)) &&
+            arrays.region.site(result->objects[1].first_token).offset == text.find("other"), text);
+    }
+
     enum class Tentative { none, first, last };
     struct FixedCase { std::string_view text; Tentative tentative; };
     for (const auto& [text, tentative] : std::array{
@@ -2058,11 +2105,9 @@ void file_scope_tentative_int_arrays() {
              std::pair{"const unsigned short rows[3];", "["},
              std::pair{"static const signed char rows[3];", "["},
              std::pair{"const unsigned char rows[3];", "["},
-             std::pair{"static const unsigned char rows[3], other[3];", ","},
-             std::pair{"static const unsigned short rows[3], other[3];", ","},
              std::pair{"const int rows[];", "["},
              std::pair{"char rows[];", "["}, std::pair{"int *rows[];", "["},
-             std::pair{"int rows[], other[];", ","}, std::pair{"typedef int Int; Int rows[];", "["}}) {
+             std::pair{"typedef int Int; Int rows[];", "["}}) {
       const auto outside = pp::preprocess(session, text, file);
       const auto rejected = analyze(outside.region);
       const auto* reason = rejected ? nullptr : std::get_if<Problem>(&rejected.error().failure);
@@ -3902,6 +3947,22 @@ int main() {
       "static long value; extern unsigned long value;", "value", 12, [](auto problem) {
     return problem == c23::TranslationUnitProblem::incompatible_object_type;
   });
+  for (const auto text : {"int value,;", "int value = 2,;", "int value[2],;"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, ";", {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::expected_object_declarator;
+    });
+  }
+  for (const auto& [text, token] : std::array{
+           std::pair{std::string_view{"int first, item, item[2];"}, 5u},
+           std::pair{std::string_view{"int first, item[3], item[2];"}, 8u}}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "item", text.find("item"), [](auto problem) {
+      return problem == c23::TranslationUnitProblem::incompatible_object_type;
+    }, token);
+  }
+  constexpr std::string_view repeated = "int item, item = 3, item = 4;";
+  reject.operator()<c23::TranslationUnitProblem>(repeated, "item", repeated.find("item = 3"), [](auto problem) {
+    return problem == c23::TranslationUnitProblem::duplicate_initialized_object;
+  }, 7);
   constexpr std::string_view duplicate_init = "static int value; extern int value = 2; static int value = 3;";
   reject.operator()<c23::TranslationUnitProblem>(
       duplicate_init, "value", duplicate_init.find("value = 2"), [](auto problem) {
@@ -3911,7 +3972,7 @@ int main() {
            std::pair{"int value = {3};", "{"},
            std::pair{"int value = 3.5;", "3.5"},
            std::pair{"int get(void); int value = get();", "get"},
-           std::pair{"int value = 2, other = 3;", ","}}) {
+           std::pair{"int value = 2, other = 3.5;", "3.5"}}) {
     reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
       return problem == c23::TranslationUnitProblem::unsupported_object_initializer;
     });
