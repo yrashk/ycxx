@@ -1479,13 +1479,28 @@ void file_scope_initializers() {
         values->objects[0].initializer->value == ast::int_value(in, target, B::int_, 13) &&
         values->objects[1].initializer->value == ast::int_value(in, target, B::int_, 17),
         "only the outer comma separates the initialized file-scope objects");
-  for (const std::string_view text : {"static int x = 1 ? 1, 2 : 13;", "static int x = 0 ? 1 : (2, 3);"}) {
+  // Both arms can contain a comma. Locate the one actually evaluated.
+  for (const std::string_view text : {"static int x = 1 ? 1, 2 : 13;", "static int x = 0 ? 1 : (2, 3);",
+                                      "static int x = 1 ? 1, 2 : (3, 4);", "static int x = 0 ? 1, 2 : (3, 4);"}) {
     const auto input = pp::preprocess(session, text, file);
     const auto unit = analyze(input.region);
     const auto* problem = unit ? nullptr : std::get_if<c23::TranslationUnitProblem>(&unit.error().failure);
+    const auto selected = text.contains("0 ?") ? text.rfind(',') : text.find(',');
     check(input.diags.empty() && problem && *problem == c23::TranslationUnitProblem::unsupported_object_initializer &&
-          input.region.site(unit.error().at.offset).offset == text.find(','), text);
+          input.region.site(unit.error().at.offset).offset == selected, text);
   }
+  // Keep depth logarithmic while checking hundreds of independent
+  // predicates. Each leaf contributes its own value to the folded sum.
+  constexpr int count = 512;
+  const auto balanced = [](this auto&& self, int first, int n) -> std::string {
+    if (n == 1) return std::format("({0} == 0 ? 7, 8 : {0})", first);
+    return std::format("({} + {})", self(first, n / 2), self(first + n / 2, n / 2));
+  };
+  const auto wide = pp::preprocess(session, "static int sum = " + balanced(1, count) + ";", file);
+  const auto folded = analyze(wide.region);
+  check(wide.diags.empty() && folded && folded->objects.size() == 1 && folded->objects.front().initializer &&
+        folded->objects.front().initializer->value == ast::int_value(in, target, B::int_, count * (count + 1) / 2),
+        "each skipped comma leaves the next conditional independent in a balanced sum");
   for (const auto& [expression, anchor, message] : std::array{
            std::tuple{"1 && (7 / 0)", "7", "division by zero"},
            std::tuple{"0 ? 4 : 2147483647 + 1", "2147483647", "signed integer overflow"},
