@@ -1125,6 +1125,8 @@ void direct_call_statements() {
   {
     constexpr std::string_view text = "int inspect(int *); int f(int n) { return inspect(n - n); }";
     reject(text, pointer_argument_requires_address, text.find("n - n"));
+    constexpr std::string_view choice = "int *choose(int pick, int *p, int n) {\n    return pick ? p : n - n;\n}";
+    reject(choice, c23::IntExpressionProblem::invalid_pointer_conditional, choice.find('?'));
   }
   // N3096 §§6.3.2.3, 6.5.4, 6.5.9, 6.5.16.1 and 6.7.10.
   // An explicit void-pointer cast is part of the written null constant.
