@@ -2,7 +2,7 @@
 
 Use a disposable, isolated runner without credentials. Tests compile and execute native
 code. Keep source caches read-only and JSON transcripts outside the checkout because they can
-contain upstream source. The runner limits time and program output but does not sandbox code.
+contain upstream source. The runner limits time and captured output but does not sandbox code.
 
 Prepare an external cache with `tools/fetch-c23-suites`, then select `c-testsuite`, `gcc`,
 `clang`, `gcc-torture`, or `all`.
@@ -13,14 +13,22 @@ python3 -B tests/daemon/supervise.py python3 -B tools/test-c23-suites all --cach
 ```
 
 The example uses the Linux child subreaper. On other hosts use an isolated
-runner with equivalent descendant cleanup. The bounded execution step owns
-the program process group through success, output overflow, timeout and
+runner with equivalent descendant cleanup. Each adapter owns the process group for
+each case command through success, output overflow, timeout and
 cancellation. A group that outlives its leader produces a `lifecycle-error`
 even if the leader exits zero and the bytes match. The adapter preserves
 the exit status and comparison separately. The Linux supervisor drains
 detached children at suite exit. Only the outer isolated runner can enforce
 containment against programs leaving their process group. Do not reuse the
 runner or accept a report from an interrupted invocation.
+
+Compiler, linker and FileCheck invocations have separate 1 MiB limits
+on stdout and stderr per command. Capture stops on the first excess byte
+and reports `output-limit`. The retained prefix can include that byte.
+Preprocessor stdout reaches FileCheck as raw bytes only after successful
+capture. Truncation, timeout and lifecycle failures never earn verification
+credit. These limits apply to adapter case commands. The outer runner must
+also bound tool discovery, files produced by commands and total resources.
 
 The runner verifies every requested inventory before starting any compiler. It uses the C
 toolchains that `tools/test` discovers and defaults to YCXX's `spec` profile. The c-testsuite
