@@ -1146,8 +1146,63 @@ void direct_call_statements() {
   constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
   reject(value, unsupported_prototype, value.rfind("step"));
 
-  constexpr std::string_view comma_void = "void step(void); int run(void) { return step(), 1; }";
-  reject(comma_void, unsupported_prototype, comma_void.rfind("step"));
+  // N3096 §§6.5.2.2 and 6.5.17. A void call already has the
+  // discarded type. Retain its effect and its position in the comma chain.
+  {
+    constexpr std::string_view text =
+        "void step(void); void tick(void); int take(int); int pair(int,int); "
+        "int direct(void) { return step(), 1; } "
+        "int grouped(void) { return take((step(), tick(), 2)); } "
+        "int sibling(void) { return pair((step(), 2), 3); }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 7 && (*tu)[4].definition &&
+          (*tu)[5].definition && (*tu)[6].definition, text);
+    if (tu && tu->size() == 7 && (*tu)[4].definition && (*tu)[5].definition && (*tu)[6].definition) {
+      const auto integer = ast::builtin(in, B::int_);
+      const auto nothing = ast::builtin(in, B::void_);
+      const auto raw_call = [&](ast::NodeId id, unsigned callee) {
+        return in.ast.is<ast::Call>(id) && in.ast.get<ast::Call>(id).info.type == nothing &&
+               in.ast.get<ast::Call>(id).function == (*tu)[callee].declaration.entity && in.ast.width(id) == 3;
+      };
+      const auto sequence = [&](ast::NodeId id, int value, ast::u32 offset) {
+        const auto comma = in.ast.get<ast::OrderedBinary>(id);
+        check(comma.op == ast::OrderedOp::comma && comma.info.type == integer &&
+              comma.info.category == ast::ValueCategory::prvalue && comma.lhs.at == 0 &&
+              comma.rhs.at == offset && in.ast.width(id) == offset + 1 &&
+              in.ast.get<ast::Literal>(comma.rhs.id).value == ast::int_value(in, target, integer, value), text);
+        return comma.lhs.id;
+      };
+      const auto direct = returned_expression(in, *(*tu)[4].definition);
+      check(raw_call(sequence(direct, 1, 4), 0), "a direct void call precedes the returned integer");
+
+      const auto grouped = in.ast.get<ast::Call>(returned_expression(in, *(*tu)[5].definition));
+      const auto args = in.ast.children(grouped.args);
+      check(grouped.function == (*tu)[2].declaration.entity && args.size() == 1 && args[0].at == 2, text);
+      if (args.size() == 1) {
+        const auto inner = sequence(in.ast.get<ast::Paren>(args[0].id).operand.id, 2, 8);
+        const auto pair = in.ast.get<ast::OrderedBinary>(inner);
+        check(pair.op == ast::OrderedOp::comma && pair.info.type == nothing && in.ast.width(inner) == 7 &&
+              pair.lhs.at == 0 && pair.rhs.at == 4 && raw_call(pair.lhs.id, 0) && raw_call(pair.rhs.id, 1),
+              "the intermediate void sequence retains each call once in source order");
+      }
+      const auto sibling = returned_expression(in, *(*tu)[6].definition);
+      check(in.ast.is<ast::UnsequencedCall>(sibling), "the inner call still contributes an argument effect");
+      if (in.ast.is<ast::UnsequencedCall>(sibling)) {
+        const auto outer = in.ast.get<ast::UnsequencedCall>(sibling);
+        const auto operands = in.ast.children(outer.args);
+        check(outer.function == (*tu)[3].declaration.entity && operands.size() == 2 &&
+              operands[0].at == 2 && operands[1].at == 10 &&
+              raw_call(sequence(in.ast.get<ast::Paren>(operands[0].id).operand.id, 2, 4), 0), text);
+      }
+    }
+  }
+  for (const std::string_view text : {
+           "void step(void); int run(void) { return 1, step(); }",
+           "void step(void); int take(int); int run(void) { return take((1, step())); }",
+           "void step(void); int pair(int,int); int run(void) { return pair(step(), 2); }",
+           "void step(void); int run(void) { return 1 + step(), 2; }"})
+    reject(text, unsupported_prototype, text.rfind("step"));
   constexpr std::string_view comma_arity = "int pair(int,int); int run(void) { return pair((1, 2)); }";
   reject(comma_arity, wrong_argument_count, comma_arity.rfind(')'));
   constexpr std::string_view operand = "void step(int); int run(void) { return 1 + step(4); }";

@@ -143,7 +143,7 @@ bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
 bool admitted_integer_object(const ast::Interners& in, ast::QualType type);
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 
-// Only the outermost call in an expression statement can discard a void result.
+// A direct void call needs a discarded operation or a nonfinal comma operand.
 // A scalar condition requests a bool prvalue, including for an object pointer.
 enum class ExpressionUse {
   integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_operation
