@@ -428,13 +428,53 @@ void empty_integer_array_initializer(const ast::Target& target, ast::Compatibili
         failed.messages.front().text == "an incomplete C array cannot have an empty initializer" &&
         failed.messages.front().source->first.column == definition.find('{') + 1 && !warm.get<pl::Tu>({tu}).object,
         "a later complete bound cannot repair the incomplete array at its initializer");
+  // N3096 §§6.5.3.4, 6.6 and 6.7.6.2 (#4198). A bound edit changes
+  // the canonical type and storage size without replacing the external name.
+  const auto computed = [&](const std::string& text, unsigned count) {
+    const auto inspect = [&](pl::Session& session) -> std::optional<ast::Fp128> {
+      install(session, text);
+      const auto& sema = session.get<pl::TuSema>(tu);
+      if (sema.has_errors() || sema.unit.variables.size() != 1) return std::nullopt;
+      auto& ins = session.interners();
+      const auto& array = sema.unit.variables.front();
+      const auto expected = ast::array_of(ins, target, ast::builtin(ins, ast::Builtin::unsigned_int),
+                                          ast::int_value(ins, target, target.size_type, count));
+      if (array.type != expected || ins.entities.fp(array.entity) != entity ||
+          array.init != ast::ConstId::none || !array.at ||
+          session.byte_offset(tu, *array.at) != text.rfind("berth")) return std::nullopt;
+      return ins.types.fp(array.type);
+    };
+    pl::Session fresh;
+    const auto resident = inspect(warm);
+    const auto baseline = inspect(fresh);
+    const auto emitted = warm.get<pl::Tu>({tu}).object;
+    const auto bytes = count * target[ast::Builtin::unsigned_int].size;
+    check(resident && resident == baseline && emitted && emitted == fresh.get<pl::Tu>({tu}).object &&
+          emitted->symbols.size() == 1 && emitted->symbols.front().section &&
+          emitted->sections[*emitted->symbols.front().section].zerofill_size == bytes,
+          text);
+    return emitted;
+  };
   const std::string computed_bound = "unsigned int berth[1 + 1] = {};\n";
-  install(warm, computed_bound);
-  const auto& unsupported = warm.get<pl::TuFront>(tu);
-  check(unsupported.has_errors() && unsupported.messages.size() == 1 && unsupported.messages.front().source &&
-        unsupported.messages.front().source->first.column == computed_bound.find('+') + 1 &&
-        unsupported.messages.front().text == "C object arrays currently require one integer literal bound",
-        "identify the unsupported bound expression without describing a different declarator");
+  const auto pair = computed(computed_bound, 2);
+  const auto edited = computed("unsigned int berth[1 + 3] = {};\n", 4);
+  check(pair && pair != object && edited == object,
+        "a computed bound crossing the AMD64 alignment threshold matches the literal definition");
+  check(computed("extern unsigned int width, berth[sizeof width];\n" + definition, 4) == object,
+        "sizeof sees an earlier comma declarator and supplies the bound for a later empty definition");
+  const auto reject = [&](std::string_view bound, std::string_view diagnostic) {
+    const auto text = std::format("unsigned int berth[{}] = {{}};\n", bound);
+    install(warm, text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().source &&
+          front.messages.front().source->first.column == text.find('[') + 2 &&
+          front.messages.front().text == diagnostic && !warm.get<pl::Tu>({tu}).object, text);
+  };
+  reject("2 - 2", "a C array bound must be positive");
+  reject("1 - 2", "a C array bound must be positive");
+  reject("1.5", "C object array bound requires a supported integer constant expression");
+  check(computed(computed_bound, 2) == pair && pair, "repair restores the computed extent and emitted object");
+
   const auto oversized = "extern unsigned int berth[67108865];\n" + definition;
   install(warm, oversized);
   const auto& limited = warm.get<pl::Tu>({tu});

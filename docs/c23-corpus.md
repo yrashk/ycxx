@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 628 C23 cases under `tests/own/c23`
-(13 preprocessing, 54 acceptance, 298 rejection and 263 execution) and 45
+The [standalone runner][#3502] discovers 638 C23 cases under `tests/own/c23`
+(13 preprocessing, 56 acceptance, 304 rejection and 265 execution) and 46
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 626 distinct fixtures to 98 clause entries. These include
-624 standalone C cases and two multi-source directories,
+The inventory maps 636 distinct fixtures to 98 clause entries. These include
+634 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -209,6 +209,13 @@ Both operands must satisfy their constraints. The right operand still
 determines the type of the comma expression. A static assertion rejects an
 evaluated comma in C and a C++ control accepts it (N3096 §§6.5.13–15,
 6.5.17 and 6.6, N3220 §§6.5.14–16, 6.5.18 and 6.6).
+
+The [file-scope bound fixtures](../tests/own/c23/file-extents) use
+`sizeof` on earlier objects, including names introduced in the same
+declaration. They check composite bounds, internal tables, string
+initializers and rejection of variable, negative or oversized arrays
+(N3096 §§6.2.1, 6.2.7, 6.5.3.4, 6.6, 6.7.6.2 and 6.9.2,
+N3220 §§6.2.1, 6.2.7, 6.5.4.4, 6.6, 6.7.7.3 and 6.9.3).
 
 The [file-scope declarator fixtures](../tests/own/c23/file-declarators)
 mix scalars and arrays in one declaration. They check linkage, repeated
