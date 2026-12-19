@@ -644,6 +644,13 @@ void direct_call_statements() {
                                       "int f(int *a, int *b) { return a < b < a; }"})
     reject(text, c23::IntExpressionProblem::invalid_pointer_order, text.find_last_of("<>"));
 
+  // N3096 §§6.3.2.3, 6.4.4.5 and C++ [lex.nullptr]. The shared constant
+  // belongs to the literal, independently of the destination pointer.
+  sema::Types types(in, target);
+  sema::Values values(in, types);
+  const auto nullptr_type = ast::builtin(in, B::nullptr_t);
+  const auto nullptr_value = values.null_pointer(nullptr_type);
+
   // N3096 §§6.3.2.3 and 6.5.9. Preserve the source order and convert
   // just the null operand to the other operand's exact pointer type.
   for (const bool left : {false, true}) {
@@ -672,7 +679,8 @@ void direct_call_statements() {
             in.ast.get<ast::LocalRef>(read.operand.id).local == 0 &&
             convert.conversion == ast::ConversionKind::null_pointer && convert.info.type == pointer &&
             in.ast.width(arg.id) == 3 && convert.operand.at == 0 && grouped.operand.at == 1 &&
-            literal.info.type == ast::builtin(in, keyword ? ast::Builtin::nullptr_t : ast::Builtin::unsigned_long),
+            literal.info.type == (keyword ? nullptr_type : ast::builtin(in, B::unsigned_long)) &&
+            literal.value == (keyword ? nullptr_value : ast::int_value(in, target, B::unsigned_long, 0)),
             text);
     }
   }
@@ -690,9 +698,19 @@ void direct_call_statements() {
         const auto call = in.ast.get<ast::Call>(child.id);
         const auto args = in.ast.children(call.args);
         check(call.function == tu->front().declaration.entity && args.size() == 1 &&
-              args[0].at == 2 && in.ast.width(args[0].id) == 3 &&
-              in.ast.get<ast::ImplicitConversion>(args[0].id).conversion == ast::ConversionKind::null_pointer &&
-              in.ast.get<ast::ImplicitConversion>(args[0].id).info.type == ast::pointer_to(in, element), text);
+              args[0].at == 2 && in.ast.width(args[0].id) == 3, text);
+        if (args.size() != 1) continue;
+        const auto conversion = in.ast.get<ast::ImplicitConversion>(args[0].id);
+        const auto group = in.ast.get<ast::Paren>(conversion.operand.id);
+        const auto literal = in.ast.get<ast::Literal>(group.operand.id);
+        const bool keyword = child.at == sum.lhs.at;
+        const auto site = tu->back().definition->begin + 2 + child.at + args[0].at + group.operand.at;
+        check(conversion.conversion == K::null_pointer && conversion.info.type == ast::pointer_to(in, element) &&
+              conversion.operand.at == 0 && group.operand.at == 1 && in.ast.width(group.operand.id) == 1 &&
+              literal.info.category == ast::ValueCategory::prvalue &&
+              literal.info.type == (keyword ? nullptr_type : ast::builtin(in, B::int_)) &&
+              literal.value == (keyword ? nullptr_value : ast::int_value(in, target, B::int_, 0)) &&
+              input.region.site(site).offset == text.find(keyword ? "nullptr" : "0"), text);
       }
     }
   }
@@ -728,7 +746,7 @@ void direct_call_statements() {
           in.ast.get<ast::Literal>(init.operand.id).info.type == ast::builtin(in, ast::Builtin::unsigned_int) &&
           discard.conversion == ast::ConversionKind::to_void && value.info.type == pointer &&
           value.conversion == ast::ConversionKind::null_pointer &&
-          in.values.is<ast::VNullptr>(in.ast.get<ast::Literal>(value.operand.id).value), text);
+          in.ast.get<ast::Literal>(value.operand.id).value == nullptr_value, text);
     const auto result = returned_expression(in, fn);
     ast::NodeId converted;
     if (in.ast.is<ast::Call>(result)) {
@@ -757,6 +775,8 @@ void direct_call_statements() {
     reject(text, nonzero_pointer_argument, text.find('1'));
     constexpr std::string_view variable = "int inspect(int *); int f(int n) { return inspect(((void *)n)); }";
     reject(variable, unsupported_argument, variable.rfind('n'));
+    constexpr std::string_view zero = "int inspect(int *); int f(void) { int n = 0; return inspect((n)); }";
+    reject(zero, pointer_argument_requires_address, zero.find("(n)"));
   }
   for (const auto text : {"int f(int *q) { const int *p = nullptr; p = q; return p == q; }",
                           "int f(void) { void *p = ((void *)0); p = nullptr; return 0 == p; }",

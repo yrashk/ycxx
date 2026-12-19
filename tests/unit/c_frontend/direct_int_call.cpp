@@ -5,6 +5,7 @@ import ycxx.c23.direct_int_call;
 import ycxx.c23.int_expression;
 import ycxx.lex;
 import ycxx.pp;
+import ycxx.sema;
 import ycxx.unit;
 
 using namespace ycxx;
@@ -272,6 +273,11 @@ int main() {
 
   // N3096 §§6.3.2.3, 6.4.4.1, 6.4.4.5 and 6.5.2.2.
   const auto void_pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, ast::Cv::const_));
+  const auto nullptr_type = ast::builtin(in, ast::Builtin::nullptr_t);
+  sema::Types types(in, target);
+  sema::Values values(in, types);
+  const auto nullptr_value = values.null_pointer(nullptr_type);
+  check(in.values.is<ast::VNullptr>(nullptr_value), "the shared value constructor interns nullptr");
   auto nullable = decl;
   nullable.type = ast::function_type(in, int_type, std::array{void_pointer, const_pointer, int_type},
                                     {.linkage = ast::LangLinkage::c});
@@ -291,8 +297,8 @@ int main() {
         const auto written = null_input.region.locs[call_at.offset() + arg.at].offset;
         check(conversion.conversion == ast::ConversionKind::null_pointer &&
               conversion.info.type == (i == 0 ? void_pointer : const_pointer) &&
-              conversion.operand.at == 0 && literal.info.type == ast::builtin(in, ast::Builtin::nullptr_t) &&
-              literal.info.category == ast::ValueCategory::prvalue && in.values.is<ast::VNullptr>(literal.value) &&
+              conversion.operand.at == 0 && literal.info.type == nullptr_type &&
+              literal.info.category == ast::ValueCategory::prvalue && literal.value == nullptr_value &&
               in.ast.width(arg.id) == 1 && arg.at == 2 + i * 2 &&
               written == (i == 0 ? null_source.find("nullptr") : null_source.rfind("nullptr")),
               "convert the typed nullptr at each written token to its exact formal type");
@@ -329,7 +335,7 @@ int main() {
             converted.operand.at == 0 && args[0].at == 2 && in.ast.width(args[0].id) == 1 &&
             input.region.locs[1 + args[0].at].offset == text.find(digits) &&
             literal.info.type == type && literal.value == ast::int_value(in, target, type, 0) &&
-            in.values.is<ast::VNullptr>(in.ast.get<ast::Literal>(null.operand.id).value),
+            in.ast.get<ast::Literal>(null.operand.id).value == nullptr_value,
             "preserve the ordinary zero literal's exact type, span and null conversion beside nullptr");
     }
   }
@@ -390,6 +396,7 @@ int main() {
   reject(R"(callee("Q",7))", decl, unsupported_argument, 2);
   reject("callee(4,&saved)", decl, incompatible_address_argument, 4, slot);
   reject("callee(4,saved)", with_pointer, pointer_argument_requires_address, 4, slot);
+  reject("callee(4,(saved))", with_pointer, pointer_argument_requires_address, 4, slot);
   reject("callee(4,1U)", with_pointer, nonzero_pointer_argument, 4);
   reject("callee(4,(1ULL))", with_pointer, nonzero_pointer_argument, 5);
   reject("callee((nullptr),7)", decl, nullptr_requires_pointer, 3);
