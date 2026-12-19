@@ -9,6 +9,7 @@ Every command a test runs is recorded, whether the test passes or not, as
 and every check the driver makes as `[check: ...]` lines, so that a passing test shows exactly
 how it was run and what it was compared with, and a failing one can be rerun by hand.
 """
+from contextlib import nullcontext
 import os, selectors, shlex, signal, subprocess, threading, time
 from dataclasses import dataclass
 
@@ -84,9 +85,11 @@ class Transcript:
     def check(self, what):
         self.note(f'[check: {what}]')
 
-    def run(self, step, cmd, *, cwd=None, timeout=60, env=None, stdout_to=None, combined_limit=None):
+    def run(self, step, cmd, *, cwd=None, timeout=60, env=None, stdout_to=None, combined_limit=None,
+            raw_stdout_to=None):
         """Runs cmd and records it. With stdout_to (a path), stdout is written there and only its
         size is recorded (preprocessed output can be large); the Run still carries it.
+        raw_stdout_to streams unmodified bytes to a path and leaves Run.stdout empty.
         With combined_limit, merge both streams as bytes and stop at the first excess byte.
         """
         t0 = time.monotonic()
@@ -95,14 +98,16 @@ class Transcript:
         if _stopping:
             self.note(f'[{step}: not run: interrupted]')
             return Run(None, '', '', 0.0)
+        if raw_stdout_to is not None and (combined_limit is not None or stdout_to is not None):
+            raise ValueError('raw stdout requires a separate output file')
         try:
-            proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd,
-                                    stdin=None if combined_limit is None else subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE if combined_limit is None else subprocess.STDOUT,
-                                    text=combined_limit is None, errors='replace' if combined_limit is None else None,
-                                    env=env,
-                                    start_new_session=True)
+            with (open(raw_stdout_to, 'wb') if raw_stdout_to is not None else nullcontext(subprocess.PIPE)) as out:
+                proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd,
+                                        stdin=None if combined_limit is None else subprocess.DEVNULL,
+                                        stdout=out,
+                                        stderr=subprocess.PIPE if combined_limit is None else subprocess.STDOUT,
+                                        text=combined_limit is None, errors='replace' if combined_limit is None else None,
+                                        env=env, start_new_session=True)
         except OSError as e:  # not found, not executable
             self.note(f'[{step}: exit 127, 0.00s]\n{e}')
             self.steps.append(f'{step} exit 127')
@@ -134,7 +139,9 @@ class Transcript:
             self.first_error = first_error(p.stderr) or first_error(p.stdout)
         self.note(f'[{step}: exit {p.returncode}, {secs:.2f}s]')
         self.steps.append(f'{step} exit {p.returncode} {secs:.2f}s')
-        if stdout_to:
+        if raw_stdout_to is not None:
+            self.note(f'(stdout: {os.path.getsize(raw_stdout_to)} bytes in {os.path.relpath(raw_stdout_to)})')
+        elif stdout_to:
             with open(stdout_to, 'w', encoding='utf-8') as f:
                 f.write(p.stdout)
             self.note(f'(stdout: {p.stdout.count(chr(10))} lines in {os.path.relpath(stdout_to)})')

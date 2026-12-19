@@ -141,7 +141,7 @@ def observe_command(recipe, source, command, filecheck, timeout, *, native=False
         work = Path(directory)
         output = work / 'preprocess.out'
         preprocessed = transcript.run('preprocess', command, cwd=work, timeout=timeout,
-                                      stdout_to=output if recipe.filecheck else None)
+                                      raw_stdout_to=output if recipe.filecheck else None)
         report = {'preprocess_exit': preprocessed.status}
         if preprocessed.status is None:
             verdict = 'timeout'
@@ -178,9 +178,17 @@ def preprocessing_options(recipe, source):
     if '-verify' not in recipe.compiler:
         return None
     text = source.read_text(encoding='utf-8', errors='replace')
-    if len(NO_DIAGNOSTICS_LINE.findall(text)) != 1 or VERIFY_MARKER.findall(text) != ['expected-no-diagnostics']:
+    if VERIFY_MARKER.findall(text) != ['expected-no-diagnostics']:
         return None
-    return tuple(word for word in recipe.compiler if word != '-verify')
+    # Without running a diagnostic verifier, only the leading, unspliced
+    # comment block is known to be active before any directives or tokens.
+    for line in text.split('\n'):
+        if NO_DIAGNOSTICS_LINE.fullmatch(line):
+            return tuple(word for word in recipe.compiler if word != '-verify')
+        content = line.strip(' \t')
+        if content and (not content.startswith('//') or content.endswith('\\')):
+            break
+    return None
 
 
 def observe(recipe, source, clang, filecheck, timeout):
