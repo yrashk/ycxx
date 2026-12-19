@@ -419,6 +419,8 @@ tests = [
   "integer-elements/rank.reject.c",
   "narrow-abi/plain-vs-signed.reject.c",
   "narrow-abi/plain-vs-unsigned.reject.c",
+  "nullptr-conditions/control-flow.run.c",
+  "nullptr-conditions/selected.run.c",
   "static-assertions/unsigned-wrap.accept.c",
   "typed-objects/bool-byte.reject.c",
   "typed-objects/distinct-ranks.reject.c",
@@ -548,6 +550,8 @@ tests = [
   "narrow-abi/c-provider.run.c",
   "narrow-abi/nested-conversions.run.c",
   "narrow-locals/boolean-width.run.c",
+  "nullptr-conditions/control-flow.run.c",
+  "nullptr-conditions/selected.run.c",
   "pointer-bool/calls.run.c",
   "pointer-bool/qualified.run.c",
   "pointer-bool/selected.run.c",
@@ -938,6 +942,7 @@ tests = [
   "expressions/generic/generic-selected.run.c",
   "expressions/generic/generic-unevaluated-division.run.c",
   "expressions/generic/generic-unselected-assignment-constraint.reject.c",
+  "nullptr-conditions/logical-type.run.c",
   "typedef-casts/qualified.run.c",
 ]
 
@@ -1144,6 +1149,9 @@ tests = [
   "first-native/scalar-call.run.c",
   "initialization/byte-tables/exact.accept.c",
   "initialization/short-tables/converted.accept.c",
+  "nullptr-conditions/complement.reject.c",
+  "nullptr-conditions/logical-type.run.c",
+  "nullptr-conditions/selected.run.c",
 ]
 
 [[clauses]]
@@ -1268,6 +1276,7 @@ tests = [
   "integer-elements/boolean.run.c",
   "integer-elements/narrow.run.c",
   "integer-elements/wide.run.c",
+  "nullptr-conditions/arithmetic.reject.c",
   "procedural/array-sum.run.c",
   "procedural/fibonacci.run.c",
   "procedural/string-length.run.c",
@@ -1378,6 +1387,8 @@ tests = [
   "expressions/pointer-return-guards/skipped-void.reject.c",
   "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
+  "nullptr-conditions/logical-type.run.c",
+  "nullptr-conditions/selected.run.c",
   "procedural/binary-search.run.c",
   "procedural/insertion-sort.run.c",
   "static-assertions/skipped-operands.accept.c",
@@ -1398,6 +1409,8 @@ tests = [
   "expressions/pointer-return-guards/short-circuit.run.c",
   "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
+  "nullptr-conditions/logical-type.run.c",
+  "nullptr-conditions/selected.run.c",
   "static-assertions/evaluated-division.reject.c",
   "static-assertions/skipped-operands.accept.c",
   "static-assertions/skipped-undeclared.reject.c",
@@ -1432,6 +1445,7 @@ tests = [
   "expressions/value-comma/conditional-middle.run.c",
   "expressions/value-comma/missing-middle.reject.c",
   "initialization/index-designators/constant.run.c",
+  "nullptr-conditions/selected.run.c",
   "pointer-bool/selected.run.c",
   "pointer-conditional/const-object.reject.c",
   "pointer-conditional/const-void.reject.c",
@@ -2322,6 +2336,7 @@ tests = [
   "expressions/pointer-return-guards/pointer-guards.run.c",
   "expressions/pointer-return-guards/select.run.c",
   "first-native/control-flow.run.c",
+  "nullptr-conditions/control-flow.run.c",
   "search/nearest-else.run.c",
 ]
 
@@ -2333,6 +2348,7 @@ owner = 3419
 tests = [
   "expressions/pointer-return-guards/switch.reject.c",
   "first-native/control-flow.run.c",
+  "nullptr-conditions/switch.reject.c",
   "switch-ice/arithmetic.run.c",
   "switch-ice/call.reject.c",
   "switch-ice/converted-duplicate.reject.c",
@@ -2376,6 +2392,7 @@ tests = [
   "for-loops/while-for-updates.run.c",
   "loop-jumps/nearest-loop.run.c",
   "loop-jumps/while-retest.run.c",
+  "nullptr-conditions/control-flow.run.c",
   "procedural/binary-search.run.c",
   "procedural/gcd.run.c",
   "procedural/insertion-sort.run.c",
@@ -2393,6 +2410,7 @@ tests = [
   "loop-jumps/do-retest.run.c",
   "loop-jumps/do-scope.reject.c",
   "loop-jumps/nearest-loop.run.c",
+  "nullptr-conditions/control-flow.run.c",
 ]
 
 [[clauses]]
@@ -2417,6 +2435,7 @@ tests = [
   "loop-jumps/inner-break.run.c",
   "loop-jumps/nearest-loop.run.c",
   "loop-jumps/null-body.run.c",
+  "nullptr-conditions/control-flow.run.c",
   "procedural/insertion-sort.run.c",
   "procedural/mixed",
   "string-compare/guarded-terminal-loop.run.c",

@@ -684,6 +684,81 @@ void direct_call_statements() {
   const auto nullptr_type = ast::builtin(in, B::nullptr_t);
   const auto nullptr_value = values.null_pointer(nullptr_type);
 
+  // N3096 §§6.3.1.2, 6.5.3.3, 6.5.13–15, 6.8.4–5. Preserve
+  // nullptr_t until the truth conversion. Logical results have C type int.
+  {
+    const auto boolean = ast::builtin(in, B::bool_);
+    const auto integer = ast::builtin(in, B::int_);
+    const auto null_test = [&](ast::NodeId id) {
+      if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+      const auto test = in.ast.get<ast::ImplicitConversion>(id);
+      return test.conversion == K::boolean && test.info.type == boolean &&
+             test.info.category == ast::ValueCategory::prvalue && test.operand.at == 0 && in.ast.width(id) == 1 &&
+             in.ast.is<ast::Literal>(test.operand.id) && in.ast.get<ast::Literal>(test.operand.id).value == nullptr_value &&
+             in.ast.get<ast::Literal>(test.operand.id).info.type == nullptr_type;
+    };
+    constexpr std::string_view control =
+        "int f(void) { if (nullptr) return 1; while (nullptr) break; "
+        "do {} while (nullptr); for (; nullptr; ) break; return nullptr ? 2 : 3; }";
+    const auto input = pp::preprocess(session, control, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, control);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto& fn = *tu->front().definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      check(stmts.size() == 5, control);
+      if (stmts.size() == 5) {
+        const std::array tests{in.ast.get<ast::If>(stmts[0].id).condition,
+                               in.ast.get<ast::While>(stmts[1].id).condition,
+                               in.ast.get<ast::Do>(stmts[2].id).condition,
+                               in.ast.get<ast::For>(stmts[3].id).condition};
+        for (std::size_t i = 0; i < tests.size(); ++i) {
+          const auto site = fn.begin + stmts[i].at + tests[i].at;
+          check(null_test(tests[i].id) && input.region.spelling(input.region.tokens[site]) == "nullptr",
+                "each statement tests the original null literal at its own source position");
+        }
+        const auto branch = in.ast.get<ast::Conditional>(returned_expression(in, fn));
+        check(branch.info.type == integer && branch.condition.at == 0 && null_test(branch.condition.id) &&
+              branch.then_.at == 2 && branch.else_.at == 4, "convert only the controlling operand to bool");
+      }
+    }
+
+    for (const std::string_view expr : {"!nullptr", "nullptr && tick()", "tick() && nullptr",
+                                        "nullptr || tick()", "tick() || nullptr"}) {
+      const auto text = std::format("int tick(void); int f(void) {{ return {}; }}", expr);
+      const auto source = pp::preprocess(session, text, file);
+      const auto result = analyze(source.region);
+      check(source.diags.empty() && result && result->size() == 2 && result->back().definition, text);
+      if (!result || result->size() != 2 || !result->back().definition) continue;
+      const auto id = returned_expression(in, *result->back().definition);
+      check(in.ast.is<ast::ImplicitConversion>(id), text);
+      if (!in.ast.is<ast::ImplicitConversion>(id)) continue;
+      const auto predicate = in.ast.get<ast::ImplicitConversion>(id);
+      check(predicate.conversion == K::integral && predicate.info.type == integer &&
+            predicate.info.category == ast::ValueCategory::prvalue && predicate.operand.at == 0, text);
+      if (expr.front() == '!') {
+        const auto negated = in.ast.get<ast::Unary>(predicate.operand.id);
+        check(negated.op == ast::UnaryOp::not_ && negated.info.type == boolean &&
+              negated.operand.at == 1 && null_test(negated.operand.id), text);
+      } else {
+        const auto op = in.ast.get<ast::OrderedBinary>(predicate.operand.id);
+        const bool first = expr.starts_with("nullptr");
+        const auto call = in.ast.get<ast::ImplicitConversion>((first ? op.rhs : op.lhs).id);
+        check(op.op == (expr.contains("&&") ? ast::OrderedOp::logical_and : ast::OrderedOp::logical_or) &&
+              op.info.type == boolean && op.lhs.at == 0 && op.rhs.at == (first ? 2u : 4u) &&
+              null_test((first ? op.lhs : op.rhs).id) && call.conversion == K::boolean &&
+              in.ast.is<ast::Call>(call.operand.id) &&
+              in.ast.get<ast::Call>(call.operand.id).function == result->front().declaration.entity, text);
+      }
+    }
+  }
+  for (const std::string_view text : {"void f(void) { switch (nullptr) {} }",
+                                      "int f(void) { return +nullptr; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_literal_type, text.find("nullptr"));
+  for (const std::string_view text : {"int f(void) { return nullptr + 1; }",
+                                      "int f(void) { return 1 * nullptr; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_infix_operator, text.find_first_of("+*"));
+
   // N3096 §§6.3.1.2, 6.5.2.2, 6.5.4, 6.5.16.1, 6.7.10 and 6.8.6.4.
   // Each context must test the original pointer at its full width.
   for (const auto& [operand, kind] : std::array{
