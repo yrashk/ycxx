@@ -1414,6 +1414,46 @@ void automatic_array_designators() {
   reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
 }
 
+// N3096 §§6.7.6.2, 6.7.6.3. Check the written element size before
+// adjustment. The largest permitted array needs no storage in the callee.
+void fixed_parameter_array_limits() {
+  using Problem = c23::TranslationUnitProblem;
+  constexpr auto file = "/c23-unit/parameter-array-limits.c";
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::wasm32_unknown}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pp::Session session(host, config);
+      const auto bits = target == &ast::wasm32_unknown ? 31 : mode == ast::Compatibility::clang ? 61 : 63;
+      const auto ceiling = (ast::u64{1} << bits) - 1;
+      for (const bool pointer : {false, true}) {
+        const auto last = ceiling / (pointer ? target->pointer_size : 4);
+        for (const auto ending : {";", " { return 0; }"}) {
+          // Multiplying 2^62 by either element size wraps to zero in 64 bits.
+          for (const auto count : {last, last + 1, ast::u64{1} << 62}) {
+            const auto text = std::format("int f(int {}a[{}ULL]){}", pointer ? "*" : "", count, ending);
+            const auto input = pp::preprocess(session, text, file);
+            ast::Interners in;
+            std::pmr::monotonic_buffer_resource arena;
+            const auto tu = c23::analyze_translation_unit(in, *target, mode, ast::seed(file), ast::ItemId{1},
+                                                          input.region, &arena);
+            if (count == last) {
+              check(input.diags.empty() && tu && tu->functions.size() == 1, text);
+            } else {
+              const auto* problem = tu ? nullptr : std::get_if<Problem>(&tu.error().failure);
+              check(input.diags.empty() && problem && *problem == Problem::object_array_bound_too_large &&
+                    !tu.error().previous && input.region.site(tu.error().at.offset).offset == text.find('[') + 1, text);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 void file_scope_tentative_int_arrays() {
   using Problem = c23::TranslationUnitProblem;
   const auto& target = ast::x86_64_linux;
@@ -1741,6 +1781,7 @@ int main() {
   integer_typedef_casts();
   static_table_initializers();
   automatic_array_designators();
+  fixed_parameter_array_limits();
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();
