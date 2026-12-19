@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 430 C23 cases
-(13 preprocessing, 29 acceptance, 190 rejection and 198 execution) and 21
+The [standalone runner][#3502] discovers 562 C23 cases under `tests/own/c23`
+(13 preprocessing, 49 acceptance, 263 rejection and 237 execution) and 37
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 428 distinct fixtures to 97 clause entries. These include
-426 standalone C cases and two multi-source directories,
+The inventory maps 560 distinct fixtures to 97 clause entries. These include
+558 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -105,11 +105,88 @@ compatibility mode remain pending in this inventory.
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
 
+The [block typedef fixtures](../tests/own/c23/block-typedefs) check chains
+of integer aliases, repeated declarations of the same type and how leaving
+a block restores outer type, object and function names. A static initializer
+uses a local alias in both a cast and `sizeof`. An array bound sees the outer
+typedef until the array declarator is complete. The rejection cases
+cover same-scope conflicts and using a typedef as a value, including when
+it hides a parameter (N3096 §§6.2.1, 6.2.3, 6.5.1, 6.7 and 6.7.8,
+N3220 §§6.2.1, 6.2.3, 6.5.2, 6.7.1 and 6.7.9).
+
 The [loop scope fixtures](../tests/own/c23/loop-scope) check shadowing,
 initialization on each iteration and visibility between declarators. The
 rejection controls cover duplicate declarations in one block and a name used
 after its block ends (N3096 §§6.2.1, 6.2.4, 6.5.1, 6.7 and 6.8, N3220
 §§6.2.1, 6.2.4, 6.5.2, 6.7.1 and 6.8.1).
+
+The [fixed parameter fixtures](../tests/own/c23/fixed-parameters) check
+positive literal bounds, pointer adjustment, element qualifiers and rejection
+of zero bounds. Without `static`, a parameter bound imposes no minimum
+argument length (N3096 §§6.7.6.2–3, N3220 §§6.7.7.3–4).
+
+The [pointer conversion fixtures](../tests/own/c23/pointer-bool) check
+conversion of object pointers, void pointers and `nullptr` to `bool` in
+initializers, assignments, casts, arguments and returns. The rejection cases
+check implicit conversions to other integer types (N3096 §§6.3.1.2, 6.5.2.2,
+6.5.4, 6.5.16.1, 6.7.10 and 6.8.6.4, N3220 §§6.3.1.2, 6.5.3.3, 6.5.5,
+6.5.17.2, 6.7.11 and 6.8.7.5).
+
+The [compound assignment fixtures](../tests/own/c23/bool-compound) check
+`b = b + p` for a boolean `b` and a pointer `p`. The draft constraints reject
+both `b += p` and `b -= p` (N3096 §6.5.16.2p1, N3220 §6.5.17.3p1).
+GCC and Clang accept `b += p`, so that rejection is an expected failure
+on both peers. The [native peer test](../tests/daemon/c23_native_peers.py)
+checks this extension and single evaluation of the indexed left operand.
+
+The [pointer conditional fixtures](../tests/own/c23/pointer-conditional)
+check which operand runs and how the result type accounts for null pointer
+constants, pointed-to qualifiers and void pointers. They reject incompatible
+operands and assignment to a conditional result in C. A C++ control assigns
+through a conditional with matching pointer lvalues (N3096 §§6.3.2.3,
+6.5.15–16, N3220 §§6.3.2.3, 6.5.16 and 6.5.17.1, C++ [expr.cond]).
+
+The [constant expression fixtures](../tests/own/c23/constant-comma) check
+unevaluated comma expressions in conditional and short-circuit initializers.
+Both operands must satisfy their constraints. The right operand still
+determines the type of the comma expression. A static assertion rejects an
+evaluated comma in C and a C++ control accepts it (N3096 §§6.5.13–15,
+6.5.17 and 6.6, N3220 §§6.5.14–16, 6.5.18 and 6.6).
+
+The [file-scope declarator fixtures](../tests/own/c23/file-declarators)
+mix scalars and arrays in one declaration. They check linkage, repeated
+names, separate definitions and commas inside conditional expressions and
+generic selections. Missing declarators are diagnosed at the next comma or
+semicolon (N3096 §§6.2.1–2, 6.2.7, 6.7, 6.7.6, 6.7.10 and 6.9.2,
+N3220 §§6.2.1–2, 6.2.7, 6.7.1, 6.7.7.1, 6.7.11 and 6.9.3).
+
+The [writable array fixtures](../tests/own/c23/writable-arrays) check
+positional initializers for file-scope `int` and `unsigned int` arrays.
+A C program and a separately compiled C++ reader verify literal conversions,
+zero-filled tails and subsequent writes. Rejection cases cover extra elements,
+missing elements between commas and missing separators (N3096 §§6.2.7,
+6.3.1.3, 6.7.10 and 6.9.2, N3220 §§6.2.7, 6.3.1.3, 6.7.11 and 6.9.3).
+
+The [file-scope array fixtures](../tests/own/c23/initialization/file-scope-empty-arrays)
+check that an earlier declaration can supply the bound for an empty initializer.
+A later declaration comes too late. Other cases cover a tentative definition,
+conflicting bounds and duplicate definitions. A C++ control reads and writes
+the zero-initialized elements (N3096 §§6.2.7, 6.7.6.2, 6.7.10 and 6.9.2,
+N3220 §§6.2.7, 6.7.7.3, 6.7.11 and 6.9.3).
+
+The [character array fixtures](../tests/own/c23/expressions/fixed-char-array)
+check ordinary string initializers with inferred, explicit and previously
+declared bounds. C and C++ readers verify embedded zeros, high bytes, padding
+and distinct objects. C permits an exact fit without the final null character.
+The C++ control rejects that definition (N3096 §§6.2.7, 6.4.5 and 6.7.10,
+N3220 §§6.2.7, 6.4.5 and 6.7.11, C++ [dcl.init.string]).
+
+The [integer element fixtures](../tests/own/c23/integer-elements) check
+array sizes, pointer strides and conversions for signed char, bool, and the
+signed and unsigned forms of short, long and long long. They check
+const access and distinguish long from long long at calls even when their
+sizes match (N3096 §§6.2.5, 6.3.1.2–3, 6.5.2.1–2, 6.5.6 and 6.7.10,
+N3220 §§6.2.5, 6.3.1.2–3, 6.5.3.2–3, 6.5.7 and 6.7.11).
 
 The [array range fixtures](../tests/own/c23/array-range) check inferred
 bounds, omitted elements, both orders of pointer addition and the value
@@ -196,8 +273,11 @@ nearest break destination. They also check null statements and body scope
 
 The switch cases (#4099) exercise promotion, converted duplicates,
 fallthrough, trailing labels and the nearest break and continue targets.
-Computed case expressions and jumps past initialized declarations still
-need separate coverage.
+The [computed labels](../tests/own/c23/switch-ice) exercise nested
+conditionals, short-circuit evaluation, integer casts, unevaluated operands
+of `sizeof` and duplicate detection after conversion to the promoted
+control type (N3096 §§6.6 and 6.8.4.2, N3220 §§6.6 and 6.8.5.3).
+Jumps past initialized declarations still need separate coverage.
 
 The sizeof group (#3593, #3619, #3771) covers integer and pointer
 type names, operand precedence, array and string bounds, and suppression
@@ -211,6 +291,12 @@ Value-producing commas require separate controls.
 The typedef-chain group (#3498) pairs earlier file-scope aliases with
 function declarations and definitions. It checks the ordinary name space,
 prototype scope, inherited qualifiers and a C++ caller.
+
+The [typedef cast cases](../tests/own/c23/typedef-casts) check cast
+precedence, qualification and conversion to bool from a wide integer.
+When a parameter or local object hides the typedef, the same parentheses
+group an expression. The conversion checks assume eight-bit bytes and
+16-bit shorts (N3096 §§6.2.1, 6.5.4 and N3220 §§6.2.1, 6.5.5).
 
 Pointer typedef cases (#3515) distinguish qualification of a pointer
 from qualification of its target. The run cases include array decay into
@@ -347,6 +433,39 @@ An earlier sizeof operand still sees an incomplete type.
 Composite array tests check the bound visible at each declaration. The
 Clang case with an undersized definition is syntax-only in the portable
 suite. Native storage checks use YCXX providers with separate peer consumers.
+
+The [short table declarations](../tests/own/c23/declarations/short-tables)
+check file-scope `static const unsigned short` arrays with direct and
+aliased element types. Repeated declarations must agree on the bound and
+element qualification. A tentative definition with internal linkage needs
+a complete type, and a written constant bound must be positive
+(N3096 §§6.7.6.2, 6.9.2 and N3220 §§6.7.7.3, 6.9.3).
+
+The [short table initializers](../tests/own/c23/initialization/short-tables)
+cover full and partial positional lists, trailing commas and signed and
+unsigned operands converted to `unsigned short` (N3096 §6.7.10 and N3220
+§6.7.11). The rejection cases locate malformed separators, excess entries,
+incompatible declarations and a second definition after an intervening
+tentative declaration. A C++ control checks list-initialization narrowing.
+
+The [byte table cases](../tests/own/c23/initialization/byte-tables)
+cover conversion to `unsigned char` at the eight-bit boundary, omitted
+tails and repeated declarations (N3096 §§6.3.1.3, 6.7.10, 6.9.2 and
+N3220 §§6.3.1.3, 6.7.11, 6.9.3). Redeclarations with plain `char` or
+`unsigned short` elements are incompatible. The C++ control checks
+that 256 narrows for an eight-bit byte but fits an unsigned short.
+
+The [array index designators](../tests/own/c23/initialization/index-designators)
+check that a positional initializer follows the most recent designator.
+A later initializer for the same element overrides the earlier value.
+The greatest initialized index determines an omitted bound, even when
+the final designator selects a lower index (N3096 §6.7.10 and N3220
+§6.7.11, paragraphs 18, 20 and 23). Within a designator, `sizeof` sees
+the new array even when it hides an outer array of a different size.
+An array with an inferred bound remains incomplete until its initializer
+ends. Rejection cases also cover invalid indices, excess elements and
+malformed punctuation. The C++ control rejects an
+array designator.
 
 ## Procedural C workloads
 

@@ -1,5 +1,6 @@
 """Checks for the c-testsuite adapter without a native C compiler."""
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from . import c_testsuite
+from . import c_testsuite, transcript
 from .transcript import Run
 
 
@@ -132,6 +133,115 @@ class CTestsuite(unittest.TestCase):
         self.assertEqual(row['exit_status']['run'], -signal.SIGKILL)
         self.assertIn("combined output: b'xxxx'", row['transcript'])
         self.assertNotIn('x' * 32, row['transcript'])
+
+    def test_bounded_run_rejects_ignored_sigchld_before_spawn(self):
+        with (mock.patch.object(signal, 'getsignal', return_value=signal.SIG_IGN) as disposition,
+              mock.patch.object(transcript.subprocess, 'Popen', side_effect=AssertionError('unexpected spawn')) as spawn):
+            with self.assertRaises(RuntimeError):
+                transcript.Transcript().run('run', ['fixture'], combined_limit=0)
+            disposition.assert_called_with(signal.SIGCHLD)
+            spawn.assert_not_called()
+
+    def test_lost_leader_is_unregistered_without_signalling_its_group(self):
+        # Give the bounded reader real EOF without starting any processes.
+        reader, writer = os.pipe()
+        os.close(writer)
+        with (os.fdopen(reader, 'rb') as stream,
+              mock.patch.object(signal, 'getsignal', return_value=signal.SIG_DFL),
+              mock.patch.object(transcript, '_live', set()) as live,
+              mock.patch.object(transcript.subprocess, 'Popen') as spawn,
+              mock.patch.object(transcript, '_killpg') as kill,
+              mock.patch.object(transcript, '_wait_leader') as wait):
+            proc = spawn.return_value
+            proc.pid = 12345
+            proc.stdout = stream
+
+            def lost_leader(leader, deadline, timeout):
+                self.assertIs(leader, proc)
+                self.assertIn(proc.pid, live)
+                raise ChildProcessError('leader already reaped')
+
+            wait.side_effect = lost_leader
+            with self.assertRaisesRegex(ChildProcessError, 'leader already reaped'):
+                transcript.Transcript().run('run', ['fixture'], combined_limit=0)
+            self.assertNotIn(proc.pid, live)
+            kill.assert_not_called()
+
+    def compiler_with_child(self, *, wait):
+        self.add('00002')
+        compiler = StubCompiler()
+        # Close every inherited stream while staying in the leader's process group.
+        # The test releases the marker only after the adapter has returned. Bound
+        # both waits so a broken adapter cannot leave a permanent child behind.
+        child = f"""
+from pathlib import Path
+import time
+root = Path({str(self.root)!r})
+(root / 'ready').touch()
+for _ in range(500):
+    if (root / 'release').exists():
+        (root / 'survived').touch()
+        break
+    time.sleep(0.01)
+"""
+        compiler.program += f"""
+from pathlib import Path
+import subprocess, sys, time
+subprocess.Popen([sys.executable, '-c', {child!r}], stdin=subprocess.DEVNULL,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+for _ in range(300):
+    if Path({str(self.root / 'ready')!r}).exists():
+        break
+    time.sleep(0.01)
+else:
+    raise SystemExit(3)
+time.sleep({4 if wait else 0})
+"""
+        return compiler
+
+    def check_child_cleanup(self):
+        self.assertTrue((self.root / 'ready').exists())
+        (self.root / 'release').touch()
+        time.sleep(0.3)
+        self.assertFalse((self.root / 'survived').exists())
+
+    def test_exact_output_with_surviving_child_is_not_verified(self):
+        result = self.run_cases(self.compiler_with_child(wait=False))
+        self.check_child_cleanup()
+        row = result['cases'][0]['compilers']['ycxx']
+        self.assertEqual(row['exit_status'], {'compile': 0, 'link': 0, 'run': 0})
+        self.assertIs(row['output_matches'], True)
+        self.assertEqual(row['verdict'], 'lifecycle-error')
+        self.assertEqual(row['evidence'], 'lifecycle-error')
+        self.assertEqual(result['evidence_totals']['ycxx'], {'lifecycle-error': 1})
+
+    def test_timeout_cleans_up_child_with_disconnected_streams(self):
+        compiler = self.compiler_with_child(wait=True)
+        result = c_testsuite.run(self.root, c_testsuite.BASELINE_REVISION, self.files, {'ycxx': compiler},
+                                 emulator=(sys.executable,), timeout=1)
+        self.check_child_cleanup()
+        row = result['cases'][0]['compilers']['ycxx']
+        self.assertEqual(row['verdict'], 'timeout')
+        self.assertIsNone(row['exit_status']['run'])
+
+    def test_cancellation_cleans_up_child_with_disconnected_streams(self):
+        compiler = self.compiler_with_child(wait=True)
+        # Exercise the driver's cancellation entry point without installing
+        # signal handlers or leaving the test process in the stopping state.
+        with mock.patch.object(transcript, '_stopping', False), mock.patch.object(transcript, '_live', set()):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                pending = executor.submit(self.run_cases, compiler)
+                deadline = time.monotonic() + 3
+                while not (self.root / 'ready').exists() and time.monotonic() < deadline and not pending.done():
+                    time.sleep(0.01)
+                self.assertTrue((self.root / 'ready').exists())
+                transcript.kill_all()
+                result = pending.result()
+            self.assertFalse(transcript._live)
+        self.check_child_cleanup()
+        row = result['cases'][0]['compilers']['ycxx']
+        self.assertEqual(row['exit_status']['run'], -signal.SIGKILL)
+        self.assertNotEqual(row['evidence'], 'verified-output')
 
     def test_phase_failures_do_not_count_as_passes(self):
         self.add('00170', output=b'different bytes')

@@ -21,6 +21,11 @@ enum class IntReturnBodyProblem {
   duplicate_local_name,
   missing_local_initializer,
   unsupported_local_initializer,
+  expected_array_designator_index,
+  expected_array_designator_close,
+  expected_array_designator_equal,
+  negative_array_designator,
+  array_designator_out_of_bounds,
   nonconstant_static_initializer,
   unsupported_static_array_type,
   expected_static_array_bound,
@@ -81,15 +86,24 @@ struct IntReturnBodyError {
   std::string detail{};
 };
 
+// Charge two dense handle sequences and any target bytes not already
+// accounted for by the declaration. Check before collecting the prefix.
+bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 image_bytes_per_element);
+
+// Complete a checked positional prefix with typed zeros after list validation.
+ast::ConstId complete_static_integer_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
+                                           std::vector<ast::ConstId>& elements);
+
 // A TU supplies the enclosing function identity and the same constant
 // initializer analysis as file scope. All token offsets are region-relative.
 struct StaticLocalContext {
   std::function_ref<ast::EntityId(ast::NameId, ast::QualType, ast::u32 slot, ast::u32 token)> bind;
   // A bound retains its expression type. Initializers have a destination.
   std::function_ref<std::expected<ast::ConstId, IntReturnBodyError>(
-      std::optional<ast::QualType>, ast::u32, ast::u32)> evaluate;
+      std::optional<ast::QualType>, ast::u32, ast::u32, std::optional<LookupTypedef>)> evaluate;
   ast::Compatibility compatibility;
   ast::u64& remaining_table_bytes;
+  ast::ItemId source_item{};
 };
 
 // Parameter name offsets in the prototype must refer to identifiers in this region.

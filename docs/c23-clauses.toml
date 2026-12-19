@@ -264,9 +264,20 @@ scope = "leaf"
 owner = 3420
 tests = [
   "auto-storage/mixed-declarators.run.c",
+  "block-typedefs/array-bound.run.c",
+  "block-typedefs/hidden-value.reject.c",
+  "block-typedefs/object.run.c",
+  "block-typedefs/parameter.reject.c",
+  "block-typedefs/restore.run.c",
+  "block-typedefs/static-initializer.run.c",
+  "file-declarators/conflict.reject.c",
+  "file-declarators/repeat.accept.c",
   "for-loops/body-local-in-step.reject.c",
   "for-loops/expired-for-index.reject.c",
   "for-loops/nested-for-shadow.run.c",
+  "initialization/index-designators/incomplete-size.reject.c",
+  "initialization/index-designators/self-size.run.c",
+  "initialization/index-designators/shadow-size.run.c",
   "loop-scope/same-block-redeclaration.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
   "loop-scope/while-shadow-order.run.c",
@@ -280,6 +291,9 @@ tests = [
   "sizeof-alias/parameter-shadow.run.c",
   "static-locals/nested.run.c",
   "string-compare/byte-out-of-scope.reject.c",
+  "typedef-casts/block.run.c",
+  "typedef-casts/hidden.reject.c",
+  "typedef-casts/parameter.run.c",
   "typedef-chain/hidden-parameter-type.reject.c",
   "typedef-chain/parameter-scope.run.c",
   "typedef-chain/unknown-base.reject.c",
@@ -291,6 +305,8 @@ title = "Linkages of identifiers"
 scope = "leaf"
 owner = 3420
 tests = [
+  "declarations/short-tables/direct.accept.c",
+  "declarations/short-tables/incomplete.reject.c",
   "declarations/tentative-array/cpp-peer.run.c",
   "declarations/tentative-array/omitted-bound-array-c-peer.run.c",
   "declarations/tentative-array/omitted-bound-array-declaration-only.accept.c",
@@ -301,7 +317,10 @@ tests = [
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
   "external-int/tentative.run.c",
+  "file-declarators/linkage.accept.c",
+  "file-declarators/mixed.run.c",
   "first-native/link/c-to-c",
+  "initialization/byte-tables/tentative.accept.c",
   "integer-initializers/external.run.c",
   "internal-objects/distinct.run.c",
   "internal-objects/initialized.run.c",
@@ -325,6 +344,11 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/alias-first.reject.c",
+  "block-typedefs/object-first.reject.c",
+  "block-typedefs/object.run.c",
+  "block-typedefs/parameter.reject.c",
+  "block-typedefs/restore.run.c",
   "declarations/tentative-array/function-after-omitted-bound-array.reject.c",
   "declarations/tentative-array/function-before-omitted-bound-array.reject.c",
   "declarations/tentative-array/function-name-control.accept.c",
@@ -344,6 +368,7 @@ tags = ["implementation-defined"]
 tests = [
   "auto-storage/nested-first-store.run.c",
   "auto-storage/pointer-and-array.run.c",
+  "block-typedefs/static-initializer.run.c",
   "expressions/static-uint-array/static-uint-array.run.c",
   "expressions/static-uint-array/values.run.c",
   "internal-objects/tentative.run.c",
@@ -369,10 +394,15 @@ tests = [
   "bit-precise/minimum-widths.run.c",
   "bit-precise/promotions-and-conversions.run.c",
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
+  "declarations/short-tables/qualifier.reject.c",
   "expressions/pointer-order/qualified-void.run.c",
   "first-native/scalar-call.run.c",
   "for-loops/unsigned-for-wrap.run.c",
   "index-update/unsigned-index-updates.run.c",
+  "initialization/byte-tables/plain-char.reject.c",
+  "initialization/byte-tables/qualifier.reject.c",
+  "initialization/short-tables/qualifier.reject.c",
+  "integer-elements/rank.reject.c",
   "narrow-abi/plain-vs-signed.reject.c",
   "narrow-abi/plain-vs-unsigned.reject.c",
   "static-assertions/unsigned-wrap.accept.c",
@@ -416,23 +446,35 @@ tests = [
   "declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c",
   "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
   "declarations/fixed-tentative-array/shared.run.c",
+  "declarations/short-tables/repeated.accept.c",
   "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
   "declarations/tentative-array/scalar-after-omitted-bound-array.reject.c",
   "declarations/tentative-array/scalar-before-omitted-bound-array.reject.c",
   "declarations/tentative-array/scalar-name-control.accept.c",
+  "expressions/fixed-char-array/composite.run.c",
+  "expressions/fixed-char-array/prior-short.reject.c",
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
   "external-int/qualifier-conflict.reject.c",
   "external-int/rank-conflict.reject.c",
   "external-int/signedness-conflict.reject.c",
   "external-int/tentative.run.c",
+  "file-declarators/conflict.reject.c",
+  "file-declarators/mixed.run.c",
+  "file-declarators/repeat.accept.c",
+  "initialization/file-scope-empty-arrays/definition-after-tentative.accept.c",
+  "initialization/file-scope-empty-arrays/incompatible-prior-bound.reject.c",
+  "initialization/file-scope-empty-arrays/prior-unsigned-composite.accept.c",
   "typed-objects/changed-signedness.reject.c",
   "typed-objects/distinct-ranks.reject.c",
   "typed-objects/extern-only.accept.c",
   "typed-objects/plain-signed.reject.c",
   "typed-objects/plain-unsigned.reject.c",
+  "writable-arrays/composite.accept.c",
+  "writable-arrays/excess.reject.c",
+  "writable-arrays/mixed.run.c",
 ]
 
 [[clauses]]
@@ -482,14 +524,20 @@ title = "Boolean type"
 scope = "leaf"
 owner = 3421
 tests = [
+  "bool-compound/addition.run.c",
   "compound-values/converted.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
   "first-native/boolean-short-circuit.run.c",
+  "integer-elements/boolean.run.c",
   "integer-initializers/conversions.run.c",
   "narrow-abi/c-caller.run.c",
   "narrow-abi/c-provider.run.c",
   "narrow-abi/nested-conversions.run.c",
   "narrow-locals/boolean-width.run.c",
+  "pointer-bool/calls.run.c",
+  "pointer-bool/qualified.run.c",
+  "pointer-bool/selected.run.c",
+  "typedef-casts/boolean.run.c",
   "update-values/boolean-update.run.c",
 ]
 
@@ -507,6 +555,11 @@ tests = [
   "expressions/integer-casts/scalar-conversions.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
   "indirect-stores/converted-result.run.c",
+  "initialization/byte-tables/exact.accept.c",
+  "initialization/index-designators/converted.run.c",
+  "initialization/short-tables/converted.accept.c",
+  "integer-elements/narrow.run.c",
+  "integer-elements/wide.run.c",
   "integer-initializers/conversions.run.c",
   "narrow-abi/c-caller.run.c",
   "narrow-abi/c-provider.run.c",
@@ -514,8 +567,13 @@ tests = [
   "narrow-locals/character-promotion.run.c",
   "narrow-locals/short-promotion.run.c",
   "string-compare/automatic-promotion.run.c",
+  "switch-ice/converted-duplicate.reject.c",
   "switch/unsigned-case.run.c",
+  "typedef-casts/precedence.run.c",
+  "typedef-casts/qualified.run.c",
   "update-values/narrow-wrap.run.c",
+  "writable-arrays/local-access.run.c",
+  "writable-arrays/mixed.run.c",
 ]
 
 [[clauses]]
@@ -590,6 +648,9 @@ tests = [
   "indirect-stores/const-compound.reject.c",
   "indirect-stores/const-index.reject.c",
   "indirect-stores/const-indirection.reject.c",
+  "integer-elements/discard-const.reject.c",
+  "integer-elements/qualified.accept.c",
+  "integer-elements/wide.run.c",
   "narrow-locals/const-bool.reject.c",
   "narrow-locals/const-short.reject.c",
   "narrow-locals/qualified-casts.run.c",
@@ -623,6 +684,9 @@ tests = [
   "null-values/nonconstant-comparison.reject.c",
   "null-values/nonzero-argument.reject.c",
   "null-values/qualified-calls.run.c",
+  "pointer-conditional/null.run.c",
+  "pointer-conditional/object-void.run.c",
+  "pointer-conditional/runtime-zero.reject.c",
   "pointer-results/conversions.run.c",
   "pointer-results/lost-const.reject.c",
   "pointer-stores/grouped-null.run.c",
@@ -711,6 +775,8 @@ owner = 3418
 related = [3423]
 tests = [
   "bit-precise/literal-suffix-type.accept.c",
+  "initialization/short-tables/converted.accept.c",
+  "initialization/short-tables/exact.accept.c",
 ]
 
 [[clauses]]
@@ -757,6 +823,9 @@ scope = "leaf"
 owner = 3418
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "expressions/fixed-char-array/arrays.run.c",
+  "expressions/fixed-char-array/composite.run.c",
+  "expressions/fixed-char-array/short.reject.c",
   "expressions/fixed-string-arguments/embedded-units.run.c",
   "expressions/fixed-string-arguments/integer-pointer.reject.c",
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
@@ -810,6 +879,8 @@ title = "Primary expressions"
 scope = "preamble"
 owner = 3421
 tests = [
+  "block-typedefs/expression.reject.c",
+  "block-typedefs/hidden-value.reject.c",
   "expressions/loop-comma/unknown-later-target.reject.c",
   "for-loops/body-local-in-step.reject.c",
   "for-loops/expired-for-index.reject.c",
@@ -824,6 +895,9 @@ tests = [
   "sizeof-alias/later-name.reject.c",
   "sizeof-alias/missing-name.reject.c",
   "static-assertions/skipped-undeclared.reject.c",
+  "switch-ice/skipped-name.reject.c",
+  "typedef-casts/block.run.c",
+  "typedef-casts/parameter.run.c",
 ]
 
 [[clauses]]
@@ -847,6 +921,7 @@ tests = [
   "expressions/generic/generic-selected.run.c",
   "expressions/generic/generic-unevaluated-division.run.c",
   "expressions/generic/generic-unselected-assignment-constraint.reject.c",
+  "typedef-casts/qualified.run.c",
 ]
 
 [[clauses]]
@@ -878,6 +953,8 @@ tests = [
   "indirect-stores/counted-store.run.c",
   "indirect-stores/indexed-result.run.c",
   "indirect-stores/simple-counted.run.c",
+  "integer-elements/narrow.run.c",
+  "integer-elements/write-const.reject.c",
   "procedural/binary-search.run.c",
   "procedural/histogram.run.c",
   "procedural/insertion-sort.run.c",
@@ -893,6 +970,7 @@ tests = [
   "unary-address/one-past.run.c",
   "unary-address/single-index.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
+  "writable-arrays/local-access.run.c",
 ]
 
 [[clauses]]
@@ -913,6 +991,10 @@ tests = [
   "index-update/signed-index-stores.run.c",
   "index-update/signed-to-unsigned-argument.reject.c",
   "index-update/unsigned-to-signed-argument.reject.c",
+  "integer-elements/discard-const.reject.c",
+  "integer-elements/qualified.accept.c",
+  "integer-elements/rank.reject.c",
+  "integer-elements/wide.run.c",
   "narrow-abi/c-caller.run.c",
   "narrow-abi/c-provider.run.c",
   "narrow-abi/missing-argument.reject.c",
@@ -921,6 +1003,8 @@ tests = [
   "null-values/nonzero-argument.reject.c",
   "null-values/nullptr-to-int.reject.c",
   "null-values/qualified-calls.run.c",
+  "pointer-bool/argument.reject.c",
+  "pointer-bool/calls.run.c",
   "pointer-stores/grouped-null.run.c",
   "pointer-stores/macro-arguments.run.c",
   "pointer-stores/stddef-null.run.c",
@@ -1041,6 +1125,8 @@ tests = [
   "expressions/pointer-return-guards/select.run.c",
   "expressions/pointer-return-guards/void-negation.reject.c",
   "first-native/scalar-call.run.c",
+  "initialization/byte-tables/exact.accept.c",
+  "initialization/short-tables/converted.accept.c",
 ]
 
 [[clauses]]
@@ -1051,6 +1137,8 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/array-bound.run.c",
+  "block-typedefs/static-initializer.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
@@ -1072,12 +1160,20 @@ tests = [
   "expressions/sizeof/sizeof-unevaluated-division.run.c",
   "expressions/sizeof/string-bounds.run.c",
   "expressions/value-comma/sizeof-decay.run.c",
+  "initialization/index-designators/greatest.run.c",
+  "initialization/index-designators/incomplete-size.reject.c",
+  "initialization/index-designators/self-size.run.c",
+  "initialization/index-designators/shadow-size.run.c",
+  "integer-elements/boolean.run.c",
+  "integer-elements/narrow.run.c",
+  "integer-elements/wide.run.c",
   "narrow-locals/qualified-casts.run.c",
   "sizeof-alias/earlier-chain.run.c",
   "sizeof-alias/inherited-qualification.run.c",
   "sizeof-alias/local-shadow.run.c",
   "sizeof-alias/missing-name.reject.c",
   "sizeof-alias/parameter-shadow.run.c",
+  "switch-ice/arithmetic.run.c",
   "update-values/unevaluated-update.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "variably-modified/typedef-bound-evaluation.run.c",
@@ -1089,6 +1185,7 @@ title = "Cast operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "block-typedefs/static-initializer.run.c",
   "expressions/integer-casts/indexed-character.run.c",
   "expressions/integer-casts/missing-cast-close.reject.c",
   "expressions/integer-casts/missing-cast-operand.reject.c",
@@ -1097,10 +1194,20 @@ tests = [
   "expressions/integer-casts/split-unsigned-long.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
   "narrow-locals/qualified-casts.run.c",
+  "pointer-bool/qualified.run.c",
+  "pointer-bool/selected.run.c",
   "pointer-stores/grouped-null.run.c",
   "pointer-stores/macro-arguments.run.c",
   "pointer-stores/replaced-local.run.c",
   "procedural/string-compare.run.c",
+  "switch-ice/arithmetic.run.c",
+  "typedef-casts/block.run.c",
+  "typedef-casts/boolean.run.c",
+  "typedef-casts/hidden.reject.c",
+  "typedef-casts/parameter.run.c",
+  "typedef-casts/precedence.run.c",
+  "typedef-casts/qualified.run.c",
+  "typedef-casts/void-operand.reject.c",
 ]
 
 [[clauses]]
@@ -1114,6 +1221,7 @@ tests = [
   "procedural/binary-search.run.c",
   "procedural/factorial.run.c",
   "procedural/gcd.run.c",
+  "switch-ice/arithmetic.run.c",
 ]
 
 [[clauses]]
@@ -1125,12 +1233,16 @@ tags = ["implementation-defined"]
 tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
+  "bool-compound/addition.run.c",
   "byte-range/literal-walk.run.c",
   "compound-values/difference.reject.c",
   "compound-values/offset.reject.c",
   "compound-values/pointer.run.c",
   "expressions/pointer-order/relations.run.c",
   "first-native/scalar-call.run.c",
+  "integer-elements/boolean.run.c",
+  "integer-elements/narrow.run.c",
+  "integer-elements/wide.run.c",
   "procedural/array-sum.run.c",
   "procedural/fibonacci.run.c",
   "procedural/string-length.run.c",
@@ -1139,6 +1251,7 @@ tests = [
   "string-length/integer-stride.run.c",
   "string-length/mutable-copies.run.c",
   "string-length/void-difference.reject.c",
+  "switch-ice/arithmetic.run.c",
   "unary-address/one-past.run.c",
   "update-values/pointer-results.run.c",
 ]
@@ -1162,6 +1275,7 @@ tests = [
   "expressions/shifts/wide-count-in-ice.reject.c",
   "expressions/shifts/width-count-in-ice.reject.c",
   "procedural/crc32.run.c",
+  "switch-ice/arithmetic.run.c",
 ]
 
 [[clauses]]
@@ -1232,6 +1346,7 @@ title = "Logical AND operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "constant-comma/logical.run.c",
   "expressions/assignment-values/short-circuit.run.c",
   "expressions/pointer-return-guards/int-result.run.c",
   "expressions/pointer-return-guards/short-circuit.run.c",
@@ -1241,6 +1356,7 @@ tests = [
   "procedural/binary-search.run.c",
   "procedural/insertion-sort.run.c",
   "static-assertions/skipped-operands.accept.c",
+  "switch-ice/skipped.run.c",
   "update-values/sequenced-updates.run.c",
 ]
 
@@ -1250,6 +1366,8 @@ title = "Logical OR operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "constant-comma/invalid-left.reject.c",
+  "constant-comma/logical.run.c",
   "expressions/assignment-values/short-circuit.run.c",
   "expressions/pointer-return-guards/int-result.run.c",
   "expressions/pointer-return-guards/short-circuit.run.c",
@@ -1258,6 +1376,7 @@ tests = [
   "static-assertions/evaluated-division.reject.c",
   "static-assertions/skipped-operands.accept.c",
   "static-assertions/skipped-undeclared.reject.c",
+  "switch-ice/skipped.run.c",
   "update-values/sequenced-updates.run.c",
 ]
 
@@ -1268,6 +1387,10 @@ scope = "leaf"
 owner = 3421
 tests = [
   "byte-range/partial-dynamic.run.c",
+  "constant-comma/conditional.run.c",
+  "constant-comma/invalid-right.reject.c",
+  "constant-comma/nested.run.c",
+  "constant-comma/selected.reject.c",
   "expressions/assignment-values/conditional-middle.run.c",
   "expressions/conditional/conditional-integer-ice.accept.c",
   "expressions/conditional/conditional-missing-colon-semicolon.reject.c",
@@ -1280,9 +1403,24 @@ tests = [
   "expressions/pointer-return-guards/select.run.c",
   "expressions/value-comma/conditional-middle.run.c",
   "expressions/value-comma/missing-middle.reject.c",
+  "initialization/index-designators/constant.run.c",
+  "pointer-bool/selected.run.c",
+  "pointer-conditional/const-object.reject.c",
+  "pointer-conditional/const-void.reject.c",
+  "pointer-conditional/incompatible.reject.c",
+  "pointer-conditional/non-lvalue.reject.c",
+  "pointer-conditional/nonzero.reject.c",
+  "pointer-conditional/null.run.c",
+  "pointer-conditional/object-void.run.c",
+  "pointer-conditional/runtime-zero.reject.c",
+  "pointer-conditional/selected.run.c",
   "procedural/crc32.run.c",
   "procedural/string-compare.run.c",
   "static-assertions/skipped-operands.accept.c",
+  "switch-ice/evaluated.reject.c",
+  "switch-ice/nested.run.c",
+  "switch-ice/skipped-name.reject.c",
+  "switch-ice/skipped.run.c",
 ]
 
 [[clauses]]
@@ -1314,11 +1452,14 @@ tests = [
   "indirect-stores/const-index.reject.c",
   "indirect-stores/const-indirection.reject.c",
   "indirect-stores/indexed-result.run.c",
+  "integer-elements/write-const.reject.c",
   "internal-objects/write.reject.c",
   "narrow-locals/boolean-width.run.c",
   "narrow-locals/const-bool.reject.c",
   "narrow-locals/const-short.reject.c",
   "narrow-locals/short-promotion.run.c",
+  "pointer-conditional/const-object.reject.c",
+  "pointer-conditional/non-lvalue.reject.c",
   "pointer-stores/const-pointer.reject.c",
   "search/const-reversed-subscript.reject.c",
   "search/nested-assignment.run.c",
@@ -1333,6 +1474,7 @@ scope = "leaf"
 owner = 3421
 tests = [
   "atomic/core-operations.run.c",
+  "bool-compound/addition.run.c",
   "byte-range/discard-byte-const.reject.c",
   "expressions/assignment-values/converted-chain.run.c",
   "first-native/pointer-qualifier-loss.reject.c",
@@ -1347,8 +1489,16 @@ tests = [
   "indirect-stores/grouped-pointer.run.c",
   "indirect-stores/indexed-result.run.c",
   "indirect-stores/simple-counted.run.c",
+  "integer-elements/boolean.run.c",
+  "integer-elements/discard-const.reject.c",
+  "integer-elements/rank.reject.c",
   "null-values/nonzero-argument.reject.c",
   "null-values/nullptr-to-int.reject.c",
+  "pointer-bool/argument.reject.c",
+  "pointer-bool/assignment.reject.c",
+  "pointer-bool/qualified.run.c",
+  "pointer-bool/return.reject.c",
+  "pointer-bool/selected.run.c",
   "pointer-results/incompatible.reject.c",
   "pointer-results/lost-const.reject.c",
   "pointer-stores/macro-arguments.run.c",
@@ -1357,6 +1507,7 @@ tests = [
   "procedural/insertion-sort.run.c",
   "string-length/drop-const.reject.c",
   "unary-address/discarded-qualifier.reject.c",
+  "writable-arrays/local-access.run.c",
 ]
 
 [[clauses]]
@@ -1368,6 +1519,8 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
+  "bool-compound/add.reject.c",
+  "bool-compound/subtract.reject.c",
   "compound-values/chain.run.c",
   "compound-values/const.reject.c",
   "compound-values/converted.run.c",
@@ -1393,6 +1546,12 @@ title = "Comma operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "constant-comma/conditional.run.c",
+  "constant-comma/invalid-left.reject.c",
+  "constant-comma/invalid-right.reject.c",
+  "constant-comma/logical.run.c",
+  "constant-comma/nested.run.c",
+  "constant-comma/selected.reject.c",
   "expressions/assignment-values/comma-order.run.c",
   "expressions/loop-comma/call-separators.run.c",
   "expressions/loop-comma/continue-step.run.c",
@@ -1420,13 +1579,22 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/static-initializer.run.c",
+  "constant-comma/conditional.run.c",
+  "constant-comma/logical.run.c",
+  "constant-comma/nested.run.c",
+  "constant-comma/selected.reject.c",
   "expressions/conditional/conditional-integer-ice.accept.c",
   "expressions/shifts/negative-left-in-ice.reject.c",
   "expressions/shifts/shift-ice.accept.c",
   "expressions/shifts/shift-unevaluated.accept.c",
   "expressions/shifts/wide-count-in-ice.reject.c",
   "expressions/shifts/width-count-in-ice.reject.c",
+  "file-declarators/nested.run.c",
   "initialization/aggregate-designators.run.c",
+  "initialization/index-designators/constant.run.c",
+  "initialization/index-designators/nonconstant.reject.c",
+  "initialization/short-tables/converted.accept.c",
   "integer-initializers/arithmetic.run.c",
   "integer-initializers/call.reject.c",
   "integer-initializers/division.reject.c",
@@ -1441,6 +1609,13 @@ tests = [
   "static-locals/call.reject.c",
   "static-locals/parameter.reject.c",
   "static-locals/typed.run.c",
+  "switch-ice/arithmetic.run.c",
+  "switch-ice/call.reject.c",
+  "switch-ice/converted-duplicate.reject.c",
+  "switch-ice/evaluated.reject.c",
+  "switch-ice/nested.run.c",
+  "switch-ice/parameter.reject.c",
+  "switch-ice/skipped.run.c",
 ]
 
 [[clauses]]
@@ -1451,8 +1626,16 @@ owner = 3420
 tags = ["implementation-defined"]
 tests = [
   "auto-storage/trailing-comma.reject.c",
+  "block-typedefs/alias-first.reject.c",
+  "block-typedefs/chain.run.c",
+  "block-typedefs/changed.reject.c",
+  "block-typedefs/object-first.reject.c",
+  "block-typedefs/parameter.reject.c",
+  "block-typedefs/repeat.accept.c",
   "declarations/fixed-tentative-array/conflict-after-omission.reject.c",
   "declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c",
+  "declarations/short-tables/bound.reject.c",
+  "declarations/short-tables/qualifier.reject.c",
   "declarations/tentative-array/function-after-omitted-bound-array.reject.c",
   "declarations/tentative-array/function-before-omitted-bound-array.reject.c",
   "declarations/tentative-array/scalar-after-omitted-bound-array.reject.c",
@@ -1462,6 +1645,20 @@ tests = [
   "external-int/qualifier-conflict.reject.c",
   "external-int/rank-conflict.reject.c",
   "external-int/signedness-conflict.reject.c",
+  "file-declarators/conflict.reject.c",
+  "file-declarators/duplicate.reject.c",
+  "file-declarators/linkage.accept.c",
+  "file-declarators/missing.reject.c",
+  "file-declarators/mixed.run.c",
+  "file-declarators/nested.run.c",
+  "file-declarators/repeat.accept.c",
+  "file-declarators/trailing.reject.c",
+  "initialization/byte-tables/bound.reject.c",
+  "initialization/byte-tables/plain-char.reject.c",
+  "initialization/byte-tables/qualifier.reject.c",
+  "initialization/byte-tables/width.reject.c",
+  "initialization/short-tables/bound.reject.c",
+  "initialization/short-tables/qualifier.reject.c",
   "internal-objects/incompatible.reject.c",
   "internal-objects/qualifiers.reject.c",
   "loop-scope/same-block-redeclaration.reject.c",
@@ -1517,6 +1714,8 @@ tests = [
   "expressions/sizeof/incompatible-specifiers.reject.c",
   "expressions/sizeof/integer-names.run.c",
   "narrow-locals/unsigned-bool.reject.c",
+  "typedef-casts/rank.reject.c",
+  "typedef-casts/signedness.reject.c",
   "typedef-chain/hidden-parameter-type.reject.c",
   "typedef-chain/unknown-base.reject.c",
 ]
@@ -1606,6 +1805,8 @@ title = "General"
 scope = "leaf"
 owner = 3420
 tests = [
+  "file-declarators/mixed.run.c",
+  "file-declarators/repeat.accept.c",
   "first-native/cxx-reference-declarator.reject.c",
 ]
 
@@ -1636,6 +1837,7 @@ related = [3420]
 tags = ["unspecified", "conditional"]
 note = "Automatic-storage VLA objects are conditional. Variably modified types and parameter declarations adjusted to pointers remain required. See 6.10.10.4."
 tests = [
+  "block-typedefs/array-bound.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
@@ -1644,12 +1846,33 @@ tests = [
   "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
   "declarations/fixed-tentative-array/shared.run.c",
   "declarations/fixed-tentative-array/zero-bound.reject.c",
+  "declarations/short-tables/bound.reject.c",
+  "declarations/short-tables/direct.accept.c",
+  "declarations/short-tables/incomplete.reject.c",
+  "declarations/short-tables/qualifier.reject.c",
+  "declarations/short-tables/repeated.accept.c",
+  "declarations/short-tables/zero.reject.c",
   "declarations/tentative-array/incomplete-size.reject.c",
   "declarations/tentative-array/omitted-bound-array-declaration-only.accept.c",
   "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
+  "expressions/fixed-char-array/arrays.run.c",
+  "expressions/fixed-char-array/composite.run.c",
   "expressions/static-uint-array/negative-bound.reject.c",
+  "fixed-parameters/zero-definition.reject.c",
+  "fixed-parameters/zero-prototype.reject.c",
+  "initialization/byte-tables/bound.reject.c",
+  "initialization/byte-tables/plain-char.reject.c",
+  "initialization/byte-tables/qualifier.reject.c",
+  "initialization/byte-tables/width.reject.c",
+  "initialization/file-scope-empty-arrays/incompatible-prior-bound.reject.c",
+  "initialization/file-scope-empty-arrays/prior-unsigned-composite.accept.c",
+  "initialization/index-designators/converted.run.c",
+  "initialization/index-designators/greatest.run.c",
+  "initialization/index-designators/incomplete-size.reject.c",
+  "initialization/short-tables/bound.reject.c",
+  "initialization/short-tables/qualifier.reject.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "variably-modified/file-scope-vm-pointer.reject.c",
   "variably-modified/static-vla-object.reject.c",
@@ -1663,6 +1886,10 @@ scope = "leaf"
 owner = 3420
 tests = [
   "first-native/empty-parameter-list.reject.c",
+  "fixed-parameters/adjusted.run.c",
+  "fixed-parameters/conflicting.reject.c",
+  "fixed-parameters/const-element.reject.c",
+  "fixed-parameters/signatures.accept.c",
   "narrow-abi/plain-vs-signed.reject.c",
   "narrow-abi/plain-vs-unsigned.reject.c",
   "narrow-abi/promoted-prototype.reject.c",
@@ -1690,6 +1917,9 @@ tests = [
   "expressions/sizeof/incomplete-void-sizeof.reject.c",
   "expressions/sizeof/integer-names.run.c",
   "expressions/sizeof/named-declarator-sizeof.reject.c",
+  "typedef-casts/qualified.run.c",
+  "typedef-casts/rank.reject.c",
+  "typedef-casts/signedness.reject.c",
 ]
 
 [[clauses]]
@@ -1699,10 +1929,23 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/chain.run.c",
+  "block-typedefs/expression.reject.c",
+  "block-typedefs/object.run.c",
+  "block-typedefs/repeat.accept.c",
+  "block-typedefs/restore.run.c",
+  "declarations/short-tables/aliases.accept.c",
+  "declarations/short-tables/repeated.accept.c",
+  "initialization/byte-tables/partial.accept.c",
+  "initialization/byte-tables/repeated.accept.c",
+  "initialization/short-tables/partial.accept.c",
   "pointer-typedef/read-through-alias.run.c",
   "pointer-typedef/repeated-aliases.accept.c",
   "sizeof-alias/earlier-chain.run.c",
   "sizeof-alias/inherited-qualification.run.c",
+  "typedef-casts/boolean.run.c",
+  "typedef-casts/precedence.run.c",
+  "typedef-casts/qualified.run.c",
   "typedef-chain/changed-qualification.reject.c",
   "typedef-chain/changed-signedness.reject.c",
   "typedef-chain/const-parameter-store.reject.c",
@@ -1735,24 +1978,66 @@ tests = [
   "auto-storage/missing-initializer.reject.c",
   "auto-storage/mixed-declarators.run.c",
   "auto-storage/pointer-and-array.run.c",
+  "block-typedefs/array-bound.run.c",
+  "block-typedefs/static-initializer.run.c",
   "byte-range/byte-conversion.run.c",
   "byte-range/partial-dynamic.run.c",
+  "constant-comma/conditional.run.c",
+  "constant-comma/logical.run.c",
+  "constant-comma/nested.run.c",
+  "expressions/fixed-char-array/arrays.run.c",
+  "expressions/fixed-char-array/composite.run.c",
+  "expressions/fixed-char-array/prior-short.reject.c",
+  "expressions/fixed-char-array/short.reject.c",
   "expressions/static-uint-array/bare.reject.c",
   "expressions/static-uint-array/excess.reject.c",
   "expressions/static-uint-array/parameter.reject.c",
   "expressions/static-uint-array/static-uint-array.run.c",
   "expressions/static-uint-array/values.run.c",
   "external-int/initialized.run.c",
+  "file-declarators/mixed.run.c",
+  "file-declarators/nested.run.c",
   "first-native/pointer-roundtrip.run.c",
   "index-update/signed-index-stores.run.c",
   "index-update/unsigned-index-updates.run.c",
   "initialization/aggregate-designators.run.c",
   "initialization/array-designators.run.c",
+  "initialization/byte-tables/doubled-comma.reject.c",
+  "initialization/byte-tables/exact.accept.c",
+  "initialization/byte-tables/excess.reject.c",
+  "initialization/byte-tables/partial.accept.c",
   "initialization/empty-incomplete-array.reject.c",
   "initialization/empty-initializer.run.c",
+  "initialization/file-scope-empty-arrays/explicit-zero-layout.accept.c",
+  "initialization/file-scope-empty-arrays/later-bound.reject.c",
+  "initialization/file-scope-empty-arrays/prior-unsigned-composite.accept.c",
+  "initialization/index-designators/constant.run.c",
+  "initialization/index-designators/converted.run.c",
+  "initialization/index-designators/excess.reject.c",
+  "initialization/index-designators/greatest.run.c",
+  "initialization/index-designators/incomplete-size.reject.c",
+  "initialization/index-designators/missing-bracket.reject.c",
+  "initialization/index-designators/missing-equals.reject.c",
+  "initialization/index-designators/negative.reject.c",
+  "initialization/index-designators/nonconstant.reject.c",
+  "initialization/index-designators/outside.reject.c",
+  "initialization/index-designators/repeated.run.c",
+  "initialization/index-designators/self-size.run.c",
+  "initialization/index-designators/shadow-size.run.c",
   "initialization/nonconstant-array-designator.reject.c",
   "initialization/out-of-bounds-designator.reject.c",
+  "initialization/short-tables/converted.accept.c",
+  "initialization/short-tables/doubled-comma.reject.c",
+  "initialization/short-tables/exact.accept.c",
+  "initialization/short-tables/excess.reject.c",
+  "initialization/short-tables/leading-comma.reject.c",
+  "initialization/short-tables/missing-comma.reject.c",
+  "initialization/short-tables/partial.accept.c",
+  "initialization/short-tables/repeated.accept.c",
   "initialization/unknown-member-designator.reject.c",
+  "integer-elements/boolean.run.c",
+  "integer-elements/narrow.run.c",
+  "integer-elements/wide.run.c",
   "integer-initializers/arithmetic.run.c",
   "integer-initializers/call.reject.c",
   "integer-initializers/conversions.run.c",
@@ -1761,6 +2046,8 @@ tests = [
   "integer-initializers/external.run.c",
   "integer-initializers/skipped-name.reject.c",
   "integer-initializers/skipped.run.c",
+  "pointer-bool/qualified.run.c",
+  "pointer-bool/selected.run.c",
   "pointer-stores/const-pointer.reject.c",
   "pointer-stores/grouped-null.run.c",
   "pointer-stores/initialized-const.run.c",
@@ -1782,6 +2069,12 @@ tests = [
   "string-length/too-short.reject.c",
   "typed-objects/zero-reads.run.c",
   "unary-address/discarded-qualifier.reject.c",
+  "writable-arrays/composite.accept.c",
+  "writable-arrays/excess.reject.c",
+  "writable-arrays/local-access.run.c",
+  "writable-arrays/missing.reject.c",
+  "writable-arrays/mixed.run.c",
+  "writable-arrays/separator.reject.c",
 ]
 
 [[clauses]]
@@ -1899,6 +2192,8 @@ title = "Compound statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "block-typedefs/object.run.c",
+  "block-typedefs/restore.run.c",
   "switch/final-labels.run.c",
 ]
 
@@ -1937,6 +2232,14 @@ owner = 3419
 tests = [
   "expressions/pointer-return-guards/switch.reject.c",
   "first-native/control-flow.run.c",
+  "switch-ice/arithmetic.run.c",
+  "switch-ice/call.reject.c",
+  "switch-ice/converted-duplicate.reject.c",
+  "switch-ice/evaluated.reject.c",
+  "switch-ice/nested.run.c",
+  "switch-ice/parameter.reject.c",
+  "switch-ice/skipped-name.reject.c",
+  "switch-ice/skipped.run.c",
   "switch/converted-duplicate.reject.c",
   "switch/dispatch.run.c",
   "switch/duplicate-default.reject.c",
@@ -2080,6 +2383,10 @@ tests = [
   "narrow-abi/bare-return.reject.c",
   "narrow-abi/c-provider.run.c",
   "narrow-abi/nested-conversions.run.c",
+  "pointer-bool/calls.run.c",
+  "pointer-bool/return.reject.c",
+  "pointer-conditional/const-void.reject.c",
+  "pointer-conditional/object-void.run.c",
   "pointer-results/conversions.run.c",
   "pointer-results/forward.run.c",
   "pointer-results/incompatible.reject.c",
@@ -2098,6 +2405,9 @@ owner = 3420
 tests = [
   "external-int/duplicate-definition.reject.c",
   "first-native/link/c-to-c",
+  "initialization/byte-tables/duplicate.reject.c",
+  "initialization/file-scope-empty-arrays/duplicate-definition.reject.c",
+  "initialization/short-tables/duplicate.reject.c",
   "internal-objects/duplicate.reject.c",
 ]
 
@@ -2122,6 +2432,10 @@ tests = [
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
   "declarations/fixed-tentative-array/shared.run.c",
+  "declarations/short-tables/aliases.accept.c",
+  "declarations/short-tables/direct.accept.c",
+  "declarations/short-tables/incomplete.reject.c",
+  "declarations/short-tables/repeated.accept.c",
   "declarations/tentative-array/cpp-peer.run.c",
   "declarations/tentative-array/incomplete-size.reject.c",
   "declarations/tentative-array/omitted-bound-array-c-peer.run.c",
@@ -2134,6 +2448,18 @@ tests = [
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
   "external-int/tentative.run.c",
+  "file-declarators/duplicate.reject.c",
+  "file-declarators/linkage.accept.c",
+  "file-declarators/mixed.run.c",
+  "file-declarators/repeat.accept.c",
+  "initialization/byte-tables/duplicate.reject.c",
+  "initialization/byte-tables/repeated.accept.c",
+  "initialization/byte-tables/tentative.accept.c",
+  "initialization/file-scope-empty-arrays/definition-after-tentative.accept.c",
+  "initialization/file-scope-empty-arrays/duplicate-definition.reject.c",
+  "initialization/file-scope-empty-arrays/explicit-zero-layout.accept.c",
+  "initialization/short-tables/duplicate.reject.c",
+  "initialization/short-tables/repeated.accept.c",
   "integer-initializers/empty.run.c",
   "internal-objects/duplicate.reject.c",
   "internal-objects/initialized.run.c",
@@ -2144,6 +2470,8 @@ tests = [
   "typed-objects/extern-only.accept.c",
   "typed-objects/shared-storage.run.c",
   "typed-objects/zero-reads.run.c",
+  "writable-arrays/composite.accept.c",
+  "writable-arrays/mixed.run.c",
 ]
 
 [[clauses]]
