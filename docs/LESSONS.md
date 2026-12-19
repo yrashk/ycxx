@@ -2883,6 +2883,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     from the fixture directory.
   - Learned on #2712.
 
+- **Preprocessed source can resemble a diagnostic.** A C23 external test's expanded text can
+  contain a file-and-line error spelling. Use the compiler's stderr to classify a rejected
+  preprocessing request. Keep stdout and the exact upstream options in the transcript. Separate
+  header-version disagreements from core language results when recording the case. Learned on
+  #3426.
+
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
   bug was silent: a class with virtual bases dropped its virtual bases' empty subobjects as a
   member, so a later `[[no_unique_address]] E` shared an address and nothing failed. The fix
