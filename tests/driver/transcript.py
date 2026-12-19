@@ -9,7 +9,7 @@ Every command a test runs is recorded, whether the test passes or not, as
 and every check the driver makes as `[check: ...]` lines, so that a passing test shows exactly
 how it was run and what it was compared with, and a failing one can be rerun by hand.
 """
-import os, selectors, shlex, signal, subprocess, threading, time
+import os, select, selectors, shlex, signal, subprocess, threading, time
 from dataclasses import dataclass
 
 from .toolchain import first_error
@@ -43,6 +43,48 @@ class Run:
     stderr: str
     secs: float
     combined: bytes = b''
+    lifecycle_error: bool = False
+
+
+def _wait_leader(proc, deadline, timeout):
+    """Observe exit without releasing the group leader's PID."""
+    if hasattr(os, 'waitid') and hasattr(os, 'WNOWAIT'):
+        delay = .001
+        while not os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, .05)
+    else:  # Darwin Python does not expose waitid.
+        with select.kqueue() as queue:
+            event = select.kevent(proc.pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
+                                  fflags=select.KQ_NOTE_EXIT)
+            try:
+                events = queue.control([event], 1, max(0, deadline - time.monotonic()))
+            except ProcessLookupError:  # exited before registration
+                return
+            if not events:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+
+
+def _group_has_children(leader):
+    # A process can close both output descriptors before forking. Check
+    # after the leader exits, while the group ID still belongs to this run.
+    if hasattr(select, 'kqueue'):
+        listing = subprocess.check_output(['/bin/ps', '-ax', '-o', 'pid=,pgid='],
+                                          env={'LC_ALL': 'C'}, timeout=5)
+        return any(int(group) == leader and int(pid) != leader
+                   for pid, group in (line.split() for line in listing.splitlines()))
+    with os.scandir('/proc') as entries:
+        for entry in entries:
+            if entry.name.isdecimal() and (pid := int(entry.name)) != leader:
+                try:
+                    if os.getpgid(pid) == leader:
+                        return True
+                except ProcessLookupError:
+                    continue
+    return False
 
 
 def _bounded_output(proc, timeout, limit):
@@ -61,14 +103,17 @@ def _bounded_output(proc, timeout, limit):
                     break
                 data.extend(chunk)
                 if len(data) > limit:
-                    _killpg(proc.pid)
-                    break
-        proc.wait(timeout=max(0, deadline - time.monotonic()))
-    except BaseException:
-        _killpg(proc.pid)
+                    return bytes(data), False
+        _wait_leader(proc, deadline, timeout)
+        return bytes(data), _group_has_children(proc.pid)
+    finally:
+        # Own teardown on success, excess output, timeout and cancellation.
+        # Never signal a group after reaping its leader. The isolated outer
+        # runner remains responsible for processes that leave the group.
+        with _lock:
+            _live.discard(proc.pid)
+            _killpg(proc.pid)
         proc.wait()
-        raise
-    return bytes(data)
 
 
 class Transcript:
@@ -112,12 +157,15 @@ class Transcript:
             if _stopping:  # interrupted between the check and Popen
                 _killpg(proc.pid)
         combined = b''
+        lifecycle_error = False
         try:
             if combined_limit is None:
                 stdout, stderr = proc.communicate(timeout=timeout)
             else:
                 stdout = stderr = ''
-                combined = _bounded_output(proc, timeout, combined_limit)
+                combined, lifecycle_error = _bounded_output(proc, timeout, combined_limit)
+                if lifecycle_error:
+                    self.note('[check: process group outlived its leader]')
         except subprocess.TimeoutExpired:
             if combined_limit is None:
                 _killpg(proc.pid)
@@ -126,8 +174,9 @@ class Transcript:
             self.steps.append(f'{step} TIMEOUT')
             return Run(None, stdout or '', '', time.monotonic() - t0)
         finally:
-            with _lock:
-                _live.discard(proc.pid)
+            if combined_limit is None:
+                with _lock:
+                    _live.discard(proc.pid)
         p = subprocess.CompletedProcess(proc.args, proc.returncode, stdout or '', stderr or '')
         secs = time.monotonic() - t0
         if self.first_error is None and p.returncode == 1 and p.args[0] == self.diagnostic_compiler:
@@ -142,7 +191,7 @@ class Transcript:
             self.text.append(p.stdout if p.stdout.endswith('\n') else p.stdout + '\n')
         if p.stderr:
             self.text.append(p.stderr if p.stderr.endswith('\n') else p.stderr + '\n')
-        return Run(p.returncode, p.stdout, p.stderr, secs, combined)
+        return Run(p.returncode, p.stdout, p.stderr, secs, combined, lifecycle_error)
 
     def output(self):
         return ''.join(self.text)
