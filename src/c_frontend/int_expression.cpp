@@ -338,6 +338,7 @@ private:
             case E::invalid_pointer_compound:
             case E::invalid_pointer_conditional:
             case E::invalid_pointer_order:
+            case E::invalid_boolean_pointer_compound:
             case E::invalid_update_target:
             case E::expected_generic_open_paren:
             case E::expected_generic_comma:
@@ -986,8 +987,11 @@ private:
         converted = value->node;
       } else if (target.op == A::add && boolean_destination(type) && ast::is_pointer(in_, value->type) &&
                  !ast::is_void(in_, ast::pointee_of(in_, value->type))) {
-        // N3096 §§6.5.6, 6.5.16.2. For b += p the old bool is
+        // N3096 §6.5.16.2/1 excludes a pointer RHS here. Both peers
+        // apply /4 despite that constraint. For b += p the old bool is
         // the offset. Only the resulting pointer converts back to bool.
+        if (!calls_ || calls_->compatibility == ast::Compatibility::spec)
+          return failure_at(target.operator_at, invalid_boolean_pointer_compound);
         const auto base = pointer_value(*value);
         computation = base.type;
         converted = base.node;

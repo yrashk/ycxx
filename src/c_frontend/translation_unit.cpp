@@ -89,6 +89,7 @@ bool invalid_constant_operand(IntExpressionProblem problem) {
     case invalid_assignment_target:
     case invalid_pointer_compound:
     case invalid_pointer_order:
+    case invalid_boolean_pointer_compound:
     case invalid_pointer_conditional:
     case invalid_update_target:
     case incomplete_sizeof_type: return true;
@@ -855,6 +856,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::invalid_pointer_conditional)
       return "C conditional requires compatible pointers, an object and void pointer pair, "
              "or a pointer and a null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_boolean_pointer_compound)
+      return "C += requires an arithmetic right operand for a bool destination";
     if (*problem == IntExpressionProblem::invalid_pointer_order)
       return "C relational comparison requires pointers to compatible object types";
     if (*problem == IntExpressionProblem::nonzero_pointer_comparison)

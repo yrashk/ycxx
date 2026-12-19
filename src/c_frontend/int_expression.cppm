@@ -49,6 +49,7 @@ enum class IntExpressionProblem {
   incomplete_sizeof_type,
   nonzero_pointer_comparison,
   invalid_pointer_order,
+  invalid_boolean_pointer_compound,
   invalid_pointer_conditional,
   nonzero_null_pointer_cast,
   nonzero_pointer_assignment,
@@ -124,6 +125,7 @@ struct IntCallContext {
   std::optional<LookupIntObject> lookup_object = std::nullopt;
   // Apply assignment conversion to the complete scalar initializer or return operand.
   std::optional<ast::QualType> destination = std::nullopt;
+  ast::Compatibility compatibility = ast::Compatibility::spec;
 };
 
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
