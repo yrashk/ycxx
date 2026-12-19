@@ -514,6 +514,7 @@ title = "Boolean type"
 scope = "leaf"
 owner = 3421
 tests = [
+  "bool-compound/addition.run.c",
   "compound-values/converted.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
   "first-native/boolean-short-circuit.run.c",
@@ -1219,6 +1220,7 @@ tags = ["implementation-defined"]
 tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
+  "bool-compound/addition.run.c",
   "byte-range/literal-walk.run.c",
   "compound-values/difference.reject.c",
   "compound-values/offset.reject.c",
@@ -1452,6 +1454,7 @@ scope = "leaf"
 owner = 3421
 tests = [
   "atomic/core-operations.run.c",
+  "bool-compound/addition.run.c",
   "byte-range/discard-byte-const.reject.c",
   "expressions/assignment-values/converted-chain.run.c",
   "first-native/pointer-qualifier-loss.reject.c",
@@ -1495,6 +1498,8 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
+  "bool-compound/add.reject.c",
+  "bool-compound/subtract.reject.c",
   "compound-values/chain.run.c",
   "compound-values/const.reject.c",
   "compound-values/converted.run.c",

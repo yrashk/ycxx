@@ -146,7 +146,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // the duration of one expression.
   const auto call_context = [&] {
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
-                          LookupTypedef{visible_typedef}, lookup_object};
+                          LookupTypedef{visible_typedef}, lookup_object, std::nullopt,
+                          statics ? statics->compatibility : ast::Compatibility::spec};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call};

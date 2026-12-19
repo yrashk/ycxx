@@ -89,6 +89,7 @@ bool invalid_constant_operand(IntExpressionProblem problem) {
     case invalid_assignment_target:
     case invalid_pointer_compound:
     case invalid_pointer_order:
+    case invalid_boolean_pointer_compound:
     case invalid_pointer_conditional:
     case invalid_update_target:
     case incomplete_sizeof_type: return true;
@@ -204,7 +205,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Builder builder(in, &scratch);
     // Use the declaration's visible type names without admitting evaluated
     // object reads or calls into the closed constant expression.
-    const IntCallContext scope{.lookup_typedef = aliases};
+    const IntCallContext scope{.lookup_typedef = aliases, .compatibility = compatibility};
     const auto expression = analyze_int_expression(in, builder, target, region, start, end,
                                                    std::nullopt, &scope, ExpressionUse::integer_constant);
     if (!expression)
@@ -285,7 +286,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!object) return std::nullopt;
     return ast::DeclRef{{in.canonical(object->type), ast::ValueCategory::lvalue, 0}, object->entity};
   };
-  const IntCallContext assertion_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object};
+  const IntCallContext assertion_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
+                                        .compatibility = compatibility};
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
     if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
@@ -855,6 +857,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::invalid_pointer_conditional)
       return "C conditional requires compatible pointers, an object and void pointer pair, "
              "or a pointer and a null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_boolean_pointer_compound)
+      return "C += requires an arithmetic right operand for a bool destination";
     if (*problem == IntExpressionProblem::invalid_pointer_order)
       return "C relational comparison requires pointers to compatible object types";
     if (*problem == IntExpressionProblem::nonzero_pointer_comparison)

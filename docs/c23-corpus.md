@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 539 C23 cases under `tests/own/c23`
-(13 preprocessing, 46 acceptance, 251 rejection and 229 execution) and 33
+The [standalone runner][#3502] discovers 542 C23 cases under `tests/own/c23`
+(13 preprocessing, 46 acceptance, 253 rejection and 230 execution) and 34
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 537 distinct fixtures to 97 clause entries. These include
-535 standalone C cases and two multi-source directories,
+The inventory maps 540 distinct fixtures to 97 clause entries. These include
+538 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -131,6 +131,13 @@ initializers, assignments, casts, arguments and returns. The rejection cases
 check implicit conversions to other integer types (N3096 §§6.3.1.2, 6.5.2.2,
 6.5.4, 6.5.16.1, 6.7.10 and 6.8.6.4, N3220 §§6.3.1.2, 6.5.3.3, 6.5.5,
 6.5.17.2, 6.7.11 and 6.8.7.5).
+
+The [compound assignment fixtures](../tests/own/c23/bool-compound) check
+`b = b + p` for a boolean `b` and a pointer `p`. The draft constraints reject
+both `b += p` and `b -= p` (N3096 §6.5.16.2p1, N3220 §6.5.17.3p1).
+GCC and Clang accept `b += p`, so that rejection is an expected failure
+on both peers. The [native peer test](../tests/daemon/c23_native_peers.py)
+checks this extension and single evaluation of the indexed left operand.
 
 The [pointer conditional fixtures](../tests/own/c23/pointer-conditional)
 check which operand runs and how the result type accounts for null pointer
