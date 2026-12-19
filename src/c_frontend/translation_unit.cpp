@@ -982,7 +982,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)
       return "C sizeof currently supports integers, object pointers and fixed array expressions";
     if (*problem == IntExpressionProblem::unsupported_body_int_cast_type)
-      return "C casts currently support integers and zero cast to void *";
+      return "C casts currently support integers, discarded values and zero cast to void *";
     if (*problem == IntExpressionProblem::expected_conditional_colon)
       return "expected ':' after the middle operand of C '?:'";
     if (*problem == IntExpressionProblem::nested_too_deeply) return "C expression nested too deeply";

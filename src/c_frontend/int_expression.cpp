@@ -112,7 +112,7 @@ public:
       ++frames_;
       auto result = assignment(depth, true);
       --frames_;
-      if (!result || (result->direct_call() && complete())) return result;
+      if (!result || ((result->direct_call() || ast::is_void(in_, result->type)) && complete())) return result;
       // A parenthesized assignment or update retains its grouping.
       auto node = result->node;
       while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
@@ -846,8 +846,9 @@ private:
           ++next;
         } else {
           const auto base = ast::builtin_of(in_, destination);
-          if (!base || !ast::is_integral(*base)) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
-          // The cast produces an integer value, never a qualified lvalue
+          if (!base || (!ast::is_integral(*base) && *base != ast::Builtin::void_))
+            return failure_at(pos_ + 1, unsupported_body_int_cast_type);
+          // The cast does not produce a qualified lvalue
           // (N3096 §§6.3.2.1, 6.5.4). Keep the written extent below.
           destination = ast::without_cv(destination);
         }
@@ -898,6 +899,18 @@ private:
         const ast::Unary address{info, ast::UnaryOp::address_of, {operand->node, operand_at - at}};
         operand = IntExpression{builder_.add(address, pos_ - at), type};
         continue;
+      }
+      if (cast && ast::is_void(in_, casts.back().type)) {
+        // N3096 §§6.3.2.2, 6.5.4, 6.5.17 and 6.8.3. Accept a discard
+        // only at the root of a statement operation or before an expression
+        // comma. Argument separators never make a void argument valid.
+        const bool statement = discarded_root_ == at && (kind() == Tk::eof || kind() == Tk::comma);
+        const bool sequence = comma_start_ == at && kind() == Tk::comma;
+        if (constant_ || !(statement || sequence))
+          return failure_at(at + 1, IntExpressionProblem::unsupported_body_int_cast_type);
+        const auto type = casts.back().type;
+        const auto node = scalar_conversion(builder_, *operand, type, ast::ConversionKind::to_void, operand_at - at);
+        return IntExpression{node, type};
       }
       const bool boolean_cast = cast && boolean_destination(casts.back().type);
       if (is_nullptr(*operand) && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
@@ -1074,11 +1087,9 @@ private:
       // Both operands undergo value conversion without integer promotion.
       // C never propagates the RHS lvalue or a pre-decay array through comma.
       auto discarded = left->node;
-      if (!ast::is_void(in_, left->type)) {
-        const auto lhs = convert_int_expression(builder_, *left, ast::without_cv(left->type));
-        discarded = builder_.add(ast::builtin_conversion(lhs, ast::ConversionKind::to_void,
-                                 ast::builtin(in_, ast::Builtin::void_)), comma - begin);
-      }
+      if (!ast::is_void(in_, left->type))
+        discarded = scalar_conversion(builder_, *left, ast::builtin(in_, ast::Builtin::void_),
+                                      ast::ConversionKind::to_void);
       const auto type = ast::without_cv(right->type);
       const auto rhs = ast::is_void(in_, type) ? right->node : convert_int_expression(builder_, *right, type);
       const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
