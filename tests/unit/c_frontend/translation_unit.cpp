@@ -1592,6 +1592,33 @@ void file_scope_tentative_int_arrays() {
             object.first_bound && unit.region.site(*object.first_bound).offset == bound_site &&
             definition.value_or(std::string_view::npos) == tentative_site, text);
     }
+    // N3096 §§6.7.10 and 6.9.2. An explicit empty definition
+    // records its own site even though no constant payload is needed.
+    for (const std::string_view text : {"int rows[3] = {};",
+                                        "extern int rows[3] = {}; extern int rows[];",
+                                        "extern int rows[3]; int rows[] = {}; extern int rows[];"}) {
+      const auto unit = pp::preprocess(session, text, file);
+      const auto analyzed = analyze(unit.region);
+      check(unit.diags.empty() && analyzed && analyzed->objects.size() == 1, text);
+      if (!analyzed || analyzed->objects.size() != 1) continue;
+      const auto& object = analyzed->objects.front();
+      check(object.type == fixed && object.first_bound == object.first_token && !object.first_tentative &&
+            object.initializer && object.initializer->value == ast::ConstId::none &&
+            unit.region.site(object.initializer->definition_token).offset == text.rfind("rows", text.find('=')), text);
+    }
+    for (const auto& [text, expected] : std::array{
+             std::pair{std::string_view{"extern int rows[]; int rows[3] = {}; int rows[] = {};"},
+                       Problem::duplicate_initialized_object},
+             std::pair{std::string_view{"extern int rows[]; extern int rows[3]; int rows[4] = {};"},
+                       Problem::incompatible_object_type}}) {
+      const auto unit = pp::preprocess(session, text, file);
+      const auto rejected = analyze(unit.region);
+      const auto* reason = rejected ? nullptr : std::get_if<Problem>(&rejected.error().failure);
+      check(reason && *reason == expected && rejected.error().previous &&
+            unit.region.site(rejected.error().at.offset).offset == text.rfind("rows") &&
+            unit.region.site(rejected.error().previous->offset).offset == text.find("rows", text.find(';')), text);
+    }
+
     // N3096 §§6.2.2, 6.2.5, 6.9.2. The storage class determines
     // linkage. The qualification belongs to the element, even through aliases.
     const auto word = ast::with_cv(ast::builtin(in, ast::Builtin::unsigned_short), ast::Cv::const_);
@@ -1706,7 +1733,7 @@ void file_scope_tentative_int_arrays() {
             conflicting.region.site(rejected.error().previous->offset).offset == text.find("rows"), text);
     }
     for (const auto& [text, token] : std::array{
-             std::pair{"int rows[3] = {};", "="}, std::pair{"static int rows[3];", "["},
+             std::pair{"static int rows[3];", "["},
              std::pair{"int rows[] = {1};", "="}, std::pair{"static int rows[];", "["},
              std::pair{"static unsigned short rows[3];", "["},
              std::pair{"const unsigned short rows[3];", "["},

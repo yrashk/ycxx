@@ -364,6 +364,88 @@ void fixed_tentative_arrays(const ast::Target& target, ast::Compatibility mode) 
         "restoring the declarations recovers the original object geometry");
 }
 
+// N3096 §§6.2.7, 6.7.10 and 6.9.2. Only a prior bound can complete
+// an array at the point of empty initialization (#3828).
+void empty_integer_array_initializer(const ast::Target& target, ast::Compatibility mode) {
+  const std::string forward = "extern unsigned int berth[4];\n";
+  const std::string tentative = "unsigned int berth[];\n";
+  const std::string definition = "unsigned int berth[] = {};\n";
+  const auto full = forward + tentative + definition;
+  const auto install = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    session.set_source(tu, "berth.c", text, "berth.o", {}, config);
+  };
+  pl::Session warm;
+  install(warm, forward);
+  const auto& first = warm.get<pl::TuSema>(tu);
+  if (first.has_errors() || first.unit.entities.size() != 1 || !first.unit.variables.empty()) {
+    check(false, "the complete unsigned extern declaration publishes a type without storage");
+    return;
+  }
+  auto& in = warm.interners();
+  const auto entity = in.entities.fp(first.unit.entities.front().id);
+  const auto complete = first.unit.entities.front().type;
+  check(complete == ast::array_of(in, target, ast::builtin(in, ast::Builtin::unsigned_int),
+                                 ast::int_value(in, target, ast::builtin(in, target.size_type), 4)),
+        "the prior declaration establishes an array of four unsigned ints");
+  install(warm, full);
+  const auto& initialized = warm.get<pl::TuSema>(tu);
+  const bool present = !initialized.has_errors() && initialized.unit.entities.size() == 1 &&
+                       initialized.unit.variables.size() == 1;
+  check(present, "one explicit empty definition reuses the compatible earlier array bound");
+  if (!present) return;
+  const bool amd64 = target.architecture == ast::Architecture::x86_64 && target.object_format == ast::ObjectFormat::elf;
+  const auto& variable = initialized.unit.variables.front();
+  check(in.entities.fp(variable.entity) == entity && variable.type == complete &&
+        variable.init == ast::ConstId::none && variable.align == 0 && variable.at &&
+        warm.byte_offset(tu, *variable.at) == full.rfind("berth"),
+        "anchor the zero-filled variable at the explicit definition");
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  if (!object || object->symbols.size() != 1 || !object->symbols.front().section) {
+    check(false, "emit a single global zero-initialized array");
+    return;
+  }
+  const auto& symbol = object->symbols.front();
+  const auto& section = object->sections[*symbol.section];
+  const auto size = 4u * target[ast::Builtin::unsigned_int].size;
+  const auto align = amd64 ? 16u : target[ast::Builtin::unsigned_int].align;
+  check(symbol.bind == ycxx::obj::binding::global && !symbol.weak && symbol.offset == 0 &&
+        (target.object_format != ast::ObjectFormat::elf || symbol.object_size == size) &&
+        section.is_zerofill() && section.bytes.empty() && section.zerofill_size == size &&
+        (std::uint32_t{1} << section.align_log2) == align,
+        "emit the full array extent in writable zero-fill storage");
+  pl::Session cold;
+  install(cold, full);
+  check(cold.get<pl::Tu>({tu}).object == object, "cold compilation produces the same zero-fill array object");
+
+  install(warm, tentative + definition + forward);
+  const auto& failed = warm.get<pl::TuFront>(tu);
+  check(failed.has_errors() && failed.messages.size() == 1 && failed.messages.front().source &&
+        failed.messages.front().source->first.line == 2 &&
+        failed.messages.front().text == "an incomplete C array cannot have an empty initializer" &&
+        failed.messages.front().source->first.column == definition.find('{') + 1 && !warm.get<pl::Tu>({tu}).object,
+        "a later complete bound cannot repair the incomplete array at its initializer");
+  const std::string computed_bound = "unsigned int berth[1 + 1] = {};\n";
+  install(warm, computed_bound);
+  const auto& unsupported = warm.get<pl::TuFront>(tu);
+  check(unsupported.has_errors() && unsupported.messages.size() == 1 && unsupported.messages.front().source &&
+        unsupported.messages.front().source->first.column == computed_bound.find('+') + 1 &&
+        unsupported.messages.front().text == "C object arrays currently require one integer literal bound",
+        "identify the unsupported bound expression without describing a different declarator");
+  const auto oversized = "extern unsigned int berth[67108865];\n" + definition;
+  install(warm, oversized);
+  const auto& limited = warm.get<pl::Tu>({tu});
+  check(!limited.object && limited.errors.size() == 1 && limited.errors.front().at &&
+        warm.byte_offset(tu, *limited.errors.front().at) == oversized.rfind("berth") &&
+        limited.errors.front().message.contains("a static object larger than 256 MiB"),
+        "the explicit definition inherits the oversized bound and the static object limit");
+  install(warm, full);
+  check(warm.get<pl::Tu>({tu}).object == object, "restoring the prior complete bound restores the original object");
+}
+
 void initialized_definition() {
   const std::string decl = "extern int packet_limit;\n";
   const std::string tentative = "int packet_limit;\n";
@@ -1780,6 +1862,7 @@ int main() {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
+      empty_integer_array_initializer(*target, mode);
       static_short_array_tentatives(*target, mode);
       static_table_initializers(*target, mode, ast::Builtin::unsigned_short);
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
