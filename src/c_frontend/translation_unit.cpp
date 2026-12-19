@@ -87,6 +87,7 @@ bool invalid_constant_operand(IntExpressionProblem problem) {
     case expected_conditional_colon:
     case invalid_assignment_target:
     case invalid_pointer_compound:
+    case invalid_pointer_order:
     case invalid_update_target:
     case incomplete_sizeof_type: return true;
     default: return false;
@@ -633,6 +634,8 @@ std::string describe(const TranslationUnitFailure& failure) {
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
     if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
     if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;
+    if (*problem == IntExpressionProblem::invalid_pointer_order)
+      return "C relational comparison requires pointers to compatible object types";
     if (*problem == IntExpressionProblem::nonzero_pointer_comparison)
       return "nonzero C integer literal is not a null pointer constant";
     if (*problem == IntExpressionProblem::invalid_update_target)

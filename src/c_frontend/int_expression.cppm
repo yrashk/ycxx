@@ -47,6 +47,7 @@ enum class IntExpressionProblem {
   invalid_sizeof_type,
   incomplete_sizeof_type,
   nonzero_pointer_comparison,
+  invalid_pointer_order,
   nonzero_null_pointer_cast,
   nonzero_pointer_assignment,
   unsupported_pointer_assignment,

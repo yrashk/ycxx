@@ -695,6 +695,90 @@ void pointer_distances() {
   }
 }
 
+// N3096 §§6.5/3, 6.5.2.4, 6.5.8 and [expr.rel]. Compare the two old
+// values. Each operand updates its own slot, unsequenced with its sibling.
+void pointer_order() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  using ir::Pred;
+  const auto inspect = [](pl::Session& session, Pred relation, Pred lowered) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const pl::FnKey key{tu, unit.functions.front().entity};
+    const auto& result = session.get<pl::FunctionIr>(key);
+    if (!result.body || result.error || !ir::verify(*result.body)) return false;
+    const auto& graph = *result.body;
+    const auto& nodes = graph.nodes;
+    const auto find = [&](ir::Op op) { return std::ranges::find(nodes, op, &ir::Node::op); };
+    const auto first = find(ir::Op::useq__begin);
+    const auto next = find(ir::Op::useq__next);
+    const auto end = find(ir::Op::useq__end);
+    const auto cmp = find(ir::Op::ptr_cmp);
+    if (!(first < next && next < end && end < cmp && cmp != nodes.end()) ||
+        std::ranges::count(nodes, ir::Op::ptr_cmp, &ir::Node::op) != 1) return false;
+    const auto id = ir::NodeId(cmp - nodes.begin());
+    const auto args = graph.operands_of(id);
+    auto& in = session.interners();
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_));
+    const auto old_value = [&](auto begin, auto limit, ir::ValueId value) {
+      const auto read = std::ranges::find(begin, limit, ir::Op::load, &ir::Node::op);
+      if (read == limit || std::ranges::count(begin, limit, ir::Op::load, &ir::Node::op) != 1 ||
+          std::ranges::count(begin, limit, ir::Op::ptr_add, &ir::Node::op) != 1 ||
+          std::ranges::count(begin, limit, ir::Op::store, &ir::Node::op) != 1) return false;
+      return graph.results_of(ir::NodeId(read - nodes.begin())).back() == value &&
+             graph.value(value).type == ir::Ty::of(pointer);
+    };
+    if (graph.imms_of(id).front() != std::to_underlying(relation) || args.size() != 2 ||
+        !old_value(first, next, args.front()) || !old_value(next, end, args.back())) return false;
+
+    const auto& native = session.get<pl::Lower>(key);
+    if (!native.body) return false;
+    const auto& f = native.body->f;
+    const auto comparison = std::ranges::find(f.nodes, l2::Op::icmp, &l2::Node::op);
+    if (comparison == f.nodes.end()) return false;
+    const auto lowered_id = ir::NodeId(comparison - f.nodes.begin());
+    return f.imms_of(lowered_id).front() == std::to_underlying(lowered) &&
+           std::ranges::all_of(f.operands_of(lowered_id), [&](auto value) { return f.type(value) == l2::Type::ptr; });
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session warm;
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      for (const auto& [op, relation, lowered] : std::array{
+               std::tuple{"<", Pred::lt, Pred::ult}, std::tuple{"<=", Pred::le, Pred::ule},
+               std::tuple{">", Pred::gt, Pred::ugt}, std::tuple{">=", Pred::ge, Pred::uge}}) {
+        const auto text = std::format("int order(int *p, int *q) {{ return p++ {} q++; }}", op);
+        warm.set_source(tu, "order.c", text, "order.o", {}, config);
+        const auto before = warm.get<pl::Tu>({tu}).object;
+        check(before && inspect(warm, relation, lowered), text);
+        if (mode == ast::Compatibility::spec) {
+          auto cpp = config;
+          cpp.standard = ycxx::lex::SourceStandard::cxx26;
+          warm.set_source(tu, "order.cpp", "extern \"C\" " + text, "order.o", {}, cpp);
+          check(warm.get<pl::Tu>({tu}).object && inspect(warm, relation, lowered), "C++ " + text);
+        }
+        if (relation != Pred::le) continue;
+        const std::string invalid = "\nint order(int *p, int *q) { return p++ <= 0; }";
+        warm.set_source(tu, "order.c", invalid, "order.o", {}, config);
+        const auto& error = warm.get<pl::TuFront>(tu);
+        check(error.has_errors() && error.messages.size() == 1 && error.messages.front().offset == invalid.find("<=") &&
+              error.messages.front().text == "C relational comparison requires pointers to compatible object types" &&
+              !warm.get<pl::Tu>({tu}).object, invalid);
+        pl::Session cold;
+        for (auto* session : {&warm, &cold}) {
+          session->set_source(tu, "order.c", text, "order.o", {}, config);
+          check(before && session->get<pl::Tu>({tu}).object == before && inspect(*session, relation, lowered),
+                "repair restores the pointer comparison and cold object");
+        }
+      }
+    }
+  }
+}
+
 // N3096 §§6.5.13–14 and [expr.log.and], [expr.log.or]. Both languages
 // short-circuit, even though their logical expressions have different types.
 void pointer_short_circuit() {
@@ -918,6 +1002,7 @@ int main(int argc, char** argv) {
     narrow_locals();
     narrow_abi();
     pointer_distances();
+    pointer_order();
     pointer_short_circuit();
     pointer_return_abi();
     resident_pointer_results();

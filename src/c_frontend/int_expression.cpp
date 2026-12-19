@@ -321,6 +321,7 @@ private:
             case E::nested_too_deeply:
             case E::invalid_assignment_target:
             case E::invalid_pointer_compound:
+            case E::invalid_pointer_order:
             case E::invalid_update_target:
             case E::expected_generic_open_paren:
             case E::expected_generic_comma:
@@ -597,14 +598,14 @@ private:
     return {convert_int_expression(builder_, {node, bool_type}, type), type};
   }
 
-  // N3096 §§6.5.6, 6.5.9. The caller has checked the operand pair.
+  // N3096 §§6.5.6, 6.5.8–9. The caller has checked the operand pair.
   IntExpression pointer_binary(IntExpression left, IntExpression right, ast::BinaryOp op, u32 begin, u32 right_at) {
     left = pointer_value(left);
     right = pointer_value(right);
     const bool difference = op == ast::BinaryOp::sub && ast::is_pointer(in_, right.type);
-    const bool equality = op != ast::BinaryOp::add && op != ast::BinaryOp::sub;
+    const bool comparison = op != ast::BinaryOp::add && op != ast::BinaryOp::sub;
     auto pointer_type = ast::is_pointer(in_, left.type) ? left.type : right.type;
-    if (equality && left.type != right.type) {
+    if (comparison && left.type != right.type) {
       const auto a = ast::pointee_of(in_, left.type);
       const auto b = ast::pointee_of(in_, right.type);
       const auto element = ast::is_void(in_, a) ? a : b;
@@ -616,11 +617,11 @@ private:
                                              : convert_int_expression(builder_, expr, ast::promoted(in_, target_, expr.type));
     };
     const auto result = difference ? ast::builtin(in_, target_.ptrdiff_type)
-                      : equality ? ast::builtin(in_, ast::Builtin::bool_) : pointer_type;
+                      : comparison ? ast::builtin(in_, ast::Builtin::bool_) : pointer_type;
     const ast::ExprInfo info{result, ast::ValueCategory::prvalue, 0};
     const auto node = builder_.add(ast::Binary{info, op, {operand(left), 0}, {operand(right), right_at - begin}},
                                    pos_ - begin);
-    return equality ? predicate_result(node, result) : IntExpression{node, result};
+    return comparison ? predicate_result(node, result) : IntExpression{node, result};
   }
 
   // N3096 §6.5.3.2. Dereference and subscript preserve pointee
@@ -1083,19 +1084,23 @@ private:
         continue;
       }
       if (lp || rp) {
-        // N3096 §§6.5.6, 6.5.9. Keep the source order for either form of
-        // pointer addition. Shared lowering supplies element scaling.
-        const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality &&
-                              matching_pointees(ast::pointee_of(in_, left->type), ast::pointee_of(in_, right->type));
+        // N3096 §§6.5.6, 6.5.8–9. Ordering and subtraction require
+        // compatible pointees. Only equality admits mixed void/object
+        // pairs. Two void pointers can be compared but have no stride.
         const auto token = region_.tokens[right_at - 1].kind;
         const auto element = ast::pointee_of(in_, lp ? left->type : right->type);
-        const bool offset = lp != rp && (token == Tk::plus || (lp && token == Tk::minus));
-        // Subtract compatible complete object pointers in element units.
-        // Unlike equality, a void pointer cannot supply the element stride.
-        const bool difference = lp && rp && token == Tk::minus &&
+        const bool compatible = lp && rp &&
             ast::without_cv(element) == ast::without_cv(ast::pointee_of(in_, right->type));
-        if (!equality && (!(offset || difference) || ast::is_void(in_, element)))
-          return failure_at(rp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
+        if (op->precedence == BinaryPrecedence::relational) {
+          if (!compatible) return failure_at(right_at - 1, IntExpressionProblem::invalid_pointer_order);
+        } else {
+          const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality &&
+                                matching_pointees(element, ast::pointee_of(in_, right->type));
+          const bool offset = lp != rp && (token == Tk::plus || (lp && token == Tk::minus));
+          const bool difference = compatible && token == Tk::minus;
+          if (!equality && (!(offset || difference) || ast::is_void(in_, element)))
+            return failure_at(rp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
+        }
         left = pointer_binary(*left, *right, std::get<ast::BinaryOp>(op->c_op), begin, right_at);
         continue;
       }
