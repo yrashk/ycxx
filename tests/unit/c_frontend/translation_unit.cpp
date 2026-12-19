@@ -1851,6 +1851,87 @@ void automatic_array_designators() {
   reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
 }
 
+// N3096 §§6.2.1, 6.3.2.1, 6.7.3, 6.7.8 and 6.7.10. A fixed alias
+// supplies the whole array shape to each automatic declarator.
+void automatic_array_aliases() {
+  using enum c23::IntReturnBodyProblem;
+  constexpr auto file = "/c23-unit/automatic-array-alias.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef int Row[4]; int use(const int *); int f(void) {\n"
+      "  Row scratch, data = { [1] = 17, 23 }; const Row table = {9};\n"
+      "  { int Row = 0; Row++; } for (Row cursor = {1}; cursor[0]; ) break;\n"
+      "  int direct[4] = {}; scratch[0] = data[1]; return use(table);\n"
+      "}";
+  const auto input = pp::preprocess(session, text, file);
+  const auto tu = analyze(input.region);
+  check(input.diags.empty() && tu && tu->array_aliases.size() == 1 && tu->objects.empty() &&
+        tu->functions.size() == 2 && tu->functions.back().definition, text);
+  if (tu && tu->array_aliases.size() == 1 && tu->functions.size() == 2 && tu->functions.back().definition) {
+    const auto& fn = *tu->functions.back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto element = ast::with_cv(integer, ast::Cv::const_);
+    const auto row = in.canonical(tu->array_aliases.front().type);
+    const auto table = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 4));
+    check(slots.size() == 6 && slots[0].type == row && slots[1].type == row && slots[2].type == table &&
+          slots[3].type == integer && slots[4].type == row && slots[5].type == row,
+          "the restored alias in the for initializer has the same canonical type as the direct array");
+    if (slots.size() == 6) {
+      check((slots[0].flags & ast::local_flag::indeterminate) &&
+            in.ast.get<ast::LocalVar>(slots[0].decl).init.id == ast::NodeId::none,
+            "an uninitialized array receives storage without an implicit zero list");
+      const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+      const auto list = in.ast.get<ast::InitList>(init.id);
+      const auto values = in.ast.children(list.elems);
+      check(list.info.type == row && values.size() == 4 && in.ast.is<ast::ValueInit>(values[0].id) &&
+            in.ast.is<ast::Literal>(values[1].id) && in.ast.is<ast::Literal>(values[2].id) &&
+            in.ast.get<ast::Literal>(values[1].id).value == ast::int_value(in, target, integer, 17) &&
+            in.ast.get<ast::Literal>(values[2].id).value == ast::int_value(in, target, integer, 23) &&
+            in.ast.is<ast::ValueInit>(values[3].id), "fill both the designated hole and the omitted tail");
+      const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
+      const auto args = in.ast.children(call.args);
+      check(args.size() == 1 && in.ast.is<ast::ImplicitConversion>(args[0].id), text);
+      if (args.size() == 1 && in.ast.is<ast::ImplicitConversion>(args[0].id)) {
+        const auto decay = in.ast.get<ast::ImplicitConversion>(args[0].id);
+        check(decay.conversion == ast::ConversionKind::array_to_pointer &&
+              decay.info.type == ast::pointer_to(in, element) && in.ast.is<ast::LocalRef>(decay.operand.id) &&
+              in.ast.get<ast::LocalRef>(decay.operand.id).local == 2, "decay preserves element qualification");
+      }
+    }
+  }
+
+  constexpr std::string_view limit = "typedef int Half[2048]; void f(void) { int first[2048]; Half second; }";
+  const auto full = pp::preprocess(session, limit, file);
+  check(full.diags.empty() && analyze(full.region), limit);
+  const auto reject = [&](std::string_view source, std::string_view marker, c23::IntReturnBodyProblem expected) {
+    const auto bad = pp::preprocess(session, source, file);
+    const auto result = analyze(bad.region);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(bad.diags.empty() && error && has_return_problem(*error, expected) && result.error().at.item == item &&
+          bad.region.site(result.error().at.offset).offset == source.rfind(marker), source);
+  };
+  reject("typedef int Huge[4097]; void f(void) { Huge a; }", "a;", unsupported_local_declarator);
+  reject("typedef int Half[2048]; void f(void) { int a[1]; Half b, c = {}; }", "c =", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { Row a[3]; }", "[", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { Row *p; }", "*", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { static Row a; }", "a;", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { Row a = {1,2,3}; }", "3", unsupported_local_initializer);
+  reject("typedef int Row[2]; void f(void) { Row a = {[2]=3}; }", "2]", array_designator_out_of_bounds);
+  reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
+}
+
 // N3096 §§6.6, 6.7.6.2 and 6.7.8. The extent belongs to the canonical
 // array type. A repeated spelling introduces neither a new alias nor storage.
 void fixed_array_typedefs() {
@@ -2464,6 +2545,7 @@ int main() {
   block_scalar_typedefs();
   static_table_initializers();
   automatic_array_designators();
+  automatic_array_aliases();
   fixed_array_typedefs();
   fixed_parameter_array_limits();
   file_scope_string_arrays();
@@ -3633,8 +3715,8 @@ int main() {
   // but an exact fit stores only the three explicitly written bytes.
   for (const auto& [declaration, size] : std::array{
            std::pair{R"(char a[] = "A\0" "B";)", 4u}, std::pair{R"(char a[3] = "A\0" "B";)", 3u},
-           std::pair{R"(char a[6] = {"A\0" "B",};)", 6u}}) {
-    const auto text = std::format("int f(void) {{ {} a[1] = 'x'; return a[1]; }}", declaration);
+           std::pair{R"(char a[6] = {"A\0" "B",};)", 6u}, std::pair{R"(Text a = "A\0" "B";)", 6u}}) {
+    const auto text = std::format("typedef char Text[6]; int f(void) {{ {} a[1] = 'x'; return a[1]; }}", declaration);
     const auto input = pp::preprocess(session, text, "/c23-unit/string-array.c");
     const auto tu = analyze(input.region, owner);
     check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
