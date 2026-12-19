@@ -146,7 +146,7 @@ void edit_cast_header() {
   const auto& invalid = warm.get<pl::TuFront>(consumer);
   check(invalid.has_errors() && invalid.messages.size() == 1 &&
         invalid.messages.front().where.ends_with("cast.c:2:30") &&
-        invalid.messages.front().text == "C casts currently support integers and zero cast to void *" &&
+        invalid.messages.front().text == "C casts currently support integers, discarded values and zero cast to void *" &&
         !object_bytes(warm), "a pointer alias diagnoses the use in the body and invalidates the old object");
   header(warm, byte);
   check(initial && object_bytes(warm) == initial, "repairing the typedef restores the initial conversion");
