@@ -1860,16 +1860,19 @@ void static_table_initializers() {
           ast::int_bits(in, in.ast.get<ast::Literal>(unary.operand.id).value) == ast::Bits128{magnitude, 0}, text);
   }
 
-  // N3096 §§6.2.7, 6.7.10 and 6.9.2. The composite bound determines
-  // the full writable aggregate, including the unmentioned tail.
+  // N3096 §§6.2.7, 6.7.10 and 6.9.2. Infer the count from the list
+  // only if neither declaration supplies a bound.
+  struct Bounds { std::string_view prior, written; unsigned count; };
   for (const auto& [spelling, kind] : std::array{
            std::pair{"int", B::int_}, std::pair{"unsigned int", B::unsigned_int}}) {
     const auto element = ast::builtin(in, kind);
-    const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 5));
-    for (const bool prior : {false, true}) {
+    for (const auto& [prior, written, count] : std::array{
+             Bounds{"5", "", 5}, Bounds{"", "5", 5}, Bounds{"", "", 3}}) {
+      const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
       const auto text = std::format(
           "extern {0} items[{1}]; {0} items[]; {0} items[{2}] = {{-1, +2, -0xfffffffdU,}}, next = 9; "
-          "extern {0} items[];", spelling, prior ? "5" : "", prior ? "" : "5");
+          "extern {0} items[];", spelling, prior, written);
+      const auto definition = text.rfind("items", text.find('='));
       const auto input = pp::preprocess(session, text, file);
       const auto unit = analyze(input.region);
       check(input.diags.empty() && unit && unit->objects.size() == 2, text);
@@ -1877,11 +1880,11 @@ void static_table_initializers() {
       const auto& items = unit->objects.front();
       const auto& next = unit->objects.back();
       check(items.linkage == ast::Linkage::external && items.type == type && items.first_bound &&
-            input.region.site(*items.first_bound).offset == text.find("items[5]") &&
+            input.region.site(*items.first_bound).offset == (prior.empty() ? definition : text.find("items")) &&
             items.first_tentative &&
             input.region.site(*items.first_tentative).offset == text.find("items", text.find(';')) &&
-            items.initializer && input.region.site(items.initializer->definition_token).offset ==
-                text.rfind("items", text.find('=')) && next.type == element && next.initializer &&
+            items.initializer && input.region.site(items.initializer->definition_token).offset == definition &&
+            next.type == element && next.initializer &&
             next.initializer->value == ast::int_value(in, target, element, 9), text);
       if (!items.initializer) continue;
       const auto init = items.initializer->value;
@@ -1891,8 +1894,8 @@ void static_table_initializers() {
       const auto value = in.values.get<ast::VAggregate>(init);
       const auto elems = in.seqs.elements(value.elems);
       constexpr std::array expected{-1, 2, 3, 0, 0};
-      check(value.type == type && elems.size() == expected.size(), text);
-      if (elems.size() != expected.size()) continue;
+      check(value.type == type && elems.size() == count, text);
+      if (elems.size() != count) continue;
       for (std::size_t i = 0; i < elems.size(); ++i)
         check(elems[i] == ast::int_value(in, target, element, expected[i]), text);
     }
@@ -1930,25 +1933,30 @@ void static_table_initializers() {
   // Only the initialized writable array needs a dense representation.
   // Reserve two elements and both copies of their constant IDs.
   const auto available = (ast::u64{1} << 28) - 2 * (target[B::unsigned_int].size + 2 * sizeof(ast::ConstId));
-  const auto writable = [](ast::u64 count) {
-    return std::format("static const unsigned char space[{}]; extern unsigned int items[2]; "
-                       "unsigned int items[] = {{1}};", count);
-  };
-  const auto exact = pp::preprocess(session, writable(available), file);
-  const auto fits = analyze(exact.region);
-  check(exact.diags.empty() && fits && fits->objects.size() == 2, "charge the writable array image exactly once");
-  reject(writable(available + 1), "{", Problem::dense_array_initializer_too_large);
+  for (const auto declaration : {"extern unsigned int items[2]; unsigned int items[] = {1};",
+                                 "extern unsigned int items[]; unsigned int items[] = {1,-2,};"}) {
+    const auto writable = [&](ast::u64 count) {
+      return std::format("static const unsigned char space[{}]; {}", count, declaration);
+    };
+    const auto exact = pp::preprocess(session, writable(available), file);
+    const auto fits = analyze(exact.region);
+    check(exact.diags.empty() && fits && fits->objects.size() == 2, declaration);
+    reject(writable(available + 1), "{", Problem::dense_array_initializer_too_large);
+  }
   reject("int items[67108864] = {1};", "{", Problem::dense_array_initializer_too_large);
   reject("extern int items[1]; int items[] = {2, -3};", "-3", Problem::excess_array_initializer_elements);
   reject("unsigned int items[2] = {1, -};", "}", Problem::expected_array_initializer_element);
   reject("int items[2] = {1 7};", "7", Problem::expected_array_initializer_separator);
   reject("int items[1] = {1} int tail;", "int tail", Problem::expected_array_initializer_end);
-  reject("extern unsigned int items[]; unsigned int items[] = {1};", "=", Problem::unsupported_declarator);
+  reject("extern unsigned int items[]; unsigned int items[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
+  reject("int items[] = {1, -};", "}", Problem::expected_array_initializer_element);
   reject("static const unsigned short a[] = {1};", "[", Problem::omitted_static_const_array_initializer_bound);
   reject("static const unsigned short a[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
   reject("static const unsigned short a[1] = {,1};", ",", Problem::expected_array_initializer_element);
   reject("static const unsigned short a[1] = {1} int b;", "int b", Problem::expected_array_initializer_end);
   constexpr auto deferred = Problem::unsupported_static_const_array_initializer;
+  reject("int items[] = {1+2};", "+", deferred);
+  reject("unsigned int items[] = {[1] = 7};", "[1]", deferred);
   reject("int items[1] = {1+2};", "+", deferred);
   reject("unsigned int items[2] = {[1] = 7};", "[1]", deferred);
   reject("static const unsigned short a[1] = {};", "}", deferred);
@@ -2633,6 +2641,13 @@ void file_scope_tentative_int_arrays() {
             object.first_bound && unit.region.site(*object.first_bound).offset == bound_site &&
             definition.value_or(std::string_view::npos) == tentative_site, text);
     }
+    constexpr std::string_view single = "int rows[] = {1};";
+    const auto one_item = pp::preprocess(session, single, file);
+    const auto initialized = analyze(one_item.region);
+    check(one_item.diags.empty() && initialized && initialized->objects.size() == 1 &&
+          initialized->objects.front().type == complete && initialized->objects.front().initializer &&
+          initialized->objects.front().first_bound == initialized->objects.front().first_token, single);
+
     // N3096 §§6.7.10 and 6.9.2. An explicit empty definition
     // records its own site even though no constant payload is needed.
     for (const std::string_view text : {"int rows[3] = {};",
@@ -2648,6 +2663,8 @@ void file_scope_tentative_int_arrays() {
             unit.region.site(object.initializer->definition_token).offset == text.rfind("rows", text.find('=')), text);
     }
     for (const auto& [text, expected] : std::array{
+             std::pair{std::string_view{"extern int rows[]; int rows[] = {1, 2}; extern int rows[3];"},
+                       Problem::incompatible_object_type},
              std::pair{std::string_view{"extern int rows[]; int rows[3] = {}; int rows[] = {};"},
                        Problem::duplicate_initialized_object},
              std::pair{std::string_view{"extern int rows[]; extern int rows[3]; int rows[4] = {};"},
@@ -2739,6 +2756,7 @@ void file_scope_tentative_int_arrays() {
     // N3096 §6.2.7/4. The visible composite type changes at the
     // completing declaration, even when another omitted bound follows.
     for (const std::string_view text : {
+             "int rows[] = {1, 2, 3}; extern int rows[]; unsigned long bytes(void) { return sizeof rows; }",
              "int rows[]; extern int rows[3]; unsigned long bytes(void) { return sizeof rows; }",
              "extern int rows[3]; int rows[]; unsigned long bytes(void) { return sizeof(rows); }",
              "extern int rows[]; extern int rows[3]; unsigned long bytes(void) { return sizeof rows; }",
@@ -2752,14 +2770,15 @@ void file_scope_tentative_int_arrays() {
       check(in.ast.is<ast::Literal>(expr) &&
             in.ast.get<ast::Literal>(expr).value == ast::int_value(in, target, target.size_type, 12), text);
     }
-    constexpr std::string_view early =
-        "int rows[]; unsigned long bytes(void) { return sizeof rows; } extern int rows[3];";
-    const auto prior_use = pp::preprocess(session, early, file);
-    const auto premature = analyze(prior_use.region);
-    const auto* error = premature ? nullptr : std::get_if<c23::IntReturnBodyError>(&premature.error().failure);
-    check(error && has_return_problem(*error, c23::IntExpressionProblem::incomplete_sizeof_type) &&
-          prior_use.region.site(premature.error().at.offset).offset == early.find("rows;"),
-          "a later fixed declaration cannot retroactively complete a sizeof operand");
+    for (const std::string_view early : {
+             "int rows[]; unsigned long bytes(void) { return sizeof rows; } extern int rows[3];",
+             "int rows[]; unsigned long bytes(void) { return sizeof rows; } int rows[] = {1};"}) {
+      const auto prior_use = pp::preprocess(session, early, file);
+      const auto premature = analyze(prior_use.region);
+      const auto* error = premature ? nullptr : std::get_if<c23::IntReturnBodyError>(&premature.error().failure);
+      check(error && has_return_problem(*error, c23::IntExpressionProblem::incomplete_sizeof_type) &&
+            prior_use.region.site(premature.error().at.offset).offset == early.find("rows;"), early);
+    }
 
     for (const auto& [text, expected] : std::array{
              std::pair{std::string_view{"static const unsigned char rows[1]; static void rows[1];"},
@@ -2782,7 +2801,7 @@ void file_scope_tentative_int_arrays() {
     }
     for (const auto& [text, token] : std::array{
              std::pair{"static int rows[3];", "["},
-             std::pair{"int rows[] = {1};", "="}, std::pair{"static int rows[];", "["},
+             std::pair{"static int rows[];", "["},
              std::pair{"static unsigned short rows[3];", "["},
              std::pair{"const unsigned short rows[3];", "["},
              std::pair{"static const signed char rows[3];", "["},
