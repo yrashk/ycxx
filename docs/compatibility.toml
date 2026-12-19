@@ -37,7 +37,7 @@ clang = "Upstream Clang 23.1 for the behavior recorded here."
 [[divergence]]
 id = "c23-ordinary-integer-shift-constant-expression"
 status = "selectable"
-mode_status = { spec = "unverified", gcc = "unverified", clang = "unverified" }
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "WG14 N3096 §§6.5.7 and 6.6, WG14 N3220 §6.5.8, #3505, #3574 and #4115"
 probe = "On x86-64 Linux, compile static_assert((E) || 1) with -std=c23 -pedantic-errors -fsyntax-only for each evaluated shift E. Also compile int x = E; with -std=c23 -pedantic-errors -c for 1 << 31, 3 << 30, 4 << 30, -1 << 2 and 1 << 32."
 spec = "A signed left shift in a C integer constant expression requires a nonnegative left operand and a product representable in the signed result type."
