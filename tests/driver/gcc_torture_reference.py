@@ -6,7 +6,7 @@ from pathlib import Path, PurePosixPath
 import re
 import tempfile
 
-from .transcript import Transcript
+from .transcript import C_SUITE_STREAM_LIMIT, Transcript
 
 
 EXECUTE_DIRECTORY = PurePosixPath('gcc/testsuite/gcc.c-torture/execute')
@@ -52,7 +52,7 @@ def observe(source, compiler, timeout):
     if compiler is None:
         return {'verdict': 'tool-unavailable', 'stages': stages}
     compiler = str(compiler)
-    transcript = Transcript()
+    transcript = Transcript(split_limit=C_SUITE_STREAM_LIMIT)
     with tempfile.TemporaryDirectory(prefix='ycxx-gcc-torture-reference-') as directory:
         work = Path(directory)
         obj, executable = str(work / 'case.o'), str(work / 'case')
@@ -65,11 +65,15 @@ def observe(source, compiler, timeout):
                 result = transcript.run(stage, argv, cwd=work, timeout=timeout, env={'LC_ALL': 'C'},
                                         combined_limit=limit)
                 stages[stage] = {'argv': argv, 'exit': result.status, 'combined_hex': result.combined.hex()}
+                if result.lifecycle_error:
+                    return {'verdict': 'lifecycle-error', 'stages': stages}
                 if len(result.combined) > limit:
                     return {'verdict': 'output-limit', 'stages': stages}
             else:
                 result = transcript.run(stage, argv, cwd=work, timeout=timeout)
                 stages[stage] = {'argv': argv, 'exit': result.status, 'stdout': result.stdout, 'stderr': result.stderr}
+                if result.capture_error:
+                    return {'verdict': result.capture_error, 'stage': stage, 'stages': stages}
             if result.status is None:
                 return {'verdict': 'timeout', 'stage': stage, 'stages': stages}
             if result.status != 0:

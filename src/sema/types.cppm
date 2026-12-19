@@ -652,6 +652,17 @@ private:
   const ast::Target* target_;
 };
 
+// [dcl.init.string]/2 requires space for the final null. N3096
+// §6.7.10/15 permits omitting just that unit in an exact fit.
+// The literal extent includes its terminator, independent of embedded nulls.
+enum class StringTerminator { required, if_room };
+
+inline std::optional<u64> string_initializer_count(u64 extent, u64 bound, StringTerminator terminator) {
+  if (extent <= bound) return extent;
+  if (terminator == StringTerminator::if_room && extent - 1 == bound) return bound;
+  return std::nullopt;
+}
+
 struct StringLiteralValue {
   QualType type;
   ConstId value = ConstId::none;

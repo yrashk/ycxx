@@ -36,6 +36,7 @@ enum class PrototypeProblem {
   unsupported_parameter_declarator,
   invalid_array_element_type,
   unsupported_array_bound,
+  invalid_array_bound,
   unknown_array_bound_parameter,
   unsupported_array_bound_parameter_type,
   expected_array_close_bracket,

@@ -8,7 +8,7 @@ import re
 import tempfile
 
 from .toolchain import DIAG, has_native_frontend_guard, has_unlocated_process_error
-from .transcript import Transcript
+from .transcript import C_SUITE_STREAM_LIMIT, Transcript
 
 
 CASE_DIRECTORY = PurePosixPath('gcc/testsuite/gcc.dg')
@@ -119,13 +119,13 @@ def observe(case, root, compiler, timeout, compatibility):
     stop = '-E' if case.phase == 'preprocess' else '-fsyntax-only'
     source = root / case.path
     command = [compiler.exe, *compiler.target_flags, *case.options, stop, *extras, source]
-    transcript = Transcript()
+    transcript = Transcript(split_limit=C_SUITE_STREAM_LIMIT)
     with tempfile.TemporaryDirectory(prefix=f'ycxx-gcc-c23-{case.phase}-') as work:
         result = transcript.run(case.phase, command, cwd=work, timeout=timeout)
-    verdict = action_verdict(result, case.phase)
+    verdict = result.capture_error or action_verdict(result, case.phase)
     expected = case.expected_preprocess if case.phase == 'preprocess' else case.expected_syntax
     return {'verdict': verdict, 'exit_status': result.status, 'transcript': transcript.output(),
-            'evidence': capability_evidence(case, compiler, expected, verdict, result),
+            'evidence': result.capture_error or capability_evidence(case, compiler, expected, verdict, result),
             f'matches_upstream_{case.phase}': verdict == expected if verdict in ('accepted', 'rejected') else None}
 
 
