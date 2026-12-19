@@ -1,0 +1,56 @@
+{
+  "gcc": {
+    "version": "16.2.0",
+    "revision": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+    "url": "https://ftp.gnu.org/gnu/gcc/gcc-16.2.0/gcc-16.2.0.tar.xz",
+    "size": 107200820,
+    "sha256": "e6738e29597f733270731aa90600f37ffdc045079dfc27ec7e8192cc81085c3e",
+    "inventory_sha256": "69b1e5697c84e8249310a7dc194fb2db6de7ccb3ed0e98609bcfcda466261446",
+    "root": "gcc-16.2.0",
+    "files": [
+      "COPYING",
+      "COPYING3",
+      "gcc/testsuite/gcc.dg/c23*",
+      "gcc/testsuite/gcc.dg/c2x*",
+      "gcc/testsuite/gcc.dg/binary-constants-1.c",
+      "gcc/testsuite/gcc.dg/c11-align-6.c",
+      "gcc/testsuite/gcc.dg/c99-fordecl-2.c",
+      "gcc/testsuite/gcc.dg/c99-fordecl-3.c",
+      "gcc/testsuite/gcc.dg/cpp/*",
+      "gcc/testsuite/gcc.dg/compat/*",
+      "gcc/testsuite/gcc.c-torture/*"
+    ]
+  },
+  "clang": {
+    "version": "23.1.6",
+    "revision": "5b10d2d74929eae78912771222c9855af97496f4",
+    "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/llvm-project-23.1.6.src.tar.xz",
+    "size": 179172364,
+    "sha256": "d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da",
+    "inventory_sha256": "5413d83544f8f34df89b7c38f469506d05276cb1a278bf7c424970f9e7562b06",
+    "root": "llvm-project-23.1.6.src",
+    "files": [
+      "LICENSE.TXT",
+      "clang/LICENSE.TXT",
+      "clang/test/Preprocessor/*",
+      "clang/test/Lexer/*",
+      "clang/test/Parser/*",
+      "clang/test/Sema/*",
+      "clang/test/CodeGen/*"
+    ]
+  },
+  "c-testsuite": {
+    "revision": "5c7275656d751de0e68b2d340a95b5681858ed07",
+    "url": "https://codeload.github.com/c-testsuite/c-testsuite/tar.gz/5c7275656d751de0e68b2d340a95b5681858ed07",
+    "size": 54918,
+    "sha256": "010008bf4b5671f947ae7e8d693a1c959a4a4d795fa7227c0abb1f95de45f7e7",
+    "inventory_sha256": "8291144f189c21ced1a2108ce0b165c143a3ca2bc1af5adb74e988cd824dc595",
+    "root": "c-testsuite-5c7275656d751de0e68b2d340a95b5681858ed07",
+    "files": [
+      "LICENSE",
+      "README.md",
+      "tests/LICENSE",
+      "tests/single-exec/*"
+    ]
+  }
+}
