@@ -15,6 +15,7 @@ import tempfile
 
 PINS = Path(__file__).resolve().parent / 'c23-suites' / 'pins.json'
 CHUNK_SIZE = 1024 * 1024
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 
 
 def digest_file(source, destination=None):
@@ -85,7 +86,11 @@ def checked_members(raw, pin, staging):
 
 
 def pinned_files(manifest, pin):
-    inventory = json.loads(manifest.read_text(encoding='utf-8'))
+    with manifest.open('rb') as stream:
+        data = stream.read(MAX_MANIFEST_BYTES + 1)
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise ValueError(f'cache inventory too large at {manifest.parent}')
+    inventory = json.loads(data.decode('utf-8'))
     if (not isinstance(inventory, dict) or
             (inventory.get('revision'), inventory.get('sha256')) != (pin['revision'], pin['sha256'])):
         raise ValueError(f'cache pin differs at {manifest.parent}')
@@ -103,16 +108,33 @@ def pinned_files(manifest, pin):
     return files
 
 
+def cache_files(destination, files):
+    # A glob may silently skip an unreadable subtree. Propagate scan errors
+    # and descend only through directories needed by authenticated members.
+    directories = {parent for name in files for parent in (destination / name).parents}
+    pending = [destination]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if entry.is_symlink():
+                    raise ValueError(f'unexpected symlink in cache at {path}')
+                if entry.is_dir(follow_symlinks=False):
+                    if path not in directories:
+                        raise ValueError(f'unexpected directory in cache at {path}')
+                    pending.append(path)
+                else:
+                    yield path
+
+
 def read_cache(destination, pin):
     manifest = destination / 'inventory.json'
     if destination.is_symlink() or manifest.is_symlink() or not manifest.is_file():
         raise ValueError(f'invalid cache inventory at {destination}')
     files = pinned_files(manifest, pin)
     found = set()
-    for path in destination.rglob('*'):
-        if path.is_symlink():
-            raise ValueError(f'unexpected symlink in cache at {path}')
-        if path.is_dir() or path == manifest:
+    for path in cache_files(destination, files):
+        if path == manifest:
             continue
         relative = path.relative_to(destination).as_posix()
         if relative not in files:
