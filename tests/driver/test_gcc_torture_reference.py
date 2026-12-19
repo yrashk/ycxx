@@ -158,12 +158,18 @@ class ObservationContract(unittest.TestCase):
                     observations = iter(statuses)
                     private_dirs = []
 
-                    def record(_transcript, stage, argv, *, cwd, timeout):
+                    combined = b"" if timeout_stage else b"out\x00\xff\r\n"
+
+                    def record(_transcript, stage, argv, *, cwd, timeout, **options):
                         self.assertEqual(timeout, 7)
                         self.assertTrue(Path(cwd).is_dir())
                         self.assertNotEqual(Path(cwd), root)
                         private_dirs.append(Path(cwd))
-                        return Run(next(observations), f"{stage} output", "", 0.0)
+                        if stage == "run":
+                            self.assertEqual(options, {"env": {"LC_ALL": "C"}, "combined_limit": 65536})
+                            return Run(next(observations), "", "", 0.0, combined=combined)
+                        self.assertEqual(options, {})
+                        return Run(next(observations), f"{stage} output", f"{stage} diagnostics", 0.0)
 
                     with patch.object(adapter.Transcript, "run", autospec=True,
                                       side_effect=record) as launch:
@@ -187,10 +193,36 @@ class ObservationContract(unittest.TestCase):
                     if len(argv) > 2:
                         self.assertEqual(argv[2], [executable])
                     for stage, command, status in zip(stages, argv, statuses):
-                        self.assertEqual(observed["stages"][stage],
-                                         {"argv": command, "exit": status,
-                                          "stdout": f"{stage} output", "stderr": ""})
+                        expected = {"argv": command, "exit": status}
+                        if stage == "run":
+                            expected["combined_hex"] = combined.hex()
+                        else:
+                            expected.update(stdout=f"{stage} output", stderr=f"{stage} diagnostics")
+                        self.assertEqual(observed["stages"][stage], expected)
             self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), expected_sha)
+
+    @patch.object(adapter.Transcript, "run", autospec=True)
+    def test_combined_limit_precedes_program_exit(self, launch):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.c"
+            source.write_text(SCREENED)
+            for size, status, verdict in (
+                (65536, 0, "pass"),
+                (65536, 9, "run-fail"),
+                (65537, 0, "output-limit"),
+                (65537, -9, "output-limit"),
+            ):
+                with self.subTest(size=size, status=status):
+                    data = b"\xff" * size
+                    launch.side_effect = [
+                        Run(0, "", "", 0.0),
+                        Run(0, "", "", 0.0),
+                        Run(status, "", "", 0.0, combined=data),
+                    ]
+                    observed = adapter.observe(source, "/synthetic/pinned/gcc", timeout=7)
+                    self.assertEqual(observed["verdict"], verdict)
+                    self.assertEqual(observed["stages"]["run"]["exit"], status)
+                    self.assertEqual(observed["stages"]["run"]["combined_hex"], data.hex())
 
     @patch.object(adapter.Transcript, "run", autospec=True)
     def test_missing_pinned_compiler_never_launches(self, launch):
