@@ -21,8 +21,9 @@ std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
     ast::ConstId bound, ast::u64 element_bytes) {
   // N3096 §6.7.6.2. A negative signed value and unsigned negation
   // can have identical low bits but different validity as extents.
-  const auto size = ast::int_bits(in, bound);
-  const auto type = in.values.get<ast::VInt>(bound).type;
+  const auto& value = in.values.get<ast::VInt>(bound);
+  const auto size = value.bits;
+  const auto type = value.type;
   if (ast::wide::is_zero(size) || (ast::is_signed(target, *ast::builtin_of(in, type)) && ast::is_negative(size)))
     return std::unexpected(ArrayBoundProblem::nonpositive);
   if (size.hi || !ast::array_size_fits(element_bytes, size.lo, ast::max_array_bytes(target, mode)))
