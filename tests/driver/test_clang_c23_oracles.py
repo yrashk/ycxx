@@ -2,6 +2,7 @@
 
 import hashlib
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -115,6 +116,47 @@ class ClangC23Oracle(unittest.TestCase):
                     self.assertEqual(result['verdict'], 'unsupported')
                     execute.assert_not_called()
 
+    def test_only_a_leading_unspliced_no_diagnostics_marker_is_actionable(self):
+        native = SimpleNamespace(available=True, standard='c23', exe='/native/ycxx', target_flags=[],
+                                 lacks=lambda feature: None)
+        recipe = '// RUN: %clang_cc1 -std=c23 -E %s -verify\n'
+        marker = '// expected-no-diagnostics\n'
+        controls = (
+            ('\n  // comment\n\t\n' + marker + 'int example;\n', 'pass'),
+            ('#if 0\n' + marker + '#endif\n', 'unsupported'),
+            ('/*\n' + marker + '*/\n', 'unsupported'),
+            ('// continued \\\n' + marker, 'unsupported'),
+            ('int example;\n' + marker, 'unsupported'),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            relative = oracle.DIRECTORY / 'fixture.c'
+            source = root / relative
+            source.parent.mkdir(parents=True)
+            for content, verdict in controls:
+                source.write_text(recipe + content)
+                files = {str(relative): hashlib.sha256(source.read_bytes()).hexdigest()}
+                success = Run(0, '', '', 0)
+                with self.subTest(content=content), mock.patch.object(Transcript, 'run', return_value=success) as execute:
+                    report = oracle.run(root, 'revision', files, clang='/pinned/clang', ycxx=native)
+                    self.assertEqual(report['reference_totals'], {verdict: 1})
+                    self.assertEqual(report['ycxx_totals'], {verdict: 1})
+                    self.assertEqual(execute.call_count, 2 if verdict == 'pass' else 0)
+
+    def test_filecheck_and_hash_use_raw_preprocessor_bytes(self):
+        recipe = oracle.classify('%clang_cc1 -std=c23 -E %s | FileCheck %s')
+        payload = b'first\r\n\xffsecond\r\n'
+        producer = [sys.executable, '-c', f'import os; os.write(1, {payload!r})']
+        with tempfile.TemporaryDirectory() as directory:
+            # Use Python as FileCheck, with the source argument as the checker script.
+            checker = Path(directory) / 'check.py'
+            checker.write_text('from pathlib import Path\nimport sys\n'
+                               'data = Path(sys.argv[1].removeprefix("--input-file=")).read_bytes()\n'
+                               f'raise SystemExit(data != {payload!r})\n')
+            result = oracle.observe_command(recipe, checker, producer, sys.executable, 60)
+        self.assertEqual(result['verdict'], 'pass')
+        self.assertEqual(result['preprocessed_sha256'], hashlib.sha256(payload).hexdigest())
+
     def test_filecheck_observes_only_successful_preprocessing(self):
         recipe = oracle.classify('%clang_cc1 -std=c23 -E %s | FileCheck %s --check-prefix C23')
         source = Path('/verified/test.c')
@@ -123,10 +165,10 @@ class ClangC23Oracle(unittest.TestCase):
         self.assertEqual(answer['verdict'], 'process-error')
         execute.assert_called_once()
 
-        def stage(step, command, *, cwd, timeout, stdout_to=None):
+        def stage(step, command, *, cwd, timeout, raw_stdout_to=None):
             if step == 'preprocess':
-                self.assertEqual(stdout_to, cwd / 'preprocess.out')
-                stdout_to.write_bytes(b'int check;\n')
+                self.assertEqual(raw_stdout_to, cwd / 'preprocess.out')
+                raw_stdout_to.write_bytes(b'int check;\n')
                 return Run(0, 'int check;\n', '', 0)
             self.assertEqual(command, ['/pinned/FileCheck', str(source), '--check-prefix', 'C23',
                                        f'--input-file={cwd / "preprocess.out"}'])
@@ -174,7 +216,6 @@ class ClangC23Oracle(unittest.TestCase):
                     self.assertEqual(run.call_args.args[1],
                                      ['/native/ycxx', '-fcompat=spec', '-std=c23', str(source), '-E'])
                     self.assertEqual(run.call_count, 2)
-            source.write_text('#if 0\n// expected-no-diagnostics\n#endif\n')
             with mock.patch.object(Transcript, 'run', side_effect=AssertionError('unverified expectation ran')):
                 result = oracle.observe_ycxx(recipe, source, native, None, 60, 'spec', reference_passed=False)
                 self.assertEqual(result, {'verdict': 'unsupported',
@@ -201,21 +242,21 @@ class ClangC23Oracle(unittest.TestCase):
                 files[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
 
             for outcome in ('accepted', 'guard', 'driver-error'):
-                def stage(step, command, *, cwd, timeout, stdout_to=None):
+                def stage(step, command, *, cwd, timeout, raw_stdout_to=None):
                     if step == 'FileCheck':
                         return Run(0, '', '', 0)
                     self.assertNotIn(str(folder / 'invalid.c'), command)
                     self.assertNotIn('-verify', command)
                     if command[0] == native.exe:
                         if outcome != 'accepted':
-                            if stdout_to:
-                                stdout_to.write_bytes(b'')
+                            if raw_stdout_to:
+                                raw_stdout_to.write_bytes(b'')
                             stderr = f'{folder / "valid.c"}:3:5: error: unsupported C directive'
                             if outcome == 'driver-error':
                                 stderr = 'ycxx: error: unsupported option\n' + stderr
                             return Run(1, '', stderr, 0)
-                    if stdout_to:
-                        stdout_to.write_bytes(b'int sample;\n')
+                    if raw_stdout_to:
+                        raw_stdout_to.write_bytes(b'int sample;\n')
                     return Run(0, '', '', 0)
 
                 with self.subTest(outcome=outcome), mock.patch.object(Transcript, 'run', side_effect=stage):
