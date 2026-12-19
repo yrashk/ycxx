@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import time
@@ -128,6 +129,7 @@ class CTestsuite(unittest.TestCase):
         row = result['cases'][0]['compilers']['ycxx']
         self.assertEqual(row['verdict'], 'output-mismatch')
         self.assertEqual(row['evidence'], 'output-mismatch')
+        self.assertEqual(row['exit_status']['run'], -signal.SIGKILL)
         self.assertIn("combined output: b'xxxx'", row['transcript'])
         self.assertNotIn('x' * 32, row['transcript'])
 
@@ -150,7 +152,14 @@ class CTestsuite(unittest.TestCase):
         self.add('00003', output=OUTPUT.replace(b'\r\n', b'\n'))
         result = self.run_cases(StubCompiler())
         self.assertEqual(result['evidence_totals']['ycxx'], {'verified-output': 1, 'output-mismatch': 1})
-        self.assertEqual(self.run_cases(StubCompiler(fail='run'))['evidence_totals']['ycxx'], {'run-fail': 2})
+        failed = self.run_cases(StubCompiler(fail='run'))
+        self.assertEqual(failed['evidence_totals']['ycxx'], {'run-fail': 1, 'output-mismatch': 1})
+        exact, excess = (row['compilers']['ycxx'] for row in failed['cases'])
+        self.assertEqual(exact['verdict'], 'run-fail')
+        self.assertEqual(exact['exit_status']['run'], 2)
+        self.assertEqual(excess['verdict'], 'output-mismatch')
+        # A short-lived writer can finish before the runner kills its process group.
+        self.assertIn(excess['exit_status']['run'], (2, -signal.SIGKILL))
 
     def test_compile_guard_and_process_failures_have_no_verified_evidence(self):
         self.add('00002')
