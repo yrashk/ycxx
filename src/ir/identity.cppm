@@ -30,7 +30,7 @@ export struct stand_in_handles {
 };
 
 // Bumped whenever the serialization below or the op table's meaning changes.
-export constexpr std::uint64_t l1_format_version = 1;
+export constexpr std::uint64_t l1_format_version = 2;
 
 export template <handle_fingerprints H = stand_in_handles>
 fingerprint128 fingerprint(const Function& f, const H& handles = {}) {
