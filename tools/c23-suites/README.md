@@ -38,7 +38,7 @@ FileCheck expectations, use `--filecheck /path/to/FileCheck` or put `FileCheck-2
 on `PATH`.
 
 When `clang` or `all` is selected, an explicit FileCheck path or command pins the tool
-for that run. If it is missing or nonexecutable, the command exits with status 1 before
+for that run. If it is empty, missing or nonexecutable, the command exits with status 1 before
 any adapter runs and writes no JSON report. This prevents an accidental fallback to a
 different executable. Omit `--filecheck` to allow automatic discovery. If discovery finds
 neither executable, FileCheck recipes stay in the report with a `tool-unavailable`
