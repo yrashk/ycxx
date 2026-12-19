@@ -1792,6 +1792,38 @@ void file_scope_initializers() {
     check(local.linkage == ast::Linkage::internal && local.type == ast::builtin(in, kind) &&
           !local.first_tentative && local.initializer && local.initializer->value == value, text);
   }
+  // N3096 §§6.2.1, 6.5.3.4, 6.6 and 6.7.10. Each initializer
+  // sees its own completed declarator and all preceding declarations.
+  for (const auto& [text, expected] : std::array{
+           std::pair{"int a[3]; int count = sizeof a / sizeof a[0];", 3},
+           std::pair{"extern int a[5]; int a[], count = sizeof(a) / sizeof(int);", 5},
+           std::pair{"int a[7], bytes = sizeof a, width = sizeof bytes + sizeof a;", 32},
+           std::pair{"static int own = sizeof(own);", 4},
+           std::pair{"extern int a[]; int width = sizeof a[0];", 4},
+           std::pair{"typedef unsigned char Byte; int narrowed = (Byte)258;", 2},
+           std::pair{"typedef short Row[3]; static int bytes = sizeof(Row);", 6},
+           std::pair{"typedef unsigned short Word; Word first; int width = sizeof(Word) + sizeof first;", 4}}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && !unit->objects.empty() && unit->objects.back().initializer &&
+          unit->objects.back().initializer->value == ast::int_value(in, target, B::int_, expected), text);
+  }
+  // Later declarations cannot complete an earlier operand. Even a
+  // visible object can supply only its type here, never a runtime read.
+  for (const auto& [text, anchor] : std::array{
+           std::pair{"extern int a[]; int n = sizeof a; int a[3];", "a;"},
+           std::pair{"int a[]; int n = sizeof(a);", "(a)"},
+           std::pair{"int n = sizeof later, later = 1;", "later"},
+           std::pair{"int n = sizeof(Later); typedef int Later;", "Later"},
+           std::pair{"int a[3]; int n = a[0];", "a[0]"},
+           std::pair{"int x = 1, n = x;", "x;"},
+           std::pair{"int n = n;", "n;"}}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    const auto* problem = unit ? nullptr : std::get_if<c23::TranslationUnitProblem>(&unit.error().failure);
+    check(input.diags.empty() && problem && *problem == c23::TranslationUnitProblem::invalid_object_initializer &&
+          input.region.site(unit.error().at.offset).offset == std::string_view(text).find(anchor), text);
+  }
   constexpr std::string_view list = "static int left = 0 ? 1, 2 : 13, right = 1 ? 17 : (1, 3);";
   const auto declarations = pp::preprocess(session, list, file);
   const auto values = analyze(declarations.region);
