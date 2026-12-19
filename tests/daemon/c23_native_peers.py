@@ -487,12 +487,17 @@ def compile_c_object(world, part, profile='spec'):
 # N3096 §§6.2.7p3–4, 6.7.6.2p6 and 6.9.2p2,p5 (#3790, #3789).
 # Complete a tentative definition with one element only if the composite
 # type still has no bound. Keep the same source and output paths across edits.
-def tentative_arrays(world, readelf):
+def array_definitions(world, readelf):
     work = world.scope
     providers = {}
     declared = 'extern int rows[];\nextern int rows[];\n'
     single = 'extern int rows[];\nint rows[];\nextern int rows[];\n'
     four = 'int rows[];\nextern int rows[4];\n'
+    # N3096 §§6.7.10p2,4,11 and 6.9.2p1 (#3828). Empty initialization
+    # defines the array, including when only the prior declaration has a bound.
+    small = 'int rows[3] = {};\n'
+    large = 'int rows[5] = {};\n'
+    composite = 'extern unsigned int rows[4];\nunsigned int rows[] = {};\n'
     edits = [
         (declared, 0), (single, 1), (declared, 0), (single, 1),
         ('extern int rows[3];\nextern int rows[];\n', 0),
@@ -502,6 +507,7 @@ def tentative_arrays(world, readelf):
         ('int rows[5];\nint rows[5];\n', 5),
         ('int rows[];\nextern int rows[32];\n', 32),
         (four, 4), (single, 1),
+        (small, 3), (composite, 4), (large, 5), (declared, 0), (composite, 4),
     ]
     for profile in ('spec', 'gcc', 'clang'):
         original = {}
@@ -530,29 +536,34 @@ def tentative_arrays(world, readelf):
             assert (alignment >= 16 if size >= 16 else alignment == 4), (profile, text, section)
             # Only link verified YCXX definitions. Clang 23 can emit one int
             # when the bound first appears on the later extern declaration.
-            if text in (single, four):
-                provider = f'rows-{profile}-{count}.o'
+            if text in (single, four, small, large, composite):
+                kind = 'unsigned' if text == composite else 'int'
+                provider = f'rows-{profile}-{kind}-{count}.o'
                 (work / provider).write_bytes(image)
-                providers[profile, count] = provider
+                providers[profile, kind, count] = provider
     return providers
 
 
 def consume_arrays(world, compiler, standard, flags, providers):
     work = world.scope
     # Force a fresh load after the store even under peer optimization.
-    (work / 'read-rows.c').write_text('''extern int rows[];
+    (work / 'read-rows.c').write_text('''extern ELEMENT rows[];
 int main(void) {
-    volatile int *p = rows;
-    if (p[LAST] != 0) return 1;
-    p[LAST] = 42;
-    return p[LAST];
+    volatile ELEMENT *p = rows;
+    for (int i = 0; i < COUNT; ++i) {
+        if (p[i] != 0) return 1;
+        p[i] = 42 + i;
+    }
+    for (int i = 0; i < COUNT; ++i)
+        if (p[i] != (ELEMENT)(42 + i)) return 2;
+    return 42;
 }
 ''')
-    for count in (1, 4):
+    for kind, count in (('int', 1), ('int', 4), ('int', 3), ('int', 5), ('unsigned', 4)):
         native(work, compiler, standard, '-O2', '-pedantic-errors', '-fPIE', *flags,
-               f'-DLAST={count - 1}', '-c', 'read-rows.c', '-o', 'read-rows.o')
+               f'-DELEMENT={kind}', f'-DCOUNT={count}', '-c', 'read-rows.c', '-o', 'read-rows.o')
         for profile in ('spec', 'gcc', 'clang'):
-            inputs = [providers[profile, count], 'read-rows.o']
+            inputs = [providers[profile, kind, count], 'read-rows.o']
             native(work, compiler, '-no-pie', *inputs, '-o', 'system')
             execute(work / 'system', 42)
             driver_image(world, work, profile, ['-nostdlib', *inputs], work / 'native')
@@ -628,7 +639,7 @@ def check(world, host, readelf):
         compile_c_object(world, part)
     pid = world.pid()
     symbols(work, readelf, 'ycxx')
-    providers = tentative_arrays(world, readelf)
+    providers = array_definitions(world, readelf)
     for compiler, standard in peers(host):
         version = native(work, compiler, '--version').splitlines()[0]
         print(compiler, version, flush=True)
