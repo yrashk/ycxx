@@ -227,6 +227,39 @@ def check_pointer_guards(world):
         world.same_daemon(f'C23 pointer and unsigned-long returns in {profile}', pid)
 
 
+# N3096 6.2.7, 6.7.10 and 6.9.2 (#4183). Change the initializer and
+# the bound independently. Index the array before the definition completes its type.
+def check_writable_arrays(world):
+    source = world.scope / 'writable-array.c'
+    cxx = source.with_suffix('.cpp')
+    original = ('extern int rows[];\n'
+                'int update(int i) { rows[i] = 5; return rows[0]; }\n'
+                'int rows[3] = {-7, 9,};\n')
+    edited = original.replace('-7', '-8')
+    larger = edited.replace('[3]', '[4]')
+    invalid = edited.replace('[3]', '[1]')
+    control = original.replace('int update', 'extern "C" int update')
+    pid = world.pid()
+    for profile in C_PROFILES:
+        options = ['-std=c23', f'-fcompat={profile}']
+
+        def image(text):
+            (status, diagnostics, binary), _ = compile_pair(world, source, text, options)
+            assert status == 0 and not diagnostics and binary, (profile, text, diagnostics)
+            return binary
+
+        before = image(original)
+        changed = image(edited)
+        assert changed != before, profile
+        assert image(larger) != changed, profile
+        for text in (invalid, '\n' + invalid):
+            check_error(world, source, text, options, '9,}', '9', 'excess elements in C array initializer')
+        assert image(edited) == changed, profile
+        assert image(original) == before, profile
+        check_valid(world, cxx, control, ['-std=c++26', f'-fcompat={profile}'], ('update',), {}, normalize_ir)
+        world.same_daemon(f'C23 writable file-scope arrays in {profile}', pid)
+
+
 def check_static_arrays(world):
     source = world.scope / 'static-array.c'
     cxx = source.with_suffix('.cpp')
@@ -272,6 +305,7 @@ if __name__ == '__main__':
     try:
         check_static_arrays(world)
         check_pointer_guards(world)
+        check_writable_arrays(world)
     finally:
         world.close()
     sys.exit(bool(failures))
