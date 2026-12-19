@@ -70,6 +70,7 @@ class Transcript:
             return Run(None, '', '', 0.0)
         try:
             proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd,
+                                    stdin=None if combined_to is None else subprocess.DEVNULL,
                                     stdout=subprocess.PIPE if combined_to is None else combined_to,
                                     stderr=subprocess.PIPE if combined_to is None else subprocess.STDOUT,
                                     text=True, errors='replace', env=env,

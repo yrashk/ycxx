@@ -88,7 +88,6 @@ def run_one(case, root, compiler, timeout, compatibility, emulator):
     with tempfile.TemporaryDirectory(prefix='ycxx-c-testsuite-') as directory:
         work = Path(directory)
         object_file, program = work / 'case.o', work / 'case'
-        output_path = work / 'combined-output'
         commands = [
             ('compile', compiler.build(root / case.path, object_file, (*flags, '-c'))),
             ('link', [*compiler.build(object_file, program, flags), *case.link_flags]),
@@ -96,12 +95,18 @@ def run_one(case, root, compiler, timeout, compatibility, emulator):
         ]
         for phase, command in commands:
             if phase == 'run':
-                with output_path.open('wb') as output:
-                    result = transcript.run(phase, command, cwd=work, timeout=timeout, combined_to=output)
                 expected = (root / case.path.with_suffix('.c.expected')).read_bytes()
-                actual = output_path.read_bytes()
+                # A single excess byte proves a mismatch. Never reopen a
+                # pathname controlled by the program or inherit runner secrets.
+                with tempfile.TemporaryFile(dir=work) as output:
+                    result = transcript.run(phase, command, cwd=work, timeout=timeout, combined_to=output,
+                                            env={'LC_ALL': 'C'})
+                    output.seek(0)
+                    actual = output.read(len(expected) + 1)
                 transcript.check(f'compare combined stdout and stderr with {case.path}.expected')
                 transcript.note(f'combined output: {actual!r}')
+                if len(actual) > len(expected):
+                    transcript.note('output exceeded expected length, showing first excess byte only')
             else:
                 result = transcript.run(phase, command, cwd=work, timeout=timeout)
             statuses[phase] = result.status
