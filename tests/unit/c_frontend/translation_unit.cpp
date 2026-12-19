@@ -3423,8 +3423,14 @@ int main() {
       "int f(void) { if (1) { int x = 1; } else { return x; } return 0; }", "x", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(void) { { return 1; } }", "}", {}, [](auto error) {
-    return error.token == 11 && has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
-  });
+  {
+    constexpr std::string_view text = "int f(void) { { return 1; } }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/nested-return.c");
+    const auto functions = analyze(input.region, owner);
+    check(input.diags.empty() && functions && functions->size() == 1 && functions->front().definition, text);
+  }
+  reject.operator()<c23::IntReturnBodyError>("int f(int n) { { if (n) return 1; } }", "}", {}, [](auto error) {
+    return error.token == 16 && has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
+  }, 16);
   return unit::result("c23.translation_unit");
 }

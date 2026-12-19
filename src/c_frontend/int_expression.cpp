@@ -7,6 +7,7 @@ import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
 import ycxx.sema.binary_operator;
+import ycxx.sema.closed_predicate;
 import ycxx.sema.integer_literal;
 import ycxx.stack;
 
@@ -133,7 +134,7 @@ public:
       if (ast::kind_of(node) == ast::Nodes::index_of<ast::ScalarAssign>()) return result;
       return failure_at(begin, IntExpressionProblem::invalid_update_target);
     }
-    constant_ = use == ExpressionUse::integer_constant;
+    constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::case_constant;
     if (use == ExpressionUse::integer_call || use == ExpressionUse::discarded_call) {
       if (kind() != Tk::identifier || pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::l_paren)
         return failure(IntExpressionProblem::expected_expression);
@@ -149,7 +150,9 @@ public:
     const auto begin = pos_;
     auto expr = stop_at_comma ? assignment(depth) : comma_expression(depth);
     if (!expr) return expr;
-    if (!complete()) return invalid_continuation();
+    // The conditional parser consumes its own colons, including nested
+    // selections. The statement parser checks the following label colon.
+    if (use != ExpressionUse::case_constant && !complete()) return invalid_continuation();
     const auto destination = calls_ ? calls_->destination : std::nullopt;
     if (destination && ast::is_pointer(in_, *destination))
       return pointer_store_value(*expr, *destination, begin);
@@ -283,7 +286,7 @@ private:
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
     };
     const u32 begin = pos_;
-    if (constant_ || !calls_ || !calls_->lookup)
+    if ((constant_ && !unevaluated_) || !calls_ || !calls_->lookup)
       return failure(IntExpressionProblem::unsupported_nested_call);
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
     if (calls_->hidden && (*calls_->hidden)(name)) return fail(begin, unsupported_designator);
@@ -500,7 +503,7 @@ private:
         // N3096 §6.6/8. Only an unevaluated sizeof operand can use
         // the type of a visible object in the closed integer subset.
         if (constant_ && !unevaluated_) return failure(unresolved_identifier);
-        if (constant_ && (!calls_ || !calls_->lookup_object)) return failure(unsupported_identifier_operand);
+        if (constant_ && !resolve_ && (!calls_ || !calls_->lookup_object)) return failure(unsupported_identifier_operand);
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
         // N3096 §6.3.2.1. Completed arrays decay here. Scalar objects
         // remain designators until the surrounding operator is known.
@@ -1174,6 +1177,18 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
   const auto value = parser.run(use, true);
   if (!value) return std::unexpected(value.error());
   return CommaOperand{*value, parser.next()};
+}
+
+std::expected<ast::ConstId, sema::PredicateError> integer_constant_value(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility,
+    ast::Builder& builder, IntExpression expression, ast::QualType destination, ast::Loc begin) {
+  const auto type = ast::without_cv(destination);
+  // A literal needs only the shared integer conversion. In a computed
+  // expression unary minus (including -1u) runs before any widening.
+  if (ast::kind_of(expression.node) == ast::Nodes::index_of<ast::Literal>())
+    return ast::convert_integral(in, target, builder.get<ast::Literal>(expression.node).value, type);
+  const auto converted = integer_store_value(in, builder, expression, type);
+  return sema::evaluate_closed_integer(in, target, compatibility, type, builder.commit(converted), begin);
 }
 
 ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder, IntExpression value,

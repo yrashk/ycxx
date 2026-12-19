@@ -90,6 +90,7 @@ struct StaticLocalContext {
       std::optional<ast::QualType>, ast::u32, ast::u32)> evaluate;
   ast::Compatibility compatibility;
   ast::u64& remaining_table_bytes;
+  ast::ItemId source_item{};
 };
 
 // Parameter name offsets in the prototype must refer to identifiers in this region.

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 430 C23 cases
-(13 preprocessing, 29 acceptance, 190 rejection and 198 execution) and 21
+The [standalone runner][#3502] discovers 438 C23 cases under `tests/own/c23`
+(13 preprocessing, 29 acceptance, 195 rejection and 201 execution) and 22
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 428 distinct fixtures to 97 clause entries. These include
-426 standalone C cases and two multi-source directories,
+The inventory maps 436 distinct fixtures to 97 clause entries. These include
+434 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -196,8 +196,11 @@ nearest break destination. They also check null statements and body scope
 
 The switch cases (#4099) exercise promotion, converted duplicates,
 fallthrough, trailing labels and the nearest break and continue targets.
-Computed case expressions and jumps past initialized declarations still
-need separate coverage.
+The [computed labels](../tests/own/c23/switch-ice) exercise nested
+conditionals, short-circuit evaluation, integer casts, unevaluated operands
+of `sizeof` and duplicate detection after conversion to the promoted
+control type (N3096 §§6.6 and 6.8.4.2, N3220 §§6.6 and 6.8.5.3).
+Jumps past initialized declarations still need separate coverage.
 
 The sizeof group (#3593, #3619, #3771) covers integer and pointer
 type names, operand precedence, array and string bounds, and suppression

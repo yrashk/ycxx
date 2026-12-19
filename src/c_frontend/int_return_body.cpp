@@ -10,6 +10,7 @@ import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
 import ycxx.sema.binary_operator;
+import ycxx.sema.closed_predicate;
 import ycxx.sema.integer_literal;
 import ycxx.stack;
 
@@ -614,12 +615,40 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::unordered_set<ast::ConstId> values;
     bool has_default = false;
   };
+  // N3096 §§6.6, 6.8.4.2. Parse one constant expression and leave the
+  // label colon to the statement. Only its converted value enters the body.
+  const auto case_value = [&](u32& pos, ast::QualType type) -> std::expected<ast::ConstId, IntReturnBodyError> {
+    const auto start = begin + pos;
+    const auto scope = call_context();
+    std::pmr::monotonic_buffer_resource scratch;
+    ast::Builder drafts(in, &scratch);
+    const auto expression = analyze_int_expression(in, drafts, target, region, start, end, ResolveIntLocal{resolve},
+                                                    &scope, ExpressionUse::case_constant);
+    if (!expression) {
+      const auto error = expression.error();
+      const auto token = kind(error.token - begin);
+      if (error.problem == IntExpressionProblem::nested_too_deeply || token == int_lit || token == char_lit)
+        return std::unexpected(expression_error(error));
+      return failure(unsupported_case_value, error.token - begin);
+    }
+    pos += drafts.width(expression->node);
+    if (kind(pos) != colon) return failure(expected_case_colon, pos);
+    const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
+    const auto item = statics ? statics->source_item : ast::ItemId{};
+    auto value = integer_constant_value(in, target, mode, drafts, *expression, type, {item, start});
+    if (!value)
+      return std::unexpected(IntReturnBodyError{value.error().where.offset, unsupported_case_value,
+                                                 std::move(value.error().message)});
+    return *value;
+  };
   struct Control {
     Selection* selection;
     bool in_loop;
     bool has_break = false;
   };
-  std::optional<u32> terminal_for;
+  // A statement known not to reach its successor. Propagate through
+  // labels and the last item of a compound, never through just one if arm.
+  std::optional<u32> terminal;
   const auto statement = [&](this auto&& parse, u32 at, u32 nesting, Control* enclosing, Scope* block = nullptr) -> ParsedNode {
     const auto token = kind(at);
     if (token == semi) return std::pair{builder.add(ast::ExprStmt{}, 1), at + 1};
@@ -644,6 +673,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!semicolon) return std::unexpected(semicolon.error());
       const auto result = build_return(at, *semicolon);
       if (!result) return std::unexpected(result.error());
+      terminal = at;
       return success(std::pair{*result, *semicolon + 1});
     }
     if (token != l_brace && token != kw_if && token != kw_while && token != kw_for && token != kw_do &&
@@ -663,18 +693,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       u32 pos = at + 1;
       ast::ConstId value = ast::ConstId::none;
       if (is_case) {
-        const bool negative = kind(pos) == minus;
-        if (negative || kind(pos) == plus) ++pos;
-        if (kind(pos) != int_lit && kind(pos) != char_lit) return failure(unsupported_case_value, at + 1);
-        const auto literal = analyze_int_expression(in, builder, target, region, begin + pos, begin + pos + 1);
-        if (!literal) return std::unexpected(expression_error(literal.error()));
-        value = builder.get<ast::Literal>(literal->node).value;
-        // Apply unary minus at the literal width before converting to the
-        // promoted control type. In particular, -1u widens as UINT_MAX.
-        if (negative) value = ast::int_value(in, target, literal->type, ast::wide::neg(ast::int_bits(in, value)));
-        value = ast::convert_integral(in, target, value, selection->type);
+        const auto converted = case_value(pos, selection->type);
+        if (!converted) return std::unexpected(converted.error());
+        value = *converted;
         if (!selection->values.insert(value).second) return failure(duplicate_case, at);
-        ++pos;
       } else if (std::exchange(selection->has_default, true)) {
         return failure(duplicate_default, at);
       }
@@ -685,6 +707,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto item = block && starts_declaration(pos) ? declaration(pos, *block)
                                                             : parse(pos, nesting + 1, enclosing, block);
         if (!item) return std::unexpected(item.error());
+        if (terminal == pos) terminal = at;
         child = {item->first, pos - at};
         pos = item->second;
       }
@@ -698,21 +721,22 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       std::vector<ast::Child> children;
       u32 next = at + 1;
       bool final_return = false;
-      bool final_unbounded_for = false;
+      bool terminal_tail = false;
       while (kind(next) != r_brace) {
         if (kind(next) == eof) return failure(expected_close_brace, next);
         if (final_return) return failure(unsupported_statement, next);
         final_return = outer && !returns_void && kind(next) == kw_return;
         const auto item = starts_declaration(next) ? declaration(next, scope) : parse(next, nesting + 1, enclosing, &scope);
         if (!item) return std::unexpected(item.error());
-        final_unbounded_for = outer && terminal_for == next;
+        terminal_tail = terminal == next;
         children.push_back({item->first, next - at});
         next = item->second;
       }
       // Shared lowering terminates void fallthrough and returns zero at a
       // live end of hosted main (N3096 §5.1.2.2.3/1, N3220 §5.1.2.3.4/1).
-      if (outer && !returns_void && !hosted_main && !final_return && !final_unbounded_for)
+      if (outer && !returns_void && !hosted_main && !terminal_tail)
         return failure(unsupported_statement, next);
+      if (terminal_tail) terminal = at;
       // Bindings end at the closing brace. The shared Compound ends each
       // automatic object's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).
       leave_scope(scope);
@@ -733,6 +757,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       Control context{&selection, enclosing && enclosing->in_loop};
       const auto body = parse(close + 1, nesting + 1, &context);
       if (!body) return std::unexpected(body.error());
+      // N3096 §6.8.4.2. A default covers unmatched values. With no
+      // break targeting this switch, even fallthrough from earlier labels
+      // must pass the terminal tail before reaching the closing brace.
+      if (selection.has_default && !context.has_break && terminal == close + 1) terminal = at;
       const ast::Switch dispatch{{}, {promoted, 2}, {body->first, close + 1 - at}};
       return std::pair{builder.add(dispatch, body->second - at), body->second};
     }
@@ -776,7 +804,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §6.8.5.3/2. An omitted control is a nonzero constant.
       // A break in a nested loop cannot make this loop fall through.
       if (nesting == 1 && truth.id == ast::NodeId::none && !loop_context.has_break)
-        terminal_for = at;
+        terminal = at;
       const ast::For loop{{initializer->first, init_at - at}, truth, increment, {body->first, close + 1 - at}};
       return success(std::pair{builder.add(loop, body->second - at), body->second});
     }
