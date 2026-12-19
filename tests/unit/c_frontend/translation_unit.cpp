@@ -714,7 +714,42 @@ void direct_call_statements() {
             "keep each pointer update in its selected arm before testing the result");
     }
   }
+  // N3096 §§6.3.1.2, 6.5.6 and 6.5.16.2. The old bool supplies
+  // the integer offset. Convert the resulting pointer back to bool.
+  for (const std::string_view text : {
+           "bool f(bool b, const int *const p) { return b += p; }",
+           "bool f(bool *flags, const int *const p, int i) { return flags[i++] += p; }"}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto& fn = *tu->front().definition;
+    const auto root = returned_expression(in, fn);
+    check(in.ast.is<ast::ScalarAssign>(root), text);
+    if (!in.ast.is<ast::ScalarAssign>(root)) continue;
+    const auto store = in.ast.get<ast::ScalarAssign>(root);
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, B::int_, ast::Cv::const_));
+    const auto boolean = ast::builtin(in, B::bool_);
+    const auto read = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
+    check(store.op == ast::AssignOp::add && store.computation == pointer && store.info.type == boolean &&
+          store.info.category == ast::ValueCategory::prvalue && store.lhs.at == 0 &&
+          read.conversion == K::lvalue_to_rvalue && read.info.type == pointer &&
+          in.ast.get<ast::LocalRef>(read.operand.id).local == 1 &&
+          input.region.site(fn.begin + 2 + store.rhs.at).offset == text.rfind('p'), text);
+    if (text.contains("flags")) {
+      const auto element = in.ast.get<ast::Unary>(store.lhs.id);
+      const auto address = in.ast.get<ast::Binary>(element.operand.id);
+      check(element.op == ast::UnaryOp::deref && element.info.type == boolean &&
+            element.info.category == ast::ValueCategory::lvalue && address.op == ast::BinaryOp::add &&
+            in.ast.get<ast::Unary>(address.rhs.id).op == ast::UnaryOp::post_inc && store.rhs.at == 6,
+            "the indexed compound assignment retains a single post-increment in its destination");
+    } else {
+      check(in.ast.get<ast::LocalRef>(store.lhs.id).local == 0 && store.rhs.at == 2, text);
+    }
+  }
   for (const std::string_view text : {"int f(int *p) { int n = 0; return n = p; }",
+                                      "int f(int *p) { int n = 0; return n += p; }",
+                                      "int f(void *p) { bool b = false; return b += p; }",
                                       "int f(int *p) { bool b = false; return b -= p; }"})
     reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.rfind('p'));
 
