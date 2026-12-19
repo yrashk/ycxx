@@ -19,6 +19,7 @@ enum class TranslationUnitProblem {
   unsupported_declaration_specifier,
   unsupported_declarator,
   expected_function_name,
+  expected_object_declarator,
   expected_declaration_end,
   object_name_conflict,
   incompatible_object_type,
