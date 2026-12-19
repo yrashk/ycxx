@@ -370,7 +370,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!value) return std::unexpected(expression_error(value.error()));
         // Only the last initializer for a slot contributes to the list.
         if (elements.size() <= next) elements.resize(next + 1);
-        elements[next++] = {convert_int_expression(builder, *value, value_type), start - init};
+        elements[next++] = {integer_store_value(in, builder, *value, value_type), start - init};
       }
       if (kind(pos) == r_brace) break;
       if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
