@@ -201,6 +201,28 @@ class ObservationContract(unittest.TestCase):
                         self.assertEqual(observed["stages"][stage], expected)
             self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), expected_sha)
 
+    @patch.object(adapter, "Transcript", autospec=True)
+    def test_split_output_failures_stop_before_the_next_stage(self, transcript):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_fixture(root, "input.c", SCREENED)
+            for stage in ("compile", "link"):
+                prior = [Run(0, "", "", 0.0)] if stage == "link" else []
+                for status in (0, 1):
+                    for verdict, failure in (("output-limit", {"output_limit": True}),
+                                             ("lifecycle-error", {"lifecycle_error": True})):
+                        with self.subTest(stage=stage, status=status, verdict=verdict):
+                            observed = Run(status, "prefix", "diagnostics", 0.0, **failure)
+                            transcript.return_value.run.side_effect = [*prior, observed]
+                            result = adapter.observe(root / "input.c", "/synthetic/pinned/gcc", timeout=7)
+                            self.assertGreater(transcript.call_args.kwargs["split_limit"], 0)
+                            self.assertEqual(result["verdict"], verdict)
+                            self.assertEqual(tuple(result["stages"]), ("compile", "link")[:len(prior) + 1])
+                            record = result["stages"][stage]
+                            self.assertEqual(record["exit"], status)
+                            self.assertEqual(record["stdout"], observed.stdout)
+                            self.assertEqual(record["stderr"], observed.stderr)
+
     @patch.object(adapter.Transcript, "run", autospec=True)
     def test_combined_limit_precedes_program_exit(self, launch):
         with tempfile.TemporaryDirectory() as directory:
