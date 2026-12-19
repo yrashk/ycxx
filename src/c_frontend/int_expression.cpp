@@ -134,7 +134,7 @@ public:
       if (ast::kind_of(node) == ast::Nodes::index_of<ast::ScalarAssign>()) return result;
       return failure_at(begin, IntExpressionProblem::invalid_update_target);
     }
-    constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::case_constant;
+    constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::constant_prefix;
     if (use == ExpressionUse::integer_call || use == ExpressionUse::discarded_call) {
       if (kind() != Tk::identifier || pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::l_paren)
         return failure(IntExpressionProblem::expected_expression);
@@ -148,11 +148,14 @@ public:
       return result;
     }
     const auto begin = pos_;
-    auto expr = stop_at_comma ? assignment(depth) : comma_expression(depth);
+    // N3096 §6.6. A constant-expression ends at the conditional level.
+    // Leave even a stray '=' for the caller's delimiter diagnostic.
+    auto expr = use == ExpressionUse::constant_prefix ? expression(depth)
+              : stop_at_comma ? assignment(depth) : comma_expression(depth);
     if (!expr) return expr;
     // The conditional parser consumes its own colons, including nested
-    // selections. The statement parser checks the following label colon.
-    if (use != ExpressionUse::case_constant && !complete()) return invalid_continuation();
+    // selections. The caller checks the following ':' or ']'.
+    if (use != ExpressionUse::constant_prefix && !complete()) return invalid_continuation();
     const auto destination = calls_ ? calls_->destination : std::nullopt;
     if (destination && ast::is_pointer(in_, *destination))
       return pointer_store_value(*expr, *destination, begin);
@@ -512,7 +515,7 @@ private:
           if (slot && *slot < calls_->locals.size()) {
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
-            if (ast::is_array(in_, type) && local.decl != ast::NodeId::none)
+            if (ast::is_array(in_, type) && (unevaluated_ || local.decl != ast::NodeId::none))
               return array_identifier(int_local_designator(builder_, type, *slot).node, type);
             // A scalar is in scope in its own initializer. sizeof needs
             // its type even where an evaluated read would be rejected.
