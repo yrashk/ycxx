@@ -175,6 +175,14 @@ and a C++ overload checks for `bool`. Rejections cover addition, bitwise
 complement and `switch` (N3096 §§6.2.5, 6.3.1.2, 6.5.3.3, 6.5.13–15,
 6.8.4–5, N3220 §§6.2.5, 6.3.1.2, 6.5.4.3, 6.5.14–16 and 6.8.5–6).
 
+The [discarded scalar fixtures](../tests/own/c23/discard-scalar) use counters
+to check short-circuiting, conditional choices and comma sequencing in
+expression statements and both discarded clauses of a `for` loop. A C++
+control checks the selected effects too. Invalid operands still require
+diagnostics in a discarded conditional and an unreachable loop step
+(N3096 §§6.5.13–15, 6.5.16.2, 6.5.17, 6.8.3 and 6.8.5.3, N3220
+§§6.5.14–16, 6.5.17.3, 6.5.18, 6.8.4 and 6.8.6.4).
+
 The [explicit discard fixtures](../tests/own/c23/expressions/discard-parameter)
 cast named parameters, increments and integer-returning calls to `void`.
 They check ordered side effects and reject a void expression where an
