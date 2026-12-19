@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -111,6 +112,24 @@ class CTestsuite(unittest.TestCase):
         self.assertEqual(row['evidence'], 'output-mismatch')
         self.assertIn(f'combined output: {OUTPUT[:len(expected) + 1]!r}', row['transcript'])
         self.assertNotIn(repr(OUTPUT), row['transcript'])
+
+    def test_continuous_output_stops_before_timeout(self):
+        self.add('00002', output=b'xxx')
+        compiler = StubCompiler()
+        # Pace the writer to keep even a broken runner from filling the disk.
+        compiler.program = ('import os, time\n'
+                            'while True:\n'
+                            '    os.write(2, b"x" * 1024)\n'
+                            '    time.sleep(0.01)\n')
+        start = time.monotonic()
+        result = c_testsuite.run(self.root, c_testsuite.BASELINE_REVISION, self.files, {'ycxx': compiler},
+                                 emulator=(sys.executable,), timeout=5)
+        self.assertLess(time.monotonic() - start, 4)
+        row = result['cases'][0]['compilers']['ycxx']
+        self.assertEqual(row['verdict'], 'output-mismatch')
+        self.assertEqual(row['evidence'], 'output-mismatch')
+        self.assertIn("combined output: b'xxxx'", row['transcript'])
+        self.assertNotIn('x' * 32, row['transcript'])
 
     def test_phase_failures_do_not_count_as_passes(self):
         self.add('00170', output=b'different bytes')
