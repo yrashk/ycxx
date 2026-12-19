@@ -770,6 +770,65 @@ void resident_initializers() {
   }
 }
 
+// N3096 §§6.2.1/7, 6.5.3.4, 6.6 and 6.7.10 (#4115). Editing only
+// the header changes the constant, with no native reference to the extern array.
+void initializer_scope(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto path = "/c23-file-init/count.c";
+  constexpr auto header = "/c23-file-init/width.h";
+  constexpr auto text = "#include \"width.h\"\nint count = sizeof rows / sizeof rows[0];\n";
+  constexpr auto original = "extern int rows[3];\n";
+  constexpr auto changed = "extern int rows[261];\n";
+  constexpr auto incomplete = "extern int rows[];\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto install = [&](pl::Session& session, std::string contents) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(contents));
+  };
+  const auto inspect = [&](pl::Session& session, int count) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto object = session.get<pl::Tu>({tu}).object;
+    check(!unit.front_failed && unit.variables.size() == 1 &&
+          unit.variables.front().init == ast::int_value(session.interners(), target, ast::Builtin::int_, count),
+          "sizeof folds at file scope and converts the result to the declared int");
+    // The three selected targets store 32-bit int in little-endian order.
+    const std::vector<std::uint8_t> bytes{static_cast<std::uint8_t>(count),
+                                          static_cast<std::uint8_t>(count >> 8), 0, 0};
+    const auto name = target.object_format == ast::ObjectFormat::elf ? "count" : "_count";
+    check(object && object->symbols.size() == 1 && object->symbols.front().name_view() == name &&
+          object->symbols.front().section && object->symbols.front().offset == 0 &&
+          object->sections[*object->symbols.front().section].bytes == bytes &&
+          object->sections[*object->symbols.front().section].relocs.empty(),
+          "only the scalar definition is emitted, with its exact converted bytes and no relocations");
+    return object;
+  };
+  pl::Session warm;
+  warm.set_source(tu, path, text, "count.o", {}, config);
+  install(warm, original);
+  const auto first = inspect(warm, 3);
+  install(warm, changed);
+  const auto edited = inspect(warm, 261);
+  pl::Session cold;
+  cold.set_source(tu, path, text, "count.o", {}, config);
+  install(cold, changed);
+  check(first && edited && first != edited && edited == inspect(cold, 261),
+        "a bound-only header edit reproduces the cold scalar object");
+  install(warm, incomplete);
+  const auto& failed = warm.get<pl::TuFront>(tu);
+  check(failed.has_errors() && failed.messages.size() == 1 &&
+        failed.messages.front().offset == std::string_view(text).find("rows") &&
+        !warm.get<pl::Tu>({tu}).object, "an incomplete array at sizeof invalidates the previous native result");
+  install(warm, original);
+  check(inspect(warm, 3) == first && first, "restoring the complete declaration restores the original bytes");
+
+  install(warm, "typedef unsigned short Width;\n");
+  warm.set_source(tu, path, "#include \"width.h\"\nint count = sizeof(Width) + sizeof count;\n", "count.o", {}, config);
+  inspect(warm, 6);
+  install(warm, "typedef unsigned char Width;\n");
+  inspect(warm, 5);
+}
+
 // N3096 §§6.2.3 and 6.7.8. The alias contributes no new object or
 // distinct type. Its name still belongs to the ordinary namespace.
 void aliased_object() {
@@ -2134,6 +2193,7 @@ int main() {
   cpp_static_local_controls();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      initializer_scope(*target, mode);
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
       empty_integer_array_initializer(*target, mode);
