@@ -60,8 +60,16 @@ def observe(source, compiler, timeout):
                     ('link', [compiler, obj, '-o', executable]),
                     ('run', [executable])]
         for stage, argv in commands:
-            result = transcript.run(stage, argv, cwd=work, timeout=timeout)
-            stages[stage] = {'argv': argv, 'exit': result.status, 'stdout': result.stdout, 'stderr': result.stderr}
+            if stage == 'run':
+                limit = 65536
+                result = transcript.run(stage, argv, cwd=work, timeout=timeout, env={'LC_ALL': 'C'},
+                                        combined_limit=limit)
+                stages[stage] = {'argv': argv, 'exit': result.status, 'combined_hex': result.combined.hex()}
+                if len(result.combined) > limit:
+                    return {'verdict': 'output-limit', 'stages': stages}
+            else:
+                result = transcript.run(stage, argv, cwd=work, timeout=timeout)
+                stages[stage] = {'argv': argv, 'exit': result.status, 'stdout': result.stdout, 'stderr': result.stderr}
             if result.status is None:
                 return {'verdict': 'timeout', 'stage': stage, 'stages': stages}
             if result.status != 0:
