@@ -177,7 +177,8 @@ bool supported_main_signature(ast::Interners& in, const ast::TFunction& function
 std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_unit(
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
-    std::optional<BindFileFunction> bind, bool hosted, std::optional<BindFileIntObject> bind_object) {
+    std::optional<BindFileFunction> bind, bool hosted, std::optional<BindFileIntObject> bind_object,
+    std::optional<BindBlockStatic> bind_block_static) {
   using ast::u32;
   using enum lex::Tk;
   using enum TranslationUnitProblem;
@@ -185,6 +186,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto kind = [&](u32 token) { return token < tokens.size() ? tokens[token].kind : eof; };
   const auto failure = [&](u32 token, TranslationUnitFailure problem, std::optional<ast::Loc> previous = {}) {
     return std::unexpected(TranslationUnitError{ast::Loc{source_item, token}, previous, std::move(problem)});
+  };
+  // Both file and block statics require constant initialization. Check
+  // the whole closed subset before evaluating only selected operands
+  // (§6.6). Convert once as for assignment (§6.7.10/12).
+  const auto static_initializer = [&](ast::QualType type, u32 start, u32 end)
+      -> std::expected<ast::ConstId, IntReturnBodyError> {
+    ast::Builder builder(in, arena);
+    const auto expression = analyze_int_expression(in, builder, target, region, start, end,
+                                                   std::nullopt, nullptr, ExpressionUse::integer_constant);
+    if (!expression)
+      return std::unexpected(IntReturnBodyError{expression.error().token, expression.error().problem});
+    const auto converted = builder.commit(integer_store_value(in, builder, *expression, type));
+    auto value = sema::evaluate_closed_integer(in, target, compatibility, ast::without_cv(type), converted,
+                                               {source_item, start});
+    if (!value)
+      return std::unexpected(IntReturnBodyError{value.error().where.offset,
+          IntReturnBodyProblem::nonconstant_static_initializer, std::move(value.error().message)});
+    return *value;
   };
   FileScopeFunctions functions(in, owner);
   std::unordered_map<ast::NameId, TypedefBinding> typedefs;
@@ -341,21 +360,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           pos = constant_expression_end(region, initializer);
           if (kind(pos) != semi) return failure(pos, unsupported_object_initializer);
           if (pos - initializer > ast::max_node_index / 8) return failure(initializer, unsupported_object_initializer);
-          // Check the whole closed subset before evaluating the selected
-          // operands (§6.6). Convert once as for assignment (§6.7.10/12).
-          ast::Builder builder(in, arena);
-          const auto expression = analyze_int_expression(in, builder, target, region, initializer, pos,
-                                                         std::nullopt, nullptr, ExpressionUse::integer_constant);
-          if (!expression) {
-            const auto error = expression.error();
-            return failure(error.token, invalid_constant_operand(error.problem) ? invalid_object_initializer
-                                                                               : unsupported_object_initializer);
+          auto value = static_initializer(canonical, initializer, pos);
+          if (!value) {
+            auto& error = value.error();
+            if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
+              return failure(error.token, invalid_constant_operand(*problem) ? invalid_object_initializer
+                                                                           : unsupported_object_initializer);
+            return failure(error.token, ObjectInitializerError{std::move(error.detail)});
           }
-          const auto converted = builder.commit(integer_store_value(in, builder, *expression, canonical));
-          auto value = sema::evaluate_closed_integer(in, target, compatibility, value_type, converted,
-                                                     {source_item, initializer});
-          if (!value)
-            return failure(value.error().where.offset, ObjectInitializerError{std::move(value.error().message)});
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         }
       } else if (!declared.first_tentative && storage != ast::Storage::extern_) {
@@ -427,16 +439,28 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const u32 end = body_end(tokens, pos);
       const bool hosted_main = hosted && group->linkage == ast::Linkage::external &&
                                in.names.spelling(name) == "main" && supported_main_signature(in, function);
+      std::vector<std::pair<u32, u32>> static_locals;
+      std::unordered_map<ast::NameId, u32> ordinals;
+      const auto bind_static = [&](ast::NameId local, ast::QualType type, u32 index, u32 token) {
+        // No linkage (§6.2.2/6). The TU owns the storage even for a
+        // declaration in a shared header. Include type for resident edits.
+        static_locals.emplace_back(index, token);
+        const auto origin = ast::mix(owner, in.types.fp(type));
+        auto record = sema::static_local_record(local, type, entity, ordinals[local]++, ast::LangLinkage::c, origin);
+        if (bind_block_static) return (*bind_block_static)(std::move(record));
+        sema::Types types(in, target);
+        return sema::Entities(in, types).identity(record);
+      };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
-                                          LookupIntObject{lookup_object});
+                                          LookupIntObject{lookup_object}, StaticLocalContext{bind_static, static_initializer});
       if (!sema) return failure(sema.error().token, sema.error());
-      body = FunctionDefinition{*sema, pos};
+      body = FunctionDefinition{*sema, pos, std::move(static_locals)};
       pos = end;
     } else {
       ++pos;
     }
-    result.functions.push_back({name, declaration, *group, begin, pos, body, **type});
+    result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), **type});
   }
   // A called internal function needs a definition in this translation unit.
   // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
@@ -538,6 +562,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case self_initializer: return "reading a C object in its own initializer is unsupported";
       case value_in_void_return: return "a void C function cannot return a value";
       case missing_local_initializer: return "expected an initializer for this C local";
+      case nonconstant_static_initializer:
+        return "C block static initializer requires an integer constant expression" +
+               (body.detail.empty() ? std::string{} : ": " + body.detail);
+      case unsupported_local_declarator: return "unsupported C local declarator";
       case unsupported_local_initializer: return "unsupported C local initializer";
       case unsupported_statement: return "unsupported C statement";
       case body_too_large: return "C function body exceeds the syntax tree size limit";

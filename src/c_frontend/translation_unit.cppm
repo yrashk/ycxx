@@ -8,6 +8,7 @@ import ycxx.c23.direct_prototype;
 import ycxx.c23.function_declarations;
 import ycxx.c23.int_return_body;
 import ycxx.pp;
+import ycxx.sema;
 
 export namespace ycxx::c23 {
 
@@ -59,6 +60,9 @@ struct TranslationUnitError {
 struct FunctionDefinition {
   ast::BodySema body;
   ast::u32 begin;
+  // Body slot and region token of each static object's identifier,
+  // including declarations in nested blocks.
+  std::vector<std::pair<ast::u32, ast::u32>> static_locals;
 };
 
 struct FileScopeFunction {
@@ -103,6 +107,8 @@ using BindFileFunction = std::function_ref<ast::EntityId(ast::NameId, const Func
 // Bind the object with its canonical type and resolved linkage before body analysis.
 using BindFileIntObject = std::function_ref<ast::EntityId(ast::NameId, ast::QualType, ast::Linkage)>;
 
+using BindBlockStatic = std::function_ref<ast::EntityId(sema::EntityRec)>;
+
 // The supported entry signature is common to hosted and native startup.
 bool supported_main_signature(ast::Interners& in, const ast::TFunction& function);
 
@@ -113,7 +119,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
     std::optional<BindFileFunction> bind = std::nullopt, bool hosted = false,
-    std::optional<BindFileIntObject> bind_object = std::nullopt);
+    std::optional<BindFileIntObject> bind_object = std::nullopt,
+    std::optional<BindBlockStatic> bind_block_static = std::nullopt);
 
 std::string describe(const TranslationUnitFailure& failure);
 

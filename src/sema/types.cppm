@@ -749,6 +749,17 @@ struct EntityRec {
   bool has_class_tag(NameId expected) const { return !typedef_class_name && name == expected; }
 };
 
+// A static local has no linkage. C supplies an origin to distinguish translation
+// units even when the enclosing function has external linkage (N3096 §6.2.2).
+inline EntityRec static_local_record(NameId name, QualType type, EntityId scope, u32 ordinal,
+                                     LangLinkage language, Fp128 origin = {}) {
+  EntityRec record{EntityKind::variable, name, type, language, ast::Linkage::none, {}, scope};
+  record.head = ast::mix(ast::seed("ycxx.sema.static-local"), u64(ordinal));
+  if (origin != Fp128{}) record.head = ast::mix(record.head, origin);
+  record.ordinal = ordinal;
+  return record;
+}
+
 class Entities {
 public:
   // A template argument into an entity's identity: a pack's elements in order ([temp.variadic]).
