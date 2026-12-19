@@ -203,6 +203,7 @@ class CTestsuite(unittest.TestCase):
             proc = spawn.return_value
             proc.pid = 12345
             proc.stdout = stream
+            proc.stderr = None  # combined_limit redirects stderr to stdout.
 
             def lost_leader(leader, deadline, timeout):
                 self.assertIs(leader, proc)
