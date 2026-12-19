@@ -275,7 +275,7 @@ class ReportSuites(unittest.TestCase):
         compilers = {name: toolchain.Compiler(name, None, standard='c23') for name in ('ycxx', 'gcc', 'clang')}
         blocked = self.cache.parent / 'not-executable'
         blocked.touch(mode=0o600)
-        for path in (self.cache.parent / 'missing', blocked):
+        for path in ('', self.cache.parent / 'missing', blocked):
             stdout, stderr = StringIO(), StringIO()
             with (self.subTest(path=path),
                   mock.patch.object(toolchain, 'discover', return_value=compilers),
