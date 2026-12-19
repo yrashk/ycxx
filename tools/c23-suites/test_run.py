@@ -22,6 +22,35 @@ RUN = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'test-c23-suites'
 
 
 class RunnerLifecycle(unittest.TestCase):
+    def test_sigterm_during_report_write_uses_restored_handler(self):
+        worker = """
+from contextlib import redirect_stdout
+import os
+import runpy
+import signal
+import sys
+
+def synthetic_main(*, publish=print):
+    publish('{}')
+    return 0
+
+class InterruptedOutput:
+    def write(self, text):
+        if text == '{}':
+            os.kill(os.getpid(), signal.SIGTERM)
+        return len(text)
+
+guarded = runpy.run_path(sys.argv[1])['guarded_main']
+guarded.__globals__['main'] = synthetic_main
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+with redirect_stdout(InterruptedOutput()):
+    raise SystemExit(guarded())
+"""
+        runner = RUN['REPO'] / 'tools/test-c23-suites'
+        result = subprocess.run([sys.executable, '-B', '-c', worker, str(runner)],
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, -signal.SIGTERM, result.stderr)
+
     def test_sigterm_cancels_command_and_discards_report(self):
         # Isolate both signal handlers and Transcript's permanent stop flag.
         worker = """
