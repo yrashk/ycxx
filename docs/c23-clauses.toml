@@ -962,6 +962,11 @@ tests = [
   "byte-range/literal-walk.run.c",
   "byte-range/partial-dynamic.run.c",
   "byte-range/write-const-byte.reject.c",
+  "call-subscripts/discarded.run.c",
+  "call-subscripts/for-step.run.c",
+  "call-subscripts/once.run.c",
+  "call-subscripts/pointer-index.reject.c",
+  "call-subscripts/scalar.reject.c",
   "expressions/static-uint-array/static-uint-array.run.c",
   "expressions/static-uint-array/values.run.c",
   "expressions/static-uint-array/write.reject.c",
@@ -1003,6 +1008,8 @@ owner = 3419
 related = [3421, 3424]
 tests = [
   "byte-range/discard-byte-const.reject.c",
+  "call-subscripts/discarded.run.c",
+  "call-subscripts/once.run.c",
   "expressions/fixed-string-arguments/embedded-units.run.c",
   "expressions/fixed-string-arguments/integer-pointer.reject.c",
   "expressions/fixed-string-arguments/missing-fixed-argument.reject.c",
@@ -1051,6 +1058,9 @@ tests = [
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
   "byte-range/literal-walk.run.c",
+  "call-subscripts/const-update.reject.c",
+  "call-subscripts/for-step.run.c",
+  "call-subscripts/once.run.c",
   "for-loops/consecutive-for.run.c",
   "for-loops/nested-for-shadow.run.c",
   "for-loops/unsigned-for-wrap.run.c",
@@ -1475,6 +1485,7 @@ tests = [
   "alias-objects/qualified.reject.c",
   "array-consumers/write.reject.c",
   "byte-range/write-const-byte.reject.c",
+  "call-subscripts/const-store.reject.c",
   "compound-values/chain.run.c",
   "compound-values/const.reject.c",
   "compound-values/converted.run.c",
@@ -1523,6 +1534,8 @@ tests = [
   "atomic/core-operations.run.c",
   "bool-compound/addition.run.c",
   "byte-range/discard-byte-const.reject.c",
+  "call-subscripts/for-step.run.c",
+  "call-subscripts/once.run.c",
   "expressions/assignment-values/converted-chain.run.c",
   "first-native/pointer-qualifier-loss.reject.c",
   "first-native/pointer-roundtrip.run.c",
@@ -1568,6 +1581,8 @@ tests = [
   "atomic/core-operations.run.c",
   "bool-compound/add.reject.c",
   "bool-compound/subtract.reject.c",
+  "call-subscripts/for-step.run.c",
+  "call-subscripts/once.run.c",
   "compound-values/chain.run.c",
   "compound-values/const.reject.c",
   "compound-values/converted.run.c",
@@ -1593,6 +1608,7 @@ title = "Comma operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "call-subscripts/for-step.run.c",
   "constant-comma/conditional.run.c",
   "constant-comma/invalid-left.reject.c",
   "constant-comma/invalid-right.reject.c",
@@ -2318,6 +2334,8 @@ title = "Expression and null statements"
 scope = "leaf"
 owner = 3419
 tests = [
+  "call-subscripts/discarded.run.c",
+  "call-subscripts/once.run.c",
   "loop-jumps/null-body.run.c",
 ]
 
@@ -2422,6 +2440,7 @@ tests = [
   "alias-objects/for-scope.run.c",
   "auto-storage/nested-first-store.run.c",
   "auto-storage/zero-trip.run.c",
+  "call-subscripts/for-step.run.c",
   "expressions/loop-comma/continue-step.run.c",
   "expressions/loop-comma/loop-comma.run.c",
   "first-native/control-flow.run.c",

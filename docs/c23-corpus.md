@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 614 C23 cases under `tests/own/c23`
-(13 preprocessing, 54 acceptance, 291 rejection and 256 execution) and 43
+The [standalone runner][#3502] discovers 621 C23 cases under `tests/own/c23`
+(13 preprocessing, 54 acceptance, 295 rejection and 259 execution) and 44
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 612 distinct fixtures to 97 clause entries. These include
-610 standalone C cases and two multi-source directories,
+The inventory maps 619 distinct fixtures to 97 clause entries. These include
+617 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -166,6 +166,13 @@ operands run. Generic selection checks that C logical operators yield `int`,
 and a C++ overload checks for `bool`. Rejections cover addition, bitwise
 complement and `switch` (N3096 §§6.2.5, 6.3.1.2, 6.5.3.3, 6.5.13–15,
 6.8.4–5, N3220 §§6.2.5, 6.3.1.2, 6.5.4.3, 6.5.14–16 and 6.8.5–6).
+
+The [call subscript fixtures](../tests/own/c23/call-subscripts) update
+elements through pointers returned by calls. Separate counters check that
+the call and the index each run once in either order. Comma expressions
+sequence updates in a statement and a `for` step. The rejection cases cover
+const elements and invalid subscript operands (N3096 §§6.5.2.1–2, 6.5.2.4,
+6.5.16–17 and 6.8.3, N3220 §§6.5.3.2–3, 6.5.3.5, 6.5.17–18 and 6.8.4).
 
 The [pointer conversion fixtures](../tests/own/c23/pointer-bool) check
 conversion of object pointers, void pointers and `nullptr` to `bool` in
