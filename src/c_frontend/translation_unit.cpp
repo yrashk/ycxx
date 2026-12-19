@@ -369,6 +369,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const u32 name_token = pos++;
     const auto name = name_at(name_token);
     const bool array = kind(pos) == l_square;
+    const bool character_array = array && storage != ast::Storage::static_ &&
+                                 **type == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
     if (array) {
       // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
       // magnitude before conversion to size_t or native data allocation.
@@ -398,7 +400,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // N3096 §6.9.2/3. Internal tentative definitions must be complete.
           return failure(pos, complete ? omitted_static_const_array_bound : incomplete_internal_tentative_array);
         }
-      } else if (**type != ast::builtin(in, ast::Builtin::int_) &&
+      } else if (!character_array && **type != ast::builtin(in, ast::Builtin::int_) &&
                  **type != ast::builtin(in, ast::Builtin::unsigned_int)) {
         return failure(pos, unsupported_declarator);
       }
@@ -424,8 +426,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ++pos;
       }
       ++pos;
-      if (kind(pos) != semi &&
-          !(kind(pos) == equal && (internal || (kind(pos + 1) == l_brace && kind(pos + 2) == r_brace))))
+      if (character_array) {
+        if (kind(pos) != equal && !(storage == ast::Storage::extern_ && kind(pos) == semi))
+          return failure(pos, unsupported_declarator);
+      } else if (kind(pos) != semi &&
+                 !(kind(pos) == equal && (internal || (kind(pos + 1) == l_brace && kind(pos + 2) == r_brace))))
         return failure(pos, unsupported_declarator);
     }
     if (kind(pos) == semi || kind(pos) == equal) {
@@ -473,7 +478,35 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          ast::Loc{source_item, declared.initializer->definition_token});
         const u32 initializer = ++pos;
         const auto value_type = ast::without_cv(canonical);
-        if (array && kind(pos) == l_brace && kind(pos + 1) == r_brace &&
+        if (character_array) {
+          // N3096 §§6.4.5, 6.7.10/15. Only an array still incomplete
+          // after composition takes its bound from the merged literal.
+          if (!ordinary_string_literal(region, pos)) return failure(pos, unsupported_string_array_initializer);
+          const auto& units = region.literal(tokens[pos]).units;
+          const auto extent = units.size() + 1;
+          if (!declared.first_bound) {
+            if (extent > ast::max_array_bytes(target, compatibility))
+              return failure(pos, object_array_bound_too_large);
+            declared.type = types.array(types.rec(canonical).inner, extent);
+            declared.first_bound = name_token;
+          }
+          const auto destination = types.rec(declared.type);
+          const auto copied = sema::string_initializer_count(extent, destination.bound, sema::StringTerminator::if_room);
+          if (!copied) return failure(pos, string_array_too_short);
+          if (!charge_dense_initializer(remaining_table_bytes, destination.bound, 1))
+            return failure(pos, dense_array_initializer_too_large);
+          do { ++pos; } while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued));
+          if (kind(pos) != semi) return failure(pos, unsupported_string_array_initializer);
+          // Named storage is independent of the string object. The shared
+          // aggregate completion supplies the terminator (if any) and padding.
+          sema::Values values(in, types);
+          const auto element = ast::without_cv(destination.inner);
+          std::vector<ast::ConstId> bytes;
+          bytes.reserve(destination.bound);
+          for (auto unit : units) bytes.push_back(values.integer(element, unit));
+          const auto value = complete_static_integer_array(in, target, declared.type, bytes);
+          declared.initializer = FileScopeIntInitializer{name_token, value};
+        } else if (array && kind(pos) == l_brace && kind(pos + 1) == r_brace &&
             declared.linkage == ast::Linkage::external) {
           // N3096 §6.7.10/4,11 and N3220 §6.7.11. The composite type
           // must be complete here. End-of-TU completion is too late.
@@ -674,6 +707,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case omitted_static_const_array_initializer_bound:
         return "C static const array initializer currently needs a written bound";
       case empty_initializer_for_incomplete_array: return "an incomplete C array cannot have an empty initializer";
+      case unsupported_string_array_initializer: return "expected an ordinary C string literal initializer";
+      case string_array_too_short: return "C character array is too small for the string contents";
       case unsupported_static_const_array_initializer:
         return "C static const array initializer currently needs a nonempty braced list of ordinary integer literals";
       case expected_array_initializer_element: return "expected a C array initializer element";

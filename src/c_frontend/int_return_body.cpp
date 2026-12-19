@@ -311,11 +311,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return failure(unsupported_local_initializer, pos);
       const auto& units = region.literal(tokens[pos]).units;
       const auto length = units.size();
-      if (count && length > count) return failure(unsupported_local_initializer, pos);
       if (!count && !fits(length + 1)) return failure(unsupported_local_declarator, pos);
-      const bool terminate = !count || length < count;
-      if (length + terminate > remaining_string_nodes) return failure(body_too_large, pos);
-      remaining_string_nodes -= length + terminate;
+      const auto copied = sema::string_initializer_count(length + 1, count ? count : length + 1,
+                                                         sema::StringTerminator::if_room);
+      if (!copied) return failure(unsupported_local_initializer, pos);
+      if (*copied > remaining_string_nodes) return failure(body_too_large, pos);
+      remaining_string_nodes -= *copied;
       ++pos;
       while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued)) ++pos;
       const auto append = [&](u32 unit) {
@@ -323,7 +324,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         elements.push_back({builder.add(byte, pos - start), start - init});
       };
       for (auto unit : units) append(unit);
-      if (terminate) append(0);
+      if (*copied > length) append(0);
       if (braced && kind(pos) == comma) ++pos;
       return finish(start - init);
     }

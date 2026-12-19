@@ -1510,6 +1510,88 @@ void fixed_parameter_array_limits() {
   }
 }
 
+// N3096 §§6.2.7, 6.4.5 and 6.7.10/15. Compare each typed array element
+// after decoding and applying the visible composite bound.
+void file_scope_string_arrays() {
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  constexpr auto file = "/c23-unit/string-arrays.c";
+  constexpr ast::ItemId item{1};
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  const auto character = ast::builtin(in, ast::Builtin::char_);
+  const auto element = ast::with_cv(character, ast::Cv::const_);
+  struct Case { std::string_view source, bytes; };
+  using namespace std::string_view_literals;
+  for (const auto& [source, bytes] : std::array{
+           Case{"#define VERSION \"C23\"\nextern const char route[];\n"
+                "const char route[] = VERSION \" native\"; extern const char route[];", "C23 native\0"sv},
+           Case{R"(const char route[] = "";)", "\0"sv},
+           Case{R"(const char route[] = "A\0" "\n\377";)", "A\0\n\377\0"sv},
+           Case{R"(extern const char route[]; const char route[3] = "abc"; extern const char route[];)", "abc"sv},
+           Case{R"(extern const char route[3]; const char route[] = "a\0b";)", "a\0b"sv},
+           Case{R"(extern const char route[5]; const char route[] = "abc"; extern const char route[];)", "abc\0\0"sv}}) {
+    const auto input = pp::preprocess(session, source, file);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->objects.size() == 1 && parsed->functions.empty(), source);
+    if (!parsed || parsed->objects.size() != 1) continue;
+    const auto& object = parsed->objects.front();
+    const auto bound = ast::int_value(in, target, ast::builtin(in, target.size_type), ast::Bits128{bytes.size(), 0});
+    const auto type = ast::array_of(in, target, element, bound);
+    check(object.type == type && object.linkage == ast::Linkage::external && !object.first_tentative &&
+          object.initializer && input.region.site(object.first_token).offset == source.find("route") &&
+          input.region.site(object.initializer->definition_token).offset == source.rfind("route", source.find('=')),
+          source);
+    if (!object.initializer) continue;
+    const auto init = object.initializer->value;
+    const bool aggregate = init != ast::ConstId::none && in.values.is<ast::VAggregate>(init);
+    check(aggregate, source);
+    if (!aggregate) continue;
+    const auto value = in.values.get<ast::VAggregate>(init);
+    const auto contents = in.seqs.elements(value.elems);
+    check(value.type == type && contents.size() == bytes.size(), source);
+    if (contents.size() != bytes.size()) continue;
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+      check(contents[i] == ast::int_value(in, target, character, static_cast<unsigned char>(bytes[i])), source);
+  }
+
+  using enum c23::TranslationUnitProblem;
+  const auto reject = [&](std::string_view source, std::string_view token, c23::TranslationUnitProblem reason,
+                          std::optional<std::size_t> previous = {}) {
+    const auto input = pp::preprocess(session, source, file);
+    const auto invalid = analyze(input.region);
+    const auto* problem = invalid ? nullptr : std::get_if<c23::TranslationUnitProblem>(&invalid.error().failure);
+    check(input.diags.empty() && problem && *problem == reason && invalid.error().at.item == item &&
+          input.region.site(invalid.error().at.offset).offset == source.rfind(token) &&
+          invalid.error().previous.has_value() == previous.has_value() &&
+          (!previous || input.region.site(invalid.error().previous->offset).offset == *previous), source);
+  };
+  reject("const char route[];", ";", unsupported_declarator);
+  reject("const char route[] = 3;", "3", unsupported_string_array_initializer);
+  reject(R"(const char route[] = u8"south";)", "u8", unsupported_string_array_initializer);
+  reject(R"(const char route[2] = "abc";)", "\"abc\"", string_array_too_short);
+  reject(R"(extern const char route[1]; const char route[] = "a\0";)", "\"a", string_array_too_short);
+  reject(R"(const char route[0] = "";)", "0", invalid_object_array_bound);
+  reject(R"(const char route[18446744073709551615ULL] = "a";)", "18446744073709551615ULL", object_array_bound_too_large);
+  reject(R"(const char route[4294967296UL] = "a";)", "\"a\"", dense_array_initializer_too_large);
+  constexpr std::string_view conflict =
+      R"(extern const char route[]; extern const char route[3]; const char route[4] = "abc";)";
+  reject(conflict, "route", incompatible_object_type, conflict.find("route[3]"));
+  constexpr std::string_view inferred =
+      R"(extern const char route[]; const char route[] = "abc"; extern const char route[3];)";
+  reject(inferred, "route", incompatible_object_type, inferred.find("route[] ="));
+  constexpr std::string_view duplicate =
+      R"(extern const char route[]; const char route[3] = "abc"; const char route[] = "xyz";)";
+  reject(duplicate, "route", duplicate_initialized_object, duplicate.find("route[3]"));
+}
+
 void file_scope_tentative_int_arrays() {
   using Problem = c23::TranslationUnitProblem;
   const auto& target = ast::x86_64_linux;
@@ -1865,6 +1947,7 @@ int main() {
   static_table_initializers();
   automatic_array_designators();
   fixed_parameter_array_limits();
+  file_scope_string_arrays();
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();
