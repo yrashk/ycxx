@@ -1,9 +1,11 @@
 """Test the report boundary of the standalone C23 suite runner."""
 
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 import hashlib
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -75,6 +77,15 @@ class ReportSuites(unittest.TestCase):
                      for name in ('ycxx', 'gcc', 'clang')}
         compilers['gcc'].version = 'gcc version 16.2.0'
         compilers['clang'].version = self.clang_banner
+        # Discovery runs in the caller's directory. Adapters run in private directories.
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.cache.parent)
+        driver = Path.cwd() / 'build/bin/ycxx'
+        driver.parent.mkdir(parents=True)
+        driver.with_name('driver').touch(mode=0o755)
+        driver.symlink_to('driver')
+        compilers['ycxx'].exe = str(driver)
+        discovered = {**compilers, 'ycxx': replace(compilers['ycxx'], exe='./build/bin/ycxx')}
         case_results = {
             'c-testsuite': {'totals': {'ycxx': {'unsupported': 1}}},
             'gcc': {'matched_upstream_preprocess': {'gcc': 1, 'clang': 0}},
@@ -83,7 +94,7 @@ class ReportSuites(unittest.TestCase):
         }
         stdout = StringIO()
         native_target = 'test-native-target'
-        with (mock.patch.object(toolchain, 'discover', return_value=compilers) as discover,
+        with (mock.patch.object(toolchain, 'discover', return_value=discovered) as discover,
               mock.patch.object(toolchain, '_version', return_value='FileCheck test') as version,
               mock.patch.object(toolchain, 'TARGETS', {native_target: toolchain.HOST}),
               mock.patch.dict(RUN['main'].__globals__, {'default_target': mock.Mock(return_value=native_target)}),
@@ -108,6 +119,7 @@ class ReportSuites(unittest.TestCase):
                                         compilers={name: compilers[name].exe for name in ('gcc', 'clang')}, timeout=7)
         self.assertCountEqual([call.args[0] for call in self.read_cache.call_args_list], self.roots.values())
         report = json.loads(stdout.getvalue())
+        self.assertEqual(report['tools']['ycxx']['path'], str(driver))
         self.assertEqual(report['tools']['clang']['version'], self.clang_banner)
         self.assertEqual(report['tools']['FileCheck']['version'], 'FileCheck test')
         self.assertEqual(report['host'], toolchain.HOST)
