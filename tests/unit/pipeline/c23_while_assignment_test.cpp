@@ -51,6 +51,44 @@ void equivalent_loop(std::string_view program) {
   check(!c.empty() && c == cpp, std::format("C and C++ produce equivalent loop L1 for {}", program));
 }
 
+// N3096 §§6.6, 6.8.4.2. A case edit can change dispatch or invalidate
+// the entire body without changing the function signature.
+void resident_cases() {
+  constexpr auto file = "/c23-while/cases.c";
+  pl::Session warm;
+  const auto program = [](std::string_view expression) {
+    return std::format("int main(void) {{ int n = 5; switch(n) {{ case {}: return 1; "
+                       "case 9: return 2; }} return 0; }}", expression);
+  };
+  const auto valid = [&](std::string_view expression) {
+    const auto text = program(expression);
+    source(warm, file, text);
+    pl::Session cold;
+    source(cold, file, text);
+    const auto bytes = image(warm);
+    check(bytes && bytes == image(cold), text);
+    return bytes;
+  };
+  const auto initial = valid("sizeof n + 1");
+  check(valid("sizeof n + 2") != initial, "editing only the case value changes native dispatch");
+  const auto reject = [&](std::string_view expression, std::string_view marker, std::string_view detail) {
+    const auto text = program(expression);
+    source(warm, file, text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().offset == text.find(marker) && front.messages.front().text.contains(detail) &&
+          !image(warm), text);
+  };
+  reject("3 * 3", "case 9", "duplicate converted C case value");
+  reject("2 + n", "n:", "C case requires an integer constant expression");
+  reject("1 + (2, 3)", ",", "C case requires an integer constant expression");
+  reject("1 || missing", "missing", "C case requires an integer constant expression");
+  reject("0 ? 7 : 8 / 0", "8 /", "division by zero");
+  reject("1 && (2147483647 + 1)", "2147483647", "integer overflow");
+  reject("3U >> 4294967296ULL", "3U", "shift count");
+  check(valid("sizeof n + 1") == initial, "repairing the label restores the original executable");
+}
+
 // N3096 §6.7.10/11 and [basic.indet]. Switch the same declaration
 // between modes, keeping C linkage. Every read follows a first store.
 void automatic_storage() {
@@ -286,6 +324,9 @@ int main(int argc, char** argv) {
                     "case 1: ++n; break; default: n = 0; } ++n; break; default: n = 7; } return n; }");
     equivalent_loop("int l1_labels(void) { int n = 2; switch (n) { case -1: case +2: ++n; "
                     "case 5: n += 3; break; default: ; } return n; }");
+    equivalent_loop("int l1_computed(int n) { switch (n) { case 2 + 3 * 4: ++n; break; "
+                    "case 0 ? 1 : (2 << 3): n += 3; break; default: ; } return n; }");
+    resident_cases();
     automatic_storage();
     hosted_main_fallthrough();
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);

@@ -5308,3 +5308,17 @@ gcc_observed = "GCC 16.2.0 accepts both orders."
 clang_observed = "Clang 23.1.6 diagnoses conflicting types in both orders."
 limits = "Direct prototype and declaration reconciliation APIs only. Driver entry to C semantic analysis remains guarded."
 evidence = ["tests/unit/c_frontend/direct_prototype.cpp", "tests/unit/c_frontend/function_declarations.cpp"]
+
+[[divergence]]
+id = "c23-bool-plus-pointer-assignment"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "WG14 N3096 §6.5.16.2/1,4 and N3220 §6.5.17.3/1,4, #4176"
+probe = "Compile bool f(bool b, int *p) { return b += p; } under -std=c23 -pedantic-errors."
+spec = "Reject the pointer right operand because the left operand has arithmetic type."
+gcc = "Add the promoted Boolean offset to the pointer and convert back to bool."
+clang = "Add the promoted Boolean offset to the pointer and convert back to bool."
+gcc_observed = "GCC 16.2.0 accepts the addition and rejects b -= p."
+clang_observed = "Clang 23.1.6 accepts the addition and rejects b -= p."
+limits = "Supported modifiable bool destinations and pointers to complete integer objects. Pointer arithmetic must remain within the array or one past it."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/daemon/c23_native_peers.py"]
