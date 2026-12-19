@@ -1101,6 +1101,97 @@ void integer_typedef_casts() {
   }
 }
 
+// N3096 §§6.2.1, 6.2.3, 6.7 and 6.7.8. Typedef names participate
+// in ordinary lookup but never occupy a parameter or automatic slot.
+void block_integer_typedefs() {
+  constexpr auto file = "/c23-unit/block-typedefs.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef long Word; int next(void); unsigned long f(int n) {\n"
+      "  typedef unsigned short Word, Count; typedef Count Word; typedef const Word Code;\n"
+      "  Code code = (Count)n;\n"
+      "  { typedef char n, next, Word; Word inner = sizeof(n) + sizeof(next); }\n"
+      "  Word after = next() + n; return sizeof(Word);\n"
+      "} unsigned long g(void) { return sizeof(Word); }";
+  const auto input = pp::preprocess(session, text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->functions.size() == 3 &&
+        unit->functions[1].definition && unit->functions[2].definition, text);
+  if (unit && unit->functions.size() == 3 && unit->functions[1].definition && unit->functions[2].definition) {
+    const auto& fn = *unit->functions[1].definition;
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    constexpr std::array widths{7u, 4u, 5u};
+    check(stmts.size() == 7, "retain the three typedef statements before the initialized object");
+    for (std::size_t i = 0; i < widths.size() && i < stmts.size(); ++i) {
+      const auto id = stmts[i].id;
+      check(in.ast.is<ast::DeclStmt>(id) && in.ast.children(in.ast.get<ast::DeclStmt>(id).decls).empty() &&
+            in.ast.width(id) == widths[i] && input.region.site(fn.begin + stmts[i].at).offset ==
+                text.find(std::array{"typedef unsigned", "typedef Count", "typedef const"}[i]),
+            "an empty declaration statement covers the written typedef through its semicolon");
+    }
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto word = ast::builtin(in, ast::Builtin::unsigned_short);
+    check(slots.size() == 4 && slots[1].type == ast::with_cv(word, ast::Cv::const_) &&
+          slots[2].type == ast::builtin(in, ast::Builtin::char_) && slots[3].type == word,
+          "the parameter and three objects keep their canonical types across nested alias scopes");
+    if (slots.size() == 4) {
+      const auto init = [&](unsigned i) { return in.ast.get<ast::LocalVar>(slots[i].decl).init.id; };
+      const auto cast = in.ast.get<ast::ImplicitConversion>(init(1));
+      check(cast.info.type == word && cast.conversion == ast::ConversionKind::integral && cast.operand.at == 3,
+            "a local alias in a cast resolves to the unqualified integer type");
+      const auto sizes = in.ast.get<ast::Binary>(in.ast.get<ast::ImplicitConversion>(init(2)).operand.id);
+      const auto one = ast::int_value(in, target, target.size_type, 1);
+      check(in.ast.get<ast::Literal>(sizes.lhs.id).value == one && in.ast.get<ast::Literal>(sizes.rhs.id).value == one,
+            "both hidden names resolve to char within sizeof");
+      const auto sum = in.ast.get<ast::Binary>(in.ast.get<ast::ImplicitConversion>(init(3)).operand.id);
+      const auto read = in.ast.get<ast::ImplicitConversion>(sum.rhs.id);
+      check(in.ast.get<ast::Call>(sum.lhs.id).function == unit->functions[0].declaration.entity &&
+            in.ast.get<ast::LocalRef>(read.operand.id).local == 0,
+            "leaving the nested block restores the function and parameter hidden by typedefs");
+    }
+    const auto size_is = [&](const auto& definition, int bytes) {
+      const auto result = returned_expression(in, definition);
+      return in.ast.is<ast::Literal>(result) &&
+             in.ast.get<ast::Literal>(result).value == ast::int_value(in, target, target.size_type, bytes);
+    };
+    check(size_is(fn, 2) && size_is(*unit->functions[2].definition, 8),
+          "sizeof sees the restored block alias and then the file-scope alias in the next definition");
+  }
+
+  const auto reject = [&](std::string_view source, std::string_view token, auto reason) {
+    const auto bad = pp::preprocess(session, source, file);
+    const auto rejected = analyze(bad.region);
+    const auto* error = rejected ? nullptr : std::get_if<c23::IntReturnBodyError>(&rejected.error().failure);
+    check(bad.diags.empty() && error && has_return_problem(*error, reason) && rejected.error().at.item == item &&
+          bad.region.site(rejected.error().at.offset).offset == source.rfind(token), source);
+  };
+  using enum c23::IntReturnBodyProblem;
+  for (const auto source : {"void f(int T) { typedef int T; }", "void f(void) { int T; typedef int T; }",
+                            "void f(void) { typedef int T; int T; }", "void f(void) { typedef int T; T T; }",
+                            "void f(void) { typedef int T; typedef unsigned T; }",
+                            "void f(void) { typedef int T; typedef const int T; }",
+                            "void f(void) { int T; typedef int U, T; }"})
+    reject(source, "T", duplicate_local_name);
+  reject("void f(void) { typedef int *P; }", "*", unsupported_local_declarator);
+  reject("void f(void) { typedef int A[2]; }", "[", unsupported_local_declarator);
+  reject("void f(void) { typedef int T = 2; }", "=", unsupported_local_declarator);
+  reject("int value; int f(void) { typedef short value; return value; }", "value",
+         c23::IntExpressionProblem::unsupported_identifier_operand);
+  reject("int next(void); int f(void) { typedef int next; return next(); }", "next",
+         c23::DirectIntCallProblem::unsupported_designator);
+}
+
 // N3096 §§6.7.6.1, 6.7.6.3, 6.5.2.2 and 6.8.6.4. Written
 // aliases survive declaration processing. The call uses the canonical result.
 void pointer_results() {
@@ -1940,6 +2031,7 @@ int main() {
   direct_call_statements();
   sizeof_typedef_names();
   integer_typedef_casts();
+  block_integer_typedefs();
   static_table_initializers();
   automatic_array_designators();
   fixed_parameter_array_limits();
