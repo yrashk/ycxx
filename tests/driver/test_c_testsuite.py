@@ -1,6 +1,7 @@
 """Checks for the c-testsuite adapter without a native C compiler."""
 
 import hashlib
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -22,6 +23,9 @@ class StubCompiler:
     available = True
     why_missing = 'deliberately unavailable'
 
+    program = ('import os\nos.write(1, b"out\\r\\n")\nos.write(2, b"\\xfferr\\n")\n'
+               'os.write(1, b"last\\n")\n')
+
     def __init__(self, fail=None, reason=''):
         self.fail = fail
         self.reason = reason
@@ -35,8 +39,7 @@ class StubCompiler:
         self.calls.append((phase, source, flags))
         if self.fail == phase:
             return [sys.executable, '-c', 'raise SystemExit(1)']
-        program = ('import os\nos.write(1, b"out\\r\\n")\nos.write(2, b"\\xfferr\\n")\n'
-                   'os.write(1, b"last\\n")\n')
+        program = self.program
         if self.fail == 'run':
             program += 'raise SystemExit(2)\n'
         return [sys.executable, '-c', 'from pathlib import Path; import sys; '
@@ -92,6 +95,22 @@ class CTestsuite(unittest.TestCase):
         self.assertEqual(compiler.calls[0], ('compile', self.root / row['path'], ('-fcompat=clang', '-c')))
         self.assertIn('-lm', row['compilers']['ycxx']['transcript'])
         self.assertEqual(self.run_cases(StubCompiler(), 'new-revision')['cases'][0]['link_flags'], ())
+
+    def test_program_does_not_inherit_driver_environment(self):
+        self.add('00002')
+        compiler = StubCompiler()
+        compiler.program += 'if "YCXX_TEST_DRIVER_MARKER" in os.environ: raise SystemExit(3)\n'
+        with mock.patch.dict(os.environ, {'YCXX_TEST_DRIVER_MARKER': 'present'}):
+            result = self.run_cases(compiler)
+        self.assertEqual(result['evidence_totals']['ycxx'], {'verified-output': 1})
+
+    def test_excess_output_records_only_one_byte_beyond_expected(self):
+        expected = b'out\r\n'
+        self.add('00002', output=expected)
+        row = self.run_cases(StubCompiler())['cases'][0]['compilers']['ycxx']
+        self.assertEqual(row['evidence'], 'output-mismatch')
+        self.assertIn(f'combined output: {OUTPUT[:len(expected) + 1]!r}', row['transcript'])
+        self.assertNotIn(repr(OUTPUT), row['transcript'])
 
     def test_phase_failures_do_not_count_as_passes(self):
         self.add('00170', output=b'different bytes')
