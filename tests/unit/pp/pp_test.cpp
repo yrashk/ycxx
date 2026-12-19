@@ -105,9 +105,100 @@ void module_import_operands() {
         "all header spellings retain their directive and import macros without splicing declarations");
 }
 
+void reconstructed_header_whitespace() {
+  MemHost host;
+  host.files["unit.h"] = "#define HEADER_VALUE 1\n";
+  host.files[" unit.h"] = "#define HEADER_VALUE 2\n";
+  host.files["unit.h "] = "#define HEADER_VALUE 3\n";
+  host.files[" unit.h "] = "#define HEADER_VALUE 4\n";
+  host.files["two spaces.h"] = "#define HEADER_VALUE 5\n";
+  host.files[" leading.h"] = "";
+  host.files["trailing.h "] = "";
+  host.files[" both.h "] = "";
+  host.files[" "] = "#define HEADER_VALUE 6\n";
+  host.files["inc1/next.h"] = "#if __has_include_next(< next.h >)\n#define FOUND_NEXT 1\n#endif\n";
+  host.files["inc2/ next.h "] = "";
+  struct Case {
+    std::string_view operand;
+    std::array<int, 3> values;
+  };
+  constexpr Case operands[]{
+      {"<unit.h>", {1, 1, 1}}, {"< unit.h>", {1, 2, 2}},
+      {"<unit.h >", {1, 1, 3}}, {"< unit.h >", {1, 2, 4}},
+      {"<two    spaces.h>", {5, 5, 5}}, {"<unit.h>", {1, 1, 1}},
+  };
+  constexpr Case probes[]{
+      {"< leading.h>", {0, 1, 1}}, {"<trailing.h >", {0, 0, 1}}, {"< both.h >", {0, 0, 1}},
+  };
+  constexpr std::array modes{ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang};
+  for (std::size_t i = 0; i < modes.size(); ++i) {
+    pp::Config cfg;
+    cfg.compatibility = modes[i];
+    cfg.angle_dirs = {".", "inc1", "inc2"};
+    pp::Session warm(host, cfg);
+    for (const auto& example : operands) {
+      const auto expected = std::format("int value = {} ;", example.values[i]);
+      for (const std::string_view directive : {"#include HEADER", "import HEADER;"}) {
+        const auto source = std::format("#define HEADER {}\n{}\nint value = HEADER_VALUE;\n", example.operand, directive);
+        pp::Session cold(host, cfg);
+        const auto resident = pp::preprocess(warm, source, "whitespace.cpp");
+        const auto fresh = pp::preprocess(cold, source, "whitespace.cpp");
+        check(text(resident.region) == text(fresh.region) && kinds(resident) == kinds(fresh),
+              "header operand edits agree in cold and resident phase four");
+        check(text(resident.region).ends_with(expected), "header reconstruction selects the expected file");
+      }
+    }
+    for (const auto& example : probes) {
+      const auto source = std::format("#define HEADER {}\n#if __has_include(HEADER)\nint value = 1;\n"
+                                      "#else\nint value = 0;\n#endif\n", example.operand);
+      const auto result = pp::preprocess(warm, source, "whitespace.cpp");
+      check(result.diags.empty() && text(result.region) == std::format("int value = {} ;", example.values[i]),
+            "has_include uses the same reconstructed header name");
+    }
+    for (const std::string_view directive : {"#include < unit.h >", "import < unit.h >;"}) {
+      const auto source = std::format("{}\nint value = HEADER_VALUE;\n", directive);
+      const auto result = pp::preprocess(warm, source, "whitespace.cpp");
+      check(text(result.region).ends_with("int value = 4 ;"), "a written header-name token retains both spaces");
+    }
+    const auto includes_next = pp::preprocess(warm, "#include <next.h>\nint value = FOUND_NEXT;\n", "whitespace.cpp");
+    check(includes_next.diags.empty() && text(includes_next.region) == "int value = 1 ;",
+          "a written header-name token keeps both spaces in has_include_next");
+
+    const auto whitespace_include = pp::preprocess(warm,
+        "#define HEADER < >\n#include HEADER\nint value = HEADER_VALUE;\n", "whitespace.cpp");
+    const auto whitespace_import = pp::preprocess(warm,
+        "#define HEADER < >\nimport HEADER;\nint value = HEADER_VALUE;\n", "whitespace.cpp");
+    const auto whitespace_probe = pp::preprocess(warm,
+        "#define HEADER < >\n#if __has_include(HEADER)\nint found;\n#endif\n", "whitespace.cpp");
+    if (modes[i] == ast::Compatibility::clang) {
+      check(whitespace_include.diags.empty() && text(whitespace_include.region) == "int value = 6 ;" &&
+                text(whitespace_import.region).ends_with("int value = 6 ;"),
+            "Clang selects a one-space header name for include and import");
+    } else {
+      check(kinds(whitespace_include) == std::vector{lex::LexDiag::include_expected} &&
+                text(whitespace_import.region).ends_with("int value = HEADER_VALUE ;"),
+            "spec and GCC leave the one-space header's macros inactive after include or import");
+    }
+    if (modes[i] == ast::Compatibility::gcc) {
+      check(kinds(whitespace_import) == std::vector{lex::LexDiag::header_unit_unsupported} &&
+                text(whitespace_import.region).starts_with("import \"\" ;"),
+            "GCC preprocesses an empty angle header import to an empty quoted operand");
+    }
+    if (modes[i] == ast::Compatibility::spec) {
+      check(kinds(whitespace_probe) == std::vector{lex::LexDiag::include_expected} && text(whitespace_probe.region).empty(),
+            "spec rejects a reconstructed angle operand with no non-whitespace spelling");
+    } else {
+      check(whitespace_probe.diags.empty() && text(whitespace_probe.region) == "int found ;",
+            "GCC and Clang find a one-space header name in has_include");
+    }
+  }
+}
+
 void module_import_angle_arguments() {
   MemHost host;
   host.files["unit.h"] = "#define FROM_HEADER 67\n";
+  host.files[" unit.h"] = "#define FROM_HEADER 70\n";
+  host.files[" unit.h "] = "#define FROM_HEADER 71\n";
   struct Case {
     std::string_view definition;
     std::string_view operand;
@@ -151,6 +242,17 @@ void module_import_angle_arguments() {
         "#define HEADER(name) <name.h>\n#include HEADER(unit)\nint observed = FROM_HEADER;\n", "importer.cpp");
     check(kinds(included).empty() && text(included.region) == "int observed = 67 ;",
           "a textual include accepts the directly substituted angle operand in every mode");
+
+    constexpr std::string_view spaced =
+        "#define HEADER(name) < name.h >\nimport HEADER(unit);\nint observed = FROM_HEADER;\n";
+    pp::Session cold(host, cfg);
+    const auto resident = pp::preprocess(warm, spaced, "importer.cpp");
+    const auto fresh = pp::preprocess(cold, spaced, "importer.cpp");
+    const std::string_view expected = mode == ast::Compatibility::gcc ? "int observed = FROM_HEADER ;" :
+                                      mode == ast::Compatibility::clang ? "int observed = 71 ;" : "int observed = 67 ;";
+    check(text(resident.region) == text(fresh.region) && kinds(resident) == kinds(fresh) &&
+              text(resident.region).ends_with(expected),
+          "argument substitution and boundary whitespace agree in cold and resident header imports");
   }
 }
 
@@ -2702,6 +2804,7 @@ void target_versioning_and_environments() {
 int main() {
   includes();
   module_import_operands();
+  reconstructed_header_whitespace();
   module_import_angle_arguments();
   header_unit_macros();
   header_unit_embed_queries();
