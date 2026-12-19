@@ -542,6 +542,52 @@ void direct_call_statements() {
   for (const std::string_view text : {"int f(int n) { return (++n) = 3; }",
                                       "int f(int n) { return n++ = 3; }"})
     reject(text, c23::IntExpressionProblem::invalid_assignment_target, text.find('='));
+  // N3096 §§6.3.2.3, 6.5.15. Compose the arms before converting
+  // the return value. A (void *)0 constant differs from a void * object.
+  {
+    struct Arm {
+      std::string_view expression;
+      ast::u32 width;
+      K conversion;
+    };
+    for (const auto& [other, width, conversion] : std::array{
+             Arm{"p", 1, K::lvalue_to_rvalue}, Arm{"q", 1, K::qualification},
+             Arm{"v", 1, K::qualification}, Arm{"(0UL)", 3, K::null_pointer},
+             Arm{"nullptr", 1, K::null_pointer}, Arm{"(void *)0", 5, K::null_pointer}}) {
+      for (const bool reverse : {false, true}) {
+        const bool erased = other == "v";
+        const auto text = std::format(
+            "const {} *pick(int n, const int *p, int *const q, void *v) {{ return n ? {} : {}; }}",
+            erased ? "void" : "int", reverse ? other : "p", reverse ? "p" : other);
+        const auto input = pp::preprocess(session, text, file);
+        const auto tu = analyze(input.region);
+        check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+        if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+        const auto& fn = *tu->front().definition;
+        const auto root = returned_expression(in, fn);
+        check(in.ast.is<ast::Conditional>(root), text);
+        if (!in.ast.is<ast::Conditional>(root)) continue;
+        const auto choice = in.ast.get<ast::Conditional>(root);
+        const auto element = erased ? ast::Builtin::void_ : ast::Builtin::int_;
+        const auto common = ast::pointer_to(in, ast::builtin(in, element, ast::Cv::const_));
+        check(choice.info.type == common && choice.info.category == ast::ValueCategory::prvalue &&
+              in.ast.width(root) == 4 + width && choice.condition.at == 0 && choice.then_.at == 2 &&
+              choice.else_.at == (reverse ? 3 + width : 4) &&
+              input.region.site(fn.begin + 2 + choice.else_.at).offset == text.find(": ") + 2, text);
+        const auto first = reverse ? choice.else_ : choice.then_;
+        const auto second = reverse ? choice.then_ : choice.else_;
+        check(in.ast.is<ast::ImplicitConversion>(first.id) && in.ast.is<ast::ImplicitConversion>(second.id), text);
+        if (!in.ast.is<ast::ImplicitConversion>(first.id) || !in.ast.is<ast::ImplicitConversion>(second.id)) continue;
+        const auto a = in.ast.get<ast::ImplicitConversion>(first.id);
+        const auto b = in.ast.get<ast::ImplicitConversion>(second.id);
+        check(a.info.type == common && a.conversion == (erased ? K::pointer : K::lvalue_to_rvalue) &&
+              b.info.type == common && b.conversion == conversion && in.ast.width(second.id) == width, text);
+      }
+    }
+  }
+  for (const std::string_view text : {"int *f(int n, int *p, int *q) { return (n ? p : q) = p; }",
+                                      "int f(int n, int *p, const int *q) { return *(n ? p : q) = 1; }"})
+    reject(text, c23::IntExpressionProblem::invalid_assignment_target, text.find('='));
   // N3096 §6.5.8, N3220 §6.5.9. The common pointer type keeps
   // pointee qualifiers. Only the C predicate result converts to int.
   for (const auto& [op, kind] : std::array{
@@ -3672,10 +3718,19 @@ int main() {
   for (const auto text : {"int f(int *p) { switch (p) { default: return 1; } return 0; }",
                           "int f(int *p) { if (~p) return 1; return 0; }",
                           "int f(int *p) { return !+p; }", "int f(int *p) { return p && (1 | p); }",
-                          "int f(int *p) { return p ? p : 1; }", "int f(int *p) { return p ? 2 : p; }",
                           "int f(int *p) { return p || (1 % p); }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
       return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  for (const auto text : {"int f(int *p) { return p ? p : 1; }", "int f(int *p) { return p ? 2 : p; }",
+                          "int *f(int *p, int n) { return p ? n : p; }",
+                          "int *f(int *p, unsigned int *q) { return 1 ? p : q; }",
+                          "int *f(int *p, const char *q) { return 0 ? q : p; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "?", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::invalid_pointer_conditional) &&
+             c23::describe(error) == "C conditional requires compatible pointers, an object and void pointer pair, "
+                                     "or a pointer and a null pointer constant";
     });
   }
   reject.operator()<c23::IntReturnBodyError>("int f(int *) { return 0; }", ")", {}, [](auto error) {

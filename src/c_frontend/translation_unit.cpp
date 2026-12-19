@@ -89,6 +89,7 @@ bool invalid_constant_operand(IntExpressionProblem problem) {
     case invalid_assignment_target:
     case invalid_pointer_compound:
     case invalid_pointer_order:
+    case invalid_pointer_conditional:
     case invalid_update_target:
     case incomplete_sizeof_type: return true;
     default: return false;
@@ -799,6 +800,9 @@ std::string describe(const TranslationUnitFailure& failure) {
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
     if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
     if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;
+    if (*problem == IntExpressionProblem::invalid_pointer_conditional)
+      return "C conditional requires compatible pointers, an object and void pointer pair, "
+             "or a pointer and a null pointer constant";
     if (*problem == IntExpressionProblem::invalid_pointer_order)
       return "C relational comparison requires pointers to compatible object types";
     if (*problem == IntExpressionProblem::nonzero_pointer_comparison)

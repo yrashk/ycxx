@@ -328,6 +328,7 @@ private:
             case E::nested_too_deeply:
             case E::invalid_assignment_target:
             case E::invalid_pointer_compound:
+            case E::invalid_pointer_conditional:
             case E::invalid_pointer_order:
             case E::invalid_update_target:
             case E::expected_generic_open_paren:
@@ -613,19 +614,39 @@ private:
     return {convert_int_expression(builder_, {node, bool_type}, type), type};
   }
 
+  // N3096 §§6.5.9, 6.5.15. Convert a null constant before joining
+  // pointees: (void *)0 paired with int * produces int *, unlike a
+  // variable of type void *. At least one operand must be a pointer.
+  bool convert_null_operand(IntExpression& left, IntExpression& right) {
+    const bool lp = ast::is_pointer(in_, left.type);
+    const bool rp = ast::is_pointer(in_, right.type);
+    if (lp && rp && !left.literal_token && !right.literal_token) return true;
+    const bool on_right = lp && (!rp || right.literal_token);
+    auto& constant = on_right ? right : left;
+    const auto converted = null_pointer(constant, ast::without_cv(on_right ? left.type : right.type));
+    if (!converted) return false;
+    constant = *converted;
+    return true;
+  }
+
+  // Both operands have undergone lvalue conversion and the operator has
+  // checked compatibility (only equality and ?: permit mixed void/object).
+  ast::QualType common_pointer(ast::QualType left, ast::QualType right) {
+    if (left == right) return left;
+    const auto a = ast::pointee_of(in_, left);
+    const auto b = ast::pointee_of(in_, right);
+    const auto element = ast::is_void(in_, a) ? a : b;
+    return ast::pointer_to(in_, ast::with_cv(ast::with_cv(element, ast::cv_of(a)), ast::cv_of(b)));
+  }
+
   // N3096 §§6.5.6, 6.5.8–9. The caller has checked the operand pair.
   IntExpression pointer_binary(IntExpression left, IntExpression right, ast::BinaryOp op, u32 begin, u32 right_at) {
     left = pointer_value(left);
     right = pointer_value(right);
     const bool difference = op == ast::BinaryOp::sub && ast::is_pointer(in_, right.type);
     const bool comparison = op != ast::BinaryOp::add && op != ast::BinaryOp::sub;
-    auto pointer_type = ast::is_pointer(in_, left.type) ? left.type : right.type;
-    if (comparison && left.type != right.type) {
-      const auto a = ast::pointee_of(in_, left.type);
-      const auto b = ast::pointee_of(in_, right.type);
-      const auto element = ast::is_void(in_, a) ? a : b;
-      pointer_type = ast::pointer_to(in_, ast::with_cv(ast::with_cv(element, ast::cv_of(a)), ast::cv_of(b)));
-    }
+    const auto pointer_type = comparison ? common_pointer(left.type, right.type)
+                            : ast::is_pointer(in_, left.type) ? left.type : right.type;
     const auto operand = [&](IntExpression expr) {
       if (difference) return expr.node;
       return ast::is_pointer(in_, expr.type) ? convert_pointer(expr, pointer_type)
@@ -1046,14 +1067,25 @@ private:
     if (!else_expr) return else_expr;
     depth = 1 + std::max({depth, then_depth, else_depth});
     if (depth > max_depth) return failure_at(question, nested_too_deeply);
-    if (is_nullptr(condition) || is_nullptr(*then_expr) || is_nullptr(*else_expr))
+    if (is_nullptr(condition)) return failure_at(question, unsupported_infix_operator);
+    const bool pointers = ast::is_pointer(in_, then_expr->type) || ast::is_pointer(in_, else_expr->type);
+    if (pointers) {
+      if (!convert_null_operand(*then_expr, *else_expr) ||
+          !matching_pointees(ast::pointee_of(in_, then_expr->type), ast::pointee_of(in_, else_expr->type)))
+        return failure_at(question, invalid_pointer_conditional);
+      *then_expr = pointer_value(*then_expr);
+      *else_expr = pointer_value(*else_expr);
+    } else if (is_nullptr(*then_expr) || is_nullptr(*else_expr)) {
       return failure_at(question, unsupported_infix_operator);
-    if (ast::is_pointer(in_, then_expr->type)) return failure_at(then_at, unsupported_identifier_operand);
-    if (ast::is_pointer(in_, else_expr->type)) return failure_at(else_at, unsupported_identifier_operand);
-    const auto type = *ast::usual_arithmetic(in_, target_, then_expr->type, else_expr->type);
+    }
+    const auto type = pointers ? common_pointer(then_expr->type, else_expr->type)
+                               : *ast::usual_arithmetic(in_, target_, then_expr->type, else_expr->type);
+    const auto arm = [&](IntExpression value) {
+      return pointers ? convert_pointer(value, type) : convert_int_expression(builder_, value, type);
+    };
     const auto test = scalar_truth_value(builder_, condition, ast::builtin(in_, ast::Builtin::bool_));
-    const auto true_value = convert_int_expression(builder_, *then_expr, type);
-    const auto false_value = convert_int_expression(builder_, *else_expr, type);
+    const auto true_value = arm(*then_expr);
+    const auto false_value = arm(*else_expr);
     const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
     const auto node = builder_.add(ast::Conditional{info, {test, 0}, {true_value, then_at - begin},
                                                    {false_value, else_at - begin}}, pos_ - begin);
@@ -1077,20 +1109,13 @@ private:
         return std::unexpected(IntExpressionError{right_at - 1, IntExpressionProblem::nested_too_deeply});
       bool lp = ast::is_pointer(in_, left->type);
       bool rp = ast::is_pointer(in_, right->type);
-      // Convert only after parsing the complete tighter operand. A written
-      // (void *)0 remains a null constant even when both operands now have
-      // pointer type (N3096 §6.5.9, N3220 §6.5.10).
-      if (op->precedence == BinaryPrecedence::equality &&
-          (lp != rp || (lp && rp && (left->literal_token || right->literal_token)))) {
-        const bool on_right = lp && (!rp || right->literal_token);
-        auto& constant = on_right ? *right : *left;
-        const auto converted = null_pointer(constant, ast::without_cv(on_right ? left->type : right->type));
-        if (!converted) {
+      if (op->precedence == BinaryPrecedence::equality && (lp || rp)) {
+        if (!convert_null_operand(*left, *right)) {
+          const auto& constant = lp ? *right : *left;
           if (constant.literal_token)
             return failure_at(*constant.literal_token, IntExpressionProblem::nonzero_pointer_comparison);
-          return failure_at(on_right ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
+          return failure_at(lp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
         }
-        constant = *converted;
         lp = rp = true;
       }
       if (is_nullptr(*left) || is_nullptr(*right))
