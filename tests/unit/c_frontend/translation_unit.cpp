@@ -138,6 +138,22 @@ void file_scope_assertions() {
       check(asserted.diags.empty() && result && result->static_assertions.size() == 1, input);
     }
 
+    // N3096 §§6.5.3.4 and 6.5.16.2/1. Even an unevaluated operand
+    // must follow the active mode's compound-assignment constraints.
+    {
+      constexpr std::string_view input = "bool b; int x; static_assert(sizeof(b += &x) == 1);";
+      const auto asserted = pp::preprocess(session, input, file);
+      const auto result = analyze(asserted.region);
+      if (mode == ast::Compatibility::spec) {
+        const auto* error = result ? nullptr : std::get_if<c23::StaticAssertionError>(&result.error().failure);
+        check(asserted.diags.empty() && error && error->kind == Kind::ineligible && result.error().at.item == item &&
+              asserted.region.site(result.error().at.offset).offset == input.find("+="), input);
+      } else {
+        check(asserted.diags.empty() && result && result->objects.size() == 2 &&
+              result->static_assertions.size() == 1, input);
+      }
+    }
+
     // Clang accepts a product that fits the corresponding unsigned type
     // (#3505, #3574). The shift still yields a signed value.
     for (const std::string_view input : {"static_assert(2 << 30);", "static_assert(3 << 30);",
