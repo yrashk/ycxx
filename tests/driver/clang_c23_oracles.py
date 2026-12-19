@@ -155,7 +155,7 @@ def observe_command(recipe, source, command, filecheck, timeout, *, native=False
                 elif has_native_frontend_guard(errors, 'ycxx'):
                     report['evidence'] = 'frontend-guard'
         elif not recipe.filecheck:
-            verdict = 'mismatch' if expect_no_diagnostics and preprocessed.stderr.strip() else 'pass'
+            verdict = 'mismatch' if expect_no_diagnostics and preprocessed.stderr else 'pass'
         else:
             check = [filecheck, *(str(source) if word == '%s' else word for word in recipe.filecheck),
                      f'--input-file={output}']
