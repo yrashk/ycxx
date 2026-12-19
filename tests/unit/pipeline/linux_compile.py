@@ -85,6 +85,22 @@ def external_data_addresses(compile, target, source_dir, scope, cold, cc, readel
     run(['./interposer'], scope, cold)
 
 
+def elf_data_symbol_metadata(compile, target, source_dir, symbol):
+    fixtures = source_dir / 'linux_elf_data_metadata'
+    for source, objects in (('elf-scalar-bss', {'ledger_total': 4}),
+                            ('elf-data-controls', {'ledger_seed': 4, 'ledger_entries': 12, 'ledger_scale': 4})):
+        object_file = f'{source}.o'
+        compile(target, '-std=c++26', '-O0', '-c', fixtures / f'{source}.cpp', '-o', object_file)
+        for name, size in objects.items():
+            _, actual_size, info = symbol(object_file, name)
+            assert actual_size == size and info[:3] == ['OBJECT', 'GLOBAL', 'DEFAULT'] and info[3].isdecimal(), (
+                name, actual_size, info)
+
+    assert symbol('elf-data-controls.o', 'ledger_external') == (0, 0, ['NOTYPE', 'GLOBAL', 'DEFAULT', 'UND'])
+    _, size, info = symbol('elf-data-controls.o', 'ledger_read')
+    assert size > 0 and info[:3] == ['FUNC', 'GLOBAL', 'DEFAULT'] and info[3].isdecimal(), (size, info)
+
+
 def integer_aggregate_calls(compile, target, sources, scope, cold, cc, provider, client,
                             host_flags=(), *, native_split=True, host_libraries=(), ycxx_flags=()):
     for part, name in (('provider', provider), ('client', client)):
@@ -260,6 +276,7 @@ system_leaf:
             run(['./bool_abi'], scope, cold)
 
         external_data_addresses(compile, target, source_dir, scope, cold, cc, readelf, ar)
+        elf_data_symbol_metadata(compile, target, source_dir, symbol)
         compile(darwin, '-c', 'source.cpp', '-o', 'cold-darwin.o')
         try:
             compile(target, '-c', 'source.cpp', '-o', 'warm-first-linux.o', env=daemon)
