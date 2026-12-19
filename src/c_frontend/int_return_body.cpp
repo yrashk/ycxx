@@ -642,19 +642,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return builder.add(ast::builtin_conversion(value, ast::ConversionKind::to_void, void_type), width);
   };
   const auto operation_operand = [&](u32 at, u32 rhs_end, bool first) -> ParsedNode {
-    if (kind(at) == identifier && kind(at + 1) == l_paren) {
-      const auto calls = call_context();
-      const auto call = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
-                                              ResolveIntLocal{resolve}, calls, ExpressionUse::discarded_call);
-      if (!call) return std::unexpected(expression_error(call.error()));
-      const auto next = call->next - begin;
-      auto node = call->expression.node;
-      // Preserve the true call type for ABI lowering. Only a nonvoid
-      // operand in a chain needs an explicit discarded-value conversion.
-      if ((!first || next != rhs_end) && !ast::is_void(in, call->expression.type))
-        node = discard(node, next - at);
-      return std::pair{node, next};
-    }
+    const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
     const bool prefix = step_token(kind(at));
     const u32 target_at = at + prefix;
     const u32 after = target_at + 1;
@@ -667,13 +655,18 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                ResolveIntLocal{resolve}, calls, ExpressionUse::discarded_operation);
     if (operand) {
       const auto next = operand->next - begin;
-      return std::pair{discard(operand->expression.node, next - at), next};
+      const auto& value = operand->expression;
+      // Keep the true type on standalone calls for ABI lowering.
+      if (value.direct_call() && ((first && next == rhs_end) || ast::is_void(in, value.type)))
+        return std::pair{value.node, next};
+      return std::pair{discard(value.node, next - at), next};
     }
 
     // Preserve statement diagnostics for the outer designator only. Errors
     // in an index or a chained assignment belong to the nested expression.
     using E = IntExpressionProblem;
     const auto error = operand.error();
+    if (call_start) return std::unexpected(expression_error(error));
     const auto token = error.token - begin;
     const bool named = !prefix && !grouped && !indexed;
     const bool named_store = named && sema::assignment_operator(kind(after));

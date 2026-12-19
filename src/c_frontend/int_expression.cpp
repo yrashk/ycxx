@@ -108,8 +108,11 @@ public:
     if (use == ExpressionUse::discarded_operation) {
       const auto begin = pos_;
       root_ = begin;
+      discarded_root_ = begin;
+      ++frames_;
       auto result = assignment(depth, true);
-      if (!result) return result;
+      --frames_;
+      if (!result || (result->direct_call() && complete())) return result;
       // A parenthesized assignment or update retains its grouping.
       auto node = result->node;
       while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
@@ -128,12 +131,12 @@ public:
       return failure_at(begin, IntExpressionProblem::invalid_update_target);
     }
     constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::constant_prefix;
-    if (use == ExpressionUse::integer_call || use == ExpressionUse::discarded_call) {
+    if (use == ExpressionUse::integer_call) {
       if (kind() != Tk::identifier || pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::l_paren)
         return failure(IntExpressionProblem::expected_expression);
       root_ = pos_;
       ++frames_;
-      auto result = call(depth, use);
+      auto result = call(depth);
       --frames_;
       if (result && !complete())
         return Expression(std::unexpect, pos_, IntExpressionProblem::unsupported_token,
@@ -288,7 +291,7 @@ private:
     return IntExpression{convert_pointer(pointer_value(value), type), type};
   }
 
-  Expression call(u32& depth, ExpressionUse use) {
+  Expression call(u32& depth) {
     using enum DirectIntCallProblem;
     const auto fail = [](u32 at, DirectIntCallProblem problem) {
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
@@ -306,7 +309,7 @@ private:
         !in_.types.is<ast::TFunction>(type))
       return fail(begin, unsupported_prototype);
     const auto fn = in_.types.get<ast::TFunction>(type);
-    const bool discarded_void = use == ExpressionUse::discarded_call && ast::is_void(in_, fn.ret);
+    const bool discarded_void = discarded_root_ == begin && ast::is_void(in_, fn.ret);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret)))
@@ -397,6 +400,12 @@ private:
     if (args.size() != params.size()) return fail(pos_, wrong_argument_count);
     ++pos_;
     if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
+    // A call at the start of a discarded operation can also be
+    // the base of a subscript (N3096 §§6.5.2.1–2, 6.8.3). Only
+    // a complete call may discard void. Nested calls require values.
+    if (discarded_root_ == begin && kind() != Tk::eof && kind() != Tk::comma &&
+        (discarded_void || kind() != Tk::l_square))
+      return fail(pos_, unexpected_token_after_call);
     // Calls in non-VLA sizeof operands must type-check but require no
     // definition (N3096 §6.9/3,5) and cannot interfere with sibling arguments.
     if (!unevaluated_ && calls_->note_use) (*calls_->note_use)(name, begin, decl->linkage);
@@ -511,7 +520,7 @@ private:
     switch (kind()) {
       case Tk::identifier: {
         if (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren)
-          return call(depth, ExpressionUse::integer_value);
+          return call(depth);
         // N3096 §6.6/8. Only an unevaluated sizeof operand can use
         // the type of a visible object in the closed integer subset.
         if (constant_ && !unevaluated_) return failure(unresolved_identifier);
@@ -1254,6 +1263,7 @@ private:
   u32 effects_ = 0;
   u32 frames_ = 0;
   u32 root_ = 0;
+  std::optional<u32> discarded_root_;
 };
 
 }  // namespace

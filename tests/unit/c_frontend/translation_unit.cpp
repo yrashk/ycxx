@@ -335,6 +335,68 @@ void direct_call_statements() {
     }
   }
 
+  // N3096 §§6.5.2.1–4, 6.5.16–17. Each update owns one lvalue.
+  // Its two calls are unsequenced operands of pointer addition.
+  {
+    constexpr std::string_view text =
+        "int *base(void); int index(void); void tick(void); void f(int n) { "
+        "base(); base()[index()] = 7; base()[index()] += 3; base()[index()]++; "
+        "for (; n; tick(), base()[index()]--) --n; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 4 && tu->back().definition, text);
+    if (tu && tu->size() == 4 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto integer = ast::builtin(in, B::int_);
+      const auto pointer = ast::pointer_to(in, integer);
+      const auto call_is = [&](ast::NodeId id, unsigned callee, ast::QualType type) {
+        if (!in.ast.is<ast::Call>(id)) return false;
+        const auto call = in.ast.get<ast::Call>(id);
+        return call.function == (*tu)[callee].declaration.entity && call.info.type == type &&
+               in.ast.children(call.args).empty() && in.ast.width(id) == 3;
+      };
+      const auto check_target = [&](ast::Child object) {
+        const auto deref = in.ast.get<ast::Unary>(object.id);
+        check(object.at == 0 && in.ast.width(object.id) == 8 && deref.op == ast::UnaryOp::deref &&
+              deref.info.type == integer && deref.info.category == ast::ValueCategory::lvalue &&
+              in.ast.is<ast::Binary>(deref.operand.id), text);
+        if (!in.ast.is<ast::Binary>(deref.operand.id)) return;
+        const auto address = in.ast.get<ast::Binary>(deref.operand.id);
+        check(address.op == ast::BinaryOp::add && address.info.type == pointer &&
+              address.lhs.at == 0 && address.rhs.at == 4 && call_is(address.lhs.id, 0, pointer) &&
+              call_is(address.rhs.id, 1, integer), "one base call and one index call form the target address");
+      };
+      const auto discarded = [&](ast::NodeId id) {
+        const auto cast = in.ast.get<ast::ImplicitConversion>(id);
+        check(cast.conversion == K::to_void && cast.operand.at == 0, text);
+        return cast.operand.id;
+      };
+      check(stmts.size() == 5, text);
+      if (stmts.size() == 5) {
+        const auto expression = [&](unsigned i) { return in.ast.get<ast::ExprStmt>(stmts[i].id).expr.id; };
+        check(call_is(expression(0), 0, pointer), "the standalone pointer call retains its ABI result");
+        for (unsigned i : {1u, 2u}) {
+          const auto store = in.ast.get<ast::ScalarAssign>(discarded(expression(i)));
+          check(store.op == (i == 1 ? ast::AssignOp::assign : ast::AssignOp::add) &&
+                store.info.type == integer && store.computation == integer && store.rhs.at == 9 &&
+                in.ast.is<ast::Literal>(store.rhs.id), "the compound store has no second target read on its RHS");
+          check_target(store.lhs);
+        }
+        const auto loop = in.ast.get<ast::For>(stmts[4].id);
+        const auto comma = in.ast.get<ast::OrderedBinary>(loop.increment.id);
+        check(comma.op == ast::OrderedOp::comma && comma.rhs.at == 4 &&
+              call_is(comma.lhs.id, 2, ast::builtin(in, B::void_)), text);
+        for (const auto& [id, op] : std::array{std::pair{expression(3), ast::UnaryOp::post_inc},
+                                              std::pair{comma.rhs.id, ast::UnaryOp::post_dec}}) {
+          const auto step = in.ast.get<ast::Unary>(discarded(id));
+          check(step.op == op && step.info.type == integer && step.info.category == ast::ValueCategory::prvalue, text);
+          check_target(step.operand);
+        }
+      }
+    }
+  }
+
   // N3096 §§6.3.2.1, 6.5.2.1–2, 6.5.15, 6.5.17 and 6.7.10.
   // Only the outer commas terminate declarators and call arguments.
   {
@@ -1067,6 +1129,18 @@ void direct_call_statements() {
   reject(bad_call, wrong_argument_count, bad_call.rfind(')'));
   constexpr std::string_view bad_step = "int run(int i) { for (; i; --i, absent(i)) ; return i; }";
   reject(bad_step, unresolved_function, bad_step.find("absent"));
+  {
+    constexpr std::string_view no_value = "void tick(void); void f(void) { tick()[0]++; }";
+    reject(no_value, unexpected_token_after_call, no_value.find('['));
+    using enum c23::IntExpressionProblem;
+    constexpr std::string_view frozen = "const int *base(void); void f(void) { base()[0] = 1; }";
+    reject(frozen, invalid_assignment_target, frozen.find('='));
+    constexpr std::string_view step = "const int *base(void); void f(void) { base()[0]++; }";
+    reject(step, invalid_update_target, step.find("++"));
+    for (const std::string_view text : {"int value(void); void f(void) { value()[0] = 1; }",
+                                        "void *value(void); void f(void) { value()[0]++; }"})
+      reject(text, unsupported_identifier_operand, text.find('['));
+  }
   constexpr std::string_view suffix = "int step(int); int run(void) { step(4) + 1; return 0; }";
   reject(suffix, unexpected_token_after_call, suffix.find('+'));
   constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";

@@ -101,6 +101,11 @@ struct IntExpression {
   // Keep a written integer literal or nullptr through grouping and the
   // explicit (void *) cast of zero, never through folding or a store.
   std::optional<ast::u32> literal_token = std::nullopt;
+
+  bool direct_call() const {
+    return ast::kind_of(node) == ast::Nodes::index_of<ast::Call>() ||
+           ast::kind_of(node) == ast::Nodes::index_of<ast::UnsequencedCall>();
+  }
 };
 
 // Resolve a name to the body slot of a scoped scalar object.
@@ -141,7 +146,7 @@ bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 // Only the outermost call in an expression statement can discard a void result.
 // A scalar condition requests a bool prvalue, including for an object pointer.
 enum class ExpressionUse {
-  integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_call, discarded_operation
+  integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_operation
 };
 
 // Analyze [begin, end) before region EOF. A constant prefix consumes just the
