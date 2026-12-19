@@ -79,7 +79,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   locals.reserve(params.size());
   // Keep the ordered ABI slots independent of the
   // lookup index so reads and redeclarations need no scan of earlier declarations.
-  std::unordered_map<ast::NameId, u32> slots;
+  // A block typedef occupies the same ordinary namespace without
+  // consuming a runtime local. Compare source offsets for both kinds.
+  struct Binding {
+    u32 at;
+    std::variant<u32, ast::QualType> value;
+  };
+  std::unordered_map<ast::NameId, Binding> slots;
   slots.reserve(params.size());
   // Parameter objects retain top-level const even though the function
   // type and the result of an lvalue conversion omit it (N3096 §§6.3.2.1/2,
@@ -93,7 +99,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!param.name) return std::unexpected(IntReturnBodyError{param.end, unnamed_parameter});
     const auto name = in.names.intern(region.name(region.tokens[*param.name]));
     // Shared IR generation initializes the first body locals from the value parameters in order.
-    slots.emplace(name, u32(locals.size()));
+    slots.emplace(name, Binding{0, u32(locals.size())});
     locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, sema::local_flag::parameter});
   }
 
@@ -101,10 +107,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto name_at = [&](u32 offset) {
     return in.names.intern(region.name(tokens[offset]));
   };
-  const auto find_local = [&](ast::NameId name) -> std::optional<u32> {
+  const auto binding = [&](ast::NameId name) -> std::optional<Binding> {
     const auto slot = slots.find(name);
     if (slot == slots.end()) return std::nullopt;
     return slot->second;
+  };
+  const auto find_local = [&](ast::NameId name) -> std::optional<u32> {
+    if (const auto current = binding(name))
+      if (const auto* index = std::get_if<u32>(&current->value)) return *index;
+    return std::nullopt;
   };
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
@@ -112,17 +123,23 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (admitted_call_pointer(in, type) || admitted_integer_object(in, type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
-    if (lookup(operand)) return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
+    if (slots.contains(operand) || lookup(operand))
+      return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     return std::unexpected(IntExpressionProblem::unresolved_identifier);
   };
   const auto file_object = [&](ast::NameId name) {
     return lookup_object && (*lookup_object)(name).has_value();
   };
-  const auto hidden = [&](ast::NameId name) { return find_local(name).has_value() || file_object(name); };
+  const auto hidden = [&](ast::NameId name) { return slots.contains(name) || file_object(name); };
   const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     // Parameters and in-scope locals hide file-scope typedefs, including
     // within their own initializers (both drafts §§6.2.1/4,7, 6.2.3/1).
-    if (!lookup_typedef || hidden(name_at(token - begin))) return std::nullopt;
+    const auto name = name_at(token - begin);
+    if (const auto current = binding(name)) {
+      if (const auto* type = std::get_if<ast::QualType>(&current->value)) return *type;
+      return std::nullopt;
+    }
+    if (!lookup_typedef || file_object(name)) return std::nullopt;
     return (*lookup_typedef)(token);
   };
   // A declaration may relocate locals. Borrow the current span only for
@@ -140,7 +157,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   struct Scope {
     u32 first;
     bool nested;
-    std::vector<std::pair<ast::NameId, std::optional<u32>>> previous;
+    std::vector<std::pair<ast::NameId, std::optional<Binding>>> previous;
     u32 automatic_count = 0;
   };
   u32 active_automatics = 0;
@@ -157,7 +174,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return alias;
   };
   const auto starts_declaration = [&](u32 at) {
-    return (statics && kind(at) == kw_static) || kind(at) == kw_int || kind(at) == kw_long ||
+    return kind(at) == kw_typedef || (statics && kind(at) == kw_static) ||
+           kind(at) == kw_int || kind(at) == kw_long ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
            kind(at) == kw_bool || kind(at) == kw_const || kind(at) == kw_void ||
            (kind(at) == identifier && integer_alias(at));
@@ -444,11 +462,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
     BuiltinSpecifiers specs;
     u32 pos = at;
-    bool is_static = false;
-    while (kind(pos) == kw_static || specs.add(kind(pos), pos, LookupTypedef{integer_alias})) {
-      if (kind(pos) == kw_static) {
+    bool is_static = false, is_typedef = false;
+    while (kind(pos) == kw_static || kind(pos) == kw_typedef ||
+           specs.add(kind(pos), pos, LookupTypedef{integer_alias})) {
+      if (kind(pos) == kw_typedef) {
+        if (for_init || is_static || is_typedef) return failure(unsupported_local_declarator, pos);
+        is_typedef = true;
+      } else if (kind(pos) == kw_static) {
         // N3096 §6.8.5. A for initializer permits only automatic storage.
-        if (!statics || for_init || is_static) return failure(unsupported_local_declarator, pos);
+        if (!statics || for_init || is_static || is_typedef) return failure(unsupported_local_declarator, pos);
         is_static = true;
       }
       ++pos;
@@ -462,7 +484,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       auto type = in.canonical(**resolved);
       const bool pointer = kind(pos) == star;
       if (pointer) {
-        if (is_static) return failure(unsupported_local_declarator, pos);
+        if (is_static || is_typedef) return failure(unsupported_local_declarator, pos);
         const auto star_at = pos++;
         type = pointer_after_star(in, type, tokens, pos);
         if (!admitted_call_pointer(in, type)) return failure(unsupported_local_declarator, star_at);
@@ -470,8 +492,28 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
       const auto name_token = pos;
       const auto name = name_at(pos);
-      const auto prior = find_local(name);
-      if (prior && *prior >= scope.first) return failure(duplicate_local_name, pos);
+      const auto prior = binding(name);
+      const bool same_scope = prior && prior->at >= scope.first;
+      if (is_typedef) {
+        // N3096 §§6.7/3, 6.7.8. Like a C++ block alias, a repeated
+        // non-VM typedef is allowed only for the same qualified type.
+        if (!admitted_integer_object(in, type)) return failure(unsupported_local_declarator, pos);
+        if (same_scope) {
+          const auto* previous = std::get_if<ast::QualType>(&prior->value);
+          if (!previous || !in.same_type(*previous, type)) return failure(duplicate_local_name, pos);
+        } else {
+          if (scope.nested) scope.previous.emplace_back(name, prior);
+          slots.insert_or_assign(name, Binding{pos, type});
+        }
+        if (kind(++pos) == semi) {
+          ++pos;
+          break;
+        }
+        if (kind(pos) != comma) return failure(unsupported_local_declarator, pos);
+        ++pos;
+        continue;
+      }
+      if (same_scope) return failure(duplicate_local_name, pos);
       ++pos;
       const bool array = kind(pos) == l_square;
       if (array && is_static && type != ast::builtin(in, ast::Builtin::unsigned_int, ast::Cv::const_))
@@ -488,7 +530,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         ++scope.automatic_count;
       }
       if (scope.nested) scope.previous.emplace_back(name, prior);
-      slots.insert_or_assign(name, index);
+      slots.insert_or_assign(name, Binding{name_token, index});
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
       const auto init = array ? array_initializer(locals[index], pos, is_static)
                               : scalar_initializer(name, type, pos, is_static);
@@ -762,7 +804,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     if (token == l_brace) {
       const bool outer = nesting == 0;
-      Scope scope{outer ? 0u : u32(locals.size()), !outer, {}};
+      Scope scope{outer ? 0u : at, !outer, {}};
       std::vector<ast::Child> children;
       u32 next = at + 1;
       bool final_return = false;
@@ -811,7 +853,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // clauses and the body (N3096 §6.8.5.3, N3220 §6.8.6.4). The shared
       // For ends that scope on loop exit and treats an absent test as true.
       if (kind(at + 1) != l_paren) return failure(expected_for_open_paren, at + 1);
-      Scope scope{u32(locals.size()), true, {}};
+      Scope scope{at, true, {}};
       const u32 init_at = at + 2;
       const auto initializer = [&]() -> ParsedNode {
         if (starts_declaration(init_at)) return declaration(init_at, scope, true);
