@@ -3436,7 +3436,8 @@ int main() {
            BadArray{"int a[];", ";", missing_local_initializer},
            BadArray{"int a[], b;", ",", missing_local_initializer},
            BadArray{"int a[4095], b[2];", "2", unsupported_local_declarator},
-           BadArray{"volatile short a[1] = {1};", "[", unsupported_local_declarator},
+           BadArray{"volatile short a[1] = {1};", "volatile", unsupported_statement},
+           BadArray{"short volatile a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"long *a[1] = {};", "[", unsupported_local_declarator},
            BadArray{"int n = 2; long a[n];", "n", unsupported_local_declarator},
            BadArray{"int a[] = {};", "}", unsupported_local_initializer},
@@ -3759,8 +3760,8 @@ int main() {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_designator);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int *); int f(long n) { return 1 + g(&n); }", "n", {}, [](auto error) {
-    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
+      "int g(int *); int f(long n) { return 1 + g(&n); }", "&", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int g(int, ...); int f(void) { return 1 + g(2, 3); }", "g", {}, [](auto error) {
