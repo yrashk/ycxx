@@ -359,7 +359,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // run, including embedded zeros. An exact fit omits only the final
       // null, unlike C++ [dcl.init.string].
       const auto start = pos;
-      if (value_type != ast::builtin(in, ast::Builtin::char_) || !ordinary_string_literal(region, begin + pos))
+      const auto destination = ast::builtin_of(in, value_type);
+      if (!destination || !sema::ordinary_string_element(*destination) || !ordinary_string_literal(region, begin + pos))
         return failure(unsupported_local_initializer, pos);
       const auto& units = region.literal(tokens[pos]).units;
       const auto length = units.size();
@@ -372,7 +373,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       ++pos;
       while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued)) ++pos;
       const auto append = [&](u32 unit) {
-        const auto byte = sema::integer_literal_node(in, target, ast::Builtin::char_, unit);
+        const auto byte = sema::integer_literal_node(in, target, *destination, unit);
         elements.push_back({builder.add(byte, pos - start), start - init});
       };
       for (auto unit : units) append(unit);

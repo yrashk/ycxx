@@ -652,6 +652,13 @@ private:
   const ast::Target* target_;
 };
 
+// [dcl.init.string]/1 and N3096 §§6.2.5, 6.7.10/15 agree on the
+// destination types for an ordinary string, independently of its bound.
+constexpr bool ordinary_string_element(Builtin element) {
+  using enum Builtin;
+  return element == char_ || element == signed_char || element == unsigned_char;
+}
+
 // [dcl.init.string]/2 requires space for the final null. N3096
 // §6.7.10/15 permits omitting just that unit in an exact fit.
 // The literal extent includes its terminator, independent of embedded nulls.

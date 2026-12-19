@@ -2819,8 +2819,8 @@ public:
     auto dst = types().builtin_of(Types::unqualified(elem));
     if (!lit || !src || !dst) return std::nullopt;
     using enum Builtin;
-    bool fits = *src == *dst || (*src == char_ && (*dst == signed_char || *dst == unsigned_char)) ||
-                (*src == char8_t_ && (*dst == char_ || *dst == unsigned_char));
+    const bool fits = *src == char_ ? ordinary_string_element(*dst)
+                                    : *src == *dst || (*src == char8_t_ && (*dst == char_ || *dst == unsigned_char));
     if (!fits) return std::nullopt;
     return w_->values.rec(lit->value).units;
   }

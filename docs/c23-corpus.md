@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 684 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 326 rejection and 287 execution) and 54
+The [standalone runner][#3502] discovers 691 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 331 rejection and 289 execution) and 57
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 682 distinct fixtures to 98 clause entries. These include
-680 standalone C cases and two multi-source directories,
+The inventory maps 689 distinct fixtures to 98 clause entries. These include
+687 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -284,6 +284,17 @@ A later declaration comes too late. Other cases cover a tentative definition,
 conflicting bounds and duplicate definitions. A C++ control reads and writes
 the zero-initialized elements (N3096 §§6.2.7, 6.7.6.2, 6.7.10 and 6.9.2,
 N3220 §§6.2.7, 6.7.7.3, 6.7.11 and 6.9.3).
+
+The [byte string fixtures](../tests/own/c23/byte-strings) initialize
+automatic `signed char` and `unsigned char` arrays from ordinary strings.
+They check inferred lengths, concatenation, embedded zeros, exact fits,
+padding and high bytes on targets with eight-bit bytes. Rejections cover short bounds,
+incompatible elements, wide literals, writes to const elements and passing
+a signed character array to a `char *` parameter. C++ accepts both element
+types for ordinary strings, requires space for the terminator and rejects a
+UTF-8 literal for `signed char` (N3096 §§6.2.5, 6.4.5, 6.5.2.2, 6.5.16 and
+6.7.10, N3220 §§6.2.5, 6.4.5, 6.5.3.3, 6.5.17.1 and 6.7.11,
+C++ [dcl.init.string]).
 
 The [character array fixtures](../tests/own/c23/expressions/fixed-char-array)
 check ordinary string initializers with inferred, explicit and previously
