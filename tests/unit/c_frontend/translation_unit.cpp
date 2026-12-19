@@ -1212,7 +1212,11 @@ void direct_call_statements() {
       reject(text, unsupported_identifier_operand, text.find('['));
   }
   constexpr std::string_view suffix = "int step(int); int run(void) { step(4) + 1; return 0; }";
-  reject(suffix, unexpected_token_after_call, suffix.find('+'));
+  const auto input = pp::preprocess(session, suffix, file);
+  const auto parsed = analyze(input.region);
+  check(parsed && parsed->size() == 2 && parsed->back().definition, "discard the sum after a non-void call");
+  constexpr std::string_view bad_suffix = "void step(int); int run(void) { step(4) + 1; return 0; }";
+  reject(bad_suffix, unexpected_token_after_call, bad_suffix.find('+'));
   constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
   reject(value, unsupported_prototype, value.rfind("step"));
 

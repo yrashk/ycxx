@@ -105,31 +105,9 @@ public:
   Expression run(ExpressionUse use, bool stop_at_comma = false) {
     const auto complete = [&] { return pos_ == end_ || (stop_at_comma && kind() == Tk::comma); };
     u32 depth = 0;
-    if (use == ExpressionUse::discarded_operation) {
-      const auto begin = pos_;
-      root_ = begin;
-      discarded_root_ = begin;
-      ++frames_;
-      auto result = assignment(depth, true);
-      --frames_;
-      if (!result || ((result->direct_call() || ast::is_void(in_, result->type)) && complete())) return result;
-      // A parenthesized assignment or update retains its grouping.
-      auto node = result->node;
-      while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
-        node = builder_.get<ast::Paren>(node).operand.id;
-      if (ast::kind_of(node) == ast::Nodes::index_of<ast::Unary>()) {
-        using enum ast::UnaryOp;
-        const auto op = builder_.get<ast::Unary>(node).op;
-        if (op == pre_inc || op == pre_dec || op == post_inc || op == post_dec) {
-          if (!complete())
-            return std::unexpected(IntExpressionError{pos_, IntExpressionProblem::unsupported_token, std::nullopt, begin});
-          return result;
-        }
-      }
-      if (!complete()) return failure(IntExpressionProblem::unsupported_token);
-      if (ast::kind_of(node) == ast::Nodes::index_of<ast::ScalarAssign>()) return result;
-      return failure_at(begin, IntExpressionProblem::invalid_update_target);
-    }
+    // N3096 §§6.8.3, 6.8.5.3. Discarding a result does not restrict
+    // its operators. Only a root void call or cast needs context here.
+    if (use == ExpressionUse::discarded_operation) discarded_root_ = pos_;
     constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::constant_prefix;
     if (use == ExpressionUse::integer_call) {
       if (kind() != Tk::identifier || pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::l_paren)
@@ -149,6 +127,11 @@ public:
     auto expr = use == ExpressionUse::constant_prefix ? expression(depth)
               : stop_at_comma ? assignment(depth) : comma_expression(depth);
     if (!expr) return expr;
+    if (use == ExpressionUse::discarded_operation) {
+      if (!complete())
+        return std::unexpected(IntExpressionError{pos_, IntExpressionProblem::unsupported_token, std::nullopt, begin});
+      return expr;
+    }
     if (has_constant_comma_) {
       if (const auto at = evaluated_comma(builder_.commit(expr->node), begin))
         return failure_at(*at, IntExpressionProblem::unsupported_infix_operator);
@@ -405,11 +388,8 @@ private:
     // admissible here only if the next comma discards its result.
     if (returns_void && comma_start_ == begin && kind() != Tk::comma)
       return fail(begin, unsupported_prototype);
-    // A call at the start of a discarded operation can also be
-    // the base of a subscript (N3096 §§6.5.2.1–2, 6.8.3). Only
-    // a complete call may discard void. Nested calls require values.
-    if (discarded_root_ == begin && kind() != Tk::eof && kind() != Tk::comma &&
-        (discarded_void || kind() != Tk::l_square))
+    // A non-void result may participate in the rest of the expression.
+    if (discarded_void && discarded_root_ == begin && kind() != Tk::eof && kind() != Tk::comma)
       return fail(pos_, unexpected_token_after_call);
     // Calls in non-VLA sizeof operands must type-check but require no
     // definition (N3096 §6.9/3,5) and cannot interfere with sibling arguments.
@@ -979,7 +959,7 @@ private:
   // iteratively. Each store consumes the converted result of the inner
   // assignment. A discarded operation starts with a unary expression so
   // the statement parser can still diagnose trailing binary operators.
-  Expression assignment(u32& depth, bool discarded = false) {
+  Expression assignment(u32& depth) {
     using enum IntExpressionProblem;
     using A = ast::AssignOp;
     struct Destination {
@@ -989,7 +969,7 @@ private:
     };
     std::vector<Destination> stores;
     u32 start = pos_;
-    auto value = discarded ? unary(depth) : expression(depth);
+    auto value = expression(depth);
     while (value) {
       const auto written = sema::assignment_operator(kind());
       if (!written) break;
@@ -1086,10 +1066,7 @@ private:
       if (depth > max_depth) return failure_at(comma, IntExpressionProblem::nested_too_deeply);
       // Both operands undergo value conversion without integer promotion.
       // C never propagates the RHS lvalue or a pre-decay array through comma.
-      auto discarded = left->node;
-      if (!ast::is_void(in_, left->type))
-        discarded = scalar_conversion(builder_, *left, ast::builtin(in_, ast::Builtin::void_),
-                                      ast::ConversionKind::to_void);
+      const auto discarded = discard_expression(in_, builder_, *left);
       const auto type = ast::without_cv(right->type);
       const auto rhs = ast::is_void(in_, type) ? right->node : convert_int_expression(builder_, *right, type);
       const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
@@ -1347,6 +1324,11 @@ IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type
   // An ordinary identifier designating an object is an lvalue (N3096 §6.5.1/3, N3220 §6.5.2/3).
   const auto ref = builder.add(ast::LocalRef{{int_type, ast::ValueCategory::lvalue, 0}, index}, 1);
   return {ref, int_type, ast::ValueCategory::lvalue};
+}
+
+ast::NodeId discard_expression(const ast::Interners& in, ast::Builder& builder, IntExpression value) {
+  if (ast::is_void(in, value.type)) return value.node;
+  return scalar_conversion(builder, value, ast::builtin(in, ast::Builtin::void_), ast::ConversionKind::to_void);
 }
 
 ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, ast::QualType to) {
