@@ -1431,7 +1431,7 @@ void fixed_parameter_array_limits() {
       const auto ceiling = (ast::u64{1} << bits) - 1;
       for (const bool pointer : {false, true}) {
         const auto last = ceiling / (pointer ? target->pointer_size : 4);
-        for (const auto ending : {";", " { return 0; }"}) {
+        for (const std::string_view ending : {";", " { return 0; }"}) {
           // Multiplying 2^62 by either element size wraps to zero in 64 bits.
           for (const auto count : {last, last + 1, ast::u64{1} << 62}) {
             const auto text = std::format("int f(int {}a[{}ULL]){}", pointer ? "*" : "", count, ending);
@@ -1440,7 +1440,13 @@ void fixed_parameter_array_limits() {
             std::pmr::monotonic_buffer_resource arena;
             const auto tu = c23::analyze_translation_unit(in, *target, mode, ast::seed(file), ast::ItemId{1},
                                                           input.region, &arena);
-            if (count == last) {
+            if (count == last && pointer && ending != ";") {
+              // The bound is valid. Body analysis still rejects the adjusted int ** parameter.
+              const auto* body = tu ? nullptr : std::get_if<c23::IntReturnBodyError>(&tu.error().failure);
+              check(input.diags.empty() && body &&
+                    has_return_problem(*body, c23::IntReturnBodyProblem::unsupported_pointer_parameter) &&
+                    input.region.site(tu.error().at.offset).offset == text.find("int *"), text);
+            } else if (count == last) {
               check(input.diags.empty() && tu && tu->functions.size() == 1, text);
             } else {
               const auto* problem = tu ? nullptr : std::get_if<Problem>(&tu.error().failure);
