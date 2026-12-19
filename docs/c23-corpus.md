@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 646 C23 cases under `tests/own/c23`
-(13 preprocessing, 57 acceptance, 308 rejection and 268 execution) and 47
+The [standalone runner][#3502] discovers 654 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 312 rejection and 271 execution) and 48
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 644 distinct fixtures to 98 clause entries. These include
-642 standalone C cases and two multi-source directories,
+The inventory maps 652 distinct fixtures to 98 clause entries. These include
+650 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -154,6 +154,14 @@ initialization on each iteration and visibility between declarators. The
 rejection controls cover duplicate declarations in one block and a name used
 after its block ends (N3096 §§6.2.1, 6.2.4, 6.5.1, 6.7 and 6.8, N3220
 §§6.2.1, 6.2.4, 6.5.2, 6.7.1 and 6.8.1).
+
+The [unnamed parameter fixtures](../tests/own/c23/unnamed-params) check
+argument side effects and the scope of names in a prior prototype. A C++
+caller passes ten integers and pointers to a C definition that names only
+the even-numbered parameters. The rejection cases cover duplicate names,
+expired names, missing arguments and incompatible parameter types
+(N3096 §§6.2.1, 6.5.2.2, 6.7.6.3 and 6.9.1,
+N3220 §§6.2.1, 6.5.3.3, 6.7.7.4 and 6.9.2).
 
 The [fixed parameter fixtures](../tests/own/c23/fixed-parameters) check
 positive literal bounds, pointer adjustment, element qualifiers and rejection
