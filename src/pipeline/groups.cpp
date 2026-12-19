@@ -609,8 +609,12 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   }
   std::pmr::monotonic_buffer_resource arena;
   const bool hosted = !source.config.freestanding;
+  const auto bind_block_static = [&](sema::EntityRec record) {
+    return world.entities.entity(std::move(record));
+  };
   auto analyzed = c23::analyze_translation_unit(in, world.target, source.config.compatibility, owner,
-      unit_item, region, &arena, c23::BindFileFunction(bind), hosted, c23::BindFileIntObject(bind_object));
+      unit_item, region, &arena, c23::BindFileFunction(bind), hosted, c23::BindFileIntObject(bind_object),
+      c23::BindBlockStatic(bind_block_static));
   if (!analyzed) {
     const auto& problem = analyzed.error();
     error(problem.at.offset, c23::describe(problem.failure), problem.previous);
@@ -688,12 +692,19 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     }
     out.bodies.push_back({id, offset, definition.body.tree});
     out.unit.functions.push_back({declaration.entity, declaration, definition.body, id, offset});
+    for (const auto& [index, token] : definition.static_locals) {
+      const auto slot = in.seqs.at(definition.body.locals, index);
+      const auto storage = in.ast.get<ast::StaticVar>(slot.decl);
+      const ast::Loc at{id, token - item->begin};
+      publish_static_local_storage(world, out.unit, declaration.entity, slot, storage, at);
+      out.declared.emplace_back(slot.entity, at);
+    }
   }
   for (; object != analyzed->objects.end(); ++object)
     if (!publish_int_object(*object)) return out;
   // A declaration-only extern does not set native definition order.
   std::ranges::sort(object_definitions, {}, &std::pair<std::uint32_t, Variable>::first);
-  out.unit.variables.reserve(object_definitions.size());
+  out.unit.variables.reserve(out.unit.variables.size() + object_definitions.size());
   for (auto& definition : object_definitions) out.unit.variables.push_back(std::move(definition.second));
   return out;
 }

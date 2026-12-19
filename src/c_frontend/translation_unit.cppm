@@ -8,6 +8,7 @@ import ycxx.c23.direct_prototype;
 import ycxx.c23.function_declarations;
 import ycxx.c23.int_return_body;
 import ycxx.pp;
+import ycxx.sema;
 
 export namespace ycxx::c23 {
 
@@ -19,13 +20,14 @@ enum class TranslationUnitProblem {
   unsupported_declarator,
   expected_function_name,
   expected_declaration_end,
-  unsupported_object_declaration,
   object_name_conflict,
   incompatible_object_type,
+  unsupported_object_array_bound,
+  invalid_object_array_bound,
+  object_array_bound_too_large,
   unsupported_mixed_object_linkage,
   unsupported_object_initializer,
-  invalid_object_initializer_literal,
-  object_initializer_out_of_range,
+  invalid_object_initializer,
   duplicate_initialized_object,
   missing_internal_function_definition,
   expected_typedef_name,
@@ -38,6 +40,10 @@ enum class TranslationUnitProblem {
   unsupported_assertion_message,
 };
 
+struct ObjectInitializerError {
+  std::string detail;
+};
+
 struct StaticAssertionError {
   enum class Kind { ineligible, unsupported, evaluation, failed };
   Kind kind;
@@ -45,7 +51,8 @@ struct StaticAssertionError {
 };
 
 using TranslationUnitFailure = std::variant<TranslationUnitProblem, BuiltinSpecifierError, PrototypeError,
-                                            FunctionDeclarationError, IntReturnBodyError, StaticAssertionError>;
+                                            FunctionDeclarationError, IntReturnBodyError, StaticAssertionError,
+                                            ObjectInitializerError>;
 
 struct TranslationUnitError {
   ast::Loc at;
@@ -56,6 +63,9 @@ struct TranslationUnitError {
 struct FunctionDefinition {
   ast::BodySema body;
   ast::u32 begin;
+  // Body slot and region token of each static object's identifier,
+  // including declarations in nested blocks.
+  std::vector<std::pair<ast::u32, ast::u32>> static_locals;
 };
 
 struct FileScopeFunction {
@@ -66,6 +76,9 @@ struct FileScopeFunction {
   ast::u32 begin;
   ast::u32 end;
   std::optional<FunctionDefinition> definition;
+  // DeclSema has the canonical signature. Preserve aliases on the result
+  // itself and on the pointed-to type in a direct pointer declarator.
+  ast::QualType written_return_type;
 };
 
 struct FileScopeIntInitializer {
@@ -77,10 +90,12 @@ struct FileScopeIntObject {
   ast::NameId name;
   ast::EntityId entity;
   ast::Linkage linkage;
-  ast::QualType type;  // First declaration, preserving any written typedef.
+  ast::QualType type;  // First scalar spelling or array type after end-of-TU completion.
   ast::u32 first_token;
   std::optional<ast::u32> first_tentative;
   std::optional<FileScopeIntInitializer> initializer;
+  // Identifier of the first declaration that supplied a written bound.
+  std::optional<ast::u32> first_bound = std::nullopt;
 };
 
 struct FileScopeDeclarations {
@@ -97,6 +112,8 @@ using BindFileFunction = std::function_ref<ast::EntityId(ast::NameId, const Func
 // Bind the object with its canonical type and resolved linkage before body analysis.
 using BindFileIntObject = std::function_ref<ast::EntityId(ast::NameId, ast::QualType, ast::Linkage)>;
 
+using BindBlockStatic = std::function_ref<ast::EntityId(sema::EntityRec)>;
+
 // The supported entry signature is common to hosted and native startup.
 bool supported_main_signature(ast::Interners& in, const ast::TFunction& function);
 
@@ -107,7 +124,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
     std::optional<BindFileFunction> bind = std::nullopt, bool hosted = false,
-    std::optional<BindFileIntObject> bind_object = std::nullopt);
+    std::optional<BindFileIntObject> bind_object = std::nullopt,
+    std::optional<BindBlockStatic> bind_block_static = std::nullopt);
 
 std::string describe(const TranslationUnitFailure& failure);
 

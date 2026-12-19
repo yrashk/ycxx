@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 360 C23 cases
-(13 preprocessing, 18 acceptance, 158 rejection and 171 execution) and 15
+The [standalone runner][#3502] discovers 430 C23 cases
+(13 preprocessing, 29 acceptance, 190 rejection and 198 execution) and 21
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 358 distinct fixtures to 97 clause entries. These include
-356 standalone C cases and two multi-source directories,
+The inventory maps 428 distinct fixtures to 97 clause entries. These include
+426 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -312,6 +312,41 @@ also require pointer results. Two rejection cases require support for
 qualified file-scope objects before they can reach the annotated line.
 The initialized case also requires an unsigned initializer and a file-scope
 `const int` definition.
+
+The `pointer-results` cases check declaration compatibility, pointer conversions
+on return, qualifier loss and object identity. A C++ peer checks a pointer
+passed in both directions across a C function call.
+
+The `integer-initializers` cases exercise constant evaluation, skipped operands,
+typed conversions, zero initialization and C linkage for file-scope `const`.
+Numeric cases assume eight-bit bytes, 16-bit shorts and 32-bit `unsigned int`.
+
+Block-scope static integer tests cover persistence across calls, shadowing,
+constant initialization and independent storage in a C and C++ header pair.
+A C++ control exercises dynamic initialization.
+
+Block-scope constant unsigned tables exercise array decay, converted values,
+zero-filled tails, bounds, and separate storage across translation units.
+
+Pointer condition checks cover C integer results, single evaluation,
+skipped calls and the integer-only switch constraint. The frontend records
+an omitted automatic initializer on the local declaration (#3971). It does
+not track definite assignment on every path. In particular, `int *p;`
+followed by `return !p;` can compile despite the undefined read (N3096
+§6.3.2.1p2). This is outside portable rejection coverage. A store before
+the test or a skipped right operand in `0 && !p` avoids that read (#3928).
+
+Pointer ordering cases use positions within one array, including one past
+the end. Independent call counters allow either operand order. The equality
+control distinguishes comparison with a void pointer from ordering.
+
+Omitted-bound array tests distinguish declaration-only objects from tentative
+definitions. Separate C and C++ consumers check zero initialization and writes.
+An earlier sizeof operand still sees an incomplete type.
+
+Composite array tests check the bound visible at each declaration. The
+Clang case with an undersized definition is syntax-only in the portable
+suite. Native storage checks use YCXX providers with separate peer consumers.
 
 ## Procedural C workloads
 

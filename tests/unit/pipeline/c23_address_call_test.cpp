@@ -695,6 +695,279 @@ void pointer_distances() {
   }
 }
 
+// N3096 §§6.5/3, 6.5.2.4, 6.5.8 and [expr.rel]. Compare the two old
+// values. Each operand updates its own slot, unsequenced with its sibling.
+void pointer_order() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  using ir::Pred;
+  const auto inspect = [](pl::Session& session, Pred relation, Pred lowered) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const pl::FnKey key{tu, unit.functions.front().entity};
+    const auto& result = session.get<pl::FunctionIr>(key);
+    if (!result.body || result.error || !ir::verify(*result.body)) return false;
+    const auto& graph = *result.body;
+    const auto& nodes = graph.nodes;
+    const auto find = [&](ir::Op op) { return std::ranges::find(nodes, op, &ir::Node::op); };
+    const auto first = find(ir::Op::useq__begin);
+    const auto next = find(ir::Op::useq__next);
+    const auto end = find(ir::Op::useq__end);
+    const auto cmp = find(ir::Op::ptr_cmp);
+    if (!(first < next && next < end && end < cmp && cmp != nodes.end()) ||
+        std::ranges::count(nodes, ir::Op::ptr_cmp, &ir::Node::op) != 1) return false;
+    const auto id = ir::NodeId(cmp - nodes.begin());
+    const auto args = graph.operands_of(id);
+    auto& in = session.interners();
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_));
+    const auto old_value = [&](auto begin, auto limit, ir::ValueId value) {
+      const auto read = std::ranges::find(begin, limit, ir::Op::load, &ir::Node::op);
+      if (read == limit || std::ranges::count(begin, limit, ir::Op::load, &ir::Node::op) != 1 ||
+          std::ranges::count(begin, limit, ir::Op::ptr_add, &ir::Node::op) != 1 ||
+          std::ranges::count(begin, limit, ir::Op::store, &ir::Node::op) != 1) return false;
+      return graph.results_of(ir::NodeId(read - nodes.begin())).back() == value &&
+             graph.value(value).type == ir::Ty::of(pointer);
+    };
+    if (graph.imms_of(id).front() != std::to_underlying(relation) || args.size() != 2 ||
+        !old_value(first, next, args.front()) || !old_value(next, end, args.back())) return false;
+
+    const auto& native = session.get<pl::Lower>(key);
+    if (!native.body) return false;
+    const auto& f = native.body->f;
+    const auto comparison = std::ranges::find(f.nodes, l2::Op::icmp, &l2::Node::op);
+    if (comparison == f.nodes.end()) return false;
+    const auto lowered_id = ir::NodeId(comparison - f.nodes.begin());
+    return f.imms_of(lowered_id).front() == std::to_underlying(lowered) &&
+           std::ranges::all_of(f.operands_of(lowered_id), [&](auto value) { return f.type(value) == l2::Type::ptr; });
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session warm;
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      for (const auto& [op, relation, lowered] : std::array{
+               std::tuple{"<", Pred::lt, Pred::ult}, std::tuple{"<=", Pred::le, Pred::ule},
+               std::tuple{">", Pred::gt, Pred::ugt}, std::tuple{">=", Pred::ge, Pred::uge}}) {
+        const auto text = std::format("int order(int *p, int *q) {{ return p++ {} q++; }}", op);
+        warm.set_source(tu, "order.c", text, "order.o", {}, config);
+        const auto before = warm.get<pl::Tu>({tu}).object;
+        check(before && inspect(warm, relation, lowered), text);
+        if (mode == ast::Compatibility::spec) {
+          auto cpp = config;
+          cpp.standard = ycxx::lex::SourceStandard::cxx26;
+          warm.set_source(tu, "order.cpp", "extern \"C\" " + text, "order.o", {}, cpp);
+          check(warm.get<pl::Tu>({tu}).object && inspect(warm, relation, lowered), "C++ " + text);
+        }
+        if (relation != Pred::le) continue;
+        const std::string invalid = "\nint order(int *p, int *q) { return p++ <= 0; }";
+        warm.set_source(tu, "order.c", invalid, "order.o", {}, config);
+        const auto& error = warm.get<pl::TuFront>(tu);
+        check(error.has_errors() && error.messages.size() == 1 && error.messages.front().offset == invalid.find("<=") &&
+              error.messages.front().text == "C relational comparison requires pointers to compatible object types" &&
+              !warm.get<pl::Tu>({tu}).object, invalid);
+        pl::Session cold;
+        for (auto* session : {&warm, &cold}) {
+          session->set_source(tu, "order.c", text, "order.o", {}, config);
+          check(before && session->get<pl::Tu>({tu}).object == before && inspect(*session, relation, lowered),
+                "repair restores the pointer comparison and cold object");
+        }
+      }
+    }
+  }
+}
+
+// N3096 §§6.5.13–14 and [expr.log.and], [expr.log.or]. Both languages
+// short-circuit, even though their logical expressions have different types.
+void pointer_short_circuit() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session session;
+    for (const bool cpp : {false, true}) {
+      for (const bool both : {true, false}) {
+        pp::Config config;
+        config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+        config.target = target;
+        const auto text = std::format("const char *probe(void); int selected(const char *p) {{ return p {} probe(); }}",
+                                      both ? "&&" : "||");
+        const auto file = cpp ? "selected.cpp" : "selected.c";
+        const auto description = std::format("{} on {}: {}", file, target->triple, text);
+        session.set_source(tu, file, cpp ? "extern \"C\" { " + text + " }" : text, "selected.o", {}, config);
+        const auto& unit = session.get<pl::TuUnit>(tu);
+        check(!unit.front_failed && unit.functions.size() == 1 && session.get<pl::Tu>({tu}).object, description);
+        if (unit.functions.size() != 1) continue;
+        const pl::FnKey key{tu, unit.functions.front().entity};
+        const auto& result = session.get<pl::FunctionIr>(key);
+        check(result.body && ir::verify(*result.body), description);
+        if (!result.body) continue;
+        const auto& graph = *result.body;
+        auto& in = session.interners();
+        const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_));
+        const auto truth = [&](ir::ValueId value, ir::Op source) {
+          if (graph.value(value).param) return false;
+          const auto id = ir::NodeId(graph.value(value).def);
+          const auto args = graph.operands_of(id);
+          return graph.node(id).op == ir::Op::tobool && args.size() == 1 &&
+                 graph.value(args.front()).type == ir::Ty::of(pointer) && !graph.value(args.front()).param &&
+                 graph.nodes[graph.value(args.front()).def].op == source;
+        };
+        const auto branch = graph.terminator(ir::BlockId{0});
+        const auto edges = graph.succs_of(branch);
+        const auto test = graph.operands_of(branch);
+        check(graph.node(branch).op == ir::Op::cond_br && edges.size() == 2 && test.size() == 1 &&
+              truth(test.front(), ir::Op::load) && std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) == 1,
+              description);
+        if (edges.size() != 2) continue;
+        bool called = false, tested = false;
+        for (auto node : graph.nodes_of(edges[both ? 0 : 1].target)) {
+          if (graph.node(node).op == ir::Op::call) called = true;
+          if (graph.node(node).op == ir::Op::tobool && truth(graph.results_of(node).front(), ir::Op::call)) tested = true;
+        }
+        check(called && tested, description);
+
+        const auto& lowered = session.get<pl::Lower>(key);
+        check(lowered.body.has_value(), description);
+        if (!lowered.body) continue;
+        const auto& f = lowered.body->f;
+        int comparisons = 0;
+        for (std::uint32_t i = 0; i < f.nodes.size(); ++i) {
+          const auto id = ir::NodeId(i);
+          if (f.node(id).op != l2::Op::icmp || f.imms_of(id).front() != std::to_underlying(ir::Pred::ne)) continue;
+          const auto args = f.operands_of(id);
+          if (f.type(args.front()) != l2::Type::ptr || f.type(args.back()) != l2::Type::ptr ||
+              f.value(args.back()).param) continue;
+          const auto zero = ir::NodeId(f.value(args.back()).def);
+          if (f.node(zero).op == l2::Op::const_ && f.imms_of(zero).front() == 0) ++comparisons;
+        }
+        check(comparisons == 2, "compare both full pointer values to null before any conversion to C int");
+      }
+    }
+  }
+}
+
+// N3096 §§6.5.2.2 and 6.8.6.4, [expr.call] and [stmt.return].
+// Neither frontend needs to reinterpret the pointer as an integer.
+void pointer_return_abi() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session session;
+    for (const bool cpp : {false, true}) {
+      pp::Config config;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      const std::string text = "typedef const char Unit; typedef Unit *Label; "
+                               "Unit *lookup(int); Label relay(int code) { return lookup(code); }";
+      const auto file = cpp ? "labels.cpp" : "labels.c";
+      session.set_source(tu, file, cpp ? "extern \"C\" { " + text + " }" : text, "labels.o", {}, config);
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      const auto description = std::format("{} on {}", file, target->triple);
+      check(!unit.front_failed && unit.functions.size() == 1 && session.get<pl::Tu>({tu}).object, description);
+      if (unit.functions.size() != 1) continue;
+      const pl::FnKey key{tu, unit.functions.front().entity};
+      const auto& result = session.get<pl::FunctionIr>(key);
+      check(result.body && ir::verify(*result.body), description);
+      if (!result.body) continue;
+      auto& in = session.interners();
+      const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_));
+      const auto& graph = *result.body;
+      const auto ret = graph.terminator(ir::BlockId{0});
+      check(graph.node(ret).op == ir::Op::ret && graph.operands_of(ret).size() == 2, description);
+      if (graph.node(ret).op != ir::Op::ret || graph.operands_of(ret).size() != 2) continue;
+      const auto value = graph.operands_of(ret).back();
+      check(graph.value(value).type == ir::Ty::of(pointer) &&
+            !graph.value(value).param && graph.nodes[graph.value(value).def].op == ir::Op::call &&
+            std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) == 1, description);
+      const auto& lowered = session.get<pl::Lower>(key);
+      check(lowered.body.has_value(), description);
+      if (!lowered.body) continue;
+      const auto& f = lowered.body->f;
+      const auto end = std::ranges::find(f.nodes, l2::Op::ret, &l2::Node::op);
+      check(end != f.nodes.end() && end->nopnd == 2 &&
+            f.type(f.operands_of(ir::NodeId(end - f.nodes.begin())).back()) == l2::Type::ptr, description);
+    }
+  }
+}
+
+void resident_pointer_results() {
+  namespace ast = ycxx::ast;
+  constexpr auto file = "/c23-address/label.c";
+  constexpr auto header = "/c23-address/label.h";
+  const std::string decl = "typedef const char *Label; Label lookup(int);\n";
+  const std::string wrapper = "#include \"label.h\"\nconst char *relay(int code) { return lookup(code); }\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &ast::x86_64_linux;
+    const auto edit = [&](pl::Session& session, std::string text) {
+      session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+    };
+    const auto set = [&](pl::Session& session, std::string text) {
+      session.set_source(tu, file, std::move(text), "label.o", {}, config);
+    };
+    pl::Session warm;
+    set(warm, decl + "const char *lookup(int); const volatile void *opaque(void); double *measure(void);\n");
+    const auto& empty = warm.get<pl::Tu>({tu}).object;
+    check(empty && empty->symbols.empty(), "compatible pointer prototypes emit no symbols");
+    edit(warm, decl);
+    set(warm, wrapper);
+    const auto first = warm.get<pl::Tu>({tu}).object;
+    check(first && std::ranges::any_of(first->symbols, [](const auto& s) {
+      return !s.defined() && s.name_view() == "lookup";
+    }), "a forwarding wrapper references its provider");
+    const auto reject = [&](pl::Session& session) {
+      edit(session, "const int *lookup(int);\n");
+      const auto& front = session.get<pl::TuFront>(tu);
+      check(front.has_errors() && front.messages.size() == 1 &&
+            front.messages.front().offset == wrapper.find("lookup") &&
+            front.messages.front().text == "C pointer assignment requires a compatible pointer or null pointer constant" &&
+            !session.get<pl::Tu>({tu}).object, "a header-only result change rejects the returned call");
+    };
+    reject(warm);
+    pl::Session invalid;
+    set(invalid, wrapper);
+    reject(invalid);
+    edit(warm, decl);
+    pl::Session cold;
+    edit(cold, decl);
+    set(cold, wrapper);
+    check(first && warm.get<pl::Tu>({tu}).object == first && cold.get<pl::Tu>({tu}).object == first,
+          "repair restores the same cold and resident pointer wrapper");
+
+    const std::string address = "static int slot = 41; int *locate(void) { return &slot; } "
+                                "int main(void) { int *p = locate(); *p += 1; return *locate(); }";
+    set(warm, address);
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    check(unit.variables.size() == 1 && unit.functions.size() == 2, address);
+    if (unit.variables.size() == 1 && unit.functions.size() == 2) {
+      auto& in = warm.interners();
+      const auto body = in.ast.get<ast::Compound>(unit.functions.front().body.tree);
+      const auto value = in.ast.get<ast::Return>(in.ast.children(body.stmts).front().id).value;
+      const auto location = in.ast.get<ast::Unary>(value.id);
+      check(location.op == ast::UnaryOp::address_of &&
+            location.info.type == ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_)) &&
+            in.ast.get<ast::DeclRef>(location.operand.id).entity == unit.variables.front().entity,
+            "the returned pointer designates the static object");
+    }
+    const auto original = image(warm);
+    check(original.has_value(), "link a returned static address used for a write and a read");
+    auto changed = address;
+    changed.replace(changed.find("41"), 2, "16");
+    set(warm, changed);
+    const auto edited = image(warm);
+    pl::Session fresh;
+    set(fresh, changed);
+    check(edited && edited != original && image(fresh) == edited,
+          "editing the addressed object changes the native image and agrees with a cold link");
+  }
+}
+
 void write_fixture_object(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -729,6 +1002,10 @@ int main(int argc, char** argv) {
     narrow_locals();
     narrow_abi();
     pointer_distances();
+    pointer_order();
+    pointer_short_circuit();
+    pointer_return_abi();
+    resident_pointer_results();
   }
   return ycxx::unit::result("pipeline.c23_address_call");
 }
