@@ -1848,6 +1848,75 @@ void automatic_array_designators() {
   reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
 }
 
+// N3096 §§6.6, 6.7.6.2 and 6.7.8. The extent belongs to the canonical
+// array type. A repeated spelling introduces neither a new alias nor storage.
+void fixed_array_typedefs() {
+  using Problem = c23::TranslationUnitProblem;
+  constexpr auto file = "/c23-unit/array-typedefs.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "typedef unsigned short Width;\n"
+      "typedef unsigned char Check[sizeof(Width) == 2 ? 2 : -1];\n"
+      "typedef unsigned char Check[2ULL]; typedef unsigned char Check[1 ? 2 : 1 / 0];\n"
+      "typedef Width Row[3]; typedef unsigned short Row[sizeof(Width) + 1];\n";
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin, &ast::wasm32_unknown}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pp::Session session(host, config);
+      ast::Interners in;
+      std::pmr::monotonic_buffer_resource arena;
+      const auto analyze = [&](const pp::Region& region) {
+        return c23::analyze_translation_unit(in, *target, mode, ast::seed(file), item, region, &arena);
+      };
+      const auto input = pp::preprocess(session, source, file);
+      const auto tu = analyze(input.region);
+      check(input.diags.empty() && tu && tu->objects.empty() && tu->functions.empty() &&
+            tu->static_assertions.empty() && tu->array_aliases.size() == 2, source);
+      if (tu && tu->array_aliases.size() == 2) {
+        const sema::Types types(in, *target);
+        const auto verify = [&](const auto& alias, std::string_view name, ast::Builtin element,
+                                ast::u32 count, ast::u64 bytes) {
+          const auto elem = ast::builtin(in, element);
+          const auto bound = ast::int_value(in, *target, target->size_type, count);
+          const auto canonical = in.canonical(alias.type);
+          check(in.names.spelling(alias.name) == name && input.region.site(alias.first_token).offset == source.find(name) &&
+                in.types.is<ast::STypedef>(alias.type) && in.types.get<ast::STypedef>(alias.type).alias == alias.entity &&
+                canonical == ast::array_of(in, *target, elem, bound), name);
+          const auto array = types.rec(canonical);
+          check(array.kind == sema::TypeKind::array && array.inner == elem && array.bound_value == bound &&
+                array.bound == count, name);
+          if (array.kind != sema::TypeKind::array) return;
+          const auto layout = sema::scalar_placement(*target, types.rec(array.inner));
+          check(layout && ast::array_placed(*layout, array.bound, ast::ptrdiff_max_bytes(*target)).size == bytes, name);
+        };
+        verify(tu->array_aliases[0], "Check", ast::Builtin::unsigned_char, 2, 2);
+        verify(tu->array_aliases[1], "Row", ast::Builtin::unsigned_short, 3, 6);
+        check(tu->array_aliases[0].entity != tu->array_aliases[1].entity, "each array name owns its type synonym");
+      }
+
+      // The last representable extent depends on the actual element size.
+      const auto bits = target == &ast::wasm32_unknown ? 31 : mode == ast::Compatibility::clang ? 61 : 63;
+      const auto last = ((ast::u64{1} << bits) - 1) / 2;
+      for (const auto count : {last, last + 1, ast::u64{1} << 63}) {
+        const auto text = std::format("typedef unsigned short Large[{}ULL];", count);
+        const auto limit = pp::preprocess(session, text, file);
+        const auto result = analyze(limit.region);
+        if (count == last) {
+          check(limit.diags.empty() && result && result->array_aliases.size() == 1, text);
+        } else {
+          const auto* problem = result ? nullptr : std::get_if<Problem>(&result.error().failure);
+          check(limit.diags.empty() && problem && *problem == Problem::array_typedef_bound_too_large &&
+                limit.region.site(result.error().at.offset).offset == text.find('[') + 1, text);
+        }
+      }
+    }
+  }
+}
+
 // N3096 §§6.7.6.2, 6.7.6.3. Check the written element size before
 // adjustment. The largest permitted array needs no storage in the callee.
 void fixed_parameter_array_limits() {
@@ -2376,6 +2445,7 @@ int main() {
   block_scalar_typedefs();
   static_table_initializers();
   automatic_array_designators();
+  fixed_array_typedefs();
   fixed_parameter_array_limits();
   file_scope_string_arrays();
   file_scope_tentative_int_arrays();
@@ -3885,8 +3955,33 @@ int main() {
   reject.operator()<c23::TranslationUnitProblem>("typedef int *Base; typedef Base *Alias;", "*", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
   }, 7);
+  {
+    using enum c23::TranslationUnitProblem;
+    for (const auto& [text, token, index, problem] : std::array{
+             std::tuple{"typedef int A[0];", "0", 4u, nonpositive_array_typedef_bound},
+             std::tuple{"typedef int A[-1];", "-", 4u, nonpositive_array_typedef_bound},
+             std::tuple{"typedef int A[1 ? -1 : 2];", "1", 4u, nonpositive_array_typedef_bound},
+             std::tuple{"typedef int A[1.5];", "1.5", 4u, unsupported_array_typedef_bound},
+             std::tuple{"typedef int A[sizeof(Later)]; typedef int Later;", "Later", 6u,
+                        undeclared_array_typedef_bound_name},
+             std::tuple{"typedef int A[1 ? 4 : sizeof(Later)]; typedef int Later;", "Later", 10u,
+                        undeclared_array_typedef_bound_name},
+             std::tuple{"typedef int A[];", "[", 3u, expected_array_typedef_bound},
+             std::tuple{"typedef float A[2];", "[", 3u, unsupported_array_typedef_element},
+             std::tuple{"typedef int A[2][3];", "[", 6u, unsupported_typedef_declarator},
+             std::tuple{"typedef int A[2], B;", ",", 6u, unsupported_typedef_declarator},
+             std::tuple{"typedef int B, A[2];", "[", 5u, unsupported_typedef_declarator}}) {
+      reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [problem](auto actual) {
+        return actual == problem;
+      }, index);
+    }
+    reject.operator()<c23::TranslationUnitProblem>(
+        "typedef int A[2]; typedef int A[2u]; typedef int A[3];", "A", 12, [](auto problem) {
+      return problem == conflicting_typedef_type;
+    }, 16);
+  }
   reject.operator()<c23::TranslationUnitProblem>("typedef int *Alias[2];", "[", {}, [](auto problem) {
-    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+    return problem == c23::TranslationUnitProblem::unsupported_array_typedef_element;
   }, 4);
   reject.operator()<c23::TranslationUnitProblem>("typedef int (*Alias)(int);", "(", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
