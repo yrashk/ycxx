@@ -264,6 +264,7 @@ scope = "leaf"
 owner = 3420
 tests = [
   "auto-storage/mixed-declarators.run.c",
+  "block-typedefs/array-bound.run.c",
   "block-typedefs/hidden-value.reject.c",
   "block-typedefs/object.run.c",
   "block-typedefs/parameter.reject.c",
@@ -1117,6 +1118,7 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/array-bound.run.c",
   "block-typedefs/static-initializer.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
@@ -1775,6 +1777,7 @@ related = [3420]
 tags = ["unspecified", "conditional"]
 note = "Automatic-storage VLA objects are conditional. Variably modified types and parameter declarations adjusted to pointers remain required. See 6.10.10.4."
 tests = [
+  "block-typedefs/array-bound.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
@@ -1915,6 +1918,7 @@ tests = [
   "auto-storage/missing-initializer.reject.c",
   "auto-storage/mixed-declarators.run.c",
   "auto-storage/pointer-and-array.run.c",
+  "block-typedefs/array-bound.run.c",
   "block-typedefs/static-initializer.run.c",
   "byte-range/byte-conversion.run.c",
   "byte-range/partial-dynamic.run.c",
