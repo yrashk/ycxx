@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 556 C23 cases under `tests/own/c23`
-(13 preprocessing, 48 acceptance, 260 rejection and 235 execution) and 36
+The [standalone runner][#3502] discovers 562 C23 cases under `tests/own/c23`
+(13 preprocessing, 49 acceptance, 263 rejection and 237 execution) and 37
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 554 distinct fixtures to 97 clause entries. These include
-552 standalone C cases and two multi-source directories,
+The inventory maps 560 distinct fixtures to 97 clause entries. These include
+558 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -159,6 +159,13 @@ names, separate definitions and commas inside conditional expressions and
 generic selections. Missing declarators are diagnosed at the next comma or
 semicolon (N3096 §§6.2.1–2, 6.2.7, 6.7, 6.7.6, 6.7.10 and 6.9.2,
 N3220 §§6.2.1–2, 6.2.7, 6.7.1, 6.7.7.1, 6.7.11 and 6.9.3).
+
+The [writable array fixtures](../tests/own/c23/writable-arrays) check
+positional initializers for file-scope `int` and `unsigned int` arrays.
+A C program and a separately compiled C++ reader verify literal conversions,
+zero-filled tails and subsequent writes. Rejection cases cover extra elements,
+missing elements between commas and missing separators (N3096 §§6.2.7,
+6.3.1.3, 6.7.10 and 6.9.2, N3220 §§6.2.7, 6.3.1.3, 6.7.11 and 6.9.3).
 
 The [file-scope array fixtures](../tests/own/c23/initialization/file-scope-empty-arrays)
 check that an earlier declaration can supply the bound for an empty initializer.

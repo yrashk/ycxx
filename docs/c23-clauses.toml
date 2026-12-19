@@ -472,6 +472,9 @@ tests = [
   "typed-objects/extern-only.accept.c",
   "typed-objects/plain-signed.reject.c",
   "typed-objects/plain-unsigned.reject.c",
+  "writable-arrays/composite.accept.c",
+  "writable-arrays/excess.reject.c",
+  "writable-arrays/mixed.run.c",
 ]
 
 [[clauses]]
@@ -569,6 +572,8 @@ tests = [
   "typedef-casts/precedence.run.c",
   "typedef-casts/qualified.run.c",
   "update-values/narrow-wrap.run.c",
+  "writable-arrays/local-access.run.c",
+  "writable-arrays/mixed.run.c",
 ]
 
 [[clauses]]
@@ -965,6 +970,7 @@ tests = [
   "unary-address/one-past.run.c",
   "unary-address/single-index.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
+  "writable-arrays/local-access.run.c",
 ]
 
 [[clauses]]
@@ -1501,6 +1507,7 @@ tests = [
   "procedural/insertion-sort.run.c",
   "string-length/drop-const.reject.c",
   "unary-address/discarded-qualifier.reject.c",
+  "writable-arrays/local-access.run.c",
 ]
 
 [[clauses]]
@@ -2062,6 +2069,12 @@ tests = [
   "string-length/too-short.reject.c",
   "typed-objects/zero-reads.run.c",
   "unary-address/discarded-qualifier.reject.c",
+  "writable-arrays/composite.accept.c",
+  "writable-arrays/excess.reject.c",
+  "writable-arrays/local-access.run.c",
+  "writable-arrays/missing.reject.c",
+  "writable-arrays/mixed.run.c",
+  "writable-arrays/separator.reject.c",
 ]
 
 [[clauses]]
@@ -2457,6 +2470,8 @@ tests = [
   "typed-objects/extern-only.accept.c",
   "typed-objects/shared-storage.run.c",
   "typed-objects/zero-reads.run.c",
+  "writable-arrays/composite.accept.c",
+  "writable-arrays/mixed.run.c",
 ]
 
 [[clauses]]
