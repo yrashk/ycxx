@@ -96,13 +96,9 @@ def run_one(case, root, compiler, timeout, compatibility, emulator):
         for phase, command in commands:
             if phase == 'run':
                 expected = (root / case.path.with_suffix('.c.expected')).read_bytes()
-                # A single excess byte proves a mismatch. Never reopen a
-                # pathname controlled by the program or inherit runner secrets.
-                with tempfile.TemporaryFile(dir=work) as output:
-                    result = transcript.run(phase, command, cwd=work, timeout=timeout, combined_to=output,
-                                            env={'LC_ALL': 'C'})
-                    output.seek(0)
-                    actual = output.read(len(expected) + 1)
+                result = transcript.run(phase, command, cwd=work, timeout=timeout, env={'LC_ALL': 'C'},
+                                        combined_limit=len(expected))
+                actual = result.combined
                 transcript.check(f'compare combined stdout and stderr with {case.path}.expected')
                 transcript.note(f'combined output: {actual!r}')
                 if len(actual) > len(expected):
@@ -111,6 +107,10 @@ def run_one(case, root, compiler, timeout, compatibility, emulator):
                 result = transcript.run(phase, command, cwd=work, timeout=timeout)
             statuses[phase] = result.status
             verdict = status_for(result, phase)
+            if phase == 'run' and len(actual) > len(expected):
+                # The limit may have killed the process. Preserve the
+                # actual exit status independently of the byte mismatch.
+                verdict = 'output-mismatch'
             if verdict != 'pass':
                 break
             if phase == 'run' and actual != expected:

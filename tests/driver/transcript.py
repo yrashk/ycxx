@@ -9,7 +9,7 @@ Every command a test runs is recorded, whether the test passes or not, as
 and every check the driver makes as `[check: ...]` lines, so that a passing test shows exactly
 how it was run and what it was compared with, and a failing one can be rerun by hand.
 """
-import os, shlex, signal, subprocess, threading, time
+import os, selectors, shlex, signal, subprocess, threading, time
 from dataclasses import dataclass
 
 from .toolchain import first_error
@@ -42,6 +42,33 @@ class Run:
     stdout: str
     stderr: str
     secs: float
+    combined: bytes = b''
+
+
+def _bounded_output(proc, timeout, limit):
+    """Stop at the first excess byte, including for a nonterminating writer."""
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    try:
+        with proc.stdout, selectors.DefaultSelector() as ready:
+            ready.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not ready.select(remaining):
+                    raise subprocess.TimeoutExpired(proc.args, timeout)
+                chunk = os.read(proc.stdout.fileno(), min(65536, limit + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if len(data) > limit:
+                    _killpg(proc.pid)
+                    break
+        proc.wait(timeout=max(0, deadline - time.monotonic()))
+    except BaseException:
+        _killpg(proc.pid)
+        proc.wait()
+        raise
+    return bytes(data)
 
 
 class Transcript:
@@ -57,10 +84,10 @@ class Transcript:
     def check(self, what):
         self.note(f'[check: {what}]')
 
-    def run(self, step, cmd, *, cwd=None, timeout=60, env=None, stdout_to=None, combined_to=None):
+    def run(self, step, cmd, *, cwd=None, timeout=60, env=None, stdout_to=None, combined_limit=None):
         """Runs cmd and records it. With stdout_to (a path), stdout is written there and only its
         size is recorded (preprocessed output can be large); the Run still carries it.
-        With combined_to, both streams go directly to an open binary file for exact byte checks.
+        With combined_limit, merge both streams as bytes and stop at the first excess byte.
         """
         t0 = time.monotonic()
         loc = f'(cd {shlex.quote(str(cwd))} && ' if cwd else ''
@@ -70,10 +97,11 @@ class Transcript:
             return Run(None, '', '', 0.0)
         try:
             proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd,
-                                    stdin=None if combined_to is None else subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE if combined_to is None else combined_to,
-                                    stderr=subprocess.PIPE if combined_to is None else subprocess.STDOUT,
-                                    text=True, errors='replace', env=env,
+                                    stdin=None if combined_limit is None else subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE if combined_limit is None else subprocess.STDOUT,
+                                    text=combined_limit is None, errors='replace' if combined_limit is None else None,
+                                    env=env,
                                     start_new_session=True)
         except OSError as e:  # not found, not executable
             self.note(f'[{step}: exit 127, 0.00s]\n{e}')
@@ -83,11 +111,17 @@ class Transcript:
             _live.add(proc.pid)
             if _stopping:  # interrupted between the check and Popen
                 _killpg(proc.pid)
+        combined = b''
         try:
-            stdout, stderr = proc.communicate(timeout=timeout)
+            if combined_limit is None:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            else:
+                stdout = stderr = ''
+                combined = _bounded_output(proc, timeout, combined_limit)
         except subprocess.TimeoutExpired:
-            _killpg(proc.pid)
-            stdout, _ = proc.communicate()
+            if combined_limit is None:
+                _killpg(proc.pid)
+                stdout, _ = proc.communicate()
             self.note(f'[{step}: TIMEOUT after {timeout}s]')
             self.steps.append(f'{step} TIMEOUT')
             return Run(None, stdout or '', '', time.monotonic() - t0)
@@ -108,7 +142,7 @@ class Transcript:
             self.text.append(p.stdout if p.stdout.endswith('\n') else p.stdout + '\n')
         if p.stderr:
             self.text.append(p.stderr if p.stderr.endswith('\n') else p.stderr + '\n')
-        return Run(p.returncode, p.stdout, p.stderr, secs)
+        return Run(p.returncode, p.stdout, p.stderr, secs, combined)
 
     def output(self):
         return ''.join(self.text)
