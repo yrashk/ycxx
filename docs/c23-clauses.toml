@@ -268,6 +268,7 @@ tests = [
   "block-typedefs/object.run.c",
   "block-typedefs/parameter.reject.c",
   "block-typedefs/restore.run.c",
+  "block-typedefs/static-initializer.run.c",
   "for-loops/body-local-in-step.reject.c",
   "for-loops/expired-for-index.reject.c",
   "for-loops/nested-for-shadow.run.c",
@@ -362,6 +363,7 @@ tags = ["implementation-defined"]
 tests = [
   "auto-storage/nested-first-store.run.c",
   "auto-storage/pointer-and-array.run.c",
+  "block-typedefs/static-initializer.run.c",
   "expressions/static-uint-array/static-uint-array.run.c",
   "expressions/static-uint-array/values.run.c",
   "internal-objects/tentative.run.c",
@@ -1115,6 +1117,7 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/static-initializer.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
@@ -1161,6 +1164,7 @@ title = "Cast operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "block-typedefs/static-initializer.run.c",
   "expressions/integer-casts/indexed-character.run.c",
   "expressions/integer-casts/missing-cast-close.reject.c",
   "expressions/integer-casts/missing-cast-operand.reject.c",
@@ -1528,6 +1532,7 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "block-typedefs/static-initializer.run.c",
   "expressions/conditional/conditional-integer-ice.accept.c",
   "expressions/shifts/negative-left-in-ice.reject.c",
   "expressions/shifts/shift-ice.accept.c",
@@ -1910,6 +1915,7 @@ tests = [
   "auto-storage/missing-initializer.reject.c",
   "auto-storage/mixed-declarators.run.c",
   "auto-storage/pointer-and-array.run.c",
+  "block-typedefs/static-initializer.run.c",
   "byte-range/byte-conversion.run.c",
   "byte-range/partial-dynamic.run.c",
   "expressions/fixed-char-array/arrays.run.c",

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 531 C23 cases under `tests/own/c23`
-(13 preprocessing, 46 acceptance, 248 rejection and 224 execution) and 32
+The [standalone runner][#3502] discovers 532 C23 cases under `tests/own/c23`
+(13 preprocessing, 46 acceptance, 248 rejection and 225 execution) and 32
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 529 distinct fixtures to 97 clause entries. These include
-527 standalone C cases and two multi-source directories,
+The inventory maps 530 distinct fixtures to 97 clause entries. These include
+528 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -107,7 +107,8 @@ compatibility mode remain pending in this inventory.
 
 The [block typedef fixtures](../tests/own/c23/block-typedefs) check chains
 of integer aliases, repeated declarations of the same type and how leaving
-a block restores outer type, object and function names. The rejection cases
+a block restores outer type, object and function names. A static initializer
+uses a local alias in both a cast and `sizeof`. The rejection cases
 cover same-scope conflicts and using a typedef as a value, including when
 it hides a parameter (N3096 §§6.2.1, 6.2.3, 6.5.1, 6.7 and 6.7.8,
 N3220 §§6.2.1, 6.2.3, 6.5.2, 6.7.1 and 6.7.9).
