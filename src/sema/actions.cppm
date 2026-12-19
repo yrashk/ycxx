@@ -2836,7 +2836,7 @@ public:
     QualType elem = Types::unqualified(types().rec(t).inner);
     auto units = string_units(elem, e);
     if (!units) return std::nullopt;
-    if (units->size() > types().rec(t).bound) {
+    if (!string_initializer_count(units->size(), types().rec(t).bound, StringTerminator::required)) {
       diag(e.begin, Diag::too_many_initializers, t);
       return Ex{NodeId::none, e.begin, e.end};
     }

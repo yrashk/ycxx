@@ -51,10 +51,15 @@ typedef _Bool NarrowBool;
 # publish_text and intervening calls. Never write through the mutable
 # pointer or compare addresses of potentially pooled literal objects.
 #
+# N3096 §§6.3.1.2–3, 6.5.2.1, 6.5.6 and 6.5.16.1 (#4168).
+# Exchange interior elements at byte, halfword and doubleword strides.
+# Both neighbors must survive each store. A high bit alone sets the flag.
+#
 # N3096 §§6.3.1.2–3, 6.5.2.2 and 6.8.6.4 (#4107). Each narrow type
 # crosses the boundary in a register and on the stack (AMD64 psABI §3.2.3).
 # Plain char is signed on this target. The true inputs have zero low bytes.
 CALLER = BOOL_TYPE + """int relay(int, int, int, int, int, int, int);
+int exchange_elements(signed char *, short *, unsigned short *, NarrowBool *, long long *);
 int narrow_args(char, signed char, unsigned char, short, unsigned short, NarrowBool,
                 char, signed char, unsigned char, short, unsigned short, _Bool);
 char as_char(int);
@@ -83,6 +88,19 @@ int check_retained(void);
 int check_guards(void);
 unsigned long guarded_byte(const unsigned char *, unsigned long);
 int byte_order(unsigned char *, const unsigned char *);
+int receive_truth(NarrowBool);
+NarrowBool pointer_truth(const void *);
+int test_truth(const unsigned char *p, int expected) {
+    NarrowBool initialized = p;
+    _Bool assigned = !expected;
+    assigned = p;
+    if (initialized != expected) return 38;
+    if ((_Bool)p != expected) return 39;
+    if (assigned != expected) return 40;
+    if (receive_truth(p) != expected) return 41;
+    if (pointer_truth(p) != expected) return 43;
+    return 0;
+}
 int test_guards(unsigned char *before, unsigned char *p, const unsigned char *end) {
     if (guarded_byte(0, 0x100000001UL) != 1) return 32;
     if (!p || guarded_byte(p, 0x100000001UL) != 0x100000008UL) return 33;
@@ -101,6 +119,20 @@ int check_narrow(int high) {
     if (as_byte(high + 251) != 251) return 29;
     if (as_short(-32767) != -32767 || as_unsigned_short(high + 65533) != 65533) return 30;
     if (as_truth(0x100000000UL) != 1 || as_truth(0) != 0) return 31;
+    return 0;
+}
+int check_elements(void) {
+    signed char bytes[] = {11, -127, 13};
+    short halves[] = {21, -30001, 23};
+    unsigned short words[] = {31, 65533, 33};
+    NarrowBool flags[] = {1, 0, 1};
+    long long wide[] = {51, -4294967303LL, 53};
+    if (!exchange_elements(bytes, halves, words, flags, wide)) return 38;
+    if (bytes[0] != 11 || bytes[1] != -99 || bytes[2] != 13) return 39;
+    if (halves[0] != 21 || halves[1] != -21003 || halves[2] != 23) return 40;
+    if (words[0] != 31 || words[1] != 49155 || words[2] != 33) return 41;
+    if (!flags[0] || !flags[1] || !flags[2]) return 43;
+    if (wide[0] != 51 || wide[1] != 8589934601LL || wide[2] != 53) return 44;
     return 0;
 }
 int check_bytes(void) {
@@ -155,6 +187,8 @@ int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
     int keys[] = {-15, -3, -3, -3, -3, 18, 99};
     int narrow = check_narrow(65536);
+    int elements = check_elements();
+    if (elements) return elements;
     int guards = check_guards();
     if (guards) return guards;
     if (narrow) return narrow;
@@ -203,6 +237,17 @@ unsigned long guarded_byte(const unsigned char *p, unsigned long base) {
 int byte_order(unsigned char *a, const unsigned char *b) {
     return (a < b) + 2 * (a <= b) + 4 * (a > b) + 8 * (a >= b);
 }
+int exchange_elements(signed char *bytes, short *halves, unsigned short *words,
+                      NarrowBool *flags, long long *wide) {
+    if (bytes[1] != -127 || halves[1] != -30001 || words[1] != 65533) return 0;
+    if (flags[1] || wide[1] != -4294967303LL) return 0;
+    bytes[1] = -99;
+    halves[1] = -21003;
+    words[1] = 49155;
+    flags[1] = 0x100000000UL;
+    wide[1] = 8589934601LL;
+    return 1;
+}
 int narrow_args(char a, signed char b, unsigned char c, short d, unsigned short e, _Bool reg_flag,
                 char g, signed char h, unsigned char i, short j, unsigned short k, NarrowBool stack_flag) {
     if (a != -97 || b != -128 || c != 255 || d != -32768 || e != 65535) return -1;
@@ -215,6 +260,8 @@ unsigned char as_byte(int n) { return n; }
 short as_short(int n) { return n; }
 unsigned short as_unsigned_short(int n) { return n; }
 NarrowBool as_truth(unsigned long n) { return n; }
+int receive_truth(NarrowBool flag) { return flag; }
+NarrowBool pointer_truth(const void *p) { return p; }
 void retain_text(char *p, const char *q) { save_text(p, q); }
 int verify_text(const char *p, const char *q) {
     return p[0] == 'A' && p[1] == 0 && p[2] == 'B' && p[3] == 0 && q[0] == 0;
@@ -307,11 +354,22 @@ int relay(int a, int b, int c, int d, int e, int f, int g) {
 # whose low 32 bits are zero. The native freestanding link needs no libc.
 # N3096 §6.5.8 (#4118). Compare adjacent bytes across that boundary in
 # one mapping, then compare to the one-past pointer without loading it.
+# N3096 §§6.3.1.2, 6.5.2.2, 6.5.4, 6.5.16.1, 6.7.10 and 6.8.6.4 (#4176).
+# Supply both pointers from a separate object so neither the null nor
+# the high-address truth value is known when compiling the conversions.
 HOOKS = """#ifdef HIGH_ADDRESS
 #define _GNU_SOURCE
 #include <sys/mman.h>
 #endif
 int test_guards(unsigned char *, unsigned char *, const unsigned char *);
+int test_truth(const unsigned char *, int);
+static int check_mapping(unsigned char *before, unsigned char *p, const unsigned char *end) {
+    int result = test_truth(0, 0);
+    if (result) return result;
+    result = test_truth(p, 1);
+    if (result) return result;
+    return test_guards(before, p, end);
+}
 int check_guards(void) {
 #ifdef HIGH_ADDRESS
     // Give Linux a hint only. Never replace an existing mapping.
@@ -322,7 +380,7 @@ int check_guards(void) {
         if (base == MAP_FAILED) continue;
         if (base && (unsigned long)(base + 4096) == boundary) {
             base[4096] = 7;
-            int result = test_guards(base + 4095, base + 4096, base + 8192);
+            int result = check_mapping(base + 4095, base + 4096, base + 8192);
             munmap(base, 8192);
             return result;
         }
@@ -331,7 +389,7 @@ int check_guards(void) {
     return 34;
 #else
     unsigned char bytes[2] = {0, 7};
-    return test_guards(bytes, bytes + 1, bytes + 2);
+    return check_mapping(bytes, bytes + 1, bytes + 2);
 #endif
 }
 static unsigned int ticks;
@@ -392,9 +450,10 @@ def symbols(work, readelf, owner):
     provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
                 'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram',
                 'leading_byte', 'byte_word', 'retain_text', 'narrow_args', 'as_char', 'as_signed_byte',
-                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth', 'guarded_byte', 'byte_order')
+                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth', 'guarded_byte', 'byte_order',
+                'exchange_elements', 'receive_truth', 'pointer_truth')
     for part, defined, imported in (
-        ('caller', (*caller, 'test_guards'),
+        ('caller', (*caller, 'test_guards', 'test_truth'),
          (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained', 'check_guards')),
         ('provider', (*provider, 'verify_text'), (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',
                                                       'restore_mutable', 'restore_const', 'save_text')),
@@ -454,12 +513,17 @@ def compile_c_object(world, part, profile='spec'):
 # N3096 §§6.2.7p3–4, 6.7.6.2p6 and 6.9.2p2,p5 (#3790, #3789).
 # Complete a tentative definition with one element only if the composite
 # type still has no bound. Keep the same source and output paths across edits.
-def tentative_arrays(world, readelf):
+def array_definitions(world, readelf):
     work = world.scope
     providers = {}
     declared = 'extern int rows[];\nextern int rows[];\n'
     single = 'extern int rows[];\nint rows[];\nextern int rows[];\n'
     four = 'int rows[];\nextern int rows[4];\n'
+    # N3096 §§6.7.10p2,4,11 and 6.9.2p1 (#3828). Empty initialization
+    # defines the array, including when only the prior declaration has a bound.
+    small = 'int rows[3] = {};\n'
+    large = 'int rows[5] = {};\n'
+    composite = 'extern unsigned int rows[4];\nunsigned int rows[] = {};\n'
     edits = [
         (declared, 0), (single, 1), (declared, 0), (single, 1),
         ('extern int rows[3];\nextern int rows[];\n', 0),
@@ -469,6 +533,7 @@ def tentative_arrays(world, readelf):
         ('int rows[5];\nint rows[5];\n', 5),
         ('int rows[];\nextern int rows[32];\n', 32),
         (four, 4), (single, 1),
+        (small, 3), (composite, 4), (large, 5), (declared, 0), (composite, 4),
     ]
     for profile in ('spec', 'gcc', 'clang'):
         original = {}
@@ -497,29 +562,34 @@ def tentative_arrays(world, readelf):
             assert (alignment >= 16 if size >= 16 else alignment == 4), (profile, text, section)
             # Only link verified YCXX definitions. Clang 23 can emit one int
             # when the bound first appears on the later extern declaration.
-            if text in (single, four):
-                provider = f'rows-{profile}-{count}.o'
+            if text in (single, four, small, large, composite):
+                kind = 'unsigned' if text == composite else 'int'
+                provider = f'rows-{profile}-{kind}-{count}.o'
                 (work / provider).write_bytes(image)
-                providers[profile, count] = provider
+                providers[profile, kind, count] = provider
     return providers
 
 
 def consume_arrays(world, compiler, standard, flags, providers):
     work = world.scope
     # Force a fresh load after the store even under peer optimization.
-    (work / 'read-rows.c').write_text('''extern int rows[];
+    (work / 'read-rows.c').write_text('''extern ELEMENT rows[];
 int main(void) {
-    volatile int *p = rows;
-    if (p[LAST] != 0) return 1;
-    p[LAST] = 42;
-    return p[LAST];
+    volatile ELEMENT *p = rows;
+    for (int i = 0; i < COUNT; ++i) {
+        if (p[i] != 0) return 1;
+        p[i] = 42 + i;
+    }
+    for (int i = 0; i < COUNT; ++i)
+        if (p[i] != (ELEMENT)(42 + i)) return 2;
+    return 42;
 }
 ''')
-    for count in (1, 4):
+    for kind, count in (('int', 1), ('int', 4), ('int', 3), ('int', 5), ('unsigned', 4)):
         native(work, compiler, standard, '-O2', '-pedantic-errors', '-fPIE', *flags,
-               f'-DLAST={count - 1}', '-c', 'read-rows.c', '-o', 'read-rows.o')
+               f'-DELEMENT={kind}', f'-DCOUNT={count}', '-c', 'read-rows.c', '-o', 'read-rows.o')
         for profile in ('spec', 'gcc', 'clang'):
-            inputs = [providers[profile, count], 'read-rows.o']
+            inputs = [providers[profile, kind, count], 'read-rows.o']
             native(work, compiler, '-no-pie', *inputs, '-o', 'system')
             execute(work / 'system', 42)
             driver_image(world, work, profile, ['-nostdlib', *inputs], work / 'native')
@@ -586,6 +656,48 @@ def check_counters(world, compiler, standard, flags, readelf, status, *, block):
         execute(work / 'internal', status)
 
 
+# N3096 6.5.16.2p1 (#4176) excludes pointer RHS operands. Both peers
+# extend += to convert the sum back to bool. The largest sum is one past.
+BOOL_COMPOUND = """static int check(bool b, const int *p) {
+    bool flags[2] = {}; flags[0] = b;
+    int i = 0;
+    bool result = (flags[i++] += p);
+    if (i != 1 || !result || !flags[0] || flags[1]) return 1;
+    if ((b += p) != 1 || !b) return 2;
+    return 0;
+}
+
+int main(void) {
+    int items[] = {0, 0};
+    if (check(false, items)) return 1;
+    if (check(true, items + 1)) return 2;
+    return 0;
+}
+"""
+
+
+def bool_compound(world):
+    work = world.scope
+    source = work / 'bool-compound.c'
+    source.write_text(BOOL_COMPOUND)
+    column = BOOL_COMPOUND.splitlines()[3].index('+=') + 1
+    location = f'{source.name}:4:{column}: error:'.encode()
+    # Change only the profile. Resident reuse must preserve the constraint.
+    for profile in ('spec', 'gcc', 'spec', 'clang', 'spec'):
+        args = [TARGET, '-std=c23', f'-fcompat={profile}', '-nostdinc', '-fsyntax-only', source.name]
+        cold = world.cxx(args, work, world.cold)
+        warm = world.cxx(args, work, world.daemon)
+        assert cold == warm, (profile, cold, warm)
+        if profile == 'spec':
+            status, stdout, stderr = cold
+            assert status == 1 and not stdout and location in stderr, cold
+            continue
+        assert cold == (0, b'', b''), (profile, cold)
+        image = work / 'bool-compound'
+        driver_image(world, work, profile, ['-std=c23', source.name], image)
+        execute(image, 0)
+
+
 def check(world, host, readelf):
     work = world.scope
     (work / 'caller.c').write_text(CALLER)
@@ -595,12 +707,17 @@ def check(world, host, readelf):
         compile_c_object(world, part)
     pid = world.pid()
     symbols(work, readelf, 'ycxx')
-    providers = tentative_arrays(world, readelf)
+    bool_compound(world)
+    providers = array_definitions(world, readelf)
     for compiler, standard in peers(host):
         version = native(work, compiler, '--version').splitlines()[0]
         print(compiler, version, flush=True)
         # The native ELF reader does not ingest Clang's .llvm_addrsig metadata (#489).
         flags = ['-fno-addrsig'] if 'clang' in version.lower() else []
+        if standard == '-std=c23':
+            native(work, compiler, standard, '-pedantic-errors', '-O2', 'bool-compound.c',
+                   '-o', 'peer-bool-compound')
+            execute(work / 'peer-bool-compound', 0)
         consume_arrays(world, compiler, standard, flags, providers)
         internal_objects(world, compiler, standard, flags, readelf)
         for level in ('-O0', '-O2'):

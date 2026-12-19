@@ -5,6 +5,7 @@ import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
 import ycxx.pp;
+import ycxx.sema.closed_predicate;
 
 export namespace ycxx::c23 {
 
@@ -48,6 +49,8 @@ enum class IntExpressionProblem {
   incomplete_sizeof_type,
   nonzero_pointer_comparison,
   invalid_pointer_order,
+  invalid_boolean_pointer_compound,
+  invalid_pointer_conditional,
   nonzero_null_pointer_cast,
   nonzero_pointer_assignment,
   unsupported_pointer_assignment,
@@ -122,10 +125,9 @@ struct IntCallContext {
   std::optional<LookupIntObject> lookup_object = std::nullopt;
   // Apply assignment conversion to the complete scalar initializer or return operand.
   std::optional<ast::QualType> destination = std::nullopt;
+  ast::Compatibility compatibility = ast::Compatibility::spec;
 };
 
-// Element types shared by local arrays and adjusted object pointers.
-bool admitted_array_element(const ast::Interners& in, ast::QualType element);
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
 bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
 // Parse the magnitude before checking positivity and the object-size limit.
@@ -139,10 +141,11 @@ bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 // Only the outermost call in an expression statement can discard a void result.
 // A scalar condition requests a bool prvalue, including for an object pointer.
 enum class ExpressionUse {
-  integer_value, integer_constant, scalar_condition, integer_call, discarded_call, discarded_operation
+  integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_call, discarded_operation
 };
 
-// Analyze the whole [begin, end) expression, before the region's EOF. Node widths and
+// Analyze [begin, end) before region EOF. A constant prefix consumes just the
+// expression, leaving its delimiter at begin + node width. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,
 // which uses the same interners as in. Failures carry region token indices.
 std::expected<IntExpression, IntExpressionError> analyze_int_expression(
@@ -160,6 +163,12 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target,
     const pp::Region& region, ast::u32 begin, ast::u32 end, ResolveIntLocal resolve,
     const IntCallContext& calls, ExpressionUse use);
+
+// Convert a checked integer constant expression to its destination before
+// evaluation. The location is the first token of the expression in its TU.
+std::expected<ast::ConstId, sema::PredicateError> integer_constant_value(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility,
+    ast::Builder& builder, IntExpression expression, ast::QualType destination, ast::Loc begin);
 
 // Initialization, assignment, prototype arguments and returns all convert
 // to the unqualified destination type, including bool normalization.
