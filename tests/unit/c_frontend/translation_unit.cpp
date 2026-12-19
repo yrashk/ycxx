@@ -4882,9 +4882,50 @@ int main() {
       "typedef const int Alias; int f(volatile Alias x) { return x; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_parameter_type);
   }, 8);
-  reject.operator()<c23::IntReturnBodyError>("int f(int) { return 1; }", ")", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
-  });
+  // N3096 §6.9.1. An unnamed parameter occupies its argument slot
+  // without introducing an identifier into the function body.
+  for (const auto& [text, type] : std::array{
+           std::pair{"int f(int) { return 1; }", int_type},
+           std::pair{"int f(int *) { return 0; }", ast::pointer_to(in, int_type)}}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/unnamed.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto slots = in.seqs.elements(tu->front().definition->body.locals);
+    const auto params = in.seqs.elements(tu->front().declaration.params);
+    check(slots.size() == 1 && params.size() == 1 && slots[0].type == type && params[0].type == type &&
+          slots[0].flags == sema::local_flag::parameter && slots[0].name == params[0].name &&
+          in.names.spelling(slots[0].name).empty(), text);
+  }
+  {
+    constexpr auto text = "int f(int prior, int *base, int arg); "
+                          "int f(const int, int [], int selected) { int prior = 2; return selected + prior; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/unnamed-slots.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (tu && tu->size() == 2 && tu->back().definition) {
+      const auto& definition = *tu->back().definition;
+      const auto slots = in.seqs.elements(definition.body.locals);
+      check(tu->front().declaration.type == tu->back().declaration.type && slots.size() == 4 &&
+            slots[0].type == ast::with_cv(int_type, ast::Cv::const_) && slots[1].type == ast::pointer_to(in, int_type) &&
+            slots[0].flags == sema::local_flag::parameter && slots[1].flags == sema::local_flag::parameter &&
+            slots[2].flags == sema::local_flag::parameter && in.names.spelling(slots[0].name).empty() &&
+            in.names.spelling(slots[1].name).empty() && in.names.spelling(slots[2].name) == "selected" &&
+            in.names.spelling(slots[3].name) == "prior", text);
+      const auto add = in.ast.get<ast::Binary>(returned_expression(in, definition));
+      const auto lhs = in.ast.get<ast::ImplicitConversion>(add.lhs.id);
+      const auto rhs = in.ast.get<ast::ImplicitConversion>(add.rhs.id);
+      check(in.ast.get<ast::LocalRef>(lhs.operand.id).local == 2 &&
+            in.ast.get<ast::LocalRef>(rhs.operand.id).local == 3, text);
+    }
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int prior); int f(int) { return prior; }", "prior", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
+  }, 14);
+  reject.operator()<c23::IntReturnBodyError>("int f(volatile int) { return 1; }", "volatile", {}, [](auto error) {
+    return has_return_problem(error, unsupported_parameter_type);
+  }, 3);
   for (const auto text : {"int f(int *p) { return 2 * p; }", "int f(int *p) { return p << 2; }",
                           "int f(int *p) { return 2 >> p; }", "int f(int *p) { return (int)p; }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
@@ -4920,9 +4961,9 @@ int main() {
                                      "or a pointer and a null pointer constant";
     });
   }
-  reject.operator()<c23::IntReturnBodyError>("int f(int *) { return 0; }", ")", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
-  });
+  reject.operator()<c23::IntReturnBodyError>("int f(volatile int *) { return 0; }", "volatile", {}, [](auto error) {
+    return has_return_problem(error, unsupported_pointer_parameter);
+  }, 3);
   reject.operator()<c23::IntReturnBodyError>("int f(int n) { return *n; }", "*", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::indirection_requires_pointer) &&
            c23::describe(error) == "C indirection requires a pointer operand";
