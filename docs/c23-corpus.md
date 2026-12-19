@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 489 C23 cases under `tests/own/c23`
-(13 preprocessing, 40 acceptance, 224 rejection and 212 execution) and 26
+The [standalone runner][#3502] discovers 495 C23 cases under `tests/own/c23`
+(13 preprocessing, 41 acceptance, 228 rejection and 213 execution) and 27
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 487 distinct fixtures to 97 clause entries. These include
-485 standalone C cases and two multi-source directories,
+The inventory maps 493 distinct fixtures to 97 clause entries. These include
+491 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -110,6 +110,11 @@ initialization on each iteration and visibility between declarators. The
 rejection controls cover duplicate declarations in one block and a name used
 after its block ends (N3096 §§6.2.1, 6.2.4, 6.5.1, 6.7 and 6.8, N3220
 §§6.2.1, 6.2.4, 6.5.2, 6.7.1 and 6.8.1).
+
+The [fixed parameter fixtures](../tests/own/c23/fixed-parameters) check
+positive literal bounds, pointer adjustment, element qualifiers and rejection
+of zero bounds. Without `static`, a parameter bound imposes no minimum
+argument length (N3096 §§6.7.6.2–3, N3220 §§6.7.7.3–4).
 
 The [array range fixtures](../tests/own/c23/array-range) check inferred
 bounds, omitted elements, both orders of pointer addition and the value
