@@ -169,9 +169,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       else slots.erase(name);
     }
   };
-  const auto integer_alias = [&](u32 offset) -> std::optional<ast::QualType> {
+  const auto scalar_alias = [&](u32 offset) -> std::optional<ast::QualType> {
     const auto alias = visible_typedef(begin + offset);
-    if (!alias || !admitted_integer_object(in, in.canonical(*alias))) return std::nullopt;
+    if (!alias) return std::nullopt;
+    const auto type = in.canonical(*alias);
+    if (!admitted_integer_object(in, type) && !admitted_call_pointer(in, type)) return std::nullopt;
     return alias;
   };
   const auto starts_declaration = [&](u32 at) {
@@ -179,7 +181,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            kind(at) == kw_int || kind(at) == kw_long ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
            kind(at) == kw_bool || kind(at) == kw_const || kind(at) == kw_void ||
-           (kind(at) == identifier && integer_alias(at));
+           (kind(at) == identifier && scalar_alias(at));
   };
   u32 remaining_elements = max_array_elements;
   // A single token can generate a literal node per decoded byte.
@@ -468,7 +470,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     u32 pos = at;
     bool is_static = false, is_typedef = false;
     while (kind(pos) == kw_static || kind(pos) == kw_typedef ||
-           specs.add(kind(pos), pos, LookupTypedef{integer_alias})) {
+           specs.add(kind(pos), pos, LookupTypedef{scalar_alias})) {
       if (kind(pos) == kw_typedef) {
         if (for_init || is_static || is_typedef) return failure(unsupported_local_declarator, pos);
         is_typedef = true;
@@ -486,13 +488,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     while (true) {
       const u32 first = vars.empty() ? at : pos;
       auto type = in.canonical(**resolved);
-      const bool pointer = kind(pos) == star;
-      if (pointer) {
-        if (is_static || is_typedef) return failure(unsupported_local_declarator, pos);
+      if (kind(pos) == star) {
+        if (is_static) return failure(unsupported_local_declarator, pos);
         const auto star_at = pos++;
         type = pointer_after_star(in, type, tokens, pos);
         if (!admitted_call_pointer(in, type)) return failure(unsupported_local_declarator, star_at);
       }
+      // An alias can already denote the pointer. Apply the same object
+      // restrictions whether the star appears here or in its typedef.
+      const bool pointer = admitted_call_pointer(in, type);
       if (kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
       const auto name_token = pos;
       const auto name = name_at(pos);
@@ -501,7 +505,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (is_typedef) {
         // N3096 §§6.7/3, 6.7.8. Like a C++ block alias, a repeated
         // non-VM typedef is allowed only for the same qualified type.
-        if (!admitted_integer_object(in, type)) return failure(unsupported_local_declarator, pos);
+        if (!pointer && !admitted_integer_object(in, type)) return failure(unsupported_local_declarator, pos);
         if (same_scope) {
           const auto* previous = std::get_if<ast::QualType>(&prior->value);
           if (!previous || !in.same_type(*previous, type)) return failure(duplicate_local_name, pos);
@@ -524,7 +528,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return failure(unsupported_static_array_type, at + (kind(at) == kw_static));
       // The same integer object types can stand alone or form an array
       // (N3096 §6.2.5). Arrays of pointers need separate initialization.
-      if ((array || !pointer) && !admitted_integer_object(in, type))
+      if ((array || is_static || !pointer) && !admitted_integer_object(in, type))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
