@@ -263,6 +263,8 @@ title = "Scopes of identifiers, type names, and compound literals"
 scope = "leaf"
 owner = 3420
 tests = [
+  "alias-objects/for-scope.run.c",
+  "alias-objects/hidden.run.c",
   "array-alias/conditional.accept.c",
   "array-alias/later.reject.c",
   "array-alias/unselected.reject.c",
@@ -636,6 +638,9 @@ title = "Lvalues, arrays, and function designators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "alias-objects/designated.run.c",
+  "alias-objects/element.reject.c",
+  "alias-objects/separate.run.c",
   "array-range/const-pointer-parameter.reject.c",
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
@@ -1447,6 +1452,8 @@ title = "General"
 scope = "leaf"
 owner = 3421
 tests = [
+  "alias-objects/element.reject.c",
+  "alias-objects/qualified.reject.c",
   "array-consumers/write.reject.c",
   "byte-range/write-const-byte.reject.c",
   "compound-values/chain.run.c",
@@ -1648,6 +1655,7 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "alias-objects/separate.run.c",
   "array-alias/changed-bound.reject.c",
   "array-alias/changed-element.reject.c",
   "array-alias/repeat.accept.c",
@@ -1981,6 +1989,11 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "alias-objects/designated.run.c",
+  "alias-objects/hidden.run.c",
+  "alias-objects/qualified.reject.c",
+  "alias-objects/separate.run.c",
+  "alias-objects/string.run.c",
   "array-alias/conditional.accept.c",
   "array-alias/literal.accept.c",
   "array-alias/repeat.accept.c",
@@ -2033,6 +2046,10 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "alias-objects/designated.run.c",
+  "alias-objects/excess.reject.c",
+  "alias-objects/separate.run.c",
+  "alias-objects/string.run.c",
   "array-range/excess-array-element.reject.c",
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
@@ -2364,6 +2381,7 @@ title = "The for statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "alias-objects/for-scope.run.c",
   "auto-storage/nested-first-store.run.c",
   "auto-storage/zero-trip.run.c",
   "expressions/loop-comma/continue-step.run.c",
