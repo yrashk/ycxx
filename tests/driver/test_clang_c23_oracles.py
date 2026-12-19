@@ -9,7 +9,16 @@ import unittest
 from unittest import mock
 
 from . import clang_c23_oracles as oracle
+from . import transcript
 from .transcript import Run, Transcript
+
+
+def captured(raw_stdout_to, payload, **flags):
+    digest = None
+    if raw_stdout_to is not None:
+        raw_stdout_to.write_bytes(payload)
+        digest = hashlib.sha256(raw_stdout_to.read_bytes()).hexdigest()
+    return Run(0, '', '', 0, snapshot_sha256=digest, **flags)
 
 
 class ClangC23Oracle(unittest.TestCase):
@@ -168,8 +177,7 @@ class ClangC23Oracle(unittest.TestCase):
         def stage(step, command, *, cwd, timeout, raw_stdout_to=None):
             if step == 'preprocess':
                 self.assertEqual(raw_stdout_to, cwd / 'preprocess.out')
-                raw_stdout_to.write_bytes(b'int check;\n')
-                return Run(0, 'int check;\n', '', 0)
+                return captured(raw_stdout_to, b'int check;\n')
             self.assertEqual(command, ['/pinned/FileCheck', str(source), '--check-prefix', 'C23',
                                        f'--input-file={cwd / "preprocess.out"}'])
             return Run(1, '', 'check failed', 0)
@@ -179,6 +187,60 @@ class ClangC23Oracle(unittest.TestCase):
         self.assertEqual(answer['verdict'], 'mismatch')
         self.assertEqual(answer['preprocessed_sha256'], hashlib.sha256(b'int check;\n').hexdigest())
         self.assertEqual(execute.call_count, 2)
+
+    def check_failed_snapshot(self, root):
+        native = SimpleNamespace(available=True, standard='c23', exe='/native/ycxx', target_flags=[],
+                                 lacks=lambda feature: None)
+        relative = oracle.DIRECTORY / 'tokens.c'
+        source = root / relative
+        source.parent.mkdir(parents=True)
+        command = '%clang_cc1 -std=c23 -E %s | FileCheck %s'
+        source.write_text(f'// RUN: {command}\n// CHECK: int fixture;\nint fixture;\n')
+        files = {str(relative): hashlib.sha256(source.read_bytes()).hexdigest()}
+        report = oracle.run(root, 'revision', files, clang='/pinned/clang', filecheck='/pinned/FileCheck', ycxx=native)
+        self.assertEqual(report['run_count'], 1)
+        row, = report['runs']
+        self.assertEqual((row['path'], row['line'], row['upstream_run']), (str(relative), 1, command))
+        for name in ('reference', 'ycxx'):
+            self.assertEqual(row[name]['preprocess_exit'], 0)
+            self.assertEqual(row[name]['verdict'], 'process-error')
+            self.assertNotIn('filecheck_exit', row[name])
+            self.assertNotIn('preprocessed_sha256', row[name])
+        self.assertEqual(row['ycxx']['evidence'], 'process-error')
+        self.assertEqual(report['evidence_totals']['ycxx'], {'process-error': 1})
+
+    def test_producer_created_snapshot_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sentinel = root / 'sentinel'
+            sentinel.write_bytes(b'producer bytes')
+
+            def producer(args, *, cwd, **kwargs):
+                self.assertNotEqual(args[0], '/pinned/FileCheck')
+                # Keep the same regular file observable after the adapter removes its work directory.
+                (cwd / 'preprocess.out').hardlink_to(sentinel)
+                return SimpleNamespace(args=args, pid=mock.sentinel.pid, returncode=0)
+
+            with mock.patch.object(transcript, '_live', set()), \
+                    mock.patch.object(transcript.subprocess, 'Popen', side_effect=producer) as launch, \
+                    mock.patch.object(transcript, '_bounded_output', return_value=(b'int fixture;\n', b'', False)):
+                self.check_failed_snapshot(root)
+                self.assertEqual(launch.call_count, 2)
+            self.assertEqual(sentinel.read_bytes(), b'producer bytes')
+
+    def test_missing_or_changed_snapshot_prevents_filecheck(self):
+        for replacement in (None, b'int changed;\n'):
+            def stage(step, command, *, cwd, timeout, raw_stdout_to=None):
+                self.assertEqual(step, 'preprocess')
+                self.assertEqual(raw_stdout_to, cwd / 'preprocess.out')
+                if replacement is not None:
+                    raw_stdout_to.write_bytes(replacement)
+                return Run(0, '', '', 0, snapshot_sha256=hashlib.sha256(b'int fixture;\n').hexdigest())
+
+            with self.subTest(replacement=replacement), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(Transcript, 'run', side_effect=stage) as execute:
+                self.check_failed_snapshot(Path(directory))
+                self.assertEqual(execute.call_count, 2)
 
     def test_capture_failure_overrides_zero_exit_in_either_phase(self):
         native = SimpleNamespace(available=True, standard='c23', exe='/native/ycxx', target_flags=[],
@@ -193,9 +255,7 @@ class ClangC23Oracle(unittest.TestCase):
                     def stage(step, command, *, cwd, timeout, raw_stdout_to=None):
                         # Even a plausible raw prefix and a clean exit cannot
                         # authorize FileCheck once capture has failed.
-                        if raw_stdout_to is not None:
-                            raw_stdout_to.write_bytes(b'int fixture;\n')
-                        return Run(0, '', '', 0, **{flag: step == failed})
+                        return captured(raw_stdout_to, b'int fixture;\n', **{flag: step == failed})
 
                     for compiler in ('clang', 'ycxx'):
                         with self.subTest(recipe=suffix, failed=failed, flag=flag, compiler=compiler), \
@@ -294,9 +354,7 @@ class ClangC23Oracle(unittest.TestCase):
                             if outcome == 'driver-error':
                                 stderr = 'ycxx: error: unsupported option\n' + stderr
                             return Run(1, '', stderr, 0)
-                    if raw_stdout_to:
-                        raw_stdout_to.write_bytes(b'int sample;\n')
-                    return Run(0, '', '', 0)
+                    return captured(raw_stdout_to, b'int sample;\n')
 
                 with self.subTest(outcome=outcome), mock.patch.object(Transcript, 'run', side_effect=stage):
                     report = oracle.run(root, 'pinned-revision', files, clang='/pinned/clang',
