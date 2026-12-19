@@ -398,7 +398,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // N3096 §6.9.2/3. Internal tentative definitions must be complete.
           return failure(pos, complete ? omitted_static_const_array_bound : incomplete_internal_tentative_array);
         }
-      } else if (**type != ast::builtin(in, ast::Builtin::int_)) {
+      } else if (**type != ast::builtin(in, ast::Builtin::int_) &&
+                 **type != ast::builtin(in, ast::Builtin::unsigned_int)) {
         return failure(pos, unsupported_declarator);
       }
       ++pos;
@@ -423,7 +424,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ++pos;
       }
       ++pos;
-      if (kind(pos) != semi && !(internal && kind(pos) == equal)) return failure(pos, unsupported_declarator);
+      if (kind(pos) != semi &&
+          !(kind(pos) == equal && (internal || (kind(pos + 1) == l_brace && kind(pos + 2) == r_brace))))
+        return failure(pos, unsupported_declarator);
     }
     if (kind(pos) == semi || kind(pos) == equal) {
       // For ordinary integer objects compatibility requires the same type,
@@ -470,7 +473,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          ast::Loc{source_item, declared.initializer->definition_token});
         const u32 initializer = ++pos;
         const auto value_type = ast::without_cv(canonical);
-        if (array) {
+        if (array && kind(pos) == l_brace && kind(pos + 1) == r_brace &&
+            declared.linkage == ast::Linkage::external) {
+          // N3096 §6.7.10/4,11 and N3220 §6.7.11. The composite type
+          // must be complete here. End-of-TU completion is too late.
+          if (!declared.first_bound) return failure(pos, empty_initializer_for_incomplete_array);
+          pos += 2;
+          if (kind(pos) != semi) return failure(pos, unsupported_object_initializer);
+          // A real definition (even with extern), with the same compact
+          // zero-fill storage as a tentative array of the composite type.
+          declared.initializer = FileScopeIntInitializer{name_token, ast::ConstId::none};
+        } else if (array) {
           const auto value = static_array_list(in.canonical(declared.type), pos);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
