@@ -1418,6 +1418,52 @@ void automatic_array_designators() {
   reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
 }
 
+// N3096 §§6.7.6.2, 6.7.6.3. Check the written element size before
+// adjustment. The largest permitted array needs no storage in the callee.
+void fixed_parameter_array_limits() {
+  using Problem = c23::TranslationUnitProblem;
+  constexpr auto file = "/c23-unit/parameter-array-limits.c";
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::wasm32_unknown}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pp::Session session(host, config);
+      const auto bits = target == &ast::wasm32_unknown ? 31 : mode == ast::Compatibility::clang ? 61 : 63;
+      const auto ceiling = (ast::u64{1} << bits) - 1;
+      for (const bool pointer : {false, true}) {
+        const auto last = ceiling / (pointer ? target->pointer_size : 4);
+        for (const std::string_view ending : {";", " { return 0; }"}) {
+          // Multiplying 2^62 by either element size wraps to zero in 64 bits.
+          for (const auto count : {last, last + 1, ast::u64{1} << 62}) {
+            const auto text = std::format("int f(int {}a[{}ULL]){}", pointer ? "*" : "", count, ending);
+            const auto input = pp::preprocess(session, text, file);
+            ast::Interners in;
+            std::pmr::monotonic_buffer_resource arena;
+            const auto tu = c23::analyze_translation_unit(in, *target, mode, ast::seed(file), ast::ItemId{1},
+                                                          input.region, &arena);
+            if (count == last && pointer && ending != ";") {
+              // The bound is valid. Body analysis still rejects the adjusted int ** parameter.
+              const auto* body = tu ? nullptr : std::get_if<c23::IntReturnBodyError>(&tu.error().failure);
+              check(input.diags.empty() && body &&
+                    has_return_problem(*body, c23::IntReturnBodyProblem::unsupported_pointer_parameter) &&
+                    input.region.site(tu.error().at.offset).offset == text.find("int *"), text);
+            } else if (count == last) {
+              check(input.diags.empty() && tu && tu->functions.size() == 1, text);
+            } else {
+              const auto* problem = tu ? nullptr : std::get_if<Problem>(&tu.error().failure);
+              check(input.diags.empty() && problem && *problem == Problem::object_array_bound_too_large &&
+                    !tu.error().previous && input.region.site(tu.error().at.offset).offset == text.find('[') + 1, text);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 void file_scope_tentative_int_arrays() {
   using Problem = c23::TranslationUnitProblem;
   const auto& target = ast::x86_64_linux;
@@ -1745,6 +1791,7 @@ int main() {
   integer_typedef_casts();
   static_table_initializers();
   automatic_array_designators();
+  fixed_parameter_array_limits();
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();
@@ -2355,10 +2402,31 @@ int main() {
 
   // N3096 §§6.7.6.2, 6.7.6.3. Adjust the parameter before checking
   // compatibility or allocating its slot, retaining the element qualifiers.
-  for (const auto cv : {ast::Cv::none, ast::Cv::const_}) {
+  {
+    constexpr std::string_view text = "int q(int *a[2]);";
+    const auto input = pp::preprocess(session, text, "/c23-unit/array-prototype.c");
+    const auto tu = analyze(input.region, owner);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, ast::pointer_to(in, integer));
+    const auto signature = ast::function_type(in, integer, std::array{pointer}, {.linkage = ast::LangLinkage::c});
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().declaration.type == signature,
+          "a fixed array of pointers adjusts to a pointer to pointer");
+    const auto prototype = c23::parse_direct_prototype(in, integer, ast::Compatibility::spec,
+                                                      std::span(input.region.tokens).subspan(2), 2);
+    check(prototype && prototype->parameters.size() == 1 && prototype->next_token == 10, text);
+    if (prototype && prototype->parameters.size() == 1) {
+      const auto& param = prototype->parameters.front();
+      check(param.begin == 3 && param.name == 5 && param.array && param.array->open == 6 &&
+            !param.array->bound_parameter && param.end == 9 && param.object_type == pointer,
+            "retain the entire declarator without treating the literal as a parameter reference");
+    }
+  }
+  for (const auto& [cv, bound] : std::array{
+           std::pair{ast::Cv::none, ""}, std::pair{ast::Cv::const_, ""},
+           std::pair{ast::Cv::none, "2"}, std::pair{ast::Cv::const_, "2"}}) {
     const auto text = std::format(
-        "int first({0}int []); int first({0}int *); int first({0}int values[]) {{ return *values; }}",
-        cv == ast::Cv::none ? "" : "const ");
+        "int first({0}int [{1}]); int first({0}int *); int first({0}int values[{1}]) {{ return *values; }}",
+        cv == ast::Cv::none ? "" : "const ", bound);
     const auto input = pp::preprocess(session, text, "/c23-unit/array-definition.c");
     const auto tu = analyze(input.region, owner);
     check(input.diags.empty() && tu && tu->size() == 3 && tu->back().definition, text);
@@ -3351,9 +3419,14 @@ int main() {
   reject.operator()<c23::PrototypeError>("int q(int n, int values[n + 1]);", "+", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_array_bound;
   });
-  reject.operator()<c23::PrototypeError>("int q(int *a[2]);", "2", {}, [](auto error) {
+  reject.operator()<c23::PrototypeError>("int q(int values[2 + 1]);", "+", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_array_bound;
   });
+  for (const auto text : {"int q(int values[0]);", "int q(int values[0]) { return 0; }"}) {
+    reject.operator()<c23::PrototypeError>(text, "0", {}, [](auto error) {
+      return error.problem == c23::PrototypeProblem::invalid_array_bound && error.token == 6;
+    }, 6);
+  }
   reject.operator()<c23::PrototypeError>("int q(int n, int values[n]) { return 0; }", "[", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_array_parameter_definition;
   });

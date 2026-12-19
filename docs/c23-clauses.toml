@@ -1728,6 +1728,8 @@ tests = [
   "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
   "expressions/static-uint-array/negative-bound.reject.c",
+  "fixed-parameters/zero-definition.reject.c",
+  "fixed-parameters/zero-prototype.reject.c",
   "initialization/byte-tables/bound.reject.c",
   "initialization/byte-tables/plain-char.reject.c",
   "initialization/byte-tables/qualifier.reject.c",
@@ -1750,6 +1752,10 @@ scope = "leaf"
 owner = 3420
 tests = [
   "first-native/empty-parameter-list.reject.c",
+  "fixed-parameters/adjusted.run.c",
+  "fixed-parameters/conflicting.reject.c",
+  "fixed-parameters/const-element.reject.c",
+  "fixed-parameters/signatures.accept.c",
   "narrow-abi/plain-vs-signed.reject.c",
   "narrow-abi/plain-vs-unsigned.reject.c",
   "narrow-abi/promoted-prototype.reject.c",

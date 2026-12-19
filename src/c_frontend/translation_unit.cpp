@@ -514,6 +514,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto& error = std::get<BuiltinSpecifierError>(prototype.error());
       return failure(error.token, error);
     }
+    // N3096 §§6.7.6.2/1 and 6.7.6.3/6. Check the written bound before
+    // declaring the function. Without static it imposes no minimum on
+    // the argument and does not contribute to the adjusted pointer type.
+    for (const auto& parameter : prototype->parameters) {
+      if (!parameter.array) continue;
+      const auto at = parameter.array->open + 1;
+      if (kind(at) != int_lit) continue;
+      const auto bound = array_bound_literal(target, region, at);
+      if (!bound) return failure(at, PrototypeError{at, PrototypeProblem::unsupported_array_bound, {}});
+      if (!*bound) return failure(at, PrototypeError{at, PrototypeProblem::invalid_array_bound, {}});
+      const auto element = ast::pointee_of(in, parameter.object_type);
+      const auto layout = sema::scalar_placement(target, types.rec(element));
+      if (!layout) return failure(at, PrototypeError{at, PrototypeProblem::unsupported_array_bound, {}});
+      if (!ast::array_size_fits(layout->size, *bound, ast::max_array_bytes(target, compatibility)))
+        return failure(at, object_array_bound_too_large);
+    }
     pos = prototype->next_token;
     const bool definition = kind(pos) == l_brace;
     if (kind(pos) == comma || kind(pos) == l_square) return failure(pos, unsupported_declarator);
@@ -680,6 +696,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case repeated_parameter_name: return "duplicate C parameter name";
       case invalid_void_parameter: return "invalid void parameter";
       case invalid_array_element_type: return "invalid C array parameter element type";
+      case invalid_array_bound: return "C array parameter bound must be positive";
       case unsupported_array_bound: return "unsupported C prototype array bound or qualifier";
       case unknown_array_bound_parameter: return "C array bound must name an earlier parameter in this prototype";
       case unsupported_array_bound_parameter_type: return "C array bound parameter requires plain int in this subset";
