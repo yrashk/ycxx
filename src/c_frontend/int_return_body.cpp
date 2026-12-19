@@ -475,7 +475,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool array = kind(pos) == l_square;
       if (array && is_static && type != ast::builtin(in, ast::Builtin::unsigned_int, ast::Cv::const_))
         return failure(unsupported_static_array_type, at + (kind(at) == kw_static));
-      if (array ? !admitted_array_element(in, type) : !pointer && !admitted_integer_object(in, type))
+      // The same integer object types can stand alone or form an array
+      // (N3096 §6.2.5). Arrays of pointers need separate initialization.
+      if ((array || !pointer) && !admitted_integer_object(in, type))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
