@@ -224,15 +224,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §6.7.10/1,3,5,11–12,17–22 and N3220 §6.7.11. Admit
   // positional integer literals with one optional sign. Distinguish
   // other valid expressions and designators from malformed punctuation.
-  const auto static_array_list = [&](ast::QualType type, ast::Linkage linkage, u32& next)
+  // N3096 §6.7.10. Only an array still incomplete after composition
+  // takes its bound from the initializer. Earlier uses keep their type.
+  const auto infer_extent = [&](FileScopeIntObject& object, u32 name_token, ast::u64 extent) {
+    if (object.first_bound) return;
+    object.type = types.array(types.rec(object.type).inner, extent);
+    object.first_bound = name_token;
+  };
+  const auto static_array_list = [&](FileScopeIntObject& object, u32 name_token, u32& next)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     if (kind(next) != l_brace) return failure(next, unsupported_static_const_array_initializer);
     if (kind(next + 1) == r_brace) return failure(next + 1, unsupported_static_const_array_initializer);
-    const auto array = types.rec(type);
+    const auto open = next;
+    const auto array = types.rec(object.type);
     // Internal tables already paid for the image on first declaration.
     // External tentative arrays use compact zero fill until a list appears.
-    const auto bytes = linkage == ast::Linkage::internal ? 0 : target[*ast::builtin_of(in, array.inner)].size;
-    if (!charge_dense_initializer(remaining_table_bytes, array.bound, bytes))
+    const auto bytes = object.linkage == ast::Linkage::internal ? 0 : target[*ast::builtin_of(in, array.inner)].size;
+    if (object.first_bound && !charge_dense_initializer(remaining_table_bytes, array.bound, bytes))
       return failure(next, dense_array_initializer_too_large);
     const auto element = ast::without_cv(array.inner);
     std::vector<ast::ConstId> elements;
@@ -251,7 +259,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(next, unsupported_static_const_array_initializer);
         return failure(next, expected_array_initializer_separator);
       }
-      if (elements.size() == array.bound) return failure(first, excess_array_initializer_elements);
+      if (object.first_bound) {
+        if (elements.size() == array.bound) return failure(first, excess_array_initializer_elements);
+      } else if (!charge_dense_initializer(remaining_table_bytes, 1, bytes)) {
+        // Without a declared size, charge before converting each element.
+        return failure(open, dense_array_initializer_too_large);
+      }
       auto value = static_integer(element, first, next);
       if (!value) {
         auto& error = value.error();
@@ -264,7 +277,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (after == comma) ++next;
     } while (kind(next) != r_brace);
     if (!declarator_end(++next)) return failure(next, expected_array_initializer_end);
-    return complete_static_integer_array(in, target, type, elements);
+    infer_extent(object, name_token, elements.size());
+    return complete_static_integer_array(in, target, object.type, elements);
   };
   FileScopeFunctions functions(in, owner);
   std::unordered_map<ast::NameId, TypedefBinding> typedefs;
@@ -516,12 +530,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (kind(pos) != equal && !(storage == ast::Storage::extern_ && declarator_end(pos)))
             return failure(pos, unsupported_declarator);
         } else if (!declarator_end(pos)) {
-          // N3096 §§6.2.7, 6.7.10. A previous declaration may supply
-          // the bound. Keep the dedicated incomplete {} diagnostic below.
-          const bool complete = types.rec(object_type).bound_value != ast::ConstId::none ||
-                                (previous && previous->first_bound);
-          if (kind(pos) != equal || (!internal && !(kind(pos + 1) == l_brace &&
-                                                   (complete || kind(pos + 2) == r_brace))))
+          if (kind(pos) != equal || (!internal && kind(pos + 1) != l_brace))
             return failure(pos, unsupported_declarator);
         }
       }
@@ -576,12 +585,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!ordinary_string_literal(region, pos)) return failure(pos, unsupported_string_array_initializer);
           const auto& units = region.literal(tokens[pos]).units;
           const auto extent = units.size() + 1;
-          if (!declared.first_bound) {
-            if (extent > ast::max_array_bytes(target, compatibility))
-              return failure(pos, object_array_bound_too_large);
-            declared.type = types.array(types.rec(canonical).inner, extent);
-            declared.first_bound = name_token;
-          }
+          if (!declared.first_bound && extent > ast::max_array_bytes(target, compatibility))
+            return failure(pos, object_array_bound_too_large);
+          infer_extent(declared, name_token, extent);
           const auto destination = types.rec(declared.type);
           const auto copied = sema::string_initializer_count(extent, destination.bound, sema::StringTerminator::if_room);
           if (!copied) return failure(pos, string_array_too_short);
@@ -609,7 +615,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // zero-fill storage as a tentative array of the composite type.
           declared.initializer = FileScopeIntInitializer{name_token, ast::ConstId::none};
         } else if (array) {
-          const auto value = static_array_list(in.canonical(declared.type), declared.linkage, pos);
+          const auto value = static_array_list(declared, name_token, pos);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         } else if (kind(pos) == l_brace) {
