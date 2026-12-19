@@ -312,6 +312,9 @@ tests = [
   "typedef-chain/hidden-parameter-type.reject.c",
   "typedef-chain/parameter-scope.run.c",
   "typedef-chain/unknown-base.reject.c",
+  "unnamed-params/duplicate.reject.c",
+  "unnamed-params/prototype.reject.c",
+  "unnamed-params/scope.run.c",
 ]
 
 [[clauses]]
@@ -1057,6 +1060,9 @@ tests = [
   "pointer-stores/stddef-null.run.c",
   "procedural/factorial.run.c",
   "procedural/fibonacci.run.c",
+  "unnamed-params/effects.run.c",
+  "unnamed-params/missing.reject.c",
+  "unnamed-params/slots.run.c",
   "void-comma/argument.run.c",
   "void-comma/separator.reject.c",
 ]
@@ -1802,6 +1808,8 @@ tests = [
   "typedef-chain/function-conflict.reject.c",
   "typedef-chain/qualified-redeclaration.accept.c",
   "typedef-chain/signed-result.run.c",
+  "unnamed-params/changed.reject.c",
+  "unnamed-params/duplicate.reject.c",
 ]
 
 [[clauses]]
@@ -2062,6 +2070,10 @@ tests = [
   "procedural/histogram.run.c",
   "procedural/insertion-sort.run.c",
   "typedef-chain/qualified-parameter.run.c",
+  "unnamed-params/aliases.accept.c",
+  "unnamed-params/changed.reject.c",
+  "unnamed-params/scope.run.c",
+  "unnamed-params/slots.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
 ]
 
@@ -2625,6 +2637,13 @@ tags = ["unspecified"]
 tests = [
   "first-native/link/c-to-c",
   "procedural/mixed",
+  "unnamed-params/aliases.accept.c",
+  "unnamed-params/duplicate.reject.c",
+  "unnamed-params/effects.run.c",
+  "unnamed-params/missing.reject.c",
+  "unnamed-params/prototype.reject.c",
+  "unnamed-params/scope.run.c",
+  "unnamed-params/slots.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
 ]
 
