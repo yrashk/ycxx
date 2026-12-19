@@ -312,6 +312,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (token == l_square) ++depth;
       if (token == r_square) --depth;
     }
+    // Limit draft nodes as for static assertions. The nesting limit
+    // alone does not bound a wide, balanced expression.
+    if (next - start > ast::max_node_index / 8)
+      return failure(start, alias ? unsupported_array_typedef_bound : unsupported_object_array_bound);
     const auto bound = evaluate_integer(std::nullopt, start, next, file_scope);
     if (!bound) {
       const auto at = bound.error().token;
