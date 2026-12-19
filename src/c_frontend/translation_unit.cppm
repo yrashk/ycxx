@@ -27,6 +27,8 @@ enum class TranslationUnitProblem {
   omitted_static_const_array_bound,
   omitted_static_const_array_initializer_bound,
   empty_initializer_for_incomplete_array,
+  unsupported_string_array_initializer,
+  string_array_too_short,
   unsupported_static_const_array_initializer,
   expected_array_initializer_element,
   expected_array_initializer_separator,
