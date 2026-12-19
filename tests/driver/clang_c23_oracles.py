@@ -159,16 +159,28 @@ def observe_command(recipe, source, command, filecheck, timeout, *, native=False
         elif not recipe.filecheck:
             verdict = 'mismatch' if expect_no_diagnostics and preprocessed.stderr else 'pass'
         else:
-            check = [filecheck, *(str(source) if word == '%s' else word for word in recipe.filecheck),
-                     f'--input-file={output}']
-            verified = transcript.run('FileCheck', check, cwd=work, timeout=timeout)
-            report['filecheck_exit'] = verified.status
-            report['preprocessed_sha256'] = hashlib.sha256(output.read_bytes()).hexdigest()
-            verdict = verified.capture_error or {
-                None: 'timeout', 0: 'pass', 1: 'mismatch'
-            }.get(verified.status, 'process-error')
-        if native and verdict in ('output-limit', 'lifecycle-error'):
-            report['evidence'] = verdict
+            # Only hand FileCheck a complete snapshot of this command.
+            # A filesystem failure must not lose this row or abort the suite.
+            try:
+                with output.open('rb') as raw:
+                    data = raw.read(C_SUITE_STREAM_LIMIT + 1)
+                digest = hashlib.sha256(data).hexdigest()
+                if len(data) > C_SUITE_STREAM_LIMIT or preprocessed.snapshot_sha256 != digest:
+                    raise OSError('stdout snapshot differs from captured bytes')
+            except OSError as error:
+                transcript.note(f'[preprocess: cannot verify stdout snapshot: {error}]')
+                verdict = 'process-error'
+            else:
+                report['preprocessed_sha256'] = digest
+                check = [filecheck, *(str(source) if word == '%s' else word for word in recipe.filecheck),
+                         f'--input-file={output}']
+                verified = transcript.run('FileCheck', check, cwd=work, timeout=timeout)
+                report['filecheck_exit'] = verified.status
+                verdict = verified.capture_error or {
+                    None: 'timeout', 0: 'pass', 1: 'mismatch'
+                }.get(verified.status, 'process-error')
+        if native and verdict in ('output-limit', 'lifecycle-error', 'process-error'):
+            report.setdefault('evidence', verdict)
     return {**report, 'verdict': verdict, 'transcript': transcript.output()}
 
 

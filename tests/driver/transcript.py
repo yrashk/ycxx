@@ -10,7 +10,7 @@ and every check the driver makes as `[check: ...]` lines, so that a passing test
 how it was run and what it was compared with, and a failing one can be rerun by hand.
 """
 from contextlib import ExitStack, nullcontext
-import os, select, selectors, shlex, signal, subprocess, threading, time
+import hashlib, os, select, selectors, shlex, signal, subprocess, threading, time
 from dataclasses import dataclass
 
 from .toolchain import first_error
@@ -51,6 +51,8 @@ class Run:
     combined: bytes = b''
     lifecycle_error: bool = False
     output_limit: bool = False
+    snapshot_error: bool = False
+    snapshot_sha256: str | None = None
 
     @property
     def capture_error(self):
@@ -58,6 +60,8 @@ class Run:
             return 'lifecycle-error'
         if self.output_limit:
             return 'output-limit'
+        if self.snapshot_error:
+            return 'process-error'
         return None
 
 
@@ -201,7 +205,8 @@ class Transcript:
             if _stopping:  # interrupted between the check and Popen
                 _killpg(proc.pid)
         combined = b''
-        lifecycle_error = output_limit = False
+        lifecycle_error = output_limit = snapshot_error = False
+        snapshot_sha256 = None
         stdout = stderr = ''
         try:
             if not bounded:
@@ -217,8 +222,14 @@ class Transcript:
                     if raw_stdout_to is not None:
                         # FileCheck needs exact bytes. Never expose an unbounded
                         # file descriptor or follow a path created by the child.
-                        with open(raw_stdout_to, 'xb') as raw:
-                            raw.write(out_bytes)
+                        try:
+                            with open(raw_stdout_to, 'xb') as raw:
+                                raw.write(out_bytes)
+                        except OSError as error:
+                            snapshot_error = True
+                            self.note(f'[{step}: cannot save stdout snapshot: {error}]')
+                        else:
+                            snapshot_sha256 = hashlib.sha256(out_bytes).hexdigest()
                     else:
                         stdout = out_bytes.decode(errors='replace')
                     stderr = err_bytes.decode(errors='replace')
@@ -242,7 +253,9 @@ class Transcript:
         self.note(f'[{step}: exit {p.returncode}, {secs:.2f}s]')
         self.steps.append(f'{step} exit {p.returncode} {secs:.2f}s')
         if raw_stdout_to is not None:
-            self.note(f'(stdout: {os.path.getsize(raw_stdout_to)} bytes in {os.path.relpath(raw_stdout_to)})')
+            if not snapshot_error:
+                size = len(out_bytes) if bounded else os.path.getsize(raw_stdout_to)
+                self.note(f'(stdout: {size} bytes in {os.path.relpath(raw_stdout_to)})')
         elif stdout_to:
             with open(stdout_to, 'w', encoding='utf-8') as f:
                 f.write(p.stdout)
@@ -251,7 +264,8 @@ class Transcript:
             self.text.append(p.stdout if p.stdout.endswith('\n') else p.stdout + '\n')
         if p.stderr:
             self.text.append(p.stderr if p.stderr.endswith('\n') else p.stderr + '\n')
-        return Run(p.returncode, p.stdout, p.stderr, secs, combined, lifecycle_error, output_limit)
+        return Run(p.returncode, p.stdout, p.stderr, secs, combined, lifecycle_error, output_limit,
+                   snapshot_error, snapshot_sha256)
 
     def output(self):
         return ''.join(self.text)
