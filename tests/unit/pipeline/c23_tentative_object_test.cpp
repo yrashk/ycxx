@@ -1801,6 +1801,121 @@ void static_block_uint_arrays(const ast::Target& target, ast::Compatibility mode
         "repair restores the original static bytes, owner and declaration site");
 }
 
+void string_array_edits(const ast::Target& target) {
+  namespace obj = ycxx::obj;
+  constexpr auto file = "/c23-fixed-string/arrays.c";
+  constexpr auto header = "/c23-fixed-string/payload.h";
+  constexpr auto declaration = "extern const char route[];\n#include \"payload.h\"\nextern const char route[];\n";
+  const std::string siblings = "const char twin[3] = \"red\";\nconst char escaped[] = \"a\\0\\377\";\n";
+  const auto initial = std::string("const char route[3] = \"r\" \"ed\";\n") + siblings;
+  const auto same_bound = std::string("const char route[3] = \"oak\";\n") + siblings;
+  const auto wider = std::string("const char route[5] = \"oak\";\n") + siblings;
+  const auto short_bound = std::string("const char route[2] = \"oak\";\n") + siblings;
+  const auto payload = [&](pl::Session& session, const std::string& contents) {
+    session.db().set<pp::FileContent>(pp::path_id(header), contents);
+  };
+  const auto setup = [&](pl::Session& session, const std::string& contents) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, file, declaration, "arrays.o", {}, config);
+    payload(session, contents);
+  };
+  struct Snapshot {
+    ast::Fp128 identity;
+    obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, std::string_view expected) -> std::optional<Snapshot> {
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (sema.has_errors() || sema.unit.variables.size() != 3 || !native.errors.empty() ||
+        !native.object || native.object->symbols.size() != 3) return std::nullopt;
+    const auto& object = *native.object;
+    const bool elf = target.object_format == ast::ObjectFormat::elf;
+    const auto symbol = [&](std::string_view name) {
+      return std::ranges::find_if(object.symbols, [&](const auto& entry) {
+        const auto written = entry.name_view();
+        return elf ? written == name : written.starts_with('_') && written.substr(1) == name;
+      });
+    };
+    const auto route = symbol("route");
+    const auto twin = symbol("twin");
+    const auto escaped = symbol("escaped");
+    const auto matches = [&](auto found, std::string_view bytes) {
+      if (found == object.symbols.end() || found->bind != obj::binding::global || found->weak || !found->section ||
+          *found->section >= object.sections.size() || (elf && found->object_size != bytes.size())) return false;
+      const auto& section = object.sections[*found->section];
+      return !section.is_zerofill() && found->offset <= section.bytes.size() &&
+          bytes.size() <= section.bytes.size() - found->offset &&
+          std::equal(bytes.begin(), bytes.end(), section.bytes.begin() + static_cast<std::ptrdiff_t>(found->offset),
+                     [](char unit, std::uint8_t byte) { return static_cast<unsigned char>(unit) == byte; });
+    };
+    if (!matches(route, expected) || !matches(twin, "red") || !matches(escaped, std::string_view("a\0\377\0", 4)) ||
+        (route->section == twin->section && route->offset == twin->offset)) return std::nullopt;
+    const auto entity = std::ranges::find(sema.unit.entities, std::string_view("route"), &pl::Entity::name);
+    if (entity == sema.unit.entities.end()) return std::nullopt;
+    return Snapshot{session.interners().entities.fp(entity->id), object};
+  };
+
+  pl::Session warm;
+  setup(warm, initial);
+  const auto first = inspect(warm, "red");
+  check(first.has_value(), "emit exact-fit bytes and keep equal-content C array objects in separate storage");
+  if (!first) return;
+  payload(warm, same_bound);
+  const auto changed = inspect(warm, "oak");
+  check(changed && changed->identity == first->identity && changed->object != first->object,
+        "a same-bound header edit changes the bytes and preserves the extern identity");
+  payload(warm, wider);
+  const auto enlarged = inspect(warm, std::string_view("oak\0\0", 5));
+  pl::Session cold;
+  setup(cold, wider);
+  check(enlarged && enlarged->identity == first->identity && enlarged == inspect(cold, std::string_view("oak\0\0", 5)),
+        "a widened bound zero-fills the array in resident and cold output with the same object identity");
+  // A prior bound changes the size of the same initializer. Removing
+  // just that declaration restores the inferred terminator and extent.
+  const auto inferred = std::string("const char route[] = \"cedar\";\n") + siblings;
+  payload(warm, "extern const char route[5];\n" + inferred);
+  const auto prior = inspect(warm, "cedar");
+  check(prior && prior->identity == first->identity, "a prior complete bound permits an exact fit");
+  payload(warm, inferred);
+  const auto completed = inspect(warm, std::string_view("cedar\0", 6));
+  pl::Session fresh;
+  setup(fresh, inferred);
+  check(completed && completed->identity == first->identity && completed == inspect(fresh, std::string_view("cedar\0", 6)),
+        "the inferred extent and terminator agree in warm and cold compilation");
+  payload(warm, "");
+  const auto& removed = warm.get<pl::TuSema>(tu);
+  const auto& no_storage = warm.get<pl::Tu>({tu}).object;
+  check(!removed.has_errors() && removed.unit.variables.empty() && no_storage && no_storage->symbols.empty(),
+        "removing the definition leaves only incomplete extern declarations and no storage");
+
+  payload(warm, short_bound);
+  const auto& invalid = warm.get<pl::TuFront>(tu);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().source && invalid.messages.front().source->file == header &&
+        invalid.messages.front().source->first.line == 1 &&
+        invalid.messages.front().source->first.column == short_bound.find('"') + 1 && !warm.get<pl::Tu>({tu}).object,
+        "a shorter bound diagnoses the string and leaves no native object");
+  payload(warm, initial);
+  check(inspect(warm, "red") == first, "repair restores the original exact-fit object bytes and identities");
+
+  const auto cpp_source = [&](pl::Session& session, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::cxx26;
+    config.target = &target;
+    session.set_source(tu, "/c23-fixed-string/control.cpp", std::move(text), "control.o", {}, config);
+  };
+  pl::Session cpp;
+  cpp_source(cpp, "extern const char route[];\nconst char route[3] = \"red\";\n");
+  check(cpp.get<pl::TuFront>(tu).has_errors() && !cpp.get<pl::Tu>({tu}).object,
+        "C++ rejects an array with room for only the three written characters");
+  cpp_source(cpp, "extern const char route[];\nconst char route[4] = \"red\";\n");
+  check(!cpp.get<pl::TuFront>(tu).has_errors() && cpp.get<pl::Tu>({tu}).object,
+        "C++ accepts the same initializer with room for its terminator");
+}
+
 void source_order_of_definitions() {
   pl::Session warm;
   source(warm, "int front_count;\nint rear_count;\n");
@@ -1868,6 +1983,8 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
     }
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    string_array_edits(*target);
   source_order_of_definitions();
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");
