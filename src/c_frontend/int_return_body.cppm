@@ -22,6 +22,15 @@ enum class IntReturnBodyProblem {
   missing_local_initializer,
   unsupported_local_initializer,
   nonconstant_static_initializer,
+  unsupported_static_array_type,
+  expected_static_array_bound,
+  expected_static_array_bound_close,
+  nonpositive_static_array_bound,
+  static_array_bound_too_large,
+  dense_static_array_initializer_too_large,
+  expected_static_array_initializer,
+  nonconstant_static_array_initializer,
+  excess_static_array_initializer_elements,
   self_initializer,
   unsupported_statement,
   missing_return_value,
@@ -76,7 +85,11 @@ struct IntReturnBodyError {
 // initializer analysis as file scope. All token offsets are region-relative.
 struct StaticLocalContext {
   std::function_ref<ast::EntityId(ast::NameId, ast::QualType, ast::u32 slot, ast::u32 token)> bind;
-  std::function_ref<std::expected<ast::ConstId, IntReturnBodyError>(ast::QualType, ast::u32, ast::u32)> initialize;
+  // A bound retains its expression type. Initializers have a destination.
+  std::function_ref<std::expected<ast::ConstId, IntReturnBodyError>(
+      std::optional<ast::QualType>, ast::u32, ast::u32)> evaluate;
+  ast::Compatibility compatibility;
+  ast::u64& remaining_table_bytes;
 };
 
 // Parameter name offsets in the prototype must refer to identifiers in this region.

@@ -3048,12 +3048,14 @@ int main() {
   }
   for (const auto& [text, token] : std::array{
            std::pair{"void f(void) { static int *p; }", "*"},
-           std::pair{"void f(void) { static int a[2]; }", "["},
            std::pair{"void f(void) { for (static int n=0; n; --n) ; }", "static"}}) {
     reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
       return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_declarator);
     });
   }
+  reject.operator()<c23::IntReturnBodyError>("void f(void) { static int a[2]; }", "int", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_static_array_type);
+  });
   reject.operator()<c23::IntReturnBodyError>("void f(void) { int n; static int n; }", "n", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::duplicate_local_name);
   }, 11);

@@ -291,6 +291,7 @@ title = "Linkages of identifiers"
 scope = "leaf"
 owner = 3420
 tests = [
+  "expressions/static-uint-array/static-uint-array.run.c",
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
   "external-int/tentative.run.c",
@@ -331,6 +332,8 @@ tags = ["implementation-defined"]
 tests = [
   "auto-storage/nested-first-store.run.c",
   "auto-storage/pointer-and-array.run.c",
+  "expressions/static-uint-array/static-uint-array.run.c",
+  "expressions/static-uint-array/values.run.c",
   "internal-objects/tentative.run.c",
   "loop-scope/while-shadow-order.run.c",
   "pointer-results/storage.run.c",
@@ -553,6 +556,8 @@ tests = [
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
   "expressions/sizeof/fixed-arrays.run.c",
   "expressions/sizeof/string-bounds.run.c",
+  "expressions/static-uint-array/bare.reject.c",
+  "expressions/static-uint-array/write.reject.c",
   "expressions/value-comma/sizeof-decay.run.c",
   "index-update/const-index-store.reject.c",
   "index-update/const-unsigned-update.reject.c",
@@ -834,6 +839,9 @@ tests = [
   "byte-range/literal-walk.run.c",
   "byte-range/partial-dynamic.run.c",
   "byte-range/write-const-byte.reject.c",
+  "expressions/static-uint-array/static-uint-array.run.c",
+  "expressions/static-uint-array/values.run.c",
+  "expressions/static-uint-array/write.reject.c",
   "expressions/value-comma/control-and-subscript.run.c",
   "index-update/const-index-store.reject.c",
   "index-update/const-unsigned-update.reject.c",
@@ -1250,6 +1258,7 @@ tests = [
   "expressions/generic/generic-unselected-assignment-constraint.reject.c",
   "expressions/loop-comma/missing-body-value.reject.c",
   "expressions/loop-comma/nonmodifiable-later-target.reject.c",
+  "expressions/static-uint-array/write.reject.c",
   "index-update/const-index-store.reject.c",
   "indirect-stores/address-of-store.reject.c",
   "indirect-stores/const-compound.reject.c",
@@ -1570,6 +1579,7 @@ related = [3420]
 tags = ["unspecified", "conditional"]
 note = "Automatic-storage VLA objects are conditional. Variably modified types and parameter declarations adjusted to pointers remain required. See 6.10.10.4."
 tests = [
+  "expressions/static-uint-array/negative-bound.reject.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "variably-modified/file-scope-vm-pointer.reject.c",
   "variably-modified/static-vla-object.reject.c",
@@ -1657,6 +1667,11 @@ tests = [
   "auto-storage/pointer-and-array.run.c",
   "byte-range/byte-conversion.run.c",
   "byte-range/partial-dynamic.run.c",
+  "expressions/static-uint-array/bare.reject.c",
+  "expressions/static-uint-array/excess.reject.c",
+  "expressions/static-uint-array/parameter.reject.c",
+  "expressions/static-uint-array/static-uint-array.run.c",
+  "expressions/static-uint-array/values.run.c",
   "external-int/initialized.run.c",
   "first-native/pointer-roundtrip.run.c",
   "index-update/signed-index-stores.run.c",

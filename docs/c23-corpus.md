@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 384 C23 cases
-(13 preprocessing, 19 acceptance, 168 rejection and 184 execution) and 17
+The [standalone runner][#3502] discovers 391 C23 cases
+(13 preprocessing, 19 acceptance, 173 rejection and 186 execution) and 18
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 382 distinct fixtures to 97 clause entries. These include
-380 standalone C cases and two multi-source directories,
+The inventory maps 389 distinct fixtures to 97 clause entries. These include
+387 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -324,6 +324,9 @@ Numeric cases assume eight-bit bytes, 16-bit shorts and 32-bit `unsigned int`.
 Block-scope static integer tests cover persistence across calls, shadowing,
 constant initialization and independent storage in a C and C++ header pair.
 A C++ control exercises dynamic initialization.
+
+Block-scope constant unsigned tables exercise array decay, converted values,
+zero-filled tails, bounds, and separate storage across translation units.
 
 ## Procedural C workloads
 
