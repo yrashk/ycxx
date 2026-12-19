@@ -309,7 +309,8 @@ private:
         !in_.types.is<ast::TFunction>(type))
       return fail(begin, unsupported_prototype);
     const auto fn = in_.types.get<ast::TFunction>(type);
-    const bool discarded_void = discarded_root_ == begin && ast::is_void(in_, fn.ret);
+    const bool returns_void = ast::is_void(in_, fn.ret);
+    const bool discarded_void = returns_void && (discarded_root_ == begin || comma_start_ == begin);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret)))
@@ -400,6 +401,10 @@ private:
     if (args.size() != params.size()) return fail(pos_, wrong_argument_count);
     ++pos_;
     if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
+    // N3096 §6.5.17. A direct void call in a value expression is
+    // admissible here only if the next comma discards its result.
+    if (returns_void && comma_start_ == begin && kind() != Tk::comma)
+      return fail(begin, unsupported_prototype);
     // A call at the start of a discarded operation can also be
     // the base of a subscript (N3096 §§6.5.2.1–2, 6.8.3). Only
     // a complete call may discard void. Nested calls require values.
@@ -1046,13 +1051,21 @@ private:
   // operands and the final arm of ?: stop before their enclosing separator.
   Expression comma_expression(u32& depth) {
     const auto begin = pos_;
-    auto left = assignment(depth);
+    // Mark only the first token of a potential comma operand. A
+    // comma separating call arguments cannot discard a void argument.
+    const auto operand = [&](u32& level) {
+      const auto outer = std::exchange(comma_start_, pos_);
+      auto value = assignment(level);
+      comma_start_ = outer;
+      return value;
+    };
+    auto left = operand(depth);
     while (left && kind() == Tk::comma) {
       if (constant_ && !unevaluated_) has_constant_comma_ = true;
       const auto comma = pos_++;
       if (kind() == Tk::comma) return failure(IntExpressionProblem::expected_expression);
       u32 right_depth = 0;
-      const auto right = assignment(right_depth);
+      const auto right = operand(right_depth);
       if (!right) return right;
       if (is_nullptr(*left) || is_nullptr(*right))
         return failure_at(comma, IntExpressionProblem::unsupported_infix_operator);
@@ -1060,11 +1073,14 @@ private:
       if (depth > max_depth) return failure_at(comma, IntExpressionProblem::nested_too_deeply);
       // Both operands undergo value conversion without integer promotion.
       // C never propagates the RHS lvalue or a pre-decay array through comma.
-      const auto lhs = convert_int_expression(builder_, *left, ast::without_cv(left->type));
-      const auto discarded = builder_.add(ast::builtin_conversion(lhs, ast::ConversionKind::to_void,
-                                          ast::builtin(in_, ast::Builtin::void_)), comma - begin);
+      auto discarded = left->node;
+      if (!ast::is_void(in_, left->type)) {
+        const auto lhs = convert_int_expression(builder_, *left, ast::without_cv(left->type));
+        discarded = builder_.add(ast::builtin_conversion(lhs, ast::ConversionKind::to_void,
+                                 ast::builtin(in_, ast::Builtin::void_)), comma - begin);
+      }
       const auto type = ast::without_cv(right->type);
-      const auto rhs = convert_int_expression(builder_, *right, type);
+      const auto rhs = ast::is_void(in_, type) ? right->node : convert_int_expression(builder_, *right, type);
       const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
       const ast::OrderedBinary sequence{info, ast::OrderedOp::comma, {discarded, 0}, {rhs, comma + 1 - begin}};
       left = IntExpression{builder_.add(sequence, pos_ - begin), type};
@@ -1264,6 +1280,7 @@ private:
   u32 frames_ = 0;
   u32 root_ = 0;
   std::optional<u32> discarded_root_;
+  std::optional<u32> comma_start_;
 };
 
 }  // namespace
