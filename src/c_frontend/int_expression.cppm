@@ -186,7 +186,7 @@ IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type
 ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, ast::QualType to);
 
 // N3096 §§6.3.2.1–2. Apply lvalue conversion before discarding the value.
-ast::NodeId discard_expression(const ast::Interners& in, ast::Builder& builder, IntExpression value);
+ast::NodeId discard_expression(ast::Interners& in, ast::Builder& builder, IntExpression value);
 
 // Test a value in its own width before any conversion to the C result type.
 ast::NodeId scalar_truth_value(ast::Builder& builder, IntExpression from, ast::QualType bool_type);

@@ -128,9 +128,19 @@ public:
               : stop_at_comma ? assignment(depth) : comma_expression(depth);
     if (!expr) return expr;
     if (use == ExpressionUse::discarded_operation) {
-      if (!complete())
-        return std::unexpected(IntExpressionError{pos_, IntExpressionProblem::unsupported_token, std::nullopt, begin});
-      return expr;
+      if (complete()) return expr;
+      // Preserve the step diagnostic for a root update only. An update
+      // inside the RHS of a store does not turn the store into a step.
+      auto node = expr->node;
+      while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
+        node = builder_.get<ast::Paren>(node).operand.id;
+      if (ast::kind_of(node) == ast::Nodes::index_of<ast::Unary>()) {
+        using enum ast::UnaryOp;
+        const auto op = builder_.get<ast::Unary>(node).op;
+        if (op == pre_inc || op == pre_dec || op == post_inc || op == post_dec)
+          return std::unexpected(IntExpressionError{pos_, IntExpressionProblem::unsupported_token, std::nullopt, begin});
+      }
+      return failure(IntExpressionProblem::unsupported_token);
     }
     if (has_constant_comma_) {
       if (const auto at = evaluated_comma(builder_.commit(expr->node), begin))
@@ -957,8 +967,7 @@ private:
 
   // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
   // iteratively. Each store consumes the converted result of the inner
-  // assignment. A discarded operation starts with a unary expression so
-  // the statement parser can still diagnose trailing binary operators.
+  // assignment, including when the outermost result is discarded.
   Expression assignment(u32& depth) {
     using enum IntExpressionProblem;
     using A = ast::AssignOp;
@@ -1326,7 +1335,7 @@ IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type
   return {ref, int_type, ast::ValueCategory::lvalue};
 }
 
-ast::NodeId discard_expression(const ast::Interners& in, ast::Builder& builder, IntExpression value) {
+ast::NodeId discard_expression(ast::Interners& in, ast::Builder& builder, IntExpression value) {
   if (ast::is_void(in, value.type)) return value.node;
   return scalar_conversion(builder, value, ast::builtin(in, ast::Builtin::void_), ast::ConversionKind::to_void);
 }
