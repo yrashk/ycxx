@@ -8,7 +8,7 @@ import re
 import tempfile
 
 from .toolchain import DIAG, has_native_frontend_guard, has_unlocated_process_error
-from .transcript import Transcript
+from .transcript import C_SUITE_STREAM_LIMIT, Transcript
 
 
 DIRECTORY = PurePosixPath('clang/test/Preprocessor')
@@ -136,14 +136,16 @@ def cases(root, verified_files):
 def observe_command(recipe, source, command, filecheck, timeout, *, native=False, expect_no_diagnostics=False):
     if recipe.filecheck and not filecheck:
         return {'verdict': 'tool-unavailable', 'reason': 'FileCheck unavailable'}
-    transcript = Transcript()
+    transcript = Transcript(split_limit=C_SUITE_STREAM_LIMIT)
     with tempfile.TemporaryDirectory(prefix='ycxx-clang-c23-') as directory:
         work = Path(directory)
         output = work / 'preprocess.out'
         preprocessed = transcript.run('preprocess', command, cwd=work, timeout=timeout,
                                       raw_stdout_to=output if recipe.filecheck else None)
         report = {'preprocess_exit': preprocessed.status}
-        if preprocessed.status is None:
+        if preprocessed.capture_error:
+            verdict = preprocessed.capture_error
+        elif preprocessed.status is None:
             verdict = 'timeout'
         elif preprocessed.status != 0:
             verdict = ('mismatch' if not recipe.filecheck and preprocessed.status == 1
@@ -162,7 +164,11 @@ def observe_command(recipe, source, command, filecheck, timeout, *, native=False
             verified = transcript.run('FileCheck', check, cwd=work, timeout=timeout)
             report['filecheck_exit'] = verified.status
             report['preprocessed_sha256'] = hashlib.sha256(output.read_bytes()).hexdigest()
-            verdict = {None: 'timeout', 0: 'pass', 1: 'mismatch'}.get(verified.status, 'process-error')
+            verdict = verified.capture_error or {
+                None: 'timeout', 0: 'pass', 1: 'mismatch'
+            }.get(verified.status, 'process-error')
+        if native and verdict in ('output-limit', 'lifecycle-error'):
+            report['evidence'] = verdict
     return {**report, 'verdict': verdict, 'transcript': transcript.output()}
 
 

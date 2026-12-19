@@ -180,6 +180,45 @@ class ClangC23Oracle(unittest.TestCase):
         self.assertEqual(answer['preprocessed_sha256'], hashlib.sha256(b'int check;\n').hexdigest())
         self.assertEqual(execute.call_count, 2)
 
+    def test_capture_failure_overrides_zero_exit_in_either_phase(self):
+        native = SimpleNamespace(available=True, standard='c23', exe='/native/ycxx', target_flags=[],
+                                 lacks=lambda feature: None)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'fixture.c'
+            source.write_text('// expected-no-diagnostics\nint fixture;\n')
+            for suffix, failed in (('-verify', 'preprocess'), ('| FileCheck %s', 'preprocess'),
+                                   ('| FileCheck %s', 'FileCheck')):
+                recipe = oracle.classify(f'%clang_cc1 -std=c23 -E %s {suffix}')
+                for flag, verdict in (('output_limit', 'output-limit'), ('lifecycle_error', 'lifecycle-error')):
+                    def stage(step, command, *, cwd, timeout, raw_stdout_to=None):
+                        # Even a plausible raw prefix and a clean exit cannot
+                        # authorize FileCheck once capture has failed.
+                        if raw_stdout_to is not None:
+                            raw_stdout_to.write_bytes(b'int fixture;\n')
+                        return Run(0, '', '', 0, **{flag: step == failed})
+
+                    for compiler in ('clang', 'ycxx'):
+                        with self.subTest(recipe=suffix, failed=failed, flag=flag, compiler=compiler), \
+                                mock.patch.object(oracle, 'Transcript', autospec=True) as capture:
+                            execute = capture.return_value.run
+                            execute.side_effect = stage
+                            if compiler == 'clang':
+                                result = oracle.observe(recipe, source, '/pinned/clang', '/pinned/FileCheck', 60)
+                            else:
+                                result = oracle.observe_ycxx(recipe, source, native, '/pinned/FileCheck', 60,
+                                                             'spec', reference_passed=True)
+                                self.assertEqual(result['evidence'], verdict)
+                            self.assertEqual(result['verdict'], verdict)
+                            capture.assert_called_once()
+                            self.assertGreater(capture.call_args.kwargs['split_limit'], 0)
+                            expected = ['preprocess'] if failed == 'preprocess' else ['preprocess', 'FileCheck']
+                            self.assertEqual([call.args[0] for call in execute.call_args_list], expected)
+                            self.assertEqual(result['preprocess_exit'], 0)
+                            if failed == 'FileCheck':
+                                self.assertEqual(result['filecheck_exit'], 0)
+                            else:
+                                self.assertNotIn('filecheck_exit', result)
+
     def test_native_filecheck_preserves_options_and_failed_invocation(self):
         recipe = oracle.classify('%clang_cc1 -std=c2x %s -E -P -o - | FileCheck %s')
         native = SimpleNamespace(available=True, standard='c23', exe='/native/ycxx', target_flags=[],

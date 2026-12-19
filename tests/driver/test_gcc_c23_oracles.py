@@ -136,6 +136,29 @@ class GCCC23Oracle(unittest.TestCase):
         self.assertEqual(supported['matched_upstream_syntax']['ycxx'], 2)
         self.assertEqual(supported['evidence_totals']['ycxx'], {'verified-acceptance': 1, 'unverified-rejection': 1})
 
+    @mock.patch.object(oracle, 'Transcript', autospec=True)
+    def test_incomplete_observation_cannot_match_either_expected_outcome(self, transcript):
+        root = Path('/external')
+        compiler = SimpleNamespace(name='ycxx', standard='c23', exe='/bin/ycxx', available=True,
+                                   target_flags=[], lacks=lambda _: '')
+        for operation in (COMPILE, PREPROCESS):
+            for status in (0, 1):
+                marker = b'#error stop /* { dg-error "" } */\n' if status else b''
+                case = oracle.classify(CASE_PATH, 'source-digest', operation + OPTIONS + marker)
+                expected = case.expected_syntax if operation == COMPILE else case.expected_preprocess
+                self.assertEqual(expected, 'rejected' if status else 'accepted')
+                diagnostic = f'{root / CASE_PATH}:3:2: error: stop' if status else ''
+                for verdict, failure in (('output-limit', {'output_limit': True}),
+                                         ('lifecycle-error', {'lifecycle_error': True})):
+                    with self.subTest(phase=case.phase, status=status, verdict=verdict):
+                        transcript.return_value.run.return_value = Run(status, 'prefix', diagnostic, 0, **failure)
+                        result = oracle.observe(case, root, compiler, 20, 'spec')
+                        self.assertGreater(transcript.call_args.kwargs['split_limit'], 0)
+                        self.assertEqual(result['exit_status'], status)
+                        self.assertEqual(result['verdict'], verdict)
+                        self.assertEqual(result['evidence'], verdict)
+                        self.assertIsNone(result[f'matches_upstream_{case.phase}'])
+
     def test_only_expected_acceptance_gets_credit(self):
         compiler = SimpleNamespace(name='ycxx')
         for operation in (COMPILE, PREPROCESS):
