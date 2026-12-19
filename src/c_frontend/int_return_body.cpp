@@ -252,7 +252,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       pos = initializer_end(pos);
       if (kind(pos) != r_square) return failure(expected_static_array_bound_close, pos);
       if (pos == bound_at) return failure(expected_static_array_bound, pos);
-      const auto bound = statics->evaluate(std::nullopt, begin + bound_at, begin + pos);
+      const auto bound = statics->evaluate(std::nullopt, begin + bound_at, begin + pos, LookupTypedef{visible_typedef});
       if (!bound)
         return std::unexpected(IntReturnBodyError{bound.error().token, expected_static_array_bound, bound.error().detail});
       const auto size = ast::int_bits(in, *bound);
@@ -371,7 +371,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (constants.size() == count) return failure(excess_static_array_initializer_elements, pos);
         pos = initializer_end(pos);
         if (start == pos) return failure(unsupported_local_initializer, pos);
-        const auto value = statics->evaluate(value_type, begin + start, begin + pos);
+        const auto value = statics->evaluate(value_type, begin + start, begin + pos, LookupTypedef{visible_typedef});
         if (!value)
           return std::unexpected(IntReturnBodyError{value.error().token, nonconstant_static_array_initializer,
                                                      value.error().detail});
@@ -419,7 +419,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
 
     if (is_static) {
-      const auto constant = statics->evaluate(type, begin + init, begin + pos);
+      const auto constant = statics->evaluate(type, begin + init, begin + pos, LookupTypedef{visible_typedef});
       if (!constant) {
         const auto& error = constant.error();
         if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem)) {

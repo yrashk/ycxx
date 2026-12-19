@@ -196,13 +196,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // Both file and block statics require constant initialization. Check
   // the whole closed subset before evaluating only selected operands
   // (§6.6). Convert once as for assignment (§6.7.10/12).
-  const auto static_integer = [&](std::optional<ast::QualType> destination, u32 start, u32 end)
+  const auto static_integer = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
+                                  std::optional<LookupTypedef> aliases = std::nullopt)
       -> std::expected<ast::ConstId, IntReturnBodyError> {
     // Reclaim each element's drafts immediately, even for a long table.
     std::pmr::monotonic_buffer_resource scratch;
     ast::Builder builder(in, &scratch);
+    // Use the declaration's visible type names without admitting evaluated
+    // object reads or calls into the closed constant expression.
+    const IntCallContext scope{.lookup_typedef = aliases};
     const auto expression = analyze_int_expression(in, builder, target, region, start, end,
-                                                   std::nullopt, nullptr, ExpressionUse::integer_constant);
+                                                   std::nullopt, &scope, ExpressionUse::integer_constant);
     if (!expression)
       return std::unexpected(IntReturnBodyError{expression.error().token, expression.error().problem});
     auto value = integer_constant_value(in, target, compatibility, builder, *expression,
