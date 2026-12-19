@@ -146,8 +146,10 @@ public:
     auto expr = use == ExpressionUse::constant_prefix ? expression(depth)
               : stop_at_comma ? assignment(depth) : comma_expression(depth);
     if (!expr) return expr;
-    if (evaluated_comma_)
-      return failure_at(*evaluated_comma_, IntExpressionProblem::unsupported_infix_operator);
+    if (has_constant_comma_) {
+      if (const auto at = evaluated_comma(builder_.commit(expr->node), begin))
+        return failure_at(*at, IntExpressionProblem::unsupported_infix_operator);
+    }
     // The conditional parser consumes its own colons, including nested
     // selections. The caller checks the following ':' or ']'.
     if (use != ExpressionUse::constant_prefix && !complete()) return invalid_continuation();
@@ -439,7 +441,6 @@ private:
     // type-domain lvalue conversion, without an actual load or promotion.
     const u32 controller_at = ++pos_;
     const auto outer = effects_;
-    const auto outer_comma = evaluated_comma_;
     const auto controller = assignment(depth);
     if (!controller) return controller;
     if (kind() != Tk::comma) return failure(expected_generic_comma);
@@ -450,7 +451,6 @@ private:
       IntExpression value;
       u32 at;
       u32 effects;
-      std::optional<u32> comma;
     };
     std::vector<ast::QualType> types;
     std::optional<Choice> selected;
@@ -474,12 +474,11 @@ private:
       if (kind() != Tk::colon) return failure(expected_generic_colon);
       const u32 result_at = ++pos_;
       effects_ = outer;
-      evaluated_comma_ = outer_comma;
       u32 arm_depth = 0;
       const auto value = assignment(arm_depth);
       if (!value) return value;
       depth = std::max(depth, arm_depth);
-      if (choose) selected = Choice{*value, result_at, effects_, evaluated_comma_};
+      if (choose) selected = Choice{*value, result_at, effects_};
     } while (kind() == Tk::comma);
 
     if (kind() != Tk::r_paren) return invalid_continuation(expected_generic_close_paren);
@@ -487,7 +486,6 @@ private:
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
     if (!selected) return failure_at(controller_at, unmatched_generic_type);
     effects_ = selected->effects;
-    evaluated_comma_ = selected->comma;
 
     // Only this child reaches the committed AST. Preserve its category,
     // pre-decay type and null-constant provenance across the full span.
@@ -1037,9 +1035,7 @@ private:
     const auto begin = pos_;
     auto left = assignment(depth);
     while (left && kind() == Tk::comma) {
-      // N3096 §6.6/3. Keep checking both operands. An enclosing
-      // conditional or short-circuit operator may skip this comma.
-      if (constant_ && !unevaluated_ && !evaluated_comma_) evaluated_comma_ = pos_;
+      if (constant_ && !unevaluated_) has_constant_comma_ = true;
       const auto comma = pos_++;
       if (kind() == Tk::comma) return failure(IntExpressionProblem::expected_expression);
       u32 right_depth = 0;
@@ -1063,6 +1059,48 @@ private:
     return left;
   }
 
+  // N3096 §6.6/3. Check eligibility after type checking and selection
+  // of generic associations. Commit the closed tree once, even for wide
+  // expressions. Only the shared evaluator can prove an arm is skipped.
+  // An explicit stack also keeps the walk off the recursive parse path.
+  std::optional<u32> evaluated_comma(ast::NodeId root, u32 begin) {
+    const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
+    std::vector<ast::Child> work{{root, begin}};
+    std::optional<u32> first;
+    while (!work.empty()) {
+      const auto [id, at] = work.back();
+      work.pop_back();
+      if (first && at >= *first) continue;
+      const ast::Red node(in_.ast, id, at);
+      const auto visit = [&](ast::Child child) { work.push_back({child.id, at + child.at}); };
+      const auto truth = [&](ast::Child test) {
+        return sema::evaluate_closed_predicate(in_, target_, mode, test.id, {{}, at + test.at});
+      };
+      if (node.is<ast::Conditional>()) {
+        const auto branch = node.get<ast::Conditional>();
+        visit(branch.condition);
+        const auto taken = truth(branch.condition);
+        if (!taken || *taken) visit(branch.then_);
+        if (!taken || !*taken) visit(branch.else_);
+      } else if (node.is<ast::OrderedBinary>()) {
+        const auto op = node.get<ast::OrderedBinary>();
+        visit(op.lhs);
+        if (op.op == ast::OrderedOp::comma) {
+          const auto comma = at + op.rhs.at - 1;
+          if (!first || comma < *first) first = comma;
+        } else if (op.op == ast::OrderedOp::logical_and || op.op == ast::OrderedOp::logical_or) {
+          const auto left = truth(op.lhs);
+          if (!left || *left == (op.op == ast::OrderedOp::logical_and)) visit(op.rhs);
+        } else {
+          visit(op.rhs);
+        }
+      } else {
+        node.for_each_child([&](const ast::Red& child) { work.push_back({child.id(), child.offset()}); });
+      }
+    }
+    return first;
+  }
+
   Expression expression(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
     // Bound descent even on threads without discoverable stack bounds. A
     // recursive edge enters an argument, parentheses, a subscript, a conditional arm or a right operand.
@@ -1080,15 +1118,6 @@ private:
     return result;
   }
 
-  // Only ask the shared evaluator for a decision when eligibility
-  // depends on it. A failed proof cannot discard a pending diagnostic,
-  // but a surrounding operator can still skip this entire expression.
-  bool skips(ast::NodeId predicate, u32 begin, bool when) {
-    const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
-    const auto truth = sema::evaluate_closed_predicate(in_, target_, mode, builder_.commit(predicate), {{}, begin});
-    return truth && *truth == when;
-  }
-
   // N3096 §6.5.15, N3220 §6.5.16. Both arms are analyzed. The shared
   // Conditional evaluates the truth conversion before only the selected
   // arm, including its lvalue conversion. C produces a value even for
@@ -1098,12 +1127,10 @@ private:
     const u32 question = pos_++;
     const u32 then_at = pos_;
     u32 then_depth = 0, else_depth = 0;
-    const auto outer_comma = evaluated_comma_;
     auto then_expr = comma_expression(then_depth);
     if (!then_expr) return then_expr;
     if (kind() != Tk::colon) return invalid_continuation(expected_conditional_colon);
     const u32 else_at = ++pos_;
-    const auto then_comma = std::exchange(evaluated_comma_, outer_comma);
     auto else_expr = expression(else_depth);
     if (!else_expr) return else_expr;
     depth = 1 + std::max({depth, then_depth, else_depth});
@@ -1125,13 +1152,6 @@ private:
       return pointers ? convert_pointer(value, type) : convert_int_expression(builder_, value, type);
     };
     const auto test = scalar_truth_value(builder_, condition, ast::builtin(in_, ast::Builtin::bool_));
-    if (!outer_comma && (then_comma || evaluated_comma_)) {
-      if (then_comma) {
-        if (evaluated_comma_ || !skips(test, begin, false)) evaluated_comma_ = then_comma;
-      } else if (skips(test, begin, true)) {
-        evaluated_comma_.reset();
-      }
-    }
     const auto true_value = arm(*then_expr);
     const auto false_value = arm(*else_expr);
     const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
@@ -1150,7 +1170,6 @@ private:
       if (precedence < minimum_precedence) break;
       const u32 right_at = ++pos_;
       u32 right_depth = 0;
-      const auto outer_comma = evaluated_comma_;
       auto right = expression(right_depth, precedence + 1);
       if (!right) return right;
       depth = 1 + std::max(depth, right_depth);
@@ -1174,8 +1193,6 @@ private:
         // independently, without applying the usual arithmetic conversions.
         const auto type = ast::builtin(in_, ast::Builtin::bool_);
         const auto lhs = scalar_truth_value(builder_, *left, type);
-        if (!outer_comma && evaluated_comma_ && skips(lhs, begin, *ordered == ast::OrderedOp::logical_or))
-          evaluated_comma_.reset();
         const auto rhs = scalar_truth_value(builder_, *right, type);
         const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
         const auto node = builder_.add(ast::OrderedBinary{info, *ordered, {lhs, 0}, {rhs, right_at - begin}},
@@ -1228,7 +1245,7 @@ private:
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
-  std::optional<u32> evaluated_comma_;
+  bool has_constant_comma_ = false;
   bool constant_ = false;
   bool unevaluated_ = false;
   u32 effects_ = 0;
