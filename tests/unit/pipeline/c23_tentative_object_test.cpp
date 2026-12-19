@@ -486,30 +486,33 @@ void empty_integer_array_initializer(const ast::Target& target, ast::Compatibili
   check(warm.get<pl::Tu>({tu}).object == object, "restoring the prior complete bound restores the original object");
 }
 
-// N3096 §§6.2.7, 6.7.10 and 6.9.2 (#4200). Complete an unknown
+// N3096 §§6.2.2, 6.2.7, 6.7.10 and 6.9.2 (#4200, #4235). Complete an unknown
 // bound at the initializer, before composing any later declaration.
-void inferred_array_initializer(const ast::Target& target, ast::Compatibility mode, ast::Builtin kind) {
+void inferred_array_initializer(const ast::Target& target, ast::Compatibility mode, ast::Builtin kind,
+                                bool internal) {
+  constexpr pl::TuId sibling{1};
   const std::string type = kind == ast::Builtin::int_ ? "int" : "unsigned int";
   const auto declaration = "extern " + type + " samples[];\n";
-  const auto small = declaration + type + " samples[] = {-1, +17, 0,};\n";
-  const auto large = declaration + type + " samples[] = {-1, +17, 0, 0x12345678};\n";
-  const auto install = [&](pl::Session& session, const std::string& text) {
+  const auto prefix = (internal ? "static " : declaration) + type;
+  const auto small = prefix + " samples[] = {-1, +17, 0,};\n" + (internal ? declaration : "");
+  const auto large = prefix + " samples[] = {-1, +17, 0, 0x12345678};\n";
+  const auto install = [&](pl::Session& session, const std::string& text, pl::TuId id = tu) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
     config.target = &target;
     config.compatibility = mode;
-    session.set_source(tu, "samples.c", text, "samples.o", {}, config);
+    session.set_source(id, id == tu ? "samples.c" : "peer.c", text, id == tu ? "samples.o" : "peer.o", {}, config);
   };
   struct Snapshot {
     ast::Fp128 entity, type, value;
     ycxx::obj::object object;
     bool operator==(const Snapshot&) const = default;
   };
-  const auto inspect = [&](pl::Session& session, const std::string& text, unsigned count)
+  const auto inspect = [&](pl::Session& session, const std::string& text, unsigned count, pl::TuId id = tu)
       -> std::optional<Snapshot> {
-    install(session, text);
-    const auto& sema = session.get<pl::TuSema>(tu);
-    const auto& native = session.get<pl::Tu>({tu});
+    install(session, text, id);
+    const auto& sema = session.get<pl::TuSema>(id);
+    const auto& native = session.get<pl::Tu>({id});
     if (sema.has_errors() || sema.unit.variables.size() != 1 || sema.unit.entities.size() != 1 ||
         !native.errors.empty() || !native.object || native.object->symbols.size() != 1) return std::nullopt;
     auto& in = session.interners();
@@ -518,14 +521,16 @@ void inferred_array_initializer(const ast::Target& target, ast::Compatibility mo
     const auto expected = ast::array_of(in, target, ast::builtin(in, kind),
                                         ast::int_value(in, target, target.size_type, count));
     if (entity.type != expected || variable.type != expected || entity.id != variable.entity ||
-        !variable.at || session.byte_offset(tu, *variable.at) != text.find("samples", text.find('\n')) ||
+        entity.linkage != (internal ? ast::Linkage::internal : ast::Linkage::external) ||
+        !variable.at || session.byte_offset(id, *variable.at) != text.rfind("samples", text.find('=')) ||
         variable.init == ast::ConstId::none || !in.values.is<ast::VAggregate>(variable.init))
       return std::nullopt;
     const auto aggregate = in.values.get<ast::VAggregate>(variable.init);
     if (aggregate.type != expected || in.seqs.size(aggregate.elems) != count) return std::nullopt;
     const auto& symbol = native.object->symbols.front();
     const bool elf = target.object_format == ast::ObjectFormat::elf;
-    if (symbol.name_view() != (elf ? "samples" : "_samples") || symbol.bind != ycxx::obj::binding::global ||
+    if (symbol.name_view() != (elf ? "samples" : "_samples") || symbol.weak ||
+        symbol.bind != (internal ? ycxx::obj::binding::local : ycxx::obj::binding::global) ||
         !symbol.section || *symbol.section >= native.object->sections.size() || symbol.offset != 0 ||
         (elf && symbol.object_size != 4 * count)) return std::nullopt;
     const auto& data = native.object->sections[*symbol.section];
@@ -540,22 +545,47 @@ void inferred_array_initializer(const ast::Target& target, ast::Compatibility mo
   pl::Session warm;
   const auto first = inspect(warm, small, 3);
   check(first.has_value(), "a trailing comma contributes no extra element to the inferred extent");
+  const auto peer = internal ? inspect(warm, small, 3, sibling) : std::nullopt;
+  if (internal)
+    check(first && peer && first->entity != peer->entity && first->type == peer->type,
+          "a following extern keeps the inferred array local to each translation unit");
   const auto edited = inspect(warm, large, 4);
   pl::Session cold;
   check(first && edited && first->entity == edited->entity && first->type != edited->type &&
         first->value != edited->value && edited == inspect(cold, large, 4),
         "growing the list preserves identity and matches the cold type, aggregate and object");
-  const auto padded = "extern " + type + " samples[3];\n" + type + " samples[] = {-1, +17};\n";
+  const auto fixed = (internal ? "static " : "extern ") + type + " samples[3];\n";
+  const auto padded = fixed + (internal ? "extern " : "") + type + " samples[] = {-1, +17};\n";
   check(inspect(warm, padded, 3) == first && first, "a prior complete bound takes precedence and supplies a zero tail");
 
+  if (internal) {
+    install(warm, fixed);
+    const auto zero = warm.get<pl::Tu>({tu}).object;
+    if (!zero || zero->symbols.size() != 1 || !zero->symbols.front().section ||
+        *zero->symbols.front().section >= zero->sections.size()) {
+      check(false, "the internal tentative array emits one definition");
+    } else {
+      const auto& symbol = zero->symbols.front();
+      const auto& section = zero->sections[*symbol.section];
+      check(symbol.bind == ycxx::obj::binding::local && section.is_zerofill() &&
+            section.bytes.empty() && section.zerofill_size == 12,
+            "removing the definition restores compact local zero storage");
+      install(warm, fixed + "extern " + type + " samples[] = {};\n");
+      check(warm.get<pl::Tu>({tu}).object == zero,
+            "an empty definition inherits the bound and internal linkage");
+    }
+  }
   const auto conflict = large + "extern " + type + " samples[3];\n";
   install(warm, conflict);
   const auto& bad = warm.get<pl::TuFront>(tu);
   check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset == conflict.rfind("samples") &&
         bad.messages.front().text == "incompatible declarations of C object" &&
         bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
-        bad.messages.front().notes.front().source->first.line == 2 && !warm.get<pl::Tu>({tu}).object,
+        bad.messages.front().notes.front().source->first.line == (internal ? 1u : 2u) && !warm.get<pl::Tu>({tu}).object,
         "the later conflict points to the definition that supplied the first complete bound");
+  if (internal)
+    check(peer && warm.get<pl::Tu>({sibling}).object == peer->object,
+          "the sibling keeps its own original data despite the failed edit");
   check(inspect(warm, small, 3) == first && first, "repair restores the original inferred bound and native bytes");
 }
 
@@ -2197,8 +2227,10 @@ int main() {
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
       empty_integer_array_initializer(*target, mode);
-      inferred_array_initializer(*target, mode, ast::Builtin::int_);
-      inferred_array_initializer(*target, mode, ast::Builtin::unsigned_int);
+      for (const bool internal : {false, true}) {
+        inferred_array_initializer(*target, mode, ast::Builtin::int_, internal);
+        inferred_array_initializer(*target, mode, ast::Builtin::unsigned_int, internal);
+      }
       static_short_array_tentatives(*target, mode);
       static_table_initializers(*target, mode, ast::Builtin::unsigned_short);
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 708 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 342 rejection and 295 execution) and 61
+The [standalone runner][#3502] discovers 717 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 347 rejection and 299 execution) and 62
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 706 distinct fixtures to 98 clause entries. These include
-704 standalone C cases and two multi-source directories,
+The inventory maps 715 distinct fixtures to 98 clause entries. These include
+713 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -280,6 +280,16 @@ can use the inferred size. An earlier bound still governs excess elements
 and zero filling. Other cases check tentative definitions, conflicting
 later declarations and writes after initialization (N3096 §§6.2.7,
 6.5.3.4, 6.7.10 and 6.9.2, N3220 §§6.2.7, 6.5.4.4, 6.7.11 and 6.9.3).
+
+The [internal array fixtures](../tests/own/c23/internal-arrays) check that
+a later `extern` declaration retains internal linkage. A C program writes to
+its own array and to a separately compiled C++ array with the same name.
+Other cases check inferred and inherited bounds, zero filling, tentative
+definitions and writes through saved pointers. Rejections cover incomplete
+tentative definitions, conflicting bounds or elements, excess values and
+duplicate definitions. A C++ control writes to initialized and zero-filled
+elements (N3096 §§6.2.2, 6.2.4, 6.2.7, 6.7, 6.7.6.2, 6.7.10, 6.9 and 6.9.2,
+N3220 §§6.2.2, 6.2.4, 6.2.7, 6.7.1, 6.7.7.3, 6.7.11, 6.9.1 and 6.9.3).
 
 The [writable array fixtures](../tests/own/c23/writable-arrays) check
 positional initializers for file-scope `int` and `unsigned int` arrays.
