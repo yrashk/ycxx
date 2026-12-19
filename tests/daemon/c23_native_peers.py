@@ -451,33 +451,56 @@ def compile_c_object(world, part, profile='spec'):
     return obj
 
 
-# N3096 §6.9.2p2,p5 (#3790). An omitted bound becomes one only when
-# the translation unit contains a tentative definition.
+# N3096 §§6.2.7p3–4, 6.7.6.2p6 and 6.9.2p2,p5 (#3790, #3789).
+# Complete a tentative definition with one element only if the composite
+# type still has no bound. Keep the same source and output paths across edits.
 def tentative_arrays(world, readelf):
     work = world.scope
     providers = {}
+    declared = 'extern int rows[];\nextern int rows[];\n'
+    single = 'extern int rows[];\nint rows[];\nextern int rows[];\n'
+    four = 'int rows[];\nextern int rows[4];\n'
+    edits = [
+        (declared, 0), (single, 1), (declared, 0), (single, 1),
+        ('extern int rows[3];\nextern int rows[];\n', 0),
+        ('extern int rows[3];\nint rows[];\n', 3),
+        ('int rows[];\nextern int rows[3];\n', 3),
+        (four, 4),
+        ('int rows[5];\nint rows[5];\n', 5),
+        ('int rows[];\nextern int rows[32];\n', 32),
+        (four, 4), (single, 1),
+    ]
     for profile in ('spec', 'gcc', 'clang'):
         original = {}
-        for define in (False, True, False, True):
-            tentative = 'int rows[];\n' if define else ''
-            (work / 'rows.c').write_text('extern int rows[];\n' + tentative + 'extern int rows[];\n')
+        for text, count in edits:
+            (work / 'rows.c').write_text(text)
             obj = compile_c_object(world, 'rows', profile)
             image = obj.read_bytes()
-            original.setdefault(define, image)
-            assert image == original[define], (profile, define)
+            original.setdefault(text, image)
+            assert image == original[text], (profile, text)
             rows = native(work, readelf, '-Ws', obj.name).splitlines()
             entries = [row.split() for row in rows if row.split()[-1:] == ['rows']]
-            if not define:
-                assert not entries, (profile, entries)
+            if not count:
+                assert not entries, (profile, text, entries)
                 continue
             symbol, = entries
-            assert int(symbol[1], 16) == 0 and symbol[2:6] == ['4', 'OBJECT', 'GLOBAL', 'DEFAULT'], symbol
+            size = 4 * count
+            if int(symbol[1], 16) != 0 or symbol[2:6] != [str(size), 'OBJECT', 'GLOBAL', 'DEFAULT']:
+                raise AssertionError((profile, text, symbol))
             sections = native(work, readelf, '-WS', obj.name).splitlines()
             section, = [line.partition(']')[2].split() for line in sections
                         if line.partition(']')[0].strip(' [') == symbol[6]]
-            assert section[:2] == ['.bss', 'NOBITS'] and int(section[4], 16) == 4 and section[-1] == '4', section
-        providers[profile] = f'rows-{profile}.o'
-        obj.replace(work / providers[profile])
+            # AMD64 psABI §3.1.2 increases variable alignment, not object size.
+            if section[:2] != ['.bss', 'NOBITS'] or int(section[4], 16) != size:
+                raise AssertionError((profile, text, section))
+            alignment = int(section[-1])
+            assert (alignment >= 16 if size >= 16 else alignment == 4), (profile, text, section)
+            # Only link verified YCXX definitions. Clang 23 can emit one int
+            # when the bound first appears on the later extern declaration.
+            if text in (single, four):
+                provider = f'rows-{profile}-{count}.o'
+                (work / provider).write_bytes(image)
+                providers[profile, count] = provider
     return providers
 
 
@@ -487,19 +510,20 @@ def consume_arrays(world, compiler, standard, flags, providers):
     (work / 'read-rows.c').write_text('''extern int rows[];
 int main(void) {
     volatile int *p = rows;
-    if (p[0] != 0) return 1;
-    p[0] = 42;
-    return p[0];
+    if (p[LAST] != 0) return 1;
+    p[LAST] = 42;
+    return p[LAST];
 }
 ''')
-    native(work, compiler, standard, '-O2', '-pedantic-errors', '-fPIE', *flags,
-           '-c', 'read-rows.c', '-o', 'read-rows.o')
-    for profile, provider in providers.items():
-        inputs = [provider, 'read-rows.o']
-        native(work, compiler, '-no-pie', *inputs, '-o', 'system')
-        execute(work / 'system', 42)
-        driver_image(world, work, profile, ['-nostdlib', *inputs], work / 'native')
-        execute(work / 'native', 42)
+    for count in (1, 4):
+        native(work, compiler, standard, '-O2', '-pedantic-errors', '-fPIE', *flags,
+               f'-DLAST={count - 1}', '-c', 'read-rows.c', '-o', 'read-rows.o')
+        for profile in ('spec', 'gcc', 'clang'):
+            inputs = [providers[profile, count], 'read-rows.o']
+            native(work, compiler, '-no-pie', *inputs, '-o', 'system')
+            execute(work / 'system', 42)
+            driver_image(world, work, profile, ['-nostdlib', *inputs], work / 'native')
+            execute(work / 'native', 42)
 
 
 def internal_objects(world, compiler, standard, flags, readelf):

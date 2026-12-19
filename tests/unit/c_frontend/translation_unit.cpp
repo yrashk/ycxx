@@ -91,6 +91,11 @@ void file_scope_assertions() {
       RejectedAssertion{"static_assert(0 || (7U >> 4294967296ULL));", Kind::evaluation, "shift count", "7U"},
       RejectedAssertion{"static_assert(9U << 32ULL);", Kind::evaluation, "shift count", "9U"},
       RejectedAssertion{"static_assert((1, 2));", Kind::unsupported, "constant expression", ","},
+      RejectedAssertion{"int rows[]; static_assert(sizeof rows == 12); extern int rows[3];",
+                        Kind::ineligible, "constant expression", "rows"},
+      RejectedAssertion{"extern int rows[]; static_assert(sizeof (rows) == 12); int rows[3];",
+                        Kind::ineligible, "constant expression", "(rows)"},
+      RejectedAssertion{"int rows[3]; static_assert(rows[0]);", Kind::ineligible, "constant expression", "rows"},
       RejectedAssertion{"int value = 2; static_assert(1 || value);", Kind::ineligible, "constant expression", "value"}};
   for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
     pp::Config config;
@@ -120,6 +125,17 @@ void file_scope_assertions() {
         check(std::ranges::equal(in.seqs.elements(value.units), expected),
               "preserve the decoded ordinary string and its terminator as a shared VString");
       }
+    }
+
+    // The complete bound is visible to an assertion even when it came
+    // from an extern following the first tentative declaration (#3789).
+    for (const std::string_view input : {
+             "int rows[]; extern int rows[3]; static_assert(sizeof rows == 12);",
+             "extern int rows[3]; int rows[]; static_assert(sizeof ((rows)) == 3 * sizeof(int));",
+             "extern int rows[]; extern int rows[3]; static_assert(sizeof(rows) == 12);"}) {
+      const auto asserted = pp::preprocess(session, input, file);
+      const auto result = analyze(asserted.region);
+      check(asserted.diags.empty() && result && result->static_assertions.size() == 1, input);
     }
 
     // Clang accepts a product that fits the corresponding unsigned type
@@ -1179,8 +1195,92 @@ void file_scope_tentative_int_arrays() {
     const auto standalone = pp::preprocess(session, "int bare[];", file);
     const auto bare = analyze(standalone.region);
     check(bare && bare->objects.size() == 1 && bare->objects[0].type == complete &&
-          bare->objects[0].first_tentative == bare->objects[0].first_token,
+          !bare->objects[0].first_bound && bare->objects[0].first_tentative == bare->objects[0].first_token,
           "complete a bare tentative definition without any preceding extern");
+    const auto three = ast::int_value(in, target, ast::builtin(in, target.size_type), 3);
+    const auto fixed = ast::array_of(in, target, int_type, three);
+    enum class Tentative { none, first, last };
+    struct FixedCase { std::string_view text; Tentative tentative; };
+    for (const auto& [text, tentative] : std::array{
+             FixedCase{"int rows[3];", Tentative::first},
+             FixedCase{"int rows[3U]; int rows[0x3ULL];", Tentative::first},
+             FixedCase{"int rows[]; extern int rows[3];", Tentative::first},
+             FixedCase{"extern int rows[3]; int rows[];", Tentative::last},
+             FixedCase{"int rows[3]; int rows[];", Tentative::first},
+             FixedCase{"int rows[]; int rows[3];", Tentative::first},
+             FixedCase{"extern int rows[]; extern int rows[3];", Tentative::none},
+             FixedCase{"extern int rows[3];", Tentative::none},
+             FixedCase{"extern int rows[]; extern int rows[3]; int rows[];", Tentative::last},
+             FixedCase{"int rows[]; extern int rows[3]; int rows[];", Tentative::first},
+         }) {
+      const auto first_site = text.find("rows");
+      const auto tentative_site = tentative == Tentative::first ? first_site :
+          tentative == Tentative::last ? text.rfind("rows") : std::string_view::npos;
+      bound_types.clear();
+      const auto unit = pp::preprocess(session, text, file);
+      const auto analyzed = c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, unit.region,
+                                                          &arena, {}, false, c23::BindFileIntObject(bind));
+      const bool expected = analyzed && analyzed->objects.size() == 1;
+      check(unit.diags.empty() && expected && bound_types == std::vector{
+                text.substr(first_site).starts_with("rows[]") ? incomplete : fixed}, text);
+      if (!expected) continue;
+      const auto& object = analyzed->objects.front();
+      const auto definition = object.first_tentative.transform([&](ast::u32 token) {
+        return std::size_t{unit.region.site(token).offset};
+      });
+      const auto bound_site = text.substr(first_site).starts_with("rows[]") ? text.find("rows", first_site + 1) : first_site;
+      check(object.type == fixed && !object.initializer && unit.region.site(object.first_token).offset == first_site &&
+            object.first_bound && unit.region.site(*object.first_bound).offset == bound_site &&
+            definition.value_or(std::string_view::npos) == tentative_site, text);
+    }
+    constexpr std::string_view conflict = "extern int rows[]; extern int rows[2]; int rows[2U]; int rows[3];";
+    const auto conflict_source = pp::preprocess(session, conflict, file);
+    const auto bad_bounds = analyze(conflict_source.region);
+    const auto* bound_error = bad_bounds ? nullptr : std::get_if<Problem>(&bad_bounds.error().failure);
+    check(bound_error && *bound_error == Problem::incompatible_object_type && bad_bounds.error().previous &&
+          conflict_source.region.site(bad_bounds.error().at.offset).offset == conflict.rfind("rows") &&
+          conflict_source.region.site(bad_bounds.error().previous->offset).offset ==
+              conflict.find("rows", conflict.find(';')), "cite the first declaration that supplied a bound");
+
+    for (const auto& [text, token, expected] : std::array{
+             std::tuple{std::string_view{"int rows[0];"}, std::string_view{"0"}, Problem::invalid_object_array_bound},
+             std::tuple{std::string_view{"int rows[-1];"}, std::string_view{"-"}, Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"int rows[1+2];"}, std::string_view{"+"}, Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"int rows[18446744073709551615ULL];"}, std::string_view{"1844"},
+                        Problem::object_array_bound_too_large},
+         }) {
+      const auto invalid = pp::preprocess(session, text, file);
+      const auto rejected = analyze(invalid.region);
+      const auto* reason = rejected ? nullptr : std::get_if<Problem>(&rejected.error().failure);
+      check(reason && *reason == expected && !rejected.error().previous &&
+            invalid.region.site(rejected.error().at.offset).offset == text.find(token), text);
+    }
+
+    // N3096 §6.2.7/4. The visible composite type changes at the
+    // completing declaration, even when another omitted bound follows.
+    for (const std::string_view text : {
+             "int rows[]; extern int rows[3]; unsigned long bytes(void) { return sizeof rows; }",
+             "extern int rows[3]; int rows[]; unsigned long bytes(void) { return sizeof(rows); }",
+             "extern int rows[]; extern int rows[3]; unsigned long bytes(void) { return sizeof rows; }",
+             "int rows[3]; unsigned long bytes(void) { { int rows[2]; } return sizeof rows; }",
+             "extern int rows[5]; unsigned long bytes(void) { int rows[3]; return sizeof rows; }"}) {
+      const auto use = pp::preprocess(session, text, file);
+      const auto sized = analyze(use.region);
+      check(sized && sized->functions.size() == 1 && sized->functions.front().definition, text);
+      if (!sized || sized->functions.size() != 1 || !sized->functions.front().definition) continue;
+      const auto expr = returned_expression(in, *sized->functions.front().definition);
+      check(in.ast.is<ast::Literal>(expr) &&
+            in.ast.get<ast::Literal>(expr).value == ast::int_value(in, target, target.size_type, 12), text);
+    }
+    constexpr std::string_view early =
+        "int rows[]; unsigned long bytes(void) { return sizeof rows; } extern int rows[3];";
+    const auto prior_use = pp::preprocess(session, early, file);
+    const auto premature = analyze(prior_use.region);
+    const auto* error = premature ? nullptr : std::get_if<c23::IntReturnBodyError>(&premature.error().failure);
+    check(error && has_return_problem(*error, c23::IntExpressionProblem::incomplete_sizeof_type) &&
+          prior_use.region.site(premature.error().at.offset).offset == early.find("rows;"),
+          "a later fixed declaration cannot retroactively complete a sizeof operand");
+
     for (const auto& [text, expected] : std::array{
              std::pair{std::string_view{"int rows[]; int rows;"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows; int rows[];"}, Problem::incompatible_object_type},
@@ -1197,8 +1297,9 @@ void file_scope_tentative_int_arrays() {
             conflicting.region.site(rejected.error().previous->offset).offset == text.find("rows"), text);
     }
     for (const auto& [text, token] : std::array{
-             std::pair{"int rows[3];", "["}, std::pair{"int rows[] = {1};", "="},
-             std::pair{"static int rows[];", "["}, std::pair{"const int rows[];", "["},
+             std::pair{"int rows[3] = {};", "="}, std::pair{"static int rows[3];", "["},
+             std::pair{"int rows[] = {1};", "="}, std::pair{"static int rows[];", "["},
+             std::pair{"const int rows[];", "["},
              std::pair{"char rows[];", "["}, std::pair{"int *rows[];", "["},
              std::pair{"int rows[], other[];", ","}, std::pair{"typedef int Int; Int rows[];", "["}}) {
       const auto outside = pp::preprocess(session, text, file);

@@ -214,6 +214,156 @@ void omitted_tentative_array(const ast::Target& target, ast::Compatibility mode)
         "restoring the tentative definition reproduces the original object bytes in resident and cold sessions");
 }
 
+// N3096 §§6.2.7 and 6.9.2. Use the full composite extent even in
+// Clang mode for an omitted tentative followed by a fixed extern (#3789).
+void fixed_tentative_arrays(const ast::Target& target, ast::Compatibility mode) {
+  const std::string extern_only = "extern int grid[3];\n";
+  const std::string small = "int grid[];\n" + extern_only;
+  const std::string large = "extern int grid[4];\nint grid[];\n";
+  const std::string conflict = "extern int grid[];\nextern int grid[4];\nint grid[3];\n";
+  pl::Session warm;
+  const auto install = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    session.set_source(tu, "grid.c", text, "grid.o", {}, config);
+  };
+  const auto element_size = target[ast::Builtin::int_].size;
+  const auto element_align = target[ast::Builtin::int_].align;
+  const auto expect_type = [&](ast::Interners& in, std::uint64_t n) {
+    return ast::array_of(in, target, ast::builtin(in, ast::Builtin::int_),
+                         ast::int_value(in, target, ast::builtin(in, target.size_type), ast::Bits128{n, 0}));
+  };
+
+  install(warm, extern_only);
+  const auto& first = warm.get<pl::TuSema>(tu);
+  if (first.has_errors() || first.unit.entities.size() != 1) {
+    check(false, "a complete extern array binds once");
+    return;
+  }
+  const auto entity = warm.interners().entities.fp(first.unit.entities.front().id);
+  const auto& no_storage = warm.get<pl::Tu>({tu}).object;
+  check(first.unit.entities.front().type == expect_type(warm.interners(), 3) && first.unit.variables.empty() &&
+        no_storage && no_storage->symbols.empty(), "a complete extern array reserves no storage");
+
+  const auto inspect = [&](pl::Session& session, const std::string& text, std::uint64_t count, std::size_t def_site) {
+    auto& in = session.interners();
+    const auto type = expect_type(in, count);
+    const auto& sema = session.get<pl::TuSema>(tu);
+    if (sema.has_errors() || sema.declared.size() != 1 || sema.unit.entities.size() != 1 || sema.unit.variables.size() != 1) {
+      check(false, "publish one composite array declaration and tentative definition");
+      return;
+    }
+    const auto size = count * element_size;
+    const bool amd64 = target.architecture == ast::Architecture::x86_64 && target.object_format == ast::ObjectFormat::elf;
+    const std::uint32_t variable_alignment = amd64 && size >= 16 ? 16 : 0;
+    const auto& declaration = sema.unit.entities.front();
+    const auto& variable = sema.unit.variables.front();
+    check(in.entities.fp(declaration.id) == entity && declaration.type == type && declaration.lang == ast::LangLinkage::c &&
+          declaration.linkage == ast::Linkage::external && variable.entity == declaration.id && variable.type == type &&
+          session.byte_offset(tu, sema.declared.front().second) == text.find("grid") &&
+          variable.at && session.byte_offset(tu, *variable.at) == def_site &&
+          variable.init == ast::ConstId::none && variable.align == 0,
+          "the shared variable uses the composite extent and retains its first declaration and definition anchors");
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (!object || object->symbols.size() != 1 || !object->symbols.front().section) {
+      check(false, "emit a single defined array symbol");
+      return;
+    }
+    const auto& symbol = object->symbols.front();
+    const auto& section = object->sections[*symbol.section];
+    const auto align = std::max<std::uint32_t>(element_align, variable_alignment);
+    // Darwin adds the platform underscore to C symbols.
+    const auto name = target.object_format == ast::ObjectFormat::macho ? "_grid" : "grid";
+    check(symbol.name_view() == name && symbol.bind == ycxx::obj::binding::global && !symbol.weak &&
+          symbol.offset == 0 && (target.object_format != ast::ObjectFormat::elf || symbol.object_size == size) &&
+          section.is_zerofill() && section.zerofill_size == size && (std::uint32_t{1} << section.align_log2) == align,
+          "the target writer's zero-fill section has the requested extent and ABI alignment");
+  };
+
+  install(warm, small);
+  inspect(warm, small, 3, small.find("grid"));
+  const auto original = warm.get<pl::Tu>({tu}).object;
+  // AMD64 psABI §3.1.2 requires 16-byte alignment at the threshold.
+  // The 20-byte object must not acquire trailing bytes in its extent.
+  for (const auto n : {4u, 5u, 32u}) {
+    const auto text = std::format("int grid[];\nextern int grid[{}];\n", n);
+    install(warm, text);
+    inspect(warm, text, n, text.find("grid"));
+    pl::Session fresh;
+    install(fresh, text);
+    check(warm.get<pl::Tu>({tu}).object == fresh.get<pl::Tu>({tu}).object, text);
+  }
+  install(warm, large);
+  inspect(warm, large, 4, large.rfind("grid"));
+  pl::Session cold;
+  install(cold, large);
+  inspect(cold, large, 4, large.rfind("grid"));
+  const auto changed = warm.get<pl::Tu>({tu}).object;
+  check(original && changed && original != changed && changed == cold.get<pl::Tu>({tu}).object,
+        "the changed bound and reversed declaration order agree with the cold native object");
+
+  install(warm, conflict);
+  const auto& failed = warm.get<pl::TuFront>(tu);
+  check(failed.has_errors() && failed.messages.size() == 1 && !warm.get<pl::Tu>({tu}).object &&
+        failed.messages.front().source && failed.messages.front().source->first.line == 3 &&
+        failed.messages.front().notes.size() == 1 && failed.messages.front().notes.front().source &&
+        failed.messages.front().notes.front().source->first.line == 2,
+        "a conflicting bound diagnoses the later declaration and points to the earlier complete bound");
+
+  // Multiple tentative groups share the zero-fill section. Use odd
+  // extents to expose both overlap and lost inter-object padding (#4120).
+  const std::string several =
+      "int grid[]; extern int grid[65537]; extern int absent[65537];\n"
+      "int samples[65537]; int samples[]; extern int tail[65537]; int tail[];\n";
+  install(warm, several);
+  const auto& many = warm.get<pl::Tu>({tu});
+  check(many.object && many.object->symbols.size() == 3, several);
+  if (many.object && many.object->symbols.size() == 3) {
+    const auto& object = *many.object;
+    constexpr std::uint64_t extent = 65537 * 4;
+    const auto alignment = target.architecture == ast::Architecture::x86_64 ? 16u : 4u;
+    const auto stride = (extent + alignment - 1) / alignment * alignment;
+    std::vector<std::uint64_t> offsets;
+    const auto section = object.symbols.front().section;
+    for (const auto name : {"grid", "samples", "tail"}) {
+      const auto spelling = target.object_format == ast::ObjectFormat::macho ? std::format("_{}", name) : std::string(name);
+      const auto sym = std::ranges::find(object.symbols, std::string_view(spelling), &ycxx::obj::symbol::name_view);
+      check(sym != object.symbols.end() && sym->section == section && !sym->weak &&
+            (target.object_format != ast::ObjectFormat::elf || sym->object_size == extent), name);
+      if (sym != object.symbols.end()) offsets.push_back(sym->offset);
+    }
+    std::ranges::sort(offsets);
+    check(section && offsets == std::vector<std::uint64_t>{0, stride, 2 * stride} &&
+          object.sections[*section].is_zerofill() && object.sections[*section].bytes.empty() &&
+          object.sections[*section].zerofill_size == 2 * stride + extent,
+          "the three completed definitions occupy distinct aligned ranges without payload or trailing padding");
+  }
+
+  // Type formation succeeds here. The 256 MiB native data budget
+  // applies only when the group supplies a definition.
+  const std::string oversized = "extern int grid[67108865];\n";
+  install(warm, oversized);
+  const auto& only_declared = warm.get<pl::Tu>({tu});
+  check(only_declared.object && only_declared.object->symbols.empty(),
+        "a declaration does not materialize the oversized array");
+  const auto too_large = oversized + "int grid[];\n";
+  install(warm, too_large);
+  const auto& limited = warm.get<pl::Tu>({tu});
+  check(!limited.object && limited.errors.size() == 1 && limited.errors.front().at &&
+        warm.byte_offset(tu, *limited.errors.front().at) == too_large.rfind("grid") &&
+        limited.errors.front().message.contains("a static object larger than 256 MiB"),
+        "the inherited extent trips the static size guard at the tentative definition");
+
+  install(warm, extern_only);
+  const auto& reverted = warm.get<pl::Tu>({tu}).object;
+  check(reverted && reverted->symbols.empty(), "removing the tentative definition removes storage");
+  install(warm, small);
+  check(original && warm.get<pl::Tu>({tu}).object == original,
+        "restoring the declarations recovers the original object geometry");
+}
+
 void initialized_definition() {
   const std::string decl = "extern int packet_limit;\n";
   const std::string tentative = "int packet_limit;\n";
@@ -1239,6 +1389,7 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       omitted_tentative_array(*target, mode);
+      fixed_tentative_arrays(*target, mode);
       static_block_uint_arrays(*target, mode);
     }
   source_order_of_definitions();

@@ -199,12 +199,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       statics->remaining_table_bytes -= cost * size.lo;
       count = u32(size.lo);
     } else if (kind(pos) != r_square) {
-      if (kind(pos) != int_lit) return failure(unsupported_local_declarator, pos);
-      const auto& literal = region.literal(tokens[pos]);
-      if (literal.bad || literal.ud_suffix != lex::no_name || !sema::select_integer_literal_type(target, literal) ||
-          !fits(literal.value))
-        return failure(unsupported_local_declarator, pos);
-      count = u32(literal.value);
+      const auto bound = array_bound_literal(target, region, begin + pos);
+      if (!bound || !fits(*bound)) return failure(unsupported_local_declarator, pos);
+      count = u32(*bound);
       ++pos;
       if (kind(pos) != r_square) return failure(unsupported_local_declarator, pos);
     }

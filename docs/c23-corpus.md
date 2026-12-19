@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 422 C23 cases
-(13 preprocessing, 26 acceptance, 186 rejection and 197 execution) and 20
+The [standalone runner][#3502] discovers 430 C23 cases
+(13 preprocessing, 29 acceptance, 190 rejection and 198 execution) and 21
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 420 distinct fixtures to 97 clause entries. These include
-418 standalone C cases and two multi-source directories,
+The inventory maps 428 distinct fixtures to 97 clause entries. These include
+426 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -343,6 +343,10 @@ control distinguishes comparison with a void pointer from ordering.
 Omitted-bound array tests distinguish declaration-only objects from tentative
 definitions. Separate C and C++ consumers check zero initialization and writes.
 An earlier sizeof operand still sees an incomplete type.
+
+Composite array tests check the bound visible at each declaration. The
+Clang case with an undersized definition is syntax-only in the portable
+suite. Native storage checks use YCXX providers with separate peer consumers.
 
 ## Procedural C workloads
 

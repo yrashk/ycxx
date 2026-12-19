@@ -22,6 +22,9 @@ enum class TranslationUnitProblem {
   expected_declaration_end,
   object_name_conflict,
   incompatible_object_type,
+  unsupported_object_array_bound,
+  invalid_object_array_bound,
+  object_array_bound_too_large,
   unsupported_mixed_object_linkage,
   unsupported_object_initializer,
   invalid_object_initializer,
@@ -91,6 +94,8 @@ struct FileScopeIntObject {
   ast::u32 first_token;
   std::optional<ast::u32> first_tentative;
   std::optional<FileScopeIntInitializer> initializer;
+  // Identifier of the first declaration that supplied a written bound.
+  std::optional<ast::u32> first_bound = std::nullopt;
 };
 
 struct FileScopeDeclarations {
