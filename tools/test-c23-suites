@@ -2,12 +2,14 @@
 """Report native-host C23 results for authenticated external test suites."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import replace
 import json
 from pathlib import Path
 import re
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -144,7 +146,7 @@ def observe(args, verified, pins):
             'tools': tools, 'peer_toolchains': peers, 'suites': reports}
 
 
-def main(argv=None):
+def main(argv=None, *, publish=print):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('suite', choices=(*SUITES, 'all'))
     parser.add_argument('--cache', type=Path, required=True, help='existing external cache directory')
@@ -159,9 +161,44 @@ def main(argv=None):
         report = observe(args, verified, pins)
     except (OSError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
-    print(json.dumps(report, indent=2, sort_keys=True))
+    publish(json.dumps(report, indent=2, sort_keys=True))
     return 0
 
 
+def guarded_main():
+    # Do not interrupt Popen or take the transcript lock in a signal
+    # handler. The main thread cancels active groups and waits for their
+    # owners to finish cleanup before exiting without a partial report.
+    sys.path.insert(0, str(REPO))
+    from tests.driver import transcript
+    interrupted = None
+
+    def interrupt(sig, _frame):
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = sig
+
+    handlers = {}
+    reports = []
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            handlers[sig] = signal.signal(sig, interrupt)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(main, publish=reports.append)
+            while not job.done() and interrupted is None:
+                wait([job], timeout=.05)
+            if interrupted is not None:
+                transcript.kill_all()
+        if interrupted is not None:
+            return 128 + interrupted
+        status = job.result()
+        for report in reports:
+            print(report)
+        return status
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+
+
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(guarded_main())

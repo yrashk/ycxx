@@ -9,8 +9,18 @@ Prepare an external cache with `tools/fetch-c23-suites`, then select `c-testsuit
 
 ```sh
 tools/fetch-c23-suites --cache /path/outside/the/checkout
-tools/test-c23-suites all --cache /path/outside/the/checkout -j 2 > /path/outside/the/checkout/c23-results.json
+python3 -B tests/daemon/supervise.py python3 -B tools/test-c23-suites all --cache /path/outside/the/checkout -j 2 > /path/outside/the/checkout/c23-results.json
 ```
+
+The example uses the Linux child subreaper. On other hosts use an isolated
+runner with equivalent descendant cleanup. The bounded execution step owns
+the program process group through success, output overflow, timeout and
+cancellation. A group that outlives its leader produces a `lifecycle-error`
+even if the leader exits zero and the bytes match. The adapter preserves
+the exit status and comparison separately. The Linux supervisor drains
+detached children at suite exit. Only the outer isolated runner can enforce
+containment against programs leaving their process group. Do not reuse the
+runner or accept a report from an interrupted invocation.
 
 The runner verifies every requested inventory before starting any compiler. It uses the C
 toolchains that `tools/test` discovers and defaults to YCXX's `spec` profile. The c-testsuite
