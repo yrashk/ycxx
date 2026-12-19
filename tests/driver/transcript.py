@@ -91,6 +91,7 @@ def _bounded_output(proc, timeout, limit):
     """Stop at the first excess byte, including for a nonterminating writer."""
     deadline = time.monotonic() + timeout
     data = bytearray()
+    owned = True
     try:
         with proc.stdout, selectors.DefaultSelector() as ready:
             ready.register(proc.stdout, selectors.EVENT_READ)
@@ -104,7 +105,12 @@ def _bounded_output(proc, timeout, limit):
                 data.extend(chunk)
                 if len(data) > limit:
                     return bytes(data), False
-        _wait_leader(proc, deadline, timeout)
+        try:
+            _wait_leader(proc, deadline, timeout)
+        except ChildProcessError:
+            # A competing reaper invalidated the numeric group ID.
+            owned = False
+            raise
         return bytes(data), _group_has_children(proc.pid)
     finally:
         # Own teardown on success, excess output, timeout and cancellation.
@@ -112,8 +118,10 @@ def _bounded_output(proc, timeout, limit):
         # runner remains responsible for processes that leave the group.
         with _lock:
             _live.discard(proc.pid)
-            _killpg(proc.pid)
-        proc.wait()
+            if owned:
+                _killpg(proc.pid)
+        if owned:
+            proc.wait()
 
 
 class Transcript:
@@ -134,6 +142,10 @@ class Transcript:
         size is recorded (preprocessed output can be large); the Run still carries it.
         With combined_limit, merge both streams as bytes and stop at the first excess byte.
         """
+        # Group teardown relies on the leader remaining waitable until
+        # we release it. Explicit SIG_IGN lets the kernel reap it early.
+        if combined_limit is not None and signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+            raise RuntimeError('bounded execution requires waitable children (SIGCHLD is ignored)')
         t0 = time.monotonic()
         loc = f'(cd {shlex.quote(str(cwd))} && ' if cwd else ''
         self.note(f'$ {loc}{shlex.join(str(c) for c in cmd)}{")" if cwd else ""}')
