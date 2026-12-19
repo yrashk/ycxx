@@ -437,6 +437,8 @@ tests = [
   "declarations/tentative-array/scalar-after-omitted-bound-array.reject.c",
   "declarations/tentative-array/scalar-before-omitted-bound-array.reject.c",
   "declarations/tentative-array/scalar-name-control.accept.c",
+  "expressions/fixed-char-array/composite.run.c",
+  "expressions/fixed-char-array/prior-short.reject.c",
   "external-int/extern-only.accept.c",
   "external-int/initialized.run.c",
   "external-int/qualifier-conflict.reject.c",
@@ -793,6 +795,9 @@ scope = "leaf"
 owner = 3418
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "expressions/fixed-char-array/arrays.run.c",
+  "expressions/fixed-char-array/composite.run.c",
+  "expressions/fixed-char-array/short.reject.c",
   "expressions/fixed-string-arguments/embedded-units.run.c",
   "expressions/fixed-string-arguments/integer-pointer.reject.c",
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
@@ -1767,6 +1772,8 @@ tests = [
   "declarations/tentative-array/omitted-bound-array-extern-tentative-extern.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-array-declarations-only.accept.c",
   "declarations/tentative-array/repeated-omitted-bound-tentative-array.accept.c",
+  "expressions/fixed-char-array/arrays.run.c",
+  "expressions/fixed-char-array/composite.run.c",
   "expressions/static-uint-array/negative-bound.reject.c",
   "fixed-parameters/zero-definition.reject.c",
   "fixed-parameters/zero-prototype.reject.c",
@@ -1883,6 +1890,10 @@ tests = [
   "auto-storage/pointer-and-array.run.c",
   "byte-range/byte-conversion.run.c",
   "byte-range/partial-dynamic.run.c",
+  "expressions/fixed-char-array/arrays.run.c",
+  "expressions/fixed-char-array/composite.run.c",
+  "expressions/fixed-char-array/prior-short.reject.c",
+  "expressions/fixed-char-array/short.reject.c",
   "expressions/static-uint-array/bare.reject.c",
   "expressions/static-uint-array/excess.reject.c",
   "expressions/static-uint-array/parameter.reject.c",
