@@ -66,8 +66,8 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 672 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 321 rejection and 280 execution) and 51
+The [standalone runner][#3502] discovers 677 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 323 rejection and 283 execution) and 53
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
