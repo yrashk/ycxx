@@ -5424,6 +5424,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   // object, or a specialization's static member) is left out. Every unit that refers to it
   // emits it, so only a reference from this unit is refused, after the walk below.
   std::set<std::uint32_t> withheld;
+  const sema::Types types(in, target);
   for (const Variable& v : tu.variables) {
     if (const auto found = by_id.find(ir::raw(v.entity));
         v.coalesced && found != by_id.end() && found->second->unsupported_class_parameter_signature) {
@@ -5450,13 +5451,20 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         continue;
       }
     }
-    bool is_const = (std::to_underlying(ast::cv_of(in.canonical(v.type))) & 1) != 0;
+    // N3096 §6.2.5 and [basic.type.qualifier]. Follow array elements,
+    // never pointees. Use the same placement rule as for a scalar element.
+    const auto type = types.canonical(v.type);
+    const bool is_const = sema::Types::is_const(types.innermost_array_element(type));
     bool zero = b->relocs.empty() && std::ranges::all_of(b->bytes, [](std::uint8_t x) { return x == 0; });
     for (aarch64::DataReloc& r : b->relocs)
       if (!r.function_target)
         if (const auto target_ent = by_id.find(ir::raw(r.target)); target_ent != by_id.end() && target_ent->second->is_function)
           r.function_target = true;
-    const std::uint32_t var_align = std::max<std::uint32_t>(layout.type(v.type).align, v.align);
+    // System V AMD64 psABI §3.1.2. The minimum is for the variable,
+    // not the array type or array members of a containing object.
+    auto var_align = std::max<std::uint32_t>(layout.type(v.type).align, v.align);
+    if (arch == obj::target::x86_64_linux && b->bytes.size() >= 16 && types.is_array(type))
+      var_align = std::max<std::uint32_t>(var_align, 16);
     aarch64::DataDef d{v.entity, aarch64::DataKind::data, std::move(b->bytes), 0, var_align, std::move(b->relocs)};
     // One initialized or destroyed by code is weak only under a guard, which runs that code once.
     d.weak = v.explicit_weak || (v.coalesced && (!v.dynamic || v.guarded));
