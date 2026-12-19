@@ -44,6 +44,44 @@ void fails(std::string_view what, std::string_view l1, std::string_view message)
         std::format("{}: fails with `{}`, got {}", what, message, got ? *got : got.error()));
 }
 
+void test_shift_preconditions() {
+  static_assert(ir::l1_format_version >= 2);
+  constexpr std::string_view strict = R"(
+func @2 {
+^0(%s: !state, %value: T1, %amount: T14):
+  %shifted: T1 = shl nsw nonnegative_lhs %value, %amount
+  ret %s, %shifted
+}
+)";
+  auto parsed = ir::parse(strict);
+  if (parsed && parsed->size() == 1) {
+    const auto& f = parsed->front();
+    auto printed = ir::parse(ir::print(f.name, f.body));
+    check(printed && printed->size() == 1 && printed->front().body == f.body, "strict shift survives L1 text round trip");
+    std::string ordinary(strict);
+    constexpr std::string_view flag = "nonnegative_lhs ";
+    ordinary.erase(strict.find(flag), flag.size());
+    auto plain = ir::parse(ordinary);
+    check(plain && plain->size() == 1 && ir::fingerprint(plain->front().body) != ir::fingerprint(f.body),
+          "the left-operand precondition participates in L1 identity");
+  }
+  golden("both original shift preconditions feed the actual shifted count", strict,
+         R"(func @2 {
+^0(%0: !state, %1: i32, %2: i64):
+  %3: i32 = trunc %2
+  %4: i64 = const [32]
+  %5: i1 = icmp %2, %4 [ult]
+  %6: i32 = const [0]
+  %7: i1 = icmp %1, %6 [sge]
+  %8: i1 = and %5, %7
+  %9: i32 = const [32]
+  %10: i32 = select %8, %3, %9
+  %11: i32 = shl nsw %1, %10
+  ret %0, %11
+}
+)");
+}
+
 void test_scalars() {
   // int fact(int n) { return n <= 1 ? 1 : n * fact(n - 1); }, as branches.
   golden("fact", R"(
@@ -896,6 +934,7 @@ func @91 {
 }  // namespace
 
 int main() {
+  test_shift_preconditions();
   test_scalars();
   test_memory();
   test_control();
