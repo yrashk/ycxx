@@ -1,0 +1,186 @@
+"""Checks for the c-testsuite adapter without a native C compiler."""
+
+import hashlib
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from . import c_testsuite
+from .transcript import Run
+
+
+ORIGIN = b'org=example.org\nrepository=fixture\nversion=1\npath=fixture.c\n'
+OUTPUT = b'out\r\n\xfferr\nlast\n'
+
+
+class StubCompiler:
+    name = 'ycxx'
+    standard = 'c23'
+    version = 'test fixture'
+    available = True
+    why_missing = 'deliberately unavailable'
+
+    def __init__(self, fail=None, reason=''):
+        self.fail = fail
+        self.reason = reason
+        self.calls = []
+
+    def lacks(self, feature):
+        return self.reason
+
+    def build(self, source, output, flags):
+        phase = 'compile' if '-c' in flags else 'link'
+        self.calls.append((phase, source, flags))
+        if self.fail == phase:
+            return [sys.executable, '-c', 'raise SystemExit(1)']
+        program = ('import os\nos.write(1, b"out\\r\\n")\nos.write(2, b"\\xfferr\\n")\n'
+                   'os.write(1, b"last\\n")\n')
+        if self.fail == 'run':
+            program += 'raise SystemExit(2)\n'
+        return [sys.executable, '-c', 'from pathlib import Path; import sys; '
+                'Path(sys.argv[1]).write_text(sys.argv[2])', output, program]
+
+
+class CTestsuite(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.files = {}
+
+    def add(self, case, *, origin=ORIGIN, output=OUTPUT):
+        source = f'tests/single-exec/{case}.c'
+        inputs = {source: b'int main(void) { return 0; }\n', f'{source}.tags': b'portable c11\n'}
+        if origin is not None:
+            inputs[f'{source}.otags'] = origin
+        if output is not None:
+            inputs[f'{source}.expected'] = output
+        for name, data in inputs.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            self.files[name] = hashlib.sha256(data).hexdigest()
+
+    def run_cases(self, compiler, revision=c_testsuite.BASELINE_REVISION):
+        return c_testsuite.run(self.root, revision, self.files, {'ycxx': compiler}, emulator=(sys.executable,),
+                               compatibility='clang')
+
+    def test_unavailable_and_deferred_cases_have_no_processes(self):
+        self.add('00001', origin=None)
+        self.add('00002')
+        compiler = StubCompiler(reason='native C is unavailable')
+        with mock.patch.object(c_testsuite.tempfile, 'TemporaryDirectory',
+                               side_effect=AssertionError('staging directory was made')):
+            result = self.run_cases(compiler)
+        self.assertEqual(result['case_count'], 2)
+        self.assertEqual(result['totals']['ycxx'], {'deferred': 1, 'unsupported': 1})
+        self.assertEqual(result['evidence_totals']['ycxx'], {'deferred': 1, 'unsupported': 1})
+        self.assertEqual(compiler.calls, [])
+
+    def test_exact_combined_output_and_original_source_path(self):
+        self.add('00174')
+        compiler = StubCompiler()
+        result = self.run_cases(compiler)
+        self.assertEqual(result['totals']['ycxx'], {'pass': 1})
+        self.assertEqual(result['evidence_totals']['ycxx'], {'verified-output': 1})
+        row = result['cases'][0]
+        self.assertEqual(row['link_flags'], ('-lm',))
+        self.assertEqual(row['compilers']['ycxx']['exit_status'], {'compile': 0, 'link': 0, 'run': 0})
+        self.assertEqual(row['compilers']['ycxx']['evidence'], 'verified-output')
+        self.assertEqual(compiler.calls[0], ('compile', self.root / row['path'], ('-fcompat=clang', '-c')))
+        self.assertIn('-lm', row['compilers']['ycxx']['transcript'])
+        self.assertEqual(self.run_cases(StubCompiler(), 'new-revision')['cases'][0]['link_flags'], ())
+
+    def test_phase_failures_do_not_count_as_passes(self):
+        self.add('00170', output=b'different bytes')
+        for phase, statuses in [('compile', {'compile': 1}), ('link', {'compile': 0, 'link': 1}),
+                                ('run', {'compile': 0, 'link': 0, 'run': 2})]:
+            with self.subTest(phase=phase):
+                row = self.run_cases(StubCompiler(fail=phase))['cases'][0]
+                self.assertTrue(row['strict_reference_rejection'])
+                self.assertEqual(row['compilers']['ycxx']['verdict'], f'{phase}-fail')
+                self.assertEqual(row['compilers']['ycxx']['evidence'], f'{phase}-fail')
+                self.assertEqual(row['compilers']['ycxx']['exit_status'], statuses)
+        row = self.run_cases(StubCompiler())['cases'][0]
+        self.assertEqual(row['compilers']['ycxx']['verdict'], 'output-mismatch')
+        self.assertEqual(row['compilers']['ycxx']['evidence'], 'output-mismatch')
+
+    def test_output_evidence_requires_byte_equality_and_a_zero_exit(self):
+        self.add('00002')
+        self.add('00003', output=OUTPUT.replace(b'\r\n', b'\n'))
+        result = self.run_cases(StubCompiler())
+        self.assertEqual(result['evidence_totals']['ycxx'], {'verified-output': 1, 'output-mismatch': 1})
+        self.assertEqual(self.run_cases(StubCompiler(fail='run'))['evidence_totals']['ycxx'], {'run-fail': 2})
+
+    def test_compile_guard_and_process_failures_have_no_verified_evidence(self):
+        self.add('00002')
+        compiler = StubCompiler()
+        controls = (
+            (Run(1, '', 'fixture.c:1:1: error: unsupported C declarator', 0), 'compile-fail'),
+            (Run(1, '', 'ycxx: error: C23 preprocessing is unavailable', 0), 'compile-fail'),
+            (Run(127, '', '', 0), 'process-error'),
+            (Run(None, '', '', 0), 'timeout'),
+        )
+        for observed, verdict in controls:
+            with self.subTest(verdict=verdict), mock.patch.object(c_testsuite.Transcript, 'run', return_value=observed):
+                result = self.run_cases(compiler)
+                self.assertEqual(result['totals']['ycxx'], {verdict: 1})
+                self.assertEqual(result['evidence_totals']['ycxx'], {verdict: 1})
+                row = result['cases'][0]['compilers']['ycxx']
+                self.assertEqual(row['exit_status'], {'compile': observed.status})
+
+        compiler.available = False
+        with mock.patch.object(c_testsuite.Transcript, 'run', side_effect=AssertionError('compiler was called')):
+            result = self.run_cases(compiler)
+        self.assertEqual(result['evidence_totals']['ycxx'], {'compiler-unavailable': 1})
+
+    def test_unlocated_process_error_keeps_the_raw_failed_stage(self):
+        self.add('00002')
+        controls = (
+            ('ycxx', 'compile', "ycxx: error: unsupported option '-std=c23'"),
+            ('gcc', 'compile', "cc1: error: unrecognized command-line option '-std=c23'"),
+            ('clang', 'link', "clang: error: unknown argument: '-unsupported-link-option'"),
+            ('clang', 'link', "ld.lld: error: unknown argument: '--unsupported-link-option'"),
+            ('gcc', 'link', "gcc: fatal error: cannot execute 'ld': No such file or directory"),
+            ('gcc', 'link', "collect2: fatal error: cannot find 'ld'"),
+            ('gcc', 'compile', 'fixture.c:1:1: internal compiler error: assertion'),
+        )
+        for name, phase, diagnostic in controls:
+            compiler = StubCompiler()
+            compiler.name = name
+            for failure in (Run(1, '', diagnostic, 0), Run(1, diagnostic, '', 0)):
+                stages = [Run(0, '', '', 0)] if phase == 'link' else []
+                stages.append(failure)
+                with self.subTest(phase=phase, compiler=name, stdout=failure.stdout):
+                    with mock.patch.object(c_testsuite.Transcript, 'run', side_effect=stages):
+                        result = self.run_cases(compiler)
+                    self.assertEqual(result['totals']['ycxx'], {f'{phase}-fail': 1})
+                    self.assertEqual(result['evidence_totals']['ycxx'], {'process-error': 1})
+                    row = result['cases'][0]['compilers']['ycxx']
+                    statuses = {'compile': 0, 'link': 1} if phase == 'link' else {'compile': 1}
+                    self.assertEqual(row['exit_status'], statuses)
+
+    def test_linker_diagnostics_keep_link_failure_evidence(self):
+        self.add('00002')
+        controls = (
+            ('gcc', "/usr/bin/ld: case.o: undefined reference to `missing'\n"
+                    'collect2: error: ld returned 1 exit status'),
+            ('clang', 'ld.lld: error: undefined symbol: missing\n'
+                      'clang: error: linker command failed with exit code 1 (use -v to see invocation)'),
+            ('clang', 'ld.lld: error: invalid linker script: case.ld'),
+        )
+        for name, stderr in controls:
+            compiler = StubCompiler()
+            compiler.name = name
+            stages = [Run(0, '', '', 0), Run(1, '', stderr, 0)]
+            with self.subTest(compiler=name):
+                with mock.patch.object(c_testsuite.Transcript, 'run', side_effect=stages):
+                    result = self.run_cases(compiler)
+                self.assertEqual(result['totals']['ycxx'], {'link-fail': 1})
+                self.assertEqual(result['evidence_totals']['ycxx'], {'link-fail': 1})
+
+
+if __name__ == '__main__':
+    unittest.main()
