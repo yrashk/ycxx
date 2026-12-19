@@ -222,12 +222,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return pos;
   };
-  // N3096 §§6.6, 6.7.10, 6.8.4.2. A case converts to the promoted
-  // switch type. An array designator retains its original integer type
-  // until after range checking. Neither adds runtime evaluation.
-  const auto constant_prefix = [&](u32& pos, std::optional<ast::QualType> destination)
+  // N3096 §§6.6, 6.7.6.2, 6.7.10, 6.8.4.2. A case converts to the
+  // promoted switch type. Bounds and designators retain the original
+  // integer type until range checking. None adds runtime evaluation.
+  const auto constant_prefix = [&](u32& pos, IntReturnBodyProblem problem, IntReturnBodyProblem missing_delimiter,
+                                   std::optional<ast::QualType> destination = std::nullopt)
       -> std::expected<ast::ConstId, IntReturnBodyError> {
-    const auto problem = destination ? unsupported_case_value : expected_array_designator_index;
     const auto start = begin + pos;
     const auto scope = call_context();
     std::pmr::monotonic_buffer_resource scratch;
@@ -242,8 +242,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return failure(problem, error.token - begin);
     }
     pos += drafts.width(expression->node);
-    if (destination && kind(pos) != colon) return failure(expected_case_colon, pos);
-    if (!destination && kind(pos) != r_square) return failure(expected_array_designator_close, pos);
+    if (kind(pos) != (destination ? colon : r_square)) return failure(missing_delimiter, pos);
     const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
     const auto item = statics ? statics->source_item : ast::ItemId{};
     auto value = integer_constant_value(in, target, mode, drafts, *expression,
@@ -287,11 +286,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return failure(dense_static_array_initializer_too_large, bound_at);
       count = u32(*size);
     } else if (kind(pos) != r_square) {
-      const auto bound = array_bound_literal(target, region, begin + pos);
-      if (!bound || !fits(*bound)) return failure(unsupported_local_declarator, pos);
-      count = u32(*bound);
-      ++pos;
-      if (kind(pos) != r_square) return failure(unsupported_local_declarator, pos);
+      const auto bound_at = pos;
+      const auto bound = constant_prefix(pos, unsupported_local_declarator, unsupported_local_declarator);
+      if (!bound) return std::unexpected(bound.error());
+      const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
+      const auto bytes = target[*ast::builtin_of(in, element)].size;
+      const auto size = fixed_array_count(in, target, mode, *bound, bytes);
+      if (!size || *size > remaining_elements) return failure(unsupported_local_declarator, bound_at);
+      count = u32(*size);
     }
     if (!alias_bound) ++pos;
     // The bound sees any outer typedef until the declarator ends.
@@ -377,7 +379,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     while (kind(pos) != r_brace) {
       if (!is_static && kind(pos) == l_square) {
         const auto index_at = ++pos;
-        const auto index = constant_prefix(pos, std::nullopt);
+        const auto index = constant_prefix(pos, expected_array_designator_index, expected_array_designator_close);
         if (!index) return std::unexpected(index.error());
         const auto bits = ast::int_bits(in, *index);
         const auto type = in.values.get<ast::VInt>(*index).type;
@@ -819,7 +821,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       u32 pos = at + 1;
       ast::ConstId value = ast::ConstId::none;
       if (is_case) {
-        const auto converted = constant_prefix(pos, selection->type);
+        const auto converted = constant_prefix(pos, unsupported_case_value, expected_case_colon, selection->type);
         if (!converted) return std::unexpected(converted.error());
         value = *converted;
         if (!selection->values.insert(value).second) return failure(duplicate_case, at);
