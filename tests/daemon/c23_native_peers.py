@@ -656,6 +656,48 @@ def check_counters(world, compiler, standard, flags, readelf, status, *, block):
         execute(work / 'internal', status)
 
 
+# N3096 6.5.16.2p1 (#4176) excludes pointer RHS operands. Both peers
+# extend += to convert the sum back to bool. The largest sum is one past.
+BOOL_COMPOUND = """static int check(bool b, const int *p) {
+    bool flags[] = {b, false};
+    int i = 0;
+    bool result = (flags[i++] += p);
+    if (i != 1 || !result || !flags[0] || flags[1]) return 1;
+    if ((b += p) != 1 || !b) return 2;
+    return 0;
+}
+
+int main(void) {
+    int items[] = {0, 0};
+    if (check(false, items)) return 1;
+    if (check(true, items + 1)) return 2;
+    return 0;
+}
+"""
+
+
+def bool_compound(world):
+    work = world.scope
+    source = work / 'bool-compound.c'
+    source.write_text(BOOL_COMPOUND)
+    column = BOOL_COMPOUND.splitlines()[3].index('+=') + 1
+    location = f'{source.name}:4:{column}: error:'.encode()
+    # Change only the profile. Resident reuse must preserve the constraint.
+    for profile in ('spec', 'gcc', 'spec', 'clang', 'spec'):
+        args = [TARGET, '-std=c23', f'-fcompat={profile}', '-nostdinc', '-fsyntax-only', source.name]
+        cold = world.cxx(args, work, world.cold)
+        warm = world.cxx(args, work, world.daemon)
+        assert cold == warm, (profile, cold, warm)
+        if profile == 'spec':
+            status, stdout, stderr = cold
+            assert status == 1 and not stdout and location in stderr, cold
+            continue
+        assert cold == (0, b'', b''), (profile, cold)
+        image = work / 'bool-compound'
+        driver_image(world, work, profile, ['-std=c23', source.name], image)
+        execute(image, 0)
+
+
 def check(world, host, readelf):
     work = world.scope
     (work / 'caller.c').write_text(CALLER)
@@ -665,12 +707,17 @@ def check(world, host, readelf):
         compile_c_object(world, part)
     pid = world.pid()
     symbols(work, readelf, 'ycxx')
+    bool_compound(world)
     providers = array_definitions(world, readelf)
     for compiler, standard in peers(host):
         version = native(work, compiler, '--version').splitlines()[0]
         print(compiler, version, flush=True)
         # The native ELF reader does not ingest Clang's .llvm_addrsig metadata (#489).
         flags = ['-fno-addrsig'] if 'clang' in version.lower() else []
+        if standard == '-std=c23':
+            native(work, compiler, standard, '-pedantic-errors', '-O2', 'bool-compound.c',
+                   '-o', 'peer-bool-compound')
+            execute(work / 'peer-bool-compound', 0)
         consume_arrays(world, compiler, standard, flags, providers)
         internal_objects(world, compiler, standard, flags, readelf)
         for level in ('-O0', '-O2'):
