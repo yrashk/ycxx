@@ -2274,6 +2274,22 @@ void fixed_array_typedefs() {
 
       // The last representable extent depends on the actual element size.
       const auto bits = target == &ast::wasm32_unknown ? 31 : mode == ast::Compatibility::clang ? 61 : 63;
+      const auto last_int = ((ast::u64{1} << bits) - 1) / 4;
+      for (const auto count : {last_int, last_int + 1, (ast::u64{1} << 62) + 3}) {
+        const auto text = std::format("extern int wide[{}ULL + 1];", count - 1);
+        const auto wide = pp::preprocess(session, text, file);
+        const auto result = analyze(wide.region);
+        if (count == last_int) {
+          const auto size = ast::int_value(in, *target, ast::builtin(in, target->size_type), ast::Bits128{count, 0});
+          check(wide.diags.empty() && result && result->objects.size() == 1 &&
+                result->objects.front().type == ast::array_of(in, *target, ast::builtin(in, ast::Builtin::int_), size),
+                text);
+        } else {
+          const auto* problem = result ? nullptr : std::get_if<Problem>(&result.error().failure);
+          check(wide.diags.empty() && problem && *problem == Problem::object_array_bound_too_large &&
+                wide.region.site(result.error().at.offset).offset == text.find('[') + 1, text);
+        }
+      }
       const auto last = ((ast::u64{1} << bits) - 1) / 2;
       for (const auto count : {last, last + 1, ast::u64{1} << 63}) {
         const auto text = std::format("typedef unsigned short Large[{}ULL];", count);
@@ -2360,6 +2376,7 @@ void file_scope_string_arrays() {
   for (const auto& [source, bytes] : std::array{
            Case{"#define VERSION \"C23\"\nextern const char route[];\n"
                 "const char route[] = VERSION \" native\"; extern const char route[];", "C23 native\0"sv},
+           Case{R"(const char route[1 + sizeof(int)] = "abc";)", "abc\0\0"sv},
            Case{R"(const char route[] = "";)", "\0"sv},
            Case{R"(const char route[] = "A\0" "\n\377";)", "A\0\n\377\0"sv},
            Case{R"(extern const char route[]; const char route[3] = "abc"; extern const char route[];)", "abc"sv},
@@ -2471,6 +2488,37 @@ void file_scope_tentative_int_arrays() {
           "complete a bare tentative definition without any preceding extern");
     const auto three = ast::int_value(in, target, ast::builtin(in, target.size_type), 3);
     const auto fixed = ast::array_of(in, target, int_type, three);
+    // N3096 §§6.2.1, 6.2.7 and 6.7.6.2. The next declarator sees
+    // the just-completed type. A later typedef uses the same bound path.
+    constexpr std::string_view computed =
+        "typedef unsigned short Width; extern int first[]; "
+        "int first[1 + sizeof(Width)], next[sizeof first / sizeof first[0]] = {4, 6}; "
+        "typedef int Copy[sizeof(next) / sizeof(int)]; extern int first[3ULL];";
+    const auto scoped = pp::preprocess(session, computed, file);
+    const auto shapes = analyze(scoped.region);
+    check(scoped.diags.empty() && shapes && shapes->objects.size() == 2 && shapes->array_aliases.size() == 1, computed);
+    if (shapes && shapes->objects.size() == 2 && shapes->array_aliases.size() == 1) {
+      const auto& first = shapes->objects[0];
+      const auto& next = shapes->objects[1];
+      check(first.type == fixed && next.type == fixed && in.canonical(shapes->array_aliases[0].type) == fixed &&
+            first.first_bound && first.first_tentative == first.first_bound &&
+            scoped.region.site(first.first_token).offset == computed.find("first[]") &&
+            scoped.region.site(*first.first_bound).offset == computed.find("first[1") &&
+            next.first_bound == next.first_token && next.initializer &&
+            scoped.region.site(next.initializer->definition_token).offset == computed.find("next["),
+            "retain the first explicit extent and normalize object and alias bounds to the same size_t");
+      if (next.initializer && next.initializer->value != ast::ConstId::none &&
+          in.values.is<ast::VAggregate>(next.initializer->value)) {
+        const auto value = in.values.get<ast::VAggregate>(next.initializer->value);
+        const auto elements = in.seqs.elements(value.elems);
+        check(value.type == fixed && elements.size() == 3 && elements[0] == ast::int_value(in, target, int_type, 4) &&
+              elements[1] == ast::int_value(in, target, int_type, 6) &&
+              elements[2] == ast::int_value(in, target, int_type, 0),
+              "the computed array bound includes a zero-filled tail");
+      } else {
+        check(false, "retain the initialized array payload");
+      }
+    }
     // N3096 §§6.2.2, 6.7 and 6.9.2. Each declarator starts from the
     // common specifiers and inherits linkage and prior bounds by name.
     constexpr std::string_view mixed =
@@ -2522,6 +2570,8 @@ void file_scope_tentative_int_arrays() {
     struct FixedCase { std::string_view text; Tentative tentative; };
     for (const auto& [text, tentative] : std::array{
              FixedCase{"int rows[3];", Tentative::first},
+             FixedCase{"int rows[1+2];", Tentative::first},
+             FixedCase{"int rows[]; extern int rows[1 ? 3U : 1 / 0]; int rows[3];", Tentative::first},
              FixedCase{"int rows[3U]; int rows[0x3ULL];", Tentative::first},
              FixedCase{"int rows[]; extern int rows[3];", Tentative::first},
              FixedCase{"extern int rows[3]; int rows[];", Tentative::last},
@@ -2585,6 +2635,7 @@ void file_scope_tentative_int_arrays() {
     const auto table = ast::array_of(in, target, word, three);
     for (const std::string_view text : {
              "static const unsigned short rows[3];",
+             "static const unsigned short rows[1+2];",
              "typedef unsigned short int Word; typedef Word Slot; static const Slot rows[0x3U]; "
              "static const unsigned short rows[03];",
              "typedef const unsigned short Word; static Word rows[3ULL]; static const Word rows[3];"}) {
@@ -2607,7 +2658,7 @@ void file_scope_tentative_int_arrays() {
 
     // Frontend only. Two declarations share the same 256 MiB of dense
     // storage. The first additional element exceeds the TU budget.
-    constexpr std::string_view full = "static const unsigned short a[134217728];\n"
+    constexpr std::string_view full = "static const unsigned short a[1ULL << 27];\n"
                                       "static const unsigned short a[134217728];\n";
     const auto at_limit = pp::preprocess(session, full, file);
     const auto fits = analyze(at_limit.region);
@@ -2621,7 +2672,7 @@ void file_scope_tentative_int_arrays() {
           over_limit.region.site(exhausted.error().at.offset).offset == excess.rfind('1'),
           "diagnose the first bound exceeding the cumulative dense storage budget");
 
-    constexpr std::string_view conflict = "extern int rows[]; extern int rows[2]; int rows[2U]; int rows[3];";
+    constexpr std::string_view conflict = "extern int rows[]; extern int rows[1+1]; int rows[2U]; int rows[1+2];";
     const auto conflict_source = pp::preprocess(session, conflict, file);
     const auto bad_bounds = analyze(conflict_source.region);
     const auto* bound_error = bad_bounds ? nullptr : std::get_if<Problem>(&bad_bounds.error().failure);
@@ -2631,13 +2682,19 @@ void file_scope_tentative_int_arrays() {
               conflict.find("rows", conflict.find(';')), "cite the first declaration that supplied a bound");
 
     for (const auto& [text, token, expected] : std::array{
-             std::tuple{std::string_view{"static const unsigned short rows[1+2];"}, std::string_view{"+"},
-                        Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"static const unsigned short rows[1-2];"}, std::string_view{"1-2"},
+                        Problem::invalid_object_array_bound},
              std::tuple{std::string_view{"static const unsigned short rows[18446744073709551615ULL];"},
                         std::string_view{"1844"}, Problem::object_array_bound_too_large},
              std::tuple{std::string_view{"int rows[0];"}, std::string_view{"0"}, Problem::invalid_object_array_bound},
-             std::tuple{std::string_view{"int rows[-1];"}, std::string_view{"-"}, Problem::unsupported_object_array_bound},
-             std::tuple{std::string_view{"int rows[1+2];"}, std::string_view{"+"}, Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"int rows[-1];"}, std::string_view{"-"}, Problem::invalid_object_array_bound},
+             std::tuple{std::string_view{"int rows[2 - 2];"}, std::string_view{"2 -"}, Problem::invalid_object_array_bound},
+             std::tuple{std::string_view{"int n, rows[n];"}, std::string_view{"n]"},
+                        Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"int rows[sizeof later]; int later;"}, std::string_view{"later]"},
+                        Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"extern int data[]; int rows[sizeof data]; int data[3];"},
+                        std::string_view{"data]"}, Problem::unsupported_object_array_bound},
              std::tuple{std::string_view{"int rows[18446744073709551615ULL];"}, std::string_view{"1844"},
                         Problem::object_array_bound_too_large},
          }) {
