@@ -1,5 +1,6 @@
 import std;
 import ycxx.ast;
+import ycxx.ir;
 import ycxx.lex;
 import ycxx.obj;
 import ycxx.obj.elf;
@@ -120,6 +121,60 @@ void edit_sizeof_header() {
         "restoring the original alias recovers the same native object in warm and fresh sessions");
 }
 
+// N3096 §§6.3.1.3 and 6.5.4. Only the cast depends on the header.
+// The function signature and every token in the body stay unchanged.
+void edit_cast_header() {
+  constexpr auto root = "#include \"number.h\"\nint convert(int n) { return (Total)n; }\n";
+  constexpr auto path = "/c23-alias/cast.c";
+  constexpr auto byte = "typedef unsigned char Base; typedef Base Total;\n";
+  constexpr auto word = "typedef unsigned short Base; typedef Base Total;\n";
+  pl::Session warm;
+  source(warm, consumer, path, root);
+  header(warm, byte);
+  const auto initial = object_bytes(warm);
+  check(initial && return_type(warm) == ast::Builtin::int_, "emit a cast through a chained header typedef");
+  header(warm, "typedef const unsigned char Base; typedef Base Total;\n");
+  check(initial && object_bytes(warm) == initial, "top-level qualification leaves the integer conversion unchanged");
+  header(warm, word);
+  const auto wide = object_bytes(warm);
+  pl::Session cold;
+  source(cold, consumer, path, root);
+  header(cold, word);
+  check(initial && wide && initial != wide && object_bytes(cold) == wide && return_type(warm) == ast::Builtin::int_,
+        "changing only the cast destination updates the resident function like a cold compilation");
+  header(warm, "typedef int *Total;\n");
+  const auto& invalid = warm.get<pl::TuFront>(consumer);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().where.ends_with("cast.c:2:30") &&
+        invalid.messages.front().text == "C casts currently support integers and zero cast to void *" &&
+        !object_bytes(warm), "a pointer alias diagnoses the use in the body and invalidates the old object");
+  header(warm, byte);
+  check(initial && object_bytes(warm) == initial, "repairing the typedef restores the initial conversion");
+}
+
+// N3096 §6.5.4 and [expr.cast]. Compare within each language so the
+// alias must lower exactly like its builtin spelling in both frontends.
+void equivalent_casts() {
+  using Standard = ycxx::lex::SourceStandard;
+  for (const auto standard : {Standard::c23, Standard::cxx26}) {
+    const auto lower = [&](std::string_view type) {
+      pl::Session session;
+      pp::Config config;
+      config.standard = standard;
+      config.target = &ast::x86_64_linux;
+      const auto text = std::format("typedef unsigned char Byte; typedef Byte Unit; "
+                                    "int convert(int n) {{ return ({})n * 3; }}", type);
+      session.set_source(consumer, standard == Standard::c23 ? "cast.c" : "cast.cpp", text, "cast.o", {}, config);
+      const auto& unit = session.get<pl::TuUnit>(consumer);
+      if (unit.front_failed || unit.functions.size() != 1) return std::string{};
+      const auto& ir = session.get<pl::FunctionIr>({consumer, unit.functions.front().entity});
+      return ir.body && !ir.error && ycxx::ir::verify(*ir.body) ? pl::FunctionIr::show(ir) : std::string{};
+    };
+    const auto builtin = lower("unsigned char");
+    check(!builtin.empty() && lower("Unit") == builtin, "a typedef cast and builtin cast have identical L1");
+  }
+}
+
 // N3096 §§6.2.7, 6.5.2.2 and 6.7.6.3. A header-only change
 // modifies both the argument conversion and the incoming result ABI.
 void edit_narrow_prototype() {
@@ -202,6 +257,8 @@ void edit_pointer_header() {
 int main() {
   edit_header();
   edit_sizeof_header();
+  edit_cast_header();
+  equivalent_casts();
   edit_pointer_header();
   edit_narrow_prototype();
   return ycxx::unit::result("pipeline.c23_typedef_chain");

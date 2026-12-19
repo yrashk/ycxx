@@ -107,6 +107,10 @@ def run_one(case, root, compiler, timeout, compatibility, emulator):
                 result = transcript.run(phase, command, cwd=work, timeout=timeout)
             statuses[phase] = result.status
             verdict = status_for(result, phase)
+            if phase == 'run' and result.lifecycle_error:
+                return {'verdict': 'lifecycle-error', 'evidence': 'lifecycle-error',
+                        'output_matches': actual == expected, 'exit_status': statuses,
+                        'transcript': transcript.output()}
             if phase == 'run' and len(actual) > len(expected):
                 # The limit may have killed the process. Preserve the
                 # actual exit status independently of the byte mismatch.

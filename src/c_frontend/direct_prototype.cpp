@@ -77,8 +77,8 @@ public:
         if (!parameter.array) continue;
         const auto open = parameter.array->open;
         const auto bound = tokens_[open - first_token_ + 1].kind;
-        // An omitted bound needs no evaluation before parameter adjustment.
-        if (bound == Tk::r_square) continue;
+        // Neither omitted nor literal bounds require evaluation on entry.
+        if (bound == Tk::r_square || bound == Tk::int_lit) continue;
         if (bound == Tk::star)
           return failure(PrototypeProblem::star_array_parameter_definition, open + 1);
         return failure(PrototypeProblem::unsupported_array_parameter_definition, open);
@@ -120,6 +120,10 @@ private:
       if (in_.canonical(prior->second.type) != ast::builtin(in_, ast::Builtin::int_))
         return failure(PrototypeProblem::unsupported_array_bound_parameter_type, token(), prior->second.token);
       bound = prior->second.token;
+      ++pos_;
+    } else if (kind() == Tk::int_lit) {
+      // The translation unit owns the literal table and target. Keep the
+      // written token in the range for validation before binding the name.
       ++pos_;
     } else if (kind() == Tk::kw_static || kind() == Tk::kw_const || kind() == Tk::kw_volatile ||
                restrict_qualifier(kind())) {

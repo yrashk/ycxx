@@ -2725,6 +2725,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Check preprocessing acceptance without diagnostic pattern matching.**
+  Require a single literal no-diagnostics comment and a successful reference
+  run with empty stderr. Leave recipes that require diagnostic wording
+  unsupported under DECISIONS §2.4. Learned on #3426.
+
+- **Validate external test operands in their original positions.** Removing
+  `%s` before checking a Clang invocation made `-o %s -` look like the
+  allowed `-o -`. Check the operand before substituting the authenticated
+  input. Learned on #3426.
+
 - **Make a mixed-language peer test prove both language modes.** A C23 companion can check
   `__STDC_VERSION__` and `__cplusplus` before exporting an ordinary C symbol. Give its C++
   companion the same filename stem and call both functions to expose peer object overwrites.
@@ -2882,6 +2892,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep objects and executables in the temporary directory and pass source paths
     from the fixture directory.
   - Learned on #2712.
+
+- **Preprocessed source can resemble a diagnostic.** A C23 external test's expanded text can
+  contain a file-and-line error spelling. Use the compiler's stderr to classify a rejected
+  preprocessing request. Keep stdout and the exact upstream options in the transcript. Separate
+  header-version disagreements from core language results when recording the case. Learned on
+  #3426.
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
   bug was silent: a class with virtual bases dropped its virtual bases' empty subobjects as a

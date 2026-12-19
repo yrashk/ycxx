@@ -7,6 +7,7 @@ import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
 import ycxx.sema.binary_operator;
+import ycxx.sema.closed_predicate;
 import ycxx.sema.integer_literal;
 import ycxx.stack;
 
@@ -28,17 +29,10 @@ std::optional<ast::u64> array_bound_literal(const ast::Target& target, const pp:
   return literal.value;
 }
 
-bool admitted_array_element(const ast::Interners& in, ast::QualType element) {
-  const auto b = ast::builtin_of(in, element);
-  return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
-         (b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int ||
-          b == ast::Builtin::char_ || b == ast::Builtin::unsigned_char);
-}
-
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
   if (!ast::is_pointer(in, type) || !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_)) return false;
   const auto element = ast::pointee_of(in, type);
-  return admitted_array_element(in, element) ||
+  return admitted_integer_object(in, element) ||
          (ast::is_void(in, element) && sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_));
 }
 
@@ -133,7 +127,7 @@ public:
       if (ast::kind_of(node) == ast::Nodes::index_of<ast::ScalarAssign>()) return result;
       return failure_at(begin, IntExpressionProblem::invalid_update_target);
     }
-    constant_ = use == ExpressionUse::integer_constant;
+    constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::constant_prefix;
     if (use == ExpressionUse::integer_call || use == ExpressionUse::discarded_call) {
       if (kind() != Tk::identifier || pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::l_paren)
         return failure(IntExpressionProblem::expected_expression);
@@ -147,12 +141,23 @@ public:
       return result;
     }
     const auto begin = pos_;
-    auto expr = stop_at_comma ? assignment(depth) : comma_expression(depth);
+    // N3096 §6.6. A constant-expression ends at the conditional level.
+    // Leave even a stray '=' for the caller's delimiter diagnostic.
+    auto expr = use == ExpressionUse::constant_prefix ? expression(depth)
+              : stop_at_comma ? assignment(depth) : comma_expression(depth);
     if (!expr) return expr;
-    if (!complete()) return invalid_continuation();
+    if (has_constant_comma_) {
+      if (const auto at = evaluated_comma(builder_.commit(expr->node), begin))
+        return failure_at(*at, IntExpressionProblem::unsupported_infix_operator);
+    }
+    // The conditional parser consumes its own colons, including nested
+    // selections. The caller checks the following ':' or ']'.
+    if (use != ExpressionUse::constant_prefix && !complete()) return invalid_continuation();
     const auto destination = calls_ ? calls_->destination : std::nullopt;
     if (destination && ast::is_pointer(in_, *destination))
       return pointer_store_value(*expr, *destination, begin);
+    if (destination && boolean_destination(*destination))
+      return IntExpression{integer_store_value(in_, builder_, *expr, *destination), ast::without_cv(*destination)};
     if (is_nullptr(*expr))
       return failure_at(*expr->literal_token, IntExpressionProblem::unsupported_literal_type);
     if (use == ExpressionUse::scalar_condition) {
@@ -245,6 +250,12 @@ private:
     return builder_.add(ast::builtin_conversion(from.node, kind, to), builder_.width(from.node));
   }
 
+  // N3096 §§6.3.1.2, 6.5.16.1. Among integer destinations, only
+  // bool accepts an object pointer or nullptr by assignment conversion.
+  bool boolean_destination(ast::QualType type) const {
+    return ast::builtin_of(in_, type) == ast::Builtin::bool_;
+  }
+
   bool is_nullptr(const IntExpression& value) const {
     return value.literal_token && region_.tokens[*value.literal_token].kind == Tk::kw_nullptr;
   }
@@ -283,7 +294,7 @@ private:
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
     };
     const u32 begin = pos_;
-    if (constant_ || !calls_ || !calls_->lookup)
+    if ((constant_ && !unevaluated_) || !calls_ || !calls_->lookup)
       return failure(IntExpressionProblem::unsupported_nested_call);
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
     if (calls_->hidden && (*calls_->hidden)(name)) return fail(begin, unsupported_designator);
@@ -329,7 +340,9 @@ private:
             case E::nested_too_deeply:
             case E::invalid_assignment_target:
             case E::invalid_pointer_compound:
+            case E::invalid_pointer_conditional:
             case E::invalid_pointer_order:
+            case E::invalid_boolean_pointer_compound:
             case E::invalid_update_target:
             case E::expected_generic_open_paren:
             case E::expected_generic_comma:
@@ -367,9 +380,11 @@ private:
             return fail(at, discarded_pointer_qualifiers);
           value = convert_pointer(argument, param);
         } else {
-          if (is_nullptr(argument)) return fail(*argument.literal_token, nullptr_requires_pointer);
-          if (ast::is_pointer(in_, argument.type))
-            return fail(at, region_.tokens[at].kind == Tk::amp ? incompatible_address_argument : unsupported_argument);
+          if (!boolean_destination(param)) {
+            if (is_nullptr(argument)) return fail(*argument.literal_token, nullptr_requires_pointer);
+            if (ast::is_pointer(in_, argument.type))
+              return fail(at, region_.tokens[at].kind == Tk::amp ? incompatible_address_argument : unsupported_argument);
+          }
           value = integer_store_value(in_, builder_, argument, param);
         }
         args.push_back({value, at - begin});
@@ -405,7 +420,7 @@ private:
     using enum IntExpressionProblem;
     const u32 begin = pos_;
     BuiltinSpecifiers specs;
-    while (specs.add(kind(), pos_, calls_ ? calls_->lookup_typedef : std::nullopt)) ++pos_;
+    type_specifiers(specs, pos_);
     const auto resolved = specs.resolve(in_);
     if (!resolved) return std::unexpected(IntExpressionError{resolved.error().token, invalid_generic_type});
     if (!*resolved || kind() == Tk::star || kind() == Tk::l_square || kind() == Tk::l_paren)
@@ -500,7 +515,7 @@ private:
         // N3096 §6.6/8. Only an unevaluated sizeof operand can use
         // the type of a visible object in the closed integer subset.
         if (constant_ && !unevaluated_) return failure(unresolved_identifier);
-        if (constant_ && (!calls_ || !calls_->lookup_object)) return failure(unsupported_identifier_operand);
+        if (constant_ && !resolve_ && (!calls_ || !calls_->lookup_object)) return failure(unsupported_identifier_operand);
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
         // N3096 §6.3.2.1. Completed arrays decay here. Scalar objects
         // remain designators until the surrounding operator is known.
@@ -509,7 +524,7 @@ private:
           if (slot && *slot < calls_->locals.size()) {
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
-            if (ast::is_array(in_, type) && local.decl != ast::NodeId::none)
+            if (ast::is_array(in_, type) && (unevaluated_ || local.decl != ast::NodeId::none))
               return array_identifier(int_local_designator(builder_, type, *slot).node, type);
             // A scalar is in scope in its own initializer. sizeof needs
             // its type even where an evaluated read would be rejected.
@@ -527,9 +542,9 @@ private:
             return failure(index.error());
           const auto object = (*calls_->lookup_object)(name);
           if (!object) return failure(unresolved_identifier);
-          // Type-check file-scope arrays in unevaluated operands only.
-          // sizeof_value checks completeness after grouping or subscripting.
-          if (unevaluated_ && ast::is_array(in_, object->info.type))
+          // N3096 §6.3.2.1/3. File and block arrays use the same decay.
+          // sizeof_value still checks the source-point bound before decay.
+          if (ast::is_array(in_, object->info.type))
             return array_identifier(builder_.add(*object, 1), object->info.type);
           if (!admitted_integer_object(in_, object->info.type)) return failure(unsupported_identifier_operand);
           ++pos_;
@@ -592,9 +607,10 @@ private:
       case Tk::kw_nullptr: {
         if (constant_ && !unevaluated_) return failure(unsupported_literal_type);
         // N3096 §6.4.4.5/4, N3220 §6.4.4.6/4.
-        const auto type = ast::builtin(in_, ast::Builtin::nullptr_t);
-        const auto node = builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0},
-                                                    in_.intern_value(ast::VNullptr{})}, 1);
+        sema::Types types(in_, target_);
+        sema::Values values(in_, types);
+        const auto type = types.builtin(ast::Builtin::nullptr_t);
+        const auto node = builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, values.null_pointer(type)}, 1);
         return IntExpression{node, type, ast::ValueCategory::prvalue, std::nullopt, pos_++};
       }
       case Tk::float_lit: return failure(unsupported_literal_type);
@@ -614,19 +630,39 @@ private:
     return {convert_int_expression(builder_, {node, bool_type}, type), type};
   }
 
+  // N3096 §§6.5.9, 6.5.15. Convert a null constant before joining
+  // pointees: (void *)0 paired with int * produces int *, unlike a
+  // variable of type void *. At least one operand must be a pointer.
+  bool convert_null_operand(IntExpression& left, IntExpression& right) {
+    const bool lp = ast::is_pointer(in_, left.type);
+    const bool rp = ast::is_pointer(in_, right.type);
+    if (lp && rp && !left.literal_token && !right.literal_token) return true;
+    const bool on_right = lp && (!rp || right.literal_token);
+    auto& constant = on_right ? right : left;
+    const auto converted = null_pointer(constant, ast::without_cv(on_right ? left.type : right.type));
+    if (!converted) return false;
+    constant = *converted;
+    return true;
+  }
+
+  // Both operands have undergone lvalue conversion and the operator has
+  // checked compatibility (only equality and ?: permit mixed void/object).
+  ast::QualType common_pointer(ast::QualType left, ast::QualType right) {
+    if (left == right) return left;
+    const auto a = ast::pointee_of(in_, left);
+    const auto b = ast::pointee_of(in_, right);
+    const auto element = ast::is_void(in_, a) ? a : b;
+    return ast::pointer_to(in_, ast::with_cv(ast::with_cv(element, ast::cv_of(a)), ast::cv_of(b)));
+  }
+
   // N3096 §§6.5.6, 6.5.8–9. The caller has checked the operand pair.
   IntExpression pointer_binary(IntExpression left, IntExpression right, ast::BinaryOp op, u32 begin, u32 right_at) {
     left = pointer_value(left);
     right = pointer_value(right);
     const bool difference = op == ast::BinaryOp::sub && ast::is_pointer(in_, right.type);
     const bool comparison = op != ast::BinaryOp::add && op != ast::BinaryOp::sub;
-    auto pointer_type = ast::is_pointer(in_, left.type) ? left.type : right.type;
-    if (comparison && left.type != right.type) {
-      const auto a = ast::pointee_of(in_, left.type);
-      const auto b = ast::pointee_of(in_, right.type);
-      const auto element = ast::is_void(in_, a) ? a : b;
-      pointer_type = ast::pointer_to(in_, ast::with_cv(ast::with_cv(element, ast::cv_of(a)), ast::cv_of(b)));
-    }
+    const auto pointer_type = comparison ? common_pointer(left.type, right.type)
+                            : ast::is_pointer(in_, left.type) ? left.type : right.type;
     const auto operand = [&](IntExpression expr) {
       if (difference) return expr.node;
       return ast::is_pointer(in_, expr.type) ? convert_pointer(expr, pointer_type)
@@ -719,12 +755,19 @@ private:
     return integer_literal(target_.size_type, layout->size, pos_ - begin);
   }
 
+  // N3096 §§6.7.7–8. A type-name in sizeof, _Generic or a cast observes the
+  // same ordinary identifier scope. Leave a hidden typedef unconsumed.
+  void type_specifiers(BuiltinSpecifiers& specs, u32& next) {
+    const auto lookup = calls_ ? calls_->lookup_typedef : std::nullopt;
+    while (next < end_ && specs.add(region_.tokens[next].kind, next, lookup)) ++next;
+  }
+
   Expression sizeof_type(u32& depth, BuiltinSpecifiers& specs) {
     using enum IntExpressionProblem;
     const u32 begin = pos_;
     const u32 type_at = begin + 2;
     pos_ = type_at + 1;  // The lookahead already consumed the first specifier.
-    while (specs.add(kind(), pos_, calls_ ? calls_->lookup_typedef : std::nullopt)) ++pos_;
+    type_specifiers(specs, pos_);
     const auto type = specs.resolve(in_);
     if (!type) return failure_at(type.error().token, invalid_sizeof_type);
     if (!*type) return failure(invalid_sizeof_type);
@@ -773,20 +816,22 @@ private:
         BuiltinSpecifiers specs;
         u32 next = pos_ + 1;
         using enum IntExpressionProblem;
-        while (next < end_ && specs.add(region_.tokens[next].kind, next)) {
-          if (specs.qualifiers() != ast::Cv::none) return failure_at(next, unsupported_body_int_cast_type);
-          ++next;
-        }
+        type_specifiers(specs, next);
         if (next == pos_ + 1) break;
         const auto type = specs.resolve(in_);
         if (!type) return failure_at(type.error().token, unsupported_body_int_cast_type);
         if (!*type) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
-        auto destination = **type;
-        if (ast::is_void(in_, destination) && next < end_ && region_.tokens[next].kind == Tk::star) {
+        auto destination = in_.canonical(**type);
+        if (destination == ast::builtin(in_, ast::Builtin::void_) && next < end_ &&
+            region_.tokens[next].kind == Tk::star) {
           destination = ast::pointer_to(in_, destination);
           ++next;
-        } else if (!ast::is_integral(*ast::builtin_of(in_, destination))) {
-          return failure_at(pos_ + 1, unsupported_body_int_cast_type);
+        } else {
+          const auto base = ast::builtin_of(in_, destination);
+          if (!base || !ast::is_integral(*base)) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
+          // The cast produces an integer value, never a qualified lvalue
+          // (N3096 §§6.3.2.1, 6.5.4). Keep the written extent below.
+          destination = ast::without_cv(destination);
         }
         if (next == end_ || region_.tokens[next].kind != Tk::r_paren) {
           if (next < end_ && (region_.tokens[next].kind == Tk::star || region_.tokens[next].kind == Tk::l_square))
@@ -828,7 +873,7 @@ private:
         // N3096 §6.5.3.2/1,3. Keep the qualified lvalue under &. Shared
         // address lowering of *p returns p, so neither &*p nor &a[i]
         // accesses storage, even for null p or a one-past subscript.
-        if (operand->category != ast::ValueCategory::lvalue || !admitted_array_element(in_, operand->type))
+        if (operand->category != ast::ValueCategory::lvalue || !admitted_integer_object(in_, operand->type))
           return failure_at(operand_at, IntExpressionProblem::unsupported_address_operand);
         const auto type = ast::pointer_to(in_, operand->type);
         const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
@@ -836,7 +881,8 @@ private:
         operand = IntExpression{builder_.add(address, pos_ - at), type};
         continue;
       }
-      if (is_nullptr(*operand))
+      const bool boolean_cast = cast && boolean_destination(casts.back().type);
+      if (is_nullptr(*operand) && !boolean_cast)
         return failure_at(*operand->literal_token, IntExpressionProblem::unsupported_literal_type);
       if (!cast && region_.tokens[at].kind == Tk::kw_sizeof) {
         operand = sizeof_value(operand->array_type.value_or(operand->type), at, operand_at);
@@ -850,7 +896,7 @@ private:
         operand = dereference(*operand, at, operand_at - at);
         continue;
       }
-      if (pointer && region_.tokens[at].kind != Tk::exclaim)
+      if (pointer && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
         return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
       if (cast) {
         const auto type = casts.back().type;
@@ -872,8 +918,7 @@ private:
         }
         // N3096 §§6.3.1.2–3. Test bool in the full source width. Signed
         // narrowing uses the same low-bit policy as return conversion.
-        const auto conversion = type == ast::builtin(in_, ast::Builtin::bool_)
-                                    ? ast::ConversionKind::boolean : ast::ConversionKind::integral;
+        const auto conversion = boolean_cast ? ast::ConversionKind::boolean : ast::ConversionKind::integral;
         const auto node = scalar_conversion(builder_, *operand, type, conversion, operand_at - at);
         operand = IntExpression{node, type};
         continue;
@@ -944,11 +989,23 @@ private:
         value = pointer_store_value(*value, type, rhs);
         if (!value) return value;
         converted = value->node;
+      } else if (target.op == A::add && boolean_destination(type) && ast::is_pointer(in_, value->type) &&
+                 !ast::is_void(in_, ast::pointee_of(in_, value->type))) {
+        // N3096 §6.5.16.2/1 excludes a pointer RHS here. Both peers
+        // apply /4 despite that constraint. For b += p the old bool is
+        // the offset. Only the resulting pointer converts back to bool.
+        if (!calls_ || calls_->compatibility == ast::Compatibility::spec)
+          return failure_at(target.operator_at, invalid_boolean_pointer_compound);
+        const auto base = pointer_value(*value);
+        computation = base.type;
+        converted = base.node;
       } else {
         if (pointer && (is_nullptr(*value) || ast::is_pointer(in_, value->type)))
           return failure_at(target.operator_at, invalid_pointer_compound);
-        if (is_nullptr(*value)) return failure_at(*value->literal_token, unsupported_literal_type);
-        if (ast::is_pointer(in_, value->type)) return failure_at(rhs, unsupported_identifier_operand);
+        if (target.op != A::assign || !boolean_destination(type)) {
+          if (is_nullptr(*value)) return failure_at(*value->literal_token, unsupported_literal_type);
+          if (ast::is_pointer(in_, value->type)) return failure_at(rhs, unsupported_identifier_operand);
+        }
         if (target.op == A::assign) {
           converted = integer_store_value(in_, builder_, *value, type);
         } else if (pointer) {
@@ -978,9 +1035,7 @@ private:
     const auto begin = pos_;
     auto left = assignment(depth);
     while (left && kind() == Tk::comma) {
-      // N3096 §6.6/3. The closed subset admits comma only in a
-      // statically unevaluated sizeof operand.
-      if (constant_ && !unevaluated_) return failure(IntExpressionProblem::unsupported_infix_operator);
+      if (constant_ && !unevaluated_) has_constant_comma_ = true;
       const auto comma = pos_++;
       if (kind() == Tk::comma) return failure(IntExpressionProblem::expected_expression);
       u32 right_depth = 0;
@@ -1002,6 +1057,48 @@ private:
       left = IntExpression{builder_.add(sequence, pos_ - begin), type};
     }
     return left;
+  }
+
+  // N3096 §6.6/3. Check eligibility after type checking and selection
+  // of generic associations. Commit the closed tree once, even for wide
+  // expressions. Only the shared evaluator can prove an arm is skipped.
+  // An explicit stack also keeps the walk off the recursive parse path.
+  std::optional<u32> evaluated_comma(ast::NodeId root, u32 begin) {
+    const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
+    std::vector<ast::Child> work{{root, begin}};
+    std::optional<u32> first;
+    while (!work.empty()) {
+      const auto [id, at] = work.back();
+      work.pop_back();
+      if (first && at >= *first) continue;
+      const ast::Red node(in_.ast, id, at);
+      const auto visit = [&](ast::Child child) { work.push_back({child.id, at + child.at}); };
+      const auto truth = [&](ast::Child test) {
+        return sema::evaluate_closed_predicate(in_, target_, mode, test.id, {{}, at + test.at});
+      };
+      if (node.is<ast::Conditional>()) {
+        const auto branch = node.get<ast::Conditional>();
+        visit(branch.condition);
+        const auto taken = truth(branch.condition);
+        if (!taken || *taken) visit(branch.then_);
+        if (!taken || !*taken) visit(branch.else_);
+      } else if (node.is<ast::OrderedBinary>()) {
+        const auto op = node.get<ast::OrderedBinary>();
+        visit(op.lhs);
+        if (op.op == ast::OrderedOp::comma) {
+          const auto comma = at + op.rhs.at - 1;
+          if (!first || comma < *first) first = comma;
+        } else if (op.op == ast::OrderedOp::logical_and || op.op == ast::OrderedOp::logical_or) {
+          const auto left = truth(op.lhs);
+          if (!left || *left == (op.op == ast::OrderedOp::logical_and)) visit(op.rhs);
+        } else {
+          visit(op.rhs);
+        }
+      } else {
+        node.for_each_child([&](const ast::Red& child) { work.push_back({child.id(), child.offset()}); });
+      }
+    }
+    return first;
   }
 
   Expression expression(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
@@ -1038,14 +1135,25 @@ private:
     if (!else_expr) return else_expr;
     depth = 1 + std::max({depth, then_depth, else_depth});
     if (depth > max_depth) return failure_at(question, nested_too_deeply);
-    if (is_nullptr(condition) || is_nullptr(*then_expr) || is_nullptr(*else_expr))
+    if (is_nullptr(condition)) return failure_at(question, unsupported_infix_operator);
+    const bool pointers = ast::is_pointer(in_, then_expr->type) || ast::is_pointer(in_, else_expr->type);
+    if (pointers) {
+      if (!convert_null_operand(*then_expr, *else_expr) ||
+          !matching_pointees(ast::pointee_of(in_, then_expr->type), ast::pointee_of(in_, else_expr->type)))
+        return failure_at(question, invalid_pointer_conditional);
+      *then_expr = pointer_value(*then_expr);
+      *else_expr = pointer_value(*else_expr);
+    } else if (is_nullptr(*then_expr) || is_nullptr(*else_expr)) {
       return failure_at(question, unsupported_infix_operator);
-    if (ast::is_pointer(in_, then_expr->type)) return failure_at(then_at, unsupported_identifier_operand);
-    if (ast::is_pointer(in_, else_expr->type)) return failure_at(else_at, unsupported_identifier_operand);
-    const auto type = *ast::usual_arithmetic(in_, target_, then_expr->type, else_expr->type);
+    }
+    const auto type = pointers ? common_pointer(then_expr->type, else_expr->type)
+                               : *ast::usual_arithmetic(in_, target_, then_expr->type, else_expr->type);
+    const auto arm = [&](IntExpression value) {
+      return pointers ? convert_pointer(value, type) : convert_int_expression(builder_, value, type);
+    };
     const auto test = scalar_truth_value(builder_, condition, ast::builtin(in_, ast::Builtin::bool_));
-    const auto true_value = convert_int_expression(builder_, *then_expr, type);
-    const auto false_value = convert_int_expression(builder_, *else_expr, type);
+    const auto true_value = arm(*then_expr);
+    const auto false_value = arm(*else_expr);
     const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
     const auto node = builder_.add(ast::Conditional{info, {test, 0}, {true_value, then_at - begin},
                                                    {false_value, else_at - begin}}, pos_ - begin);
@@ -1069,20 +1177,13 @@ private:
         return std::unexpected(IntExpressionError{right_at - 1, IntExpressionProblem::nested_too_deeply});
       bool lp = ast::is_pointer(in_, left->type);
       bool rp = ast::is_pointer(in_, right->type);
-      // Convert only after parsing the complete tighter operand. A written
-      // (void *)0 remains a null constant even when both operands now have
-      // pointer type (N3096 §6.5.9, N3220 §6.5.10).
-      if (op->precedence == BinaryPrecedence::equality &&
-          (lp != rp || (lp && rp && (left->literal_token || right->literal_token)))) {
-        const bool on_right = lp && (!rp || right->literal_token);
-        auto& constant = on_right ? *right : *left;
-        const auto converted = null_pointer(constant, ast::without_cv(on_right ? left->type : right->type));
-        if (!converted) {
+      if (op->precedence == BinaryPrecedence::equality && (lp || rp)) {
+        if (!convert_null_operand(*left, *right)) {
+          const auto& constant = lp ? *right : *left;
           if (constant.literal_token)
             return failure_at(*constant.literal_token, IntExpressionProblem::nonzero_pointer_comparison);
-          return failure_at(on_right ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
+          return failure_at(lp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
         }
-        constant = *converted;
         lp = rp = true;
       }
       if (is_nullptr(*left) || is_nullptr(*right))
@@ -1144,6 +1245,7 @@ private:
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
+  bool has_constant_comma_ = false;
   bool constant_ = false;
   bool unevaluated_ = false;
   u32 effects_ = 0;
@@ -1174,6 +1276,18 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
   const auto value = parser.run(use, true);
   if (!value) return std::unexpected(value.error());
   return CommaOperand{*value, parser.next()};
+}
+
+std::expected<ast::ConstId, sema::PredicateError> integer_constant_value(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility,
+    ast::Builder& builder, IntExpression expression, ast::QualType destination, ast::Loc begin) {
+  const auto type = ast::without_cv(destination);
+  // A literal needs only the shared integer conversion. In a computed
+  // expression unary minus (including -1u) runs before any widening.
+  if (ast::kind_of(expression.node) == ast::Nodes::index_of<ast::Literal>())
+    return ast::convert_integral(in, target, builder.get<ast::Literal>(expression.node).value, type);
+  const auto converted = integer_store_value(in, builder, expression, type);
+  return sema::evaluate_closed_integer(in, target, compatibility, type, builder.commit(converted), begin);
 }
 
 ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder, IntExpression value,
