@@ -1735,6 +1735,74 @@ int main() {
           "execute the iteration store after the body and loop back to the condition");
   }
 
+  // N3096 §§6.3.2.1–2 and 6.8.3. Discarding an integer expression
+  // retains the same value computation as returning it, including a read
+  // of a bare lvalue. The semicolon belongs only to the statement.
+  for (const auto operand : {"n", "17", "'x'", "!n", "~n", "+n", "-n", "2 * n", "(int)n",
+                             "sizeof n == sizeof(int)", "&n == &n", "n && ++n", "n || --n",
+                             "n ? ++n : --n", "(n++, n)"}) {
+    const auto text = std::format("int f(void) {{ int n=2; {0}; return {0}; }}", operand);
+    const auto input = pp::preprocess(text, "discard.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(stmts.size() == 3 && in.ast.is<ast::ExprStmt>(stmts[1].id), text);
+    if (stmts.size() != 3 || !in.ast.is<ast::ExprStmt>(stmts[1].id)) continue;
+    const auto expr = in.ast.get<ast::ExprStmt>(stmts[1].id).expr;
+    const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
+    const auto returned = in.ast.get<ast::Return>(stmts[2].id).value;
+    check(expr.at == 0 && discard.conversion == ast::ConversionKind::to_void &&
+          ast::is_void(in, discard.info.type) && discard.operand.at == 0 && discard.operand.id == returned.id &&
+          in.ast.width(expr.id) == in.ast.width(returned.id) && in.ast.width(stmts[1].id) == in.ast.width(expr.id) + 1,
+          text);
+  }
+
+  // N3096 §§6.5.13–15, 6.5.17 and 6.8.5.3. The middle arm owns its
+  // value comma. The outer comma sequences two discarded expressions.
+  {
+    constexpr std::string_view text =
+        "int f(void) { int i=2; int n=0; for (i && ++n; i; --i + 1) i ? n++, n : --n, n || ++n; return n; }";
+    const auto input = pp::preprocess(text, "discard-loop.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      const auto loop = in.ast.get<ast::For>(stmts[2].id);
+      const auto discarded = [&](ast::NodeId id) {
+        const auto cast = in.ast.get<ast::ImplicitConversion>(id);
+        check(cast.conversion == ast::ConversionKind::to_void && ast::is_void(in, cast.info.type) &&
+              cast.operand.at == 0 && in.ast.width(cast.operand.id) == in.ast.width(id), text);
+        return cast.operand.id;
+      };
+      const auto logical = [&](ast::NodeId id, ast::OrderedOp op) {
+        const auto result = in.ast.get<ast::ImplicitConversion>(discarded(id));
+        const auto test = in.ast.get<ast::OrderedBinary>(result.operand.id);
+        const auto rhs = in.ast.get<ast::ImplicitConversion>(test.rhs.id);
+        check(result.conversion == ast::ConversionKind::integral && result.info.type == int_type &&
+              test.op == op && test.rhs.at == 2 && rhs.conversion == ast::ConversionKind::boolean &&
+              in.ast.get<ast::Unary>(rhs.operand.id).op == ast::UnaryOp::pre_inc, text);
+      };
+      logical(in.ast.get<ast::ExprStmt>(loop.init.id).expr.id, ast::OrderedOp::logical_and);
+      const auto step = in.ast.get<ast::Binary>(discarded(loop.increment.id));
+      check(step.op == ast::BinaryOp::add && in.ast.get<ast::Unary>(step.lhs.id).op == ast::UnaryOp::pre_dec &&
+            step.rhs.at == 3 && in.ast.width(loop.increment.id) == 4, text);
+      const auto chain = in.ast.get<ast::OrderedBinary>(in.ast.get<ast::ExprStmt>(loop.body.id).expr.id);
+      check(chain.op == ast::OrderedOp::comma && ast::is_void(in, chain.info.type) && chain.rhs.at == 10, text);
+      logical(chain.rhs.id, ast::OrderedOp::logical_or);
+      const auto choice = in.ast.get<ast::Conditional>(discarded(chain.lhs.id));
+      const auto middle = in.ast.get<ast::OrderedBinary>(choice.then_.id);
+      check(choice.info.type == int_type && choice.then_.at == 2 && choice.else_.at == 7 &&
+            middle.op == ast::OrderedOp::comma && middle.info.type == int_type && middle.rhs.at == 3 &&
+            in.ast.get<ast::Unary>(discarded(middle.lhs.id)).op == ast::UnaryOp::post_inc &&
+            in.ast.get<ast::Unary>(choice.else_.id).op == ast::UnaryOp::pre_dec, text);
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value() &&
+            std::ranges::count(lowered->body.nodes, ir::Op::store, &ir::Node::op) == 7,
+            "keep both initializations and each of the five conditional or sequenced updates once");
+    }
+  }
+
   // N3096 §§6.5.17, 6.8.3, 6.8.5.3. Each comma sequences the
   // complete left operand before the next effect. Only the statement
   // (or the initializer statement) owns a trailing semicolon.
@@ -2070,7 +2138,11 @@ int main() {
   expect_failure("int f(void) { for (; 0; ++1) {} return 0; }", IntReturnBodyProblem::expected_for_step_target, 7);
   expect_failure("int f(void) { for (; 0; absent++) {} return 0; }",
                  IntReturnBodyProblem::unsupported_for_step_target, 6);
-  expect_failure("int f(void) { int i=0; for (; i; --i + 1) {} return i; }",
+  expect_failure("int f(void) { 0 && missing; return 0; }", c23::IntExpressionProblem::unresolved_identifier, 3);
+  expect_failure("int f(void) { int n=0; n && missing; return n; }", c23::IntExpressionProblem::unresolved_identifier, 8);
+  expect_failure("int f(void) { 1 || ; return 0; }", c23::IntExpressionProblem::expected_expression, 3);
+  expect_failure("int f(void) { for (1 ? 2; 0;) {} return 0; }", c23::IntExpressionProblem::expected_conditional_colon, 6);
+  expect_failure("int f(void) { int i=0; for (; i; --i 1) {} return i; }",
                  IntReturnBodyProblem::unexpected_for_step_tail, 13);
   expect_failure("int f(void) { for (int i=0; i; i++) {} return i; }",
                  c23::IntExpressionProblem::unresolved_identifier, 16);
