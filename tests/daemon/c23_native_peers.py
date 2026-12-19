@@ -659,7 +659,7 @@ def check_counters(world, compiler, standard, flags, readelf, status, *, block):
 # N3096 6.5.16.2p1 (#4176) excludes pointer RHS operands. Both peers
 # extend += to convert the sum back to bool. The largest sum is one past.
 BOOL_COMPOUND = """static int check(bool b, const int *p) {
-    bool flags[] = {b, false};
+    bool flags[2] = {}; flags[0] = b;
     int i = 0;
     bool result = (flags[i++] += p);
     if (i != 1 || !result || !flags[0] || flags[1]) return 1;
