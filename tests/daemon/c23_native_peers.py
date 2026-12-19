@@ -51,10 +51,15 @@ typedef _Bool NarrowBool;
 # publish_text and intervening calls. Never write through the mutable
 # pointer or compare addresses of potentially pooled literal objects.
 #
+# N3096 §§6.3.1.2–3, 6.5.2.1, 6.5.6 and 6.5.16.1 (#4168).
+# Exchange interior elements at byte, halfword and doubleword strides.
+# Both neighbors must survive each store. A high bit alone sets the flag.
+#
 # N3096 §§6.3.1.2–3, 6.5.2.2 and 6.8.6.4 (#4107). Each narrow type
 # crosses the boundary in a register and on the stack (AMD64 psABI §3.2.3).
 # Plain char is signed on this target. The true inputs have zero low bytes.
 CALLER = BOOL_TYPE + """int relay(int, int, int, int, int, int, int);
+int exchange_elements(signed char *, short *, unsigned short *, NarrowBool *, long long *);
 int narrow_args(char, signed char, unsigned char, short, unsigned short, NarrowBool,
                 char, signed char, unsigned char, short, unsigned short, _Bool);
 char as_char(int);
@@ -101,6 +106,20 @@ int check_narrow(int high) {
     if (as_byte(high + 251) != 251) return 29;
     if (as_short(-32767) != -32767 || as_unsigned_short(high + 65533) != 65533) return 30;
     if (as_truth(0x100000000UL) != 1 || as_truth(0) != 0) return 31;
+    return 0;
+}
+int check_elements(void) {
+    signed char bytes[] = {11, -127, 13};
+    short halves[] = {21, -30001, 23};
+    unsigned short words[] = {31, 65533, 33};
+    NarrowBool flags[] = {1, 0, 1};
+    long long wide[] = {51, -4294967303LL, 53};
+    if (!exchange_elements(bytes, halves, words, flags, wide)) return 38;
+    if (bytes[0] != 11 || bytes[1] != -99 || bytes[2] != 13) return 39;
+    if (halves[0] != 21 || halves[1] != -21003 || halves[2] != 23) return 40;
+    if (words[0] != 31 || words[1] != 49155 || words[2] != 33) return 41;
+    if (!flags[0] || !flags[1] || !flags[2]) return 43;
+    if (wide[0] != 51 || wide[1] != 8589934601LL || wide[2] != 53) return 44;
     return 0;
 }
 int check_bytes(void) {
@@ -155,6 +174,8 @@ int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
     int keys[] = {-15, -3, -3, -3, -3, 18, 99};
     int narrow = check_narrow(65536);
+    int elements = check_elements();
+    if (elements) return elements;
     int guards = check_guards();
     if (guards) return guards;
     if (narrow) return narrow;
@@ -202,6 +223,17 @@ unsigned long guarded_byte(const unsigned char *p, unsigned long base) {
 }
 int byte_order(unsigned char *a, const unsigned char *b) {
     return (a < b) + 2 * (a <= b) + 4 * (a > b) + 8 * (a >= b);
+}
+int exchange_elements(signed char *bytes, short *halves, unsigned short *words,
+                      NarrowBool *flags, long long *wide) {
+    if (bytes[1] != -127 || halves[1] != -30001 || words[1] != 65533) return 0;
+    if (flags[1] || wide[1] != -4294967303LL) return 0;
+    bytes[1] = -99;
+    halves[1] = -21003;
+    words[1] = 49155;
+    flags[1] = 0x100000000UL;
+    wide[1] = 8589934601LL;
+    return 1;
 }
 int narrow_args(char a, signed char b, unsigned char c, short d, unsigned short e, _Bool reg_flag,
                 char g, signed char h, unsigned char i, short j, unsigned short k, NarrowBool stack_flag) {
@@ -392,7 +424,8 @@ def symbols(work, readelf, owner):
     provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
                 'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram',
                 'leading_byte', 'byte_word', 'retain_text', 'narrow_args', 'as_char', 'as_signed_byte',
-                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth', 'guarded_byte', 'byte_order')
+                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth', 'guarded_byte', 'byte_order',
+                'exchange_elements')
     for part, defined, imported in (
         ('caller', (*caller, 'test_guards'),
          (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained', 'check_guards')),
