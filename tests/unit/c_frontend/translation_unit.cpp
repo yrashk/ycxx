@@ -2123,6 +2123,58 @@ int main() {
           "both orders of addition use the same array and preserve the three-token span");
   }
 
+  // N3096 §§6.3.1.2–3, 6.5.2.1, 6.5.6, 6.7.10. Each element keeps
+  // its own type through initialization, pointer addition and a qualified call.
+  {
+    using B = ast::Builtin;
+    using K = ast::ConversionKind;
+    auto c_config = config;
+    c_config.standard = lex::SourceStandard::c23;
+    pp::Session c_session(host, c_config);
+    for (const auto& [spelling, kind] : std::array{
+             std::pair{"bool", B::bool_}, std::pair{"_Bool", B::bool_}, std::pair{"signed char", B::signed_char},
+             std::pair{"short", B::short_}, std::pair{"unsigned short", B::unsigned_short},
+             std::pair{"long", B::long_}, std::pair{"unsigned long", B::unsigned_long},
+             std::pair{"long long", B::long_long}, std::pair{"unsigned long long", B::unsigned_long_long}}) {
+      const auto text = std::format("int read(const {0} *p) {{ return p[0]; }} "
+                                    "int f(void) {{ {0} a[3] = {{0, 2}}; return read(a + 1); }}", spelling);
+      const auto input = pp::preprocess(c_session, text, "/c23-unit/integer-array.c");
+      const auto tu = analyze(input.region, owner);
+      check(input.diags.empty() && tu && tu->size() == 2 && tu->front().definition && tu->back().definition, text);
+      if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+      const auto& fn = *tu->back().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto type = ast::builtin(in, kind);
+      check(slots.size() == 1 && in.types.is<ast::TArray>(slots[0].type) &&
+            in.types.get<ast::TArray>(slots[0].type).elem == type, text);
+      if (slots.size() != 1) continue;
+      const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init.id;
+      const auto elems = in.ast.children(in.ast.get<ast::InitList>(init).elems);
+      check(elems.size() == 3 && in.ast.is<ast::ValueInit>(elems[2].id) &&
+            in.ast.get<ast::ValueInit>(elems[2].id).info.type == type, text);
+      if (elems.size() != 3) continue;
+      for (const auto child : elems.first(2)) {
+        check(in.ast.is<ast::ImplicitConversion>(child.id), text);
+        if (!in.ast.is<ast::ImplicitConversion>(child.id)) continue;
+        const auto cast = in.ast.get<ast::ImplicitConversion>(child.id);
+        check(cast.info.type == type && cast.conversion == (kind == B::bool_ ? K::boolean : K::integral), text);
+      }
+      const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
+      const auto args = in.ast.children(call.args);
+      check(call.function == tu->front().declaration.entity && args.size() == 1, text);
+      if (args.size() != 1) continue;
+      const auto qualify = in.ast.get<ast::ImplicitConversion>(args[0].id);
+      check(qualify.conversion == K::qualification &&
+            qualify.info.type == ast::pointer_to(in, ast::with_cv(type, ast::Cv::const_)) &&
+            in.ast.is<ast::Binary>(qualify.operand.id), text);
+      if (!in.ast.is<ast::Binary>(qualify.operand.id)) continue;
+      const auto add = in.ast.get<ast::Binary>(qualify.operand.id);
+      const auto decay = in.ast.get<ast::ImplicitConversion>(add.lhs.id);
+      check(add.op == ast::BinaryOp::add && add.info.type == ast::pointer_to(in, type) &&
+            decay.info.type == add.info.type && decay.conversion == K::array_to_pointer, text);
+    }
+  }
+
   // N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.1, 6.5.15. The conditional reads
   // the selected element before promoting the unsigned byte to int.
   for (const auto cv : {ast::Cv::none, ast::Cv::const_}) {
@@ -2278,6 +2330,9 @@ int main() {
              SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof ((a)); }", 12, 6},
              SizeCase{"unsigned long f(int a[]) { return sizeof a; }", 8, 2},
              SizeCase{"unsigned long f(const int *p) { return sizeof *p; }", 4, 3},
+             SizeCase{"unsigned long f(const bool *p) { return sizeof p[1]; }", 1, 5},
+             SizeCase{"unsigned long f(const short *p) { return sizeof p[1]; }", 2, 5},
+             SizeCase{"unsigned long f(const long long *p) { return sizeof p[1]; }", 8, 5},
              SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof a[9]; }", 4, 5},
              SizeCase{"static long read(int); unsigned long f(void) { return sizeof read(3); }", 8, 5}}) {
       const auto input = pp::preprocess(session, text, "/c23-unit/sizeof.c");
@@ -3362,7 +3417,8 @@ int main() {
     });
   }
   for (const auto text : {"void f(const unsigned char *p) { p[1] = 1; }", "void f(const unsigned char *p) { p[1]++; }",
-                          "void f(void) { const int a[] = {1}; a[0] = 2; }"}) {
+                          "void f(void) { const int a[] = {1}; a[0] = 2; }",
+                          "void f(void) { const short a[] = {1}; a[0] = 2; }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
       return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
     });
@@ -3387,9 +3443,10 @@ int main() {
            BadArray{"int a[];", ";", missing_local_initializer},
            BadArray{"int a[], b;", ",", missing_local_initializer},
            BadArray{"int a[4095], b[2];", "2", unsupported_local_declarator},
-           BadArray{"short a[1] = {1};", "[", unsupported_local_declarator},
-           BadArray{"bool a[1] = {1};", "[", unsupported_local_declarator},
-           BadArray{"long a[1] = {1};", "[", unsupported_local_declarator},
+           BadArray{"volatile short a[1] = {1};", "volatile", unsupported_statement},
+           BadArray{"short volatile a[1] = {1};", "[", unsupported_local_declarator},
+           BadArray{"long *a[1] = {};", "[", unsupported_local_declarator},
+           BadArray{"int n = 2; long a[n];", "n", unsupported_local_declarator},
            BadArray{"int a[] = {};", "}", unsupported_local_initializer},
            BadArray{"int a[1] = {1, 2};", "2", unsupported_local_initializer},
            BadArray{"int a[] = {1 + 2};", "+", unsupported_local_initializer},
@@ -3710,8 +3767,8 @@ int main() {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_designator);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int *); int f(long n) { return 1 + g(&n); }", "n", {}, [](auto error) {
-    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
+      "int g(int *); int f(long n) { return 1 + g(&n); }", "&", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int g(int, ...); int f(void) { return 1 + g(2, 3); }", "g", {}, [](auto error) {

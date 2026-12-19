@@ -29,17 +29,10 @@ std::optional<ast::u64> array_bound_literal(const ast::Target& target, const pp:
   return literal.value;
 }
 
-bool admitted_array_element(const ast::Interners& in, ast::QualType element) {
-  const auto b = ast::builtin_of(in, element);
-  return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
-         (b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int ||
-          b == ast::Builtin::char_ || b == ast::Builtin::unsigned_char);
-}
-
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
   if (!ast::is_pointer(in, type) || !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_)) return false;
   const auto element = ast::pointee_of(in, type);
-  return admitted_array_element(in, element) ||
+  return admitted_integer_object(in, element) ||
          (ast::is_void(in, element) && sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_));
 }
 
@@ -843,7 +836,7 @@ private:
         // N3096 §6.5.3.2/1,3. Keep the qualified lvalue under &. Shared
         // address lowering of *p returns p, so neither &*p nor &a[i]
         // accesses storage, even for null p or a one-past subscript.
-        if (operand->category != ast::ValueCategory::lvalue || !admitted_array_element(in_, operand->type))
+        if (operand->category != ast::ValueCategory::lvalue || !admitted_integer_object(in_, operand->type))
           return failure_at(operand_at, IntExpressionProblem::unsupported_address_operand);
         const auto type = ast::pointer_to(in_, operand->type);
         const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
