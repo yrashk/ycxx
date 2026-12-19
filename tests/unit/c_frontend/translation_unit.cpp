@@ -1851,6 +1851,76 @@ void automatic_array_designators() {
   reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
 }
 
+// N3096 §§6.2.1, 6.5.3.4, 6.6 and 6.7.6.2. The bound sees the
+// outer typedef. The initializer and following declarators see the array.
+void computed_automatic_array_bounds() {
+  constexpr auto file = "/c23-unit/computed-bounds.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view text =
+      "typedef unsigned short Width; int f(void) {\n"
+      "  const int Width[sizeof(Width) + 1] = { [sizeof(Width) / sizeof(int) - 1] = 17 },\n"
+      "            copy[sizeof Width / sizeof Width[0]] = {[2] = 17};\n"
+      "  const int chosen[0 ? 9 / 0 : 3ULL] = {[2] = 17};\n"
+      "  const int direct[3] = {[2] = 17}; return direct[2];\n"
+      "}";
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::wasm32_unknown}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = target;
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, *target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->functions.size() == 1 && tu->functions.front().definition, text);
+    if (tu && tu->functions.size() == 1 && tu->functions.front().definition) {
+      const auto slots = in.seqs.elements(tu->functions.front().definition->body.locals);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto bound = ast::int_value(in, *target, target->size_type, 3);
+      const auto expected = ast::array_of(in, *target, ast::with_cv(integer, ast::Cv::const_), bound);
+      check(slots.size() == 4 && slots.back().type == expected, text);
+      for (const auto& slot : slots) {
+        check(slot.type == slots.back().type && slot.type == expected, "all four bounds yield one canonical array type");
+        const auto init = in.ast.get<ast::LocalVar>(slot.decl).init;
+        check(in.ast.is<ast::InitList>(init.id), text);
+        if (!in.ast.is<ast::InitList>(init.id)) continue;
+        const auto list = in.ast.get<ast::InitList>(init.id);
+        const auto elems = in.ast.children(list.elems);
+        check(list.info.type == expected && elems.size() == 3 && in.ast.is<ast::ValueInit>(elems[0].id) &&
+              in.ast.is<ast::ValueInit>(elems[1].id) && in.ast.is<ast::Literal>(elems[2].id) &&
+              in.ast.get<ast::Literal>(elems[2].id).value == ast::int_value(in, *target, integer, 17),
+              "computed and literal bounds preserve the same designated value and zero-filled prefix");
+      }
+    }
+
+    constexpr std::string_view limit = "void f(void) { int a[1 << 11], b[sizeof a / sizeof(int)]; }";
+    const auto full = pp::preprocess(session, limit, file);
+    check(full.diags.empty() && analyze(full.region), limit);
+    const auto reject = [&](std::string_view decl, std::string_view marker, std::string_view detail = {}) {
+      const auto source = std::format("void f(int n) {{ {} }}", decl);
+      const auto bad = pp::preprocess(session, source, file);
+      const auto unit = analyze(bad.region);
+      const auto* error = unit ? nullptr : std::get_if<c23::IntReturnBodyError>(&unit.error().failure);
+      check(bad.diags.empty() && error &&
+            has_return_problem(*error, c23::IntReturnBodyProblem::unsupported_local_declarator) &&
+            error->detail.contains(detail) && unit.error().at.item == item && error->token == unit.error().at.offset &&
+            bad.region.site(error->token).offset == source.rfind(marker), source);
+    };
+    reject("int a[3 - 3];", "3 -");
+    reject("int a[1 - 2];", "1 -");
+    reject("int a[4294967296ULL + 3];", "4294967296ULL");
+    reject("int a[4096 / 2], b[2048 + 1];", "2048");
+    reject("int a[1 ? 3 : n];", "n]");
+    reject("int a[1 + (9 / 0)];", "9", "division by zero");
+    reject("int a[0 ? 4 : 2147483647 + 1];", "2147483647", "signed integer overflow");
+    reject("int a[1U << 32];", "1U", "shift count");
+  }
+}
+
 // N3096 §§6.2.1, 6.3.2.1, 6.7.3, 6.7.8 and 6.7.10. A fixed alias
 // supplies the whole array shape to each automatic declarator.
 void automatic_array_aliases() {
@@ -2545,6 +2615,7 @@ int main() {
   block_scalar_typedefs();
   static_table_initializers();
   automatic_array_designators();
+  computed_automatic_array_bounds();
   automatic_array_aliases();
   fixed_array_typedefs();
   fixed_parameter_array_limits();
