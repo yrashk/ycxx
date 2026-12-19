@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 638 C23 cases under `tests/own/c23`
-(13 preprocessing, 56 acceptance, 304 rejection and 265 execution) and 46
+The [standalone runner][#3502] discovers 646 C23 cases under `tests/own/c23`
+(13 preprocessing, 57 acceptance, 308 rejection and 268 execution) and 47
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 636 distinct fixtures to 98 clause entries. These include
-634 standalone C cases and two multi-source directories,
+The inventory maps 644 distinct fixtures to 98 clause entries. These include
+642 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -223,6 +223,13 @@ names, separate definitions and commas inside conditional expressions and
 generic selections. Missing declarators are diagnosed at the next comma or
 semicolon (N3096 §§6.2.1–2, 6.2.7, 6.7, 6.7.6, 6.7.10 and 6.9.2,
 N3220 §§6.2.1–2, 6.2.7, 6.7.1, 6.7.7.1, 6.7.11 and 6.9.3).
+
+The [inferred array fixtures](../tests/own/c23/infer-arrays) check when
+a positional initializer completes a file-scope array. The next declarator
+can use the inferred size. An earlier bound still governs excess elements
+and zero filling. Other cases check tentative definitions, conflicting
+later declarations and writes after initialization (N3096 §§6.2.7,
+6.5.3.4, 6.7.10 and 6.9.2, N3220 §§6.2.7, 6.5.4.4, 6.7.11 and 6.9.3).
 
 The [writable array fixtures](../tests/own/c23/writable-arrays) check
 positional initializers for file-scope `int` and `unsigned int` arrays.

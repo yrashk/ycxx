@@ -117,7 +117,7 @@ struct FileScopeIntObject {
   ast::u32 first_token;
   std::optional<ast::u32> first_tentative;
   std::optional<FileScopeIntInitializer> initializer;
-  // Identifier of the first declaration that supplied a written bound.
+  // Identifier of the first declaration that supplied an explicit or inferred bound.
   std::optional<ast::u32> first_bound = std::nullopt;
 };
 
