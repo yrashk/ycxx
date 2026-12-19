@@ -1203,6 +1203,154 @@ void cpp_static_local_controls() {
   check(symbol("_ZZ5statevE5value", obj::binding::global, true), "inline C++ statics retain weak linkage");
 }
 
+void static_short_array_tentatives(const ast::Target& target, ast::Compatibility mode) {
+  namespace obj = ycxx::obj;
+  // Internal tentatives need a complete type at the declaration and produce one
+  // zero-initialized definition (N3096 §6.9.2p2–3, N3220 §6.9.3p2–3).
+  constexpr pl::TuId primary{0}, sibling{1}, entry{2};
+  constexpr auto file = "/c23-static-array/first.c";
+  constexpr auto peer_file = "/c23-static-array/second.c";
+  const std::string aliases = "typedef unsigned short StorageWord;\ntypedef StorageWord Slot;\n";
+  const std::string original = aliases + "static const unsigned short held[256];\nstatic const Slot held[0400];\n";
+  const std::string edited = aliases + "static const Slot held[7];\nstatic const unsigned short held[07];\n";
+  const std::string conflicting = original + "static const Slot held[257];\n";
+  constexpr std::string_view incomplete = "static const unsigned short held[];\n";
+  constexpr std::string_view zero = "static const unsigned short held[0];\n";
+  const bool elf = target.object_format == ast::ObjectFormat::elf;
+  const bool amd64 = elf && target.architecture == ast::Architecture::x86_64;
+  const auto& element_layout = target[ast::Builtin::unsigned_short];
+  const auto install = [&](pl::Session& session, pl::TuId unit, std::string_view path, std::string_view text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(unit, std::string(path), std::string(text), std::string(path) + ".o", {}, std::move(config));
+  };
+  const auto storage_matches = [&](const obj::object& object, std::uint64_t count) {
+    if (object.symbols.size() != 1) return false;
+    const auto& symbol = object.symbols.front();
+    if (!symbol.section || *symbol.section >= object.sections.size()) return false;
+    const auto& section = object.sections[*symbol.section];
+    const auto size = count * element_layout.size;
+    const auto minimum_align = amd64 && size >= 16 ? 16u : element_layout.align;
+    return symbol.name_view() == (elf ? "held" : "_held") && symbol.bind == obj::binding::local &&
+        !symbol.weak && symbol.offset == 0 &&
+        section.segment == "__TEXT" && section.name == "__const" && !section.is_zerofill() &&
+        section.bytes.size() == size && section.relocs.empty() &&
+        section.align_log2 >= std::countr_zero(std::bit_ceil(minimum_align)) &&
+        std::ranges::all_of(section.bytes, [](std::uint8_t byte) { return byte == 0; });
+  };
+  struct Snapshot {
+    ast::Fp128 entity, type;
+    std::uint32_t first_site;
+    obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, pl::TuId unit, std::string_view text, std::uint64_t count)
+      -> std::optional<Snapshot> {
+    const auto& sema = session.get<pl::TuSema>(unit);
+    const auto& native = session.get<pl::Tu>({unit});
+    // Ordinary ELF imports preserve the section extent. The symbol size is a writer input (#422).
+    if (sema.has_errors() || sema.unit.variables.size() != 1 || !native.errors.empty() || !native.object ||
+        !storage_matches(*native.object, count) ||
+        (elf && native.object->symbols.front().object_size != count * element_layout.size)) return std::nullopt;
+    const auto& variable = sema.unit.variables.front();
+    const auto entity = std::ranges::find(sema.unit.entities, variable.entity, &pl::Entity::id);
+    if (entity == sema.unit.entities.end() || entity->name != "held" ||
+        entity->lang != ast::LangLinkage::c || entity->linkage != ast::Linkage::internal ||
+        variable.init != ast::ConstId::none || variable.dynamic || variable.guarded || !variable.at) return std::nullopt;
+    const auto first = session.byte_offset(unit, *variable.at);
+    const auto anchor = std::ranges::find_if(sema.declared, [&](const auto& declaration) {
+      return declaration.first == variable.entity;
+    });
+    if (first != text.find("held") || anchor == sema.declared.end() ||
+        session.byte_offset(unit, anchor->second) != first) return std::nullopt;
+    auto& in = session.interners();
+    const auto type = in.canonical(entity->type);
+    if (!in.types.is<ast::TArray>(type) || !in.same_type(type, variable.type)) return std::nullopt;
+    const auto array = in.types.get<ast::TArray>(type);
+    if (array.elem != ast::with_cv(ast::builtin(in, ast::Builtin::unsigned_short), ast::Cv::const_) ||
+        array.bound == ast::ConstId::none || ast::int_bits(in, array.bound) != ast::Bits128{count, 0}) return std::nullopt;
+    return Snapshot{in.entities.fp(entity->id), in.types.fp(type), first, *native.object};
+  };
+
+  pl::Session warm;
+  install(warm, primary, file, original);
+  install(warm, sibling, peer_file, original);
+  const auto first = inspect(warm, primary, original, 256);
+  const auto other = inspect(warm, sibling, original, 256);
+  check(first && other && first->entity != other->entity && first->type == other->type,
+        "compatible tentative repeats emit one local const array per translation unit");
+  if (first) {
+    const auto decode = [&]() -> std::expected<obj::object, std::string> {
+      if (!elf) return obj::macho::read_object(obj::macho::write_object(first->object), first->object.name);
+      const auto bytes = obj::elf::write_object(first->object);
+      if (!bytes) return std::unexpected(bytes.error());
+      return obj::elf::read_object(*bytes, first->object.name);
+    };
+    const auto decoded = decode();
+    check(decoded && storage_matches(*decoded, 256),
+          "the serialized object retains its local read-only zero bytes and minimum target alignment");
+  }
+  if (amd64 && first && other) {
+    install(warm, entry, "/c23-static-array/main.c", "int main(void) { return 37; }\n");
+    const auto& main_object = warm.get<pl::Tu>({entry}).object;
+    check(main_object && pl::link_executable(std::array{first->object, other->object, *main_object},
+                                             "internal-array-tentatives").has_value(),
+          "two same-spelled local tables link together without symbol collision");
+  }
+
+  install(warm, primary, file, edited);
+  const auto updated = inspect(warm, primary, edited, 7);
+  pl::Session cold;
+  install(cold, primary, file, edited);
+  check(first && other && updated && updated->entity == first->entity && updated->type != first->type &&
+        updated->object != first->object && updated == inspect(cold, primary, edited, 7) &&
+        inspect(warm, sibling, original, 256) == other,
+        "a bound edit preserves local identity, changes extent and leaves the sibling unit untouched");
+
+  const auto rejects = [&](std::string_view input, std::size_t offset, std::string_view reason,
+                           std::optional<std::uint32_t> earlier_line = std::nullopt) {
+    install(warm, primary, file, input);
+    const auto& front = warm.get<pl::TuFront>(primary);
+    if (!front.has_errors() || front.messages.size() != 1 || warm.get<pl::Tu>({primary}).object) return false;
+    const auto& message = front.messages.front();
+    if (message.text != reason || message.offset != offset) return false;
+    return !earlier_line || (message.notes.size() == 1 && message.notes.front().source &&
+        message.notes.front().source->file == file && message.notes.front().source->first.line == *earlier_line &&
+        message.notes.front().source->first.column == std::string_view("static const unsigned short ").size() + 1);
+  };
+  check(rejects(conflicting, conflicting.rfind("held"), "incompatible declarations of C object", 3),
+        "an incompatible fixed bound points to the conflicting and first declarations");
+  const auto unqualified = original + "static unsigned short held[256];\n";
+  check(rejects(unqualified, unqualified.rfind("held"), "incompatible declarations of C object", 3),
+        "losing element qualification cites both declarations");
+  check(rejects(zero, zero.find('0'), "a C array bound must be positive"),
+        "an explicit zero bound is diagnosed at the written extent");
+  constexpr auto needs_complete = "C static const array tentative definition requires a complete type";
+  check(rejects(incomplete, incomplete.find('['), needs_complete) &&
+        rejects(std::string(incomplete) + "static const unsigned short held[7];\n",
+                incomplete.find('['), needs_complete),
+        "an incomplete internal tentative array cannot acquire a default or later extent");
+  const auto complete_then_omitted = "static const unsigned short held[7];\n" + std::string(incomplete);
+  check(rejects(complete_then_omitted, complete_then_omitted.rfind('['),
+                "C static const array currently requires a written bound"),
+        "the supported written-bound slice explicitly defers an otherwise complete omitted-bound repeat");
+  constexpr std::string_view initialized = "static const unsigned short held[7] = {1, 2};\n";
+  check(rejects(initialized, initialized.find('='),
+                "initializers for C static const unsigned short arrays are currently unsupported"),
+        "the first initializer is reached and explicitly deferred");
+
+  install(warm, primary, file, aliases);
+  const auto& removed = warm.get<pl::Tu>({primary});
+  check(removed.object && removed.errors.empty() && removed.object->symbols.empty() &&
+        other && inspect(warm, sibling, original, 256) == other,
+        "removing a tentative array removes only that unit's native symbol");
+  install(warm, primary, file, original);
+  check(first && inspect(warm, primary, original, 256) == first,
+        "repair restores the original local array, first site and zero bytes");
+}
+
 void static_block_uint_arrays(const ast::Target& target, ast::Compatibility mode) {
   // N3096 §§6.2.2p6, 6.2.4p3 and 6.7.10. N3220 §§6.2.2p6, 6.2.4p3 and 6.7.11.
   constexpr pl::TuId left{0}, right{1};
@@ -1390,6 +1538,7 @@ int main() {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
+      static_short_array_tentatives(*target, mode);
       static_block_uint_arrays(*target, mode);
     }
   source_order_of_definitions();

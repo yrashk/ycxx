@@ -1233,6 +1233,48 @@ void file_scope_tentative_int_arrays() {
             object.first_bound && unit.region.site(*object.first_bound).offset == bound_site &&
             definition.value_or(std::string_view::npos) == tentative_site, text);
     }
+    // N3096 §§6.2.2, 6.2.5, 6.9.2. The storage class determines
+    // linkage. The qualification belongs to the element, even through aliases.
+    const auto word = ast::with_cv(ast::builtin(in, ast::Builtin::unsigned_short), ast::Cv::const_);
+    const auto table = ast::array_of(in, target, word, three);
+    for (const std::string_view text : {
+             "static const unsigned short rows[3];",
+             "typedef unsigned short int Word; typedef Word Slot; static const Slot rows[0x3U]; "
+             "static const unsigned short rows[03];",
+             "typedef const unsigned short Word; static Word rows[3ULL]; static const Word rows[3];"}) {
+      const auto unit = pp::preprocess(session, text, file);
+      unsigned bindings = 0;
+      const auto local = [&](ast::NameId name, ast::QualType type, ast::Linkage linkage) {
+        ++bindings;
+        check(linkage == ast::Linkage::internal && type == table, text);
+        return in.entities.add<ast::EntityId>(ast::mix(ast::seed(file), in.names.fp(name)));
+      };
+      const auto analyzed = c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, unit.region,
+                                                          &arena, {}, false, c23::BindFileIntObject(local));
+      check(unit.diags.empty() && bindings == 1 && analyzed && analyzed->objects.size() == 1, text);
+      if (!analyzed || analyzed->objects.size() != 1) continue;
+      const auto& object = analyzed->objects.front();
+      check(object.linkage == ast::Linkage::internal && in.same_type(object.type, table) && !object.initializer &&
+            object.first_bound == object.first_token && object.first_tentative == object.first_token &&
+            unit.region.site(object.first_token).offset == text.find("rows"), text);
+    }
+
+    // Frontend only. Two declarations share the same 256 MiB of dense
+    // storage. The first additional element exceeds the TU budget.
+    constexpr std::string_view full = "static const unsigned short a[134217728];\n"
+                                      "static const unsigned short a[134217728];\n";
+    const auto at_limit = pp::preprocess(session, full, file);
+    const auto fits = analyze(at_limit.region);
+    check(at_limit.diags.empty() && fits && fits->objects.size() == 1,
+          "a repeated tentative definition consumes the storage budget only once");
+    const auto excess = std::string(full) + "static const unsigned short b[1];";
+    const auto over_limit = pp::preprocess(session, excess, file);
+    const auto exhausted = analyze(over_limit.region);
+    const auto* budget = exhausted ? nullptr : std::get_if<Problem>(&exhausted.error().failure);
+    check(over_limit.diags.empty() && budget && *budget == Problem::static_array_budget_exceeded &&
+          over_limit.region.site(exhausted.error().at.offset).offset == excess.rfind('1'),
+          "diagnose the first bound exceeding the cumulative dense storage budget");
+
     constexpr std::string_view conflict = "extern int rows[]; extern int rows[2]; int rows[2U]; int rows[3];";
     const auto conflict_source = pp::preprocess(session, conflict, file);
     const auto bad_bounds = analyze(conflict_source.region);
@@ -1243,6 +1285,10 @@ void file_scope_tentative_int_arrays() {
               conflict.find("rows", conflict.find(';')), "cite the first declaration that supplied a bound");
 
     for (const auto& [text, token, expected] : std::array{
+             std::tuple{std::string_view{"static const unsigned short rows[1+2];"}, std::string_view{"+"},
+                        Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"static const unsigned short rows[18446744073709551615ULL];"},
+                        std::string_view{"1844"}, Problem::object_array_bound_too_large},
              std::tuple{std::string_view{"int rows[0];"}, std::string_view{"0"}, Problem::invalid_object_array_bound},
              std::tuple{std::string_view{"int rows[-1];"}, std::string_view{"-"}, Problem::unsupported_object_array_bound},
              std::tuple{std::string_view{"int rows[1+2];"}, std::string_view{"+"}, Problem::unsupported_object_array_bound},
@@ -1299,6 +1345,10 @@ void file_scope_tentative_int_arrays() {
     for (const auto& [text, token] : std::array{
              std::pair{"int rows[3] = {};", "="}, std::pair{"static int rows[3];", "["},
              std::pair{"int rows[] = {1};", "="}, std::pair{"static int rows[];", "["},
+             std::pair{"static unsigned short rows[3];", "["},
+             std::pair{"const unsigned short rows[3];", "["},
+             std::pair{"static const unsigned char rows[3];", "["},
+             std::pair{"static const unsigned short rows[3], other[3];", ","},
              std::pair{"const int rows[];", "["},
              std::pair{"char rows[];", "["}, std::pair{"int *rows[];", "["},
              std::pair{"int rows[], other[];", ","}, std::pair{"typedef int Int; Int rows[];", "["}}) {

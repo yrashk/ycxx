@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 438 C23 cases under `tests/own/c23`
-(13 preprocessing, 29 acceptance, 195 rejection and 201 execution) and 22
+The [standalone runner][#3502] discovers 445 C23 cases under `tests/own/c23`
+(13 preprocessing, 32 acceptance, 199 rejection and 201 execution) and 22
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 436 distinct fixtures to 97 clause entries. These include
-434 standalone C cases and two multi-source directories,
+The inventory maps 443 distinct fixtures to 97 clause entries. These include
+441 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -350,6 +350,13 @@ An earlier sizeof operand still sees an incomplete type.
 Composite array tests check the bound visible at each declaration. The
 Clang case with an undersized definition is syntax-only in the portable
 suite. Native storage checks use YCXX providers with separate peer consumers.
+
+The [short table declarations](../tests/own/c23/declarations/short-tables)
+check file-scope `static const unsigned short` arrays with direct and
+aliased element types. Repeated declarations must agree on the bound and
+element qualification. A tentative definition with internal linkage needs
+a complete type, and a written constant bound must be positive
+(N3096 §§6.7.6.2, 6.9.2 and N3220 §§6.7.7.3, 6.9.3).
 
 ## Procedural C workloads
 
