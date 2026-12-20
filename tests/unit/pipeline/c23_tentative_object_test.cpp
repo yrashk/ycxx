@@ -1944,12 +1944,20 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
       "  **saved = PAYLOAD;\n"
       "  return observe(saved) + sizeof(int **);\n"
       "}\n";
-  const auto setup = [&](pl::Session& session) {
+  // N3096 §§6.3.2.1, 6.5.2.1, 6.7.6.2 and 6.7.10 (#4285).
+  // The parameter adjusts to int **, but the automatic array retains its bound.
+  constexpr auto array_body =
+      "int observe(int **p);\nint relay(int *slot[]) {\n"
+      "#include \"alias.h\"\n"
+      "  *entries[0] = sizeof entries;\n"
+      "  return observe(entries) + sizeof entries[0];\n"
+      "}\n";
+  const auto setup = [&](pl::Session& session, const char* program) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
     config.target = &target;
     config.compatibility = mode;
-    session.set_source(tu, "/c23-nested/relay.c", body, "relay.o", {}, config);
+    session.set_source(tu, "/c23-nested/relay.c", program, "relay.o", {}, config);
     if (&target != &ast::x86_64_linux) return;
     config.standard = ycxx::lex::SourceStandard::cxx26;
     session.set_source(peer, "/c23-nested/peer.cpp",
@@ -1960,20 +1968,28 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
   const auto edit = [&](pl::Session& session, std::string text) {
     session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
   };
-  const auto inspect = [&](pl::Session& session, const std::string& text) {
+  const auto inspect = [&](pl::Session& session, const std::string& text, unsigned extent = 0) {
     edit(session, text);
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto object = session.get<pl::Tu>({tu}).object;
-    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 1 || !object) {
+    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != (extent ? 0u : 1u) || !object) {
       check(false, text);
       return object;
     }
     auto& in = session.interners();
-    const auto pointer = ast::pointer_to(in, ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_)));
-    const auto& saved = unit.variables.front();
-    check(in.canonical(saved.type) == pointer && !saved.dynamic && !saved.guarded &&
-          saved.init != ast::ConstId::none && in.values.is<ast::VNullptr>(saved.init),
-          "one null-initialized block static holds the adjusted pointer type");
+    const auto element = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_));
+    const auto pointer = ast::pointer_to(in, element);
+    if (extent) {
+      const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+      const auto array = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, extent));
+      check(slots.size() == 2 && slots[0].type == pointer && slots[1].type == array,
+            "the inferred array retains storage while the parameter has the adjusted ABI type");
+    } else {
+      const auto& saved = unit.variables.front();
+      check(in.canonical(saved.type) == pointer && !saved.dynamic && !saved.guarded &&
+            saved.init != ast::ConstId::none && in.values.is<ast::VNullptr>(saved.init),
+            "one null-initialized block static holds the adjusted pointer type");
+    }
     const auto& lowered = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
     check(lowered.body && ir::verify(*lowered.body) &&
           std::ranges::count(lowered.body->nodes, ir::Op::call, &ir::Node::op) == 1 &&
@@ -1990,8 +2006,8 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
   const std::string initial = "typedef int *Link;\n#define PAYLOAD 41\n";
   const std::string changed = "typedef int *Link;\n#define PAYLOAD 73\n";
   pl::Session warm, cold;
-  setup(warm);
-  setup(cold);
+  setup(warm, body);
+  setup(cold, body);
   const auto first = inspect(warm, initial);
   const auto updated = inspect(warm, changed);
   check(first && updated && first != updated && updated == inspect(cold, changed),
@@ -2001,6 +2017,22 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
   check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().where.ends_with("relay.c:5:18") &&
         !warm.get<pl::Tu>({tu}).object, "int ** cannot initialize const int ** through the edited alias");
   check(first && inspect(warm, initial) == first, "repair restores the original nested pointer object");
+
+  setup(warm, array_body);
+  const std::string positional = "int *entries[] = {*slot, nullptr, *slot};\n";
+  const std::string designated = "int *entries[] = {[3] = *slot, [0] = *slot};\n";
+  const auto three = inspect(warm, positional, 3);
+  const auto four = inspect(warm, designated, 4);
+  pl::Session fresh;
+  setup(fresh, array_body);
+  check(three && four && three != four && inspect(fresh, designated, 4) == four,
+        "a header designator grows the array and updates sizeof and native storage as in a cold build");
+  edit(warm, "int *entries[] = {*slot, 7};\n");
+  const auto& invalid = warm.get<pl::TuFront>(tu);
+  check(invalid.has_errors() && !invalid.messages.empty() &&
+        invalid.messages.front().where.ends_with("alias.h:1:26") && !warm.get<pl::Tu>({tu}).object,
+        "a nonzero integer in a pointer slot diagnoses the header element and drops stale output");
+  check(three && inspect(warm, positional, 3) == three, "repair restores the automatic pointer array and call");
 }
 
 // N3096 §§6.2.4 and 6.8.4.2. Entering the second case directly

@@ -1883,7 +1883,7 @@ void block_scalar_typedefs() {
                             "void f(void) { int T; typedef int U, *T; }",
                             "void f(void) { int T; typedef int U, T; }"})
     reject(source, "T", duplicate_local_name);
-  reject("void f(void) { typedef int *P; P a[2]; }", "[", unsupported_local_declarator);
+  reject("void f(void) { typedef int *P; static P a[2]; }", "[", unsupported_local_declarator);
   reject("void f(int *q) { typedef const int *P; P p = q; p[0] = 1; }", "[", unmodifiable_indexed_target);
   reject("typedef int *P; void f(int *q) { const P p = q; p = q; }", "p", unsupported_while_assignment_target);
   reject("void f(void) { typedef int A[2]; }", "[", unsupported_local_declarator);
@@ -3300,6 +3300,10 @@ void automatic_array_designators() {
     }
   }
   for (const auto text : {"int f(int x) { int a[] = {x, x+2}; return a[1]; }",
+                          "void f(void) { long *a[1] = {}; }",
+                          "void f(void) { typedef int *P; P a[2]; }",
+                          "int f(int n) { int *p = &n; int **a[] = {&p}; return **a[0]; }",
+                          "int f(int n) { const int *a[1] = {}; a[0] = &n; return *a[0]; }",
                           "int f(int n) { int a[] = {1 + ++n, n = 2, [2] = (n += 1)}; return a[0]; }",
                           "int f(int n) { int a[] = {[2] = n++, [2] = 7}; return n; }",
                           "int f(int n) { int a[] = {1 + 2, [2] = 7, [2] = n}; return a[2]; }",
@@ -3307,6 +3311,71 @@ void automatic_array_designators() {
     const auto input = pp::preprocess(session, text, file);
     const auto unit = analyze(input.region);
     check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+  }
+
+  // N3096 §§6.3.2.1, 6.7.10. Pointer elements use scalar conversions.
+  // A const element qualifies the pointer after the array decays.
+  {
+    constexpr std::string_view text =
+        "int use(int *const *); int f(int n) { "
+        "int *const a[] = { [2] = 0, nullptr, [0] = &n }; "
+        R"(const char *words[3] = {"ab", "a" "b"}; return use(a); })";
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->functions.size() == 2 && unit->functions.back().definition, text);
+    if (unit && unit->functions.size() == 2 && unit->functions.back().definition) {
+      const auto& fn = *unit->functions.back().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_));
+      const auto fixed = ast::with_cv(pointer, ast::Cv::const_);
+      const auto character = ast::builtin(in, ast::Builtin::char_);
+      const auto word = ast::pointer_to(in, ast::with_cv(character, ast::Cv::const_));
+      const auto four = ast::int_value(in, target, target.size_type, 4);
+      const auto three = ast::int_value(in, target, target.size_type, 3);
+      check(slots.size() == 3 && slots[1].type == ast::array_of(in, target, fixed, four) &&
+            slots[2].type == ast::array_of(in, target, word, three), text);
+      if (slots.size() == 3) {
+        const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+        const auto list = in.ast.get<ast::InitList>(init.id);
+        const auto elems = in.ast.children(list.elems);
+        check(list.info.type == slots[1].type && elems.size() == 4, text);
+        if (elems.size() == 4) {
+          const auto address = in.ast.get<ast::Unary>(elems[0].id);
+          check(address.op == ast::UnaryOp::address_of && address.info.type == pointer &&
+                in.ast.get<ast::LocalRef>(address.operand.id).local == 0 &&
+                in.ast.get<ast::ValueInit>(elems[1].id).info.type == pointer, text);
+          for (unsigned i : {2u, 3u}) {
+            const auto cast = in.ast.get<ast::ImplicitConversion>(elems[i].id);
+            check(cast.conversion == ast::ConversionKind::null_pointer && cast.info.type == pointer &&
+                  in.ast.get<ast::Literal>(cast.operand.id).info.type ==
+                      ast::builtin(in, i == 2 ? ast::Builtin::int_ : ast::Builtin::nullptr_t), text);
+          }
+          constexpr std::array markers{"&n", "}", "0,", "nullptr"};
+          for (unsigned i = 0; i < elems.size(); ++i)
+            check(input.region.site(fn.begin + 1 + init.at + elems[i].at).offset == text.find(markers[i]), text);
+        }
+        const auto strings = in.ast.get<ast::LocalVar>(slots[2].decl).init;
+        const auto words = in.ast.children(in.ast.get<ast::InitList>(strings.id).elems);
+        check(words.size() == 3, text);
+        if (words.size() == 3) {
+          const auto add_const = in.ast.get<ast::ImplicitConversion>(words[0].id);
+          const auto decay = in.ast.get<ast::ImplicitConversion>(add_const.operand.id);
+          check(add_const.conversion == ast::ConversionKind::qualification && add_const.info.type == word &&
+                decay.conversion == ast::ConversionKind::array_to_pointer &&
+                decay.info.type == ast::pointer_to(in, character) && in.ast.is<ast::Literal>(decay.operand.id) &&
+                in.ast.get<ast::ValueInit>(words[2].id).info.type == word, text);
+          const auto second = in.ast.get<ast::ImplicitConversion>(words[1].id);
+          const auto adjacent = in.ast.get<ast::ImplicitConversion>(second.operand.id);
+          check(in.ast.get<ast::Literal>(decay.operand.id).value == in.ast.get<ast::Literal>(adjacent.operand.id).value,
+                "equivalent spellings share their string constant");
+        }
+      }
+      const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
+      const auto args = in.ast.children(call.args);
+      check(args.size() == 1 && in.ast.get<ast::ImplicitConversion>(args.front().id).conversion ==
+            ast::ConversionKind::array_to_pointer &&
+            in.ast.get<ast::ImplicitConversion>(args.front().id).info.type == ast::pointer_to(in, fixed), text);
+    }
   }
 
   // N3096 §6.7.10 and N3220 §6.7.11. The surviving expressions are
@@ -3373,6 +3442,18 @@ void automatic_array_designators() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) && unit.error().at.item == item &&
           error->token == unit.error().at.offset && input.region.site(error->token).offset == text.rfind(marker), text);
   };
+  reject("int *a[] = {1};", "1", unsupported_local_initializer);
+  reject("int *a[] = {nullptr, 0, [1] = 7};", "7", unsupported_local_initializer);
+  reject("short *a[] = {&n};", "&n", unsupported_local_initializer);
+  reject("const int *p = &n; int *a[] = {p};", "p}", unsupported_local_initializer);
+  reject("int *const a[1] = {}; a[0] = 0;", "[0]", unmodifiable_indexed_target);
+  reject("int *a[1] = {&n, nullptr};", "nullptr", unsupported_local_initializer);
+  reject("int *a[] = {[4096] = &n};", "4096", unsupported_local_declarator);
+  const auto stars = std::string(127, '*');
+  const auto deepest = pp::preprocess(session, "void f(void) { int " + stars + "a[1]; }", file);
+  check(deepest.diags.empty() && analyze(deepest.region), "reserve one level for decay at pointer depth 127");
+  reject("int *" + stars + "a[1];", "[", unsupported_local_declarator);
+  reject("typedef int *P; P " + stars + "a[1];", "[", unsupported_local_declarator);
   reject("int a[] = { [] = 7 };", "] =", expected_array_designator_index);
   reject("int a[] = { [n] = 7 };", "n]", expected_array_designator_index);
   reject("int a[] = { [1 ? 0 : n] = 7 };", "n]", expected_array_designator_index);
@@ -6305,7 +6386,7 @@ int main() {
            BadArray{"int a[4095], b[2];", "2", unsupported_local_declarator},
            BadArray{"volatile short a[1] = {1};", "volatile", unsupported_statement},
            BadArray{"short volatile a[1] = {1};", "[", unsupported_local_declarator},
-           BadArray{"long *a[1] = {};", "[", unsupported_local_declarator},
+           BadArray{"static long *a[1] = {};", "[", unsupported_local_declarator},
            BadArray{"int n = 2; long a[n];", "n", unsupported_local_declarator},
            BadArray{"int a[] = {};", "}", unsupported_local_initializer},
            BadArray{"int a[1] = {1, 2};", "2", unsupported_local_initializer},
