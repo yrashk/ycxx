@@ -2,6 +2,7 @@ module ycxx.c23.function_declarations;
 
 import std;
 import ycxx.ast;
+import ycxx.c23.int_expression;
 
 namespace ycxx::c23 {
 namespace {
@@ -28,6 +29,8 @@ bool supported_prototype(ast::Interners& in, ast::QualType type) {
       fn.noexcept_ != ast::bool_value(in, false) || !supported_type(in, fn.ret, true))
     return false;
   return std::ranges::all_of(in.seqs.elements(fn.params), [&](ast::QualType parameter) {
+    if (ast::is_pointer(in, parameter) && ast::is_array(in, ast::pointee_of(in, parameter)))
+      return admitted_call_pointer(in, parameter);
     return supported_type(in, parameter, false);
   });
 }
