@@ -501,16 +501,16 @@ void inferred_array_initializer(const ast::Target& target, ast::Compatibility mo
     config.standard = ycxx::lex::SourceStandard::c23;
     config.target = &target;
     config.compatibility = mode;
-    session.set_source(id, id == tu ? "samples.c" : "peer.c", text, id == tu ? "samples.o" : "peer.o", {}, config);
+    session.set_source(id, id == tu ? "/c23-samples/samples.c" : "/c23-samples/peer.c", text,
+                       id == tu ? "samples.o" : "peer.o", {}, config);
   };
   struct Snapshot {
     ast::Fp128 entity, type, value;
     ycxx::obj::object object;
     bool operator==(const Snapshot&) const = default;
   };
-  const auto inspect = [&](pl::Session& session, const std::string& text, unsigned count, pl::TuId id = tu)
+  const auto snapshot = [&](pl::Session& session, const std::string& text, unsigned count, pl::TuId id)
       -> std::optional<Snapshot> {
-    install(session, text, id);
     const auto& sema = session.get<pl::TuSema>(id);
     const auto& native = session.get<pl::Tu>({id});
     if (sema.has_errors() || sema.unit.variables.size() != 1 || sema.unit.entities.size() != 1 ||
@@ -536,10 +536,16 @@ void inferred_array_initializer(const ast::Target& target, ast::Compatibility mo
     const auto& data = native.object->sections[*symbol.section];
     // All three native targets use little-endian 32-bit int and unsigned int.
     std::vector<std::uint8_t> bytes{255, 255, 255, 255, 17, 0, 0, 0, 0, 0, 0, 0};
+    if (count == 2) bytes.resize(8);
     if (count == 4) bytes.insert(bytes.end(), {0x78, 0x56, 0x34, 0x12});
     if (data.segment != "__DATA" || data.name != "__data" || data.bytes != bytes || data.is_zerofill())
       return std::nullopt;
     return Snapshot{in.entities.fp(variable.entity), in.types.fp(expected), in.values.fp(variable.init), *native.object};
+  };
+
+  const auto inspect = [&](pl::Session& session, const std::string& text, unsigned count, pl::TuId id = tu) {
+    install(session, text, id);
+    return snapshot(session, text, count, id);
   };
 
   pl::Session warm;
@@ -587,6 +593,36 @@ void inferred_array_initializer(const ast::Target& target, ast::Compatibility mo
     check(peer && warm.get<pl::Tu>({sibling}).object == peer->object,
           "the sibling keeps its own original data despite the failed edit");
   check(inspect(warm, small, 3) == first && first, "repair restores the original inferred bound and native bytes");
+
+  // N3096 §§6.2.7, 6.7.6.2, 6.7.8 and 6.7.10 (#4255). Only the
+  // included typedef changes. No array suffix occurs on the definition.
+  const auto aliased = std::string("#include \"row.h\"\n") + (internal ? "static " : "") +
+                       "Row samples = {-1, +17};\n" + declaration;
+  const auto bound = [&](pl::Session& session, unsigned n) {
+    session.db().set<pp::FileContent>(pp::path_id("/c23-samples/row.h"),
+                                     std::format("typedef {} Row[{}];\n", type, n));
+  };
+  install(warm, aliased);
+  bound(warm, 3);
+  check(first && snapshot(warm, aliased, 3, tu) == first,
+        "a fixed typedef and an inferred array produce identical storage, type and identity");
+  bound(warm, 2);
+  const auto shorter = snapshot(warm, aliased, 2, tu);
+  pl::Session fresh;
+  install(fresh, aliased);
+  bound(fresh, 2);
+  check(first && shorter && first->entity == shorter->entity && first->type != shorter->type &&
+        shorter == snapshot(fresh, aliased, 2, tu),
+        "a header-only edit removes the zero tail and matches the cold aggregate and object");
+  bound(warm, 1);
+  const auto& excess = warm.get<pl::TuFront>(tu);
+  check(excess.has_errors() && excess.messages.size() == 1 &&
+        excess.messages.front().text == "excess elements in C array initializer" &&
+        excess.messages.front().offset == aliased.find("+17") && !warm.get<pl::Tu>({tu}).object,
+        "shrinking the typedef below the initializer count diagnoses the first excess element");
+  bound(warm, 3);
+  check(first && snapshot(warm, aliased, 3, tu) == first,
+        "repairing the header alone restores the original array and native storage");
 }
 
 void initialized_definition() {

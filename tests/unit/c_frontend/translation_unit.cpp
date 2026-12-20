@@ -2983,6 +2983,8 @@ void file_scope_string_arrays() {
            Case{R"(extern const char route[]; const char route[3] = "abc"; extern const char route[];)", "abc"sv},
            Case{R"(extern const char route[3]; const char route[] = "a\0b";)", "a\0b"sv},
            Case{R"(extern const char route[5]; const char route[] = "abc"; extern const char route[];)", "abc\0\0"sv},
+           Case{R"(typedef unsigned char Path[4]; static Path route = "ab";)", "ab\0\0"sv,
+                B::unsigned_char, ast::Linkage::internal},
            Case{R"(char route[] = "ab";)", "ab\0"sv, B::char_},
            Case{R"(static char route[] = {""}; extern char route[1];)", "\0"sv, B::char_, ast::Linkage::internal},
            Case{R"(signed char route[] = {"\200\0" "\377",};)", "\200\0\377\0"sv, B::signed_char},
@@ -3165,6 +3167,45 @@ void file_scope_tentative_int_arrays() {
           "complete a bare tentative definition without any preceding extern");
     const auto three = ast::int_value(in, target, ast::builtin(in, target.size_type), 3);
     const auto fixed = ast::array_of(in, target, int_type, three);
+    // N3096 §§6.2.7, 6.7.8 and 6.9.2. The use of the alias supplies
+    // the bound at each object name, independently of the typedef site.
+    constexpr std::string_view aliases =
+        "typedef int Row[3]; extern int rows[]; Row rows = {1, 2}, object; "
+        "static Row hidden; extern int hidden[] = {}; extern int rows[3];";
+    const auto alias_input = pp::preprocess(session, aliases, file);
+    const auto via_alias = analyze(alias_input.region);
+    check(alias_input.diags.empty() && via_alias && via_alias->array_aliases.size() == 1 &&
+          via_alias->objects.size() == 3, aliases);
+    if (via_alias && via_alias->array_aliases.size() == 1 && via_alias->objects.size() == 3) {
+      const auto& rows = via_alias->objects[0];
+      const auto& object = via_alias->objects[1];
+      const auto& hidden = via_alias->objects[2];
+      check(in.canonical(via_alias->array_aliases.front().type) == fixed && rows.entity != object.entity &&
+            rows.entity != hidden.entity && object.entity != hidden.entity, aliases);
+      check(in.canonical(rows.type) == fixed && rows.linkage == ast::Linkage::external && !rows.first_tentative &&
+            alias_input.region.site(rows.first_token).offset == aliases.find("rows[]") &&
+            rows.initializer && rows.first_bound == rows.initializer->definition_token &&
+            alias_input.region.site(*rows.first_bound).offset == aliases.find("rows ="), aliases);
+      check(in.canonical(object.type) == fixed && object.linkage == ast::Linkage::external && !object.initializer &&
+            object.first_bound == object.first_token && object.first_tentative == object.first_token &&
+            alias_input.region.site(object.first_token).offset == aliases.find("object"), aliases);
+      check(in.canonical(hidden.type) == fixed && hidden.linkage == ast::Linkage::internal &&
+            hidden.first_bound == hidden.first_token && hidden.first_tentative == hidden.first_token &&
+            alias_input.region.site(hidden.first_token).offset == aliases.find("hidden;") &&
+            hidden.initializer && hidden.initializer->value == ast::ConstId::none &&
+            alias_input.region.site(hidden.initializer->definition_token).offset == aliases.find("hidden[]"), aliases);
+      const auto init = rows.initializer ? rows.initializer->value : ast::ConstId::none;
+      const bool aggregate = init != ast::ConstId::none && in.values.is<ast::VAggregate>(init);
+      check(aggregate, aliases);
+      if (aggregate) {
+        const auto value = in.values.get<ast::VAggregate>(init);
+        const auto elems = in.seqs.elements(value.elems);
+        check(in.canonical(value.type) == fixed && elems.size() == 3 &&
+              elems[0] == ast::int_value(in, target, int_type, 1) &&
+              elems[1] == ast::int_value(in, target, int_type, 2) &&
+              elems[2] == ast::int_value(in, target, int_type, 0), aliases);
+      }
+    }
     // N3096 §§6.2.1, 6.2.7 and 6.7.6.2. The next declarator sees
     // the just-completed type. A later typedef uses the same bound path.
     constexpr std::string_view computed =
@@ -3318,6 +3359,16 @@ void file_scope_tentative_int_arrays() {
             unit.region.site(object.initializer->definition_token).offset == text.rfind("rows", text.find('=')), text);
     }
     for (const auto& [text, expected] : std::array{
+             std::pair{std::string_view{"typedef int Row[3]; int rows[3]; extern const Row rows;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef int Row[3]; Row rows; extern const int rows[3];"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef int Row[3]; extern Row rows; int rows[2];"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef int Row[3]; extern int rows[2]; Row rows;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef int Row[3]; Row rows = {1}; int rows[3] = {};"},
+                       Problem::duplicate_initialized_object},
              std::pair{std::string_view{"extern int rows[]; int rows[] = {1, 2}; extern int rows[3];"},
                        Problem::incompatible_object_type},
              std::pair{std::string_view{"extern int rows[]; int rows[3] = {}; int rows[] = {};"},
@@ -3337,6 +3388,7 @@ void file_scope_tentative_int_arrays() {
     const auto word = ast::with_cv(ast::builtin(in, ast::Builtin::unsigned_short), ast::Cv::const_);
     const auto table = ast::array_of(in, target, word, three);
     for (const std::string_view text : {
+             "typedef unsigned short Row[3]; static const Row rows; static const unsigned short rows[3];",
              "static const unsigned short rows[3];",
              "static const unsigned short rows[1+2];",
              "typedef unsigned short int Word; typedef Word Slot; static const Slot rows[0x3U]; "
@@ -3374,6 +3426,23 @@ void file_scope_tentative_int_arrays() {
     check(over_limit.diags.empty() && budget && *budget == Problem::static_array_budget_exceeded &&
           over_limit.region.site(exhausted.error().at.offset).offset == excess.rfind('1'),
           "diagnose the first bound exceeding the cumulative dense storage budget");
+
+    // A typedef reserves no storage. The object consumes the aliased
+    // extent exactly once, even when redeclared with a written bound.
+    const auto remaining = (ast::u64{1} << 28) - 2 * target[ast::Builtin::unsigned_short].size;
+    const auto alias_budget = [](ast::u64 count) {
+      return std::format("typedef unsigned short Row[2]; static const unsigned char space[{}]; "
+                         "static const Row rows; static const unsigned short rows[2];", count);
+    };
+    const auto exact = pp::preprocess(session, alias_budget(remaining), file);
+    const auto charged = analyze(exact.region);
+    check(exact.diags.empty() && charged && charged->objects.size() == 2, "charge the alias object once");
+    const auto overflow = alias_budget(remaining + 1);
+    const auto too_large = pp::preprocess(session, overflow, file);
+    const auto denied = analyze(too_large.region);
+    const auto* alias_error = denied ? nullptr : std::get_if<Problem>(&denied.error().failure);
+    check(too_large.diags.empty() && alias_error && *alias_error == Problem::static_array_budget_exceeded &&
+          too_large.region.site(denied.error().at.offset).offset == overflow.find("rows"), overflow);
 
     constexpr std::string_view conflict = "extern int rows[]; extern int rows[1+1]; int rows[2U]; int rows[1+2];";
     const auto conflict_source = pp::preprocess(session, conflict, file);
@@ -5285,9 +5354,11 @@ int main() {
       "typedef int Row[3]; int f(const Row a) { a[0] = 4; return 0; }", "[", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
   }, 16);
-  reject.operator()<c23::TranslationUnitProblem>("typedef int Row[3]; Row object;", "object", {}, [](auto problem) {
-    return problem == c23::TranslationUnitProblem::unsupported_declarator;
-  }, 8);
+  for (const auto text : {"typedef int Row[3]; Row object(void);", "typedef int Row[3]; Row object[2];"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "object", {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_declarator;
+    }, 8);
+  }
   reject.operator()<c23::TranslationUnitProblem>("typedef int *Alias[2];", "[", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_array_typedef_element;
   }, 4);
