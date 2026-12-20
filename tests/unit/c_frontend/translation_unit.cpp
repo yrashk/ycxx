@@ -2005,6 +2005,59 @@ void block_extern_objects() {
     reject(code, "x;", unsupported_local_declarator);
 }
 
+// N3096 §§6.8.5/2, 6.8.5.3 and N3220 §§6.8.6.1/2, 6.8.6.4.
+// The declaration covers the remaining clauses and body of its own loop.
+void for_storage_declarations() {
+  constexpr auto file = "/c23-unit/for-storage.c";
+  constexpr std::string_view text =
+      "typedef long T; int f(int n) { for (static int n = 2; n; --n) ; "
+      "for (typedef unsigned short T; sizeof(T); (void)sizeof(T)) { T inner = 0; break; } "
+      "T outer = 0; return n; }";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto input = pp::preprocess(text, file);
+  const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                  ast::ItemId{1}, input.region, &arena);
+  check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+  if (!unit || unit->functions.size() != 1 || !unit->functions.front().definition) return;
+  const auto& fn = *unit->functions.front().definition;
+  const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+  const auto slots = in.seqs.elements(fn.body.locals);
+  check(stmts.size() == 4 && slots.size() == 4 && fn.static_locals.size() == 1, text);
+  if (stmts.size() != 4 || slots.size() != 4 || fn.static_locals.size() != 1) return;
+  const auto first = in.ast.get<ast::For>(stmts[0].id);
+  const auto second = in.ast.get<ast::For>(stmts[1].id);
+  const auto decls = in.ast.children(in.ast.get<ast::DeclStmt>(first.init.id).decls);
+  const auto [index, token] = fn.static_locals.front();
+  check(decls.size() == 1 && index == 1 && decls.front().id == slots[1].decl &&
+        in.ast.width(first.init.id) == 6 && input.region.site(token).offset == text.find("n = 2") &&
+        input.region.site(fn.begin + stmts[0].at + first.init.at).offset == text.find("static int"), text);
+  const auto var = in.ast.get<ast::StaticVar>(slots[1].decl);
+  check(var.local == 1 && slots[1].entity != ast::EntityId::none && var.init.id == ast::NodeId::none &&
+        var.value == ast::int_value(in, target, ast::Builtin::int_, 2), text);
+  const auto read = [&](ast::NodeId id) {
+    return in.ast.get<ast::LocalRef>(in.ast.get<ast::ImplicitConversion>(id).operand.id).local;
+  };
+  const auto test = in.ast.get<ast::ImplicitConversion>(first.condition.id);
+  const auto step = in.ast.get<ast::Unary>(in.ast.get<ast::ImplicitConversion>(first.increment.id).operand.id);
+  check(read(test.operand.id) == 1 && step.op == ast::UnaryOp::pre_dec &&
+        in.ast.get<ast::LocalRef>(step.operand.id).local == 1 && read(returned_expression(in, fn)) == 0,
+        "the static shadows the parameter until the loop exits");
+
+  check(in.ast.children(in.ast.get<ast::DeclStmt>(second.init.id).decls).empty() &&
+        in.ast.width(second.init.id) == 5 &&
+        input.region.site(fn.begin + stmts[1].at + second.init.at).offset == text.find("typedef unsigned"), text);
+  const auto condition = in.ast.get<ast::ImplicitConversion>(second.condition.id);
+  const auto increment = in.ast.get<ast::ImplicitConversion>(second.increment.id);
+  check(condition.conversion == ast::ConversionKind::boolean && increment.conversion == ast::ConversionKind::to_void &&
+        condition.operand.id == increment.operand.id &&
+        in.ast.get<ast::Literal>(condition.operand.id).value == ast::int_value(in, target, target.size_type, 2) &&
+        slots[2].type == ast::builtin(in, ast::Builtin::unsigned_short) &&
+        slots[3].type == ast::builtin(in, ast::Builtin::long_),
+        "the typedef changes both sizeof operands and the body declaration without leaking past the loop");
+}
+
 // N3096 §§6.7.6.1, 6.7.6.3, 6.5.2.2 and 6.8.6.4. Written
 // aliases survive declaration processing. The call uses the canonical result.
 void pointer_results() {
@@ -4280,6 +4333,7 @@ int main() {
   integer_typedef_casts();
   block_scalar_typedefs();
   block_extern_objects();
+  for_storage_declarations();
   static_table_initializers();
   automatic_array_designators();
   computed_automatic_array_bounds();
@@ -6589,9 +6643,20 @@ int main() {
     }, index);
   }
   reject.operator()<c23::IntReturnBodyError>(
-      "void f(void) { for (static int n=0; n; --n) ; }", "static", {}, [](auto error) {
+      "void f(int seed) { for (static int n=seed; n; --n) ; }", "seed", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::nonconstant_static_initializer);
+  }, 13);
+  reject.operator()<c23::IntReturnBodyError>(
+      "void f(void) { for (typedef int T = 1; ; ) break; }", "=", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_declarator);
   });
+  for (const auto& [text, index] : std::array{
+           std::pair{"int f(void) { for (static int n=0; n; --n) ; return n; }", 21u},
+           std::pair{"int f(void) { for (typedef int n; ; ) break; return sizeof(n); }", 19u}}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "n", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
+    }, index);
+  }
   reject.operator()<c23::IntReturnBodyError>("void f(void) { int n; static int n; }", "n", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::duplicate_local_name);
   }, 11);

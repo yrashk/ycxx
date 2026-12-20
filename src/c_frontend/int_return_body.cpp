@@ -547,7 +547,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
 
     return automatic_initializer(name, type, range->begin, range->end);
   };
-  const auto declaration = [&](u32 at, Scope& scope, bool for_init = false)
+  const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
     BuiltinSpecifiers specs;
     u32 pos = at;
@@ -555,10 +555,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     while (true) {
       const auto spec = kind(pos);
       if (spec == kw_static || spec == kw_typedef || spec == kw_extern) {
-        // N3096 §6.8.5/2 allows extern here. Static and typedef in a
-        // for clause remain outside the supported subset.
-        if ((for_init && spec != kw_extern) || storage != eof || (spec == kw_static && !statics))
-          return failure(unsupported_local_declarator, pos);
+        if (storage != eof || (spec == kw_static && !statics)) return failure(unsupported_local_declarator, pos);
         storage = spec;
       } else if (!specs.add(spec, pos, LookupTypedef{object_alias})) {
         break;
@@ -968,7 +965,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       Scope scope{at, true, {}};
       const u32 init_at = at + 2;
       const auto initializer = [&]() -> ParsedNode {
-        if (starts_declaration(init_at)) return declaration(init_at, scope, true);
+        // N3096 §6.8.5/2, N3220 §6.8.6.1/2. C23 no longer restricts
+        // the declaration to automatic objects.
+        if (starts_declaration(init_at)) return declaration(init_at, scope);
         const auto end_at = clause_end(init_at);
         if (kind(end_at) != semi) return failure(expected_for_header_semicolon, end_at);
         if (init_at == end_at) return success(std::pair{builder.add(ast::ExprStmt{}, 1), end_at + 1});

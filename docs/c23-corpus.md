@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 875 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 427 rejection and 377 execution) and 97
+The [standalone runner][#3502] discovers 883 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 431 rejection and 381 execution) and 99
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 873 distinct fixtures to 99 clause entries. These include
-871 standalone C cases and two multi-source directories,
+The inventory maps 881 distinct fixtures to 99 clause entries. These include
+879 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -168,6 +168,18 @@ typedef until the array declarator is complete. The rejection cases
 cover same-scope conflicts and using a typedef as a value, including when
 it hides a parameter (N3096 §§6.2.1, 6.2.3, 6.5.1, 6.7 and 6.7.8,
 N3220 §§6.2.1, 6.2.3, 6.5.2, 6.7.1 and 6.7.9).
+
+The [for declaration fixtures](../tests/own/c23/for-storage) check
+`static` and `typedef` in C23 loop declarations. Static objects retain
+their values across calls, including after `break`. A `continue` still
+executes the step. A typedef can supply the type in the condition, step
+and body before the outer name becomes visible again. Rejections cover
+conflicting storage classes, nonconstant static initialization, expired
+names and a type name used as an expression. C++ controls check loop
+typedefs and first-call initialization (N3096 §§6.2.1, 6.2.4, 6.7.1, 6.7.8,
+6.7.10, 6.8.5 ¶2, 6.8.5.3 and 6.8.6.2–3, N3220 §§6.2.1, 6.2.4, 6.7.2,
+6.7.9, 6.7.11, 6.8.6.1 ¶2, 6.8.6.4 and 6.8.7.3–4, C++ [stmt.for] and
+[stmt.dcl]).
 
 The [loop scope fixtures](../tests/own/c23/loop-scope) check shadowing,
 initialization on each iteration and visibility between declarators. The
