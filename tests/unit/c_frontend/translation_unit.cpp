@@ -1346,6 +1346,50 @@ void direct_call_statements() {
            "int f(int x) { return sizeof((x+1)=2); }"}) {
     reject(text, c23::IntExpressionProblem::invalid_assignment_target, text.rfind('='));
   }
+  // N3096 §§6.5.1, 6.5.2.2 and 6.10.4. The identifier is not
+  // followed by an opening parenthesis until after its designator closes.
+  {
+    constexpr std::string_view text =
+        "int increment(int); void record(int);\n"
+        "#define increment(x) missing(x)\n"
+        "int run(int n) { (record)(((increment))(n)); return ((increment))((increment)(n)); }\n"
+        "unsigned long width(int n) { return sizeof (increment)(n++); }\n";
+    const auto tokens = pp::preprocess(session, text, file);
+    const auto functions = analyze(tokens.region);
+    check(tokens.diags.empty() && functions && functions->size() == 4 &&
+          (*functions)[2].definition && (*functions)[3].definition, text);
+    if (functions && functions->size() == 4 && (*functions)[2].definition && (*functions)[3].definition) {
+      const auto& fn = *(*functions)[2].definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      check(stmts.size() == 2 && in.ast.is<ast::ExprStmt>(stmts.front().id), text);
+      if (stmts.size() == 2 && in.ast.is<ast::ExprStmt>(stmts.front().id)) {
+        const auto increment = functions->front().declaration.entity;
+        const auto effect = in.ast.get<ast::ExprStmt>(stmts.front().id).expr;
+        const auto record = in.ast.get<ast::Call>(effect.id);
+        const auto inputs = in.ast.children(record.args);
+        check(record.function == (*functions)[1].declaration.entity && ast::is_void(in, record.info.type) &&
+              inputs.size() == 1 && inputs[0].at == 4 && in.ast.get<ast::Call>(inputs[0].id).function == increment &&
+              tokens.region.site(fn.begin + stmts[0].at + effect.at + inputs[0].at).offset ==
+                  text.find("((increment))"), text);
+        const auto parent = in.ast.get<ast::Call>(returned_expression(in, fn));
+        const auto args = in.ast.children(parent.args);
+        check(parent.function == increment && args.size() == 1 && args[0].at == 6 &&
+              in.ast.get<ast::Call>(args[0].id).function == increment &&
+              tokens.region.site(fn.begin + stmts[1].at + 1 + args[0].at).offset == text.rfind("(increment)(n)"), text);
+      }
+      const auto size = returned_expression(in, *(*functions)[3].definition);
+      check(in.ast.is<ast::Literal>(size) && in.ast.get<ast::Literal>(size).value ==
+            ast::int_value(in, target, target.size_type, 4), "a grouped call in sizeof contributes no runtime argument");
+    }
+  }
+  for (const std::string_view code : {"int step(int); int f(int step) { return ((step))(1); }",
+                                      "int step(int); void f(void) { int step = 0; (step)(1); }"})
+    reject(code, unsupported_designator, code.rfind("step"));
+  constexpr std::string_view later = "int f(void) { return (missing)(1); } int missing(int);";
+  reject(later, unresolved_function, later.find("missing"));
+  const auto excessive = "int tick(void); int f(void) { return " + std::string(128, '(') + "tick" +
+                         std::string(128, ')') + "(); }";
+  reject(excessive, c23::IntExpressionProblem::nested_too_deeply, excessive.find('(', excessive.find("return")));
   constexpr std::string_view hidden = "int step(int); int run(int step) { step(1); return 0; }";
   reject(hidden, unsupported_designator, hidden.rfind("step"));
   constexpr std::string_view object = "int step(void); int run(void) { int step=1; step(); return 0; }";
