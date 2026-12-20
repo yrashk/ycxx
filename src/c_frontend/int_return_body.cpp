@@ -251,7 +251,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                  std::move(value.error().message)});
     return *value;
   };
-  const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, u32 init, u32 pos, ExpressionUse use)
+  const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, u32 init, u32 pos)
       -> std::expected<Initializer, IntReturnBodyError> {
     bool self = false;
     const auto read = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
@@ -264,7 +264,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     auto calls = call_context();
     calls.destination = type;
     const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
-                                              ResolveIntLocal{read}, &calls, use);
+                                              ResolveIntLocal{read}, &calls);
     if (!value) {
       const auto error = value.error();
       if (self) return failure(self_initializer, error.token - begin);
@@ -378,6 +378,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
         ++pos;
       }
+      // N3096 §6.7.10, N3220 §6.7.11. Clauses are indeterminately
+      // sequenced. Choose increasing destination order for surviving
+      // expressions. No clause can observe a partially initialized array.
       const auto list = builder.add(ast::InitList{{type, ast::ValueCategory::prvalue, 0}, builder.list(elements)}, pos - init);
       return Initializer{type, list, init};
     };
@@ -461,9 +464,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!fits(next + 1)) return failure(unsupported_local_declarator, pos);
         pos = initializer_end(tokens, pos, r_square);
         if (start == pos) return failure(unsupported_local_initializer, pos);
-        const auto value = automatic_initializer(local.name, value_type, start, pos, ExpressionUse::array_element);
+        const auto value = automatic_initializer(local.name, value_type, start, pos);
         if (!value) return std::unexpected(value.error());
-        // Only the last initializer for a slot contributes to the list.
+        // Check every clause before replacing the slot. C permits
+        // omitting the entire evaluation of an overridden initializer.
         if (elements.size() <= next) elements.resize(next + 1);
         elements[next++] = {value->node, start - init};
       }
@@ -512,7 +516,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{.type = type, .constant = *constant};
     }
 
-    return automatic_initializer(name, type, range->begin, range->end, ExpressionUse::integer_value);
+    return automatic_initializer(name, type, range->begin, range->end);
   };
   const auto declaration = [&](u32 at, Scope& scope, bool for_init = false)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
