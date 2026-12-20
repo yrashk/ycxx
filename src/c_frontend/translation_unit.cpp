@@ -405,6 +405,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     ast::Storage storage = ast::Storage::none;
     bool is_typedef = false;
+    std::vector<u32> inline_tokens;
     BuiltinSpecifiers specifiers;
     for (;;) {
       const auto token = kind(pos);
@@ -414,7 +415,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (is_typedef || storage != ast::Storage::none) return failure(pos, repeated_storage_class);
         if (token == kw_typedef) is_typedef = true;
         else storage = token == kw_extern ? ast::Storage::extern_ : ast::Storage::static_;
-      } else if (token == kw_inline || token == kw_constexpr ||
+      } else if (token == kw_inline) {
+        // N3096 §6.7.4/5 permits repetition.
+        inline_tokens.push_back(pos);
+      } else if (token == kw_constexpr ||
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
                  token == kw_struct || token == kw_union || token == kw_enum || token == kw_static_assert) {
         return failure(pos, unsupported_declaration_specifier);
@@ -429,6 +433,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies the
     // element qualifiers and bound. Further derivations are separate.
     const bool array_alias = ast::is_array(in, **type);
+    if (is_typedef && !inline_tokens.empty()) return failure(inline_tokens.front(), inline_requires_function);
     if (array_alias && is_typedef) return failure(pos, unsupported_typedef_declarator);
     if (is_typedef) {
       // A typedef introduces a synonym in the ordinary identifier namespace
@@ -495,6 +500,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(pos, declarator == first ? expected_function_name : expected_object_declarator);
       }
       is_function = kind(pos + 1) == l_paren;
+      if (!inline_tokens.empty() && !is_function) return failure(inline_tokens.front(), inline_requires_function);
       // A qualifier after the last star belongs to the result itself.
       // Earlier ones belong to the object it points to (N3096 §6.7.6.1).
       const bool extern_array = storage == ast::Storage::extern_ && kind(pos + 1) == l_square;
@@ -687,6 +693,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos++) == semi) break;
     }
     if (!is_function) continue;
+    if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
+      return failure(inline_tokens.front(), hosted_inline_main);
     const u32 name_token = pos++;
     const auto name = name_at(name_token);
     if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
@@ -731,6 +739,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
       return failure(error.declaration.at.offset, error, previous);
     }
+
+    // N3096 §§6.2.2/3–5, 6.7.4. A previous static declaration can
+    // confer internal linkage on a plain or extern inline function.
+    if (!inline_tokens.empty() && group->linkage != ast::Linkage::internal)
+      return failure(inline_tokens.front(), unsupported_external_inline);
 
     std::vector<ast::ParamSema> params;
     params.reserve(prototype->parameters.size());
@@ -788,7 +801,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     } else {
       ++pos;
     }
-    result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), **type});
+    result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), **type, std::move(inline_tokens)});
   }
   // A called internal function needs a definition in this translation unit.
   // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
@@ -843,6 +856,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case ordinary_name_conflict: return "C typedef and function use the same name";
       case expected_object_declarator: return "expected a C object declarator after comma";
       case expected_function_name: return "expected a C function name";
+      case inline_requires_function: return "C inline requires a function declaration";
+      case hosted_inline_main: return "hosted C main cannot be declared inline";
+      case unsupported_external_inline: return "C inline with external linkage is unsupported";
       case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
       case expected_declaration_end: return "expected ';' or a C function body";
       case object_name_conflict: return "C object and a different ordinary declaration use the same name";

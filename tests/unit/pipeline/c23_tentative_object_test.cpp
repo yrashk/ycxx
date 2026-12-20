@@ -2347,6 +2347,98 @@ void for_typedef_scope() {
   check(direct && direct == alias, "the loop uses the byte type and the return uses the outer int type");
 }
 
+// N3096 §§6.2.2, 6.7.4 and 6.9 (#3610), adapted from aff0e7a03.
+// Each inclusion defines a distinct internal helper, even under identical spelling.
+void internal_inline_edits(ast::Compatibility mode) {
+  namespace obj = ycxx::obj;
+  constexpr pl::TuId north{0}, south{1}, reader{2};
+  constexpr auto header = "/c23-inline/local-helper.h";
+  const auto install = [&](pl::Session& session, pl::TuId id, std::string path, std::string text) {
+    pp::Config config;
+    config.standard = id == reader ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+    config.target = &ast::x86_64_linux;
+    config.compatibility = mode;
+    session.set_source(id, path, std::move(text), path + ".o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, int value) {
+    install(session, north, "/c23-inline/north.c", std::format("#define STEP {}\n#include \"local-helper.h\"\n"
+        "int north_step(void) {{ return local_step(); }}\n", value));
+  };
+  const auto roots = [&](pl::Session& session, int value) {
+    session.db().set<pp::FileContent>(pp::path_id(header),
+        std::string("inline static inline int local_step(void) { return STEP; }\n"));
+    edit(session, value);
+    install(session, south, "/c23-inline/south.c",
+        "#define STEP 43\n#include \"local-helper.h\"\nint south_step(void) { return local_step(); }\n");
+    install(session, reader, "/c23-inline/reader.cpp",
+        "extern \"C\" { int north_step(void); int south_step(void); }\n"
+        "int main() { return north_step() + south_step() + 1; }\n");
+  };
+  const auto identity = [](pl::Session& session, pl::TuId id) {
+    const auto& unit = session.get<pl::TuUnit>(id);
+    const auto helper = std::ranges::find(unit.entities, std::string_view("local_step"), &pl::Entity::name);
+    if (unit.front_failed || helper == unit.entities.end() || helper->linkage != ast::Linkage::internal)
+      return ast::EntityId::none;
+    return helper->id;
+  };
+  const auto image = [&](pl::Session& session) -> std::optional<std::vector<std::uint8_t>> {
+    std::vector<obj::object> objects;
+    for (auto id : {north, south, reader}) {
+      const auto& native = session.get<pl::Tu>({id});
+      if (!native.object || !native.errors.empty()) return std::nullopt;
+      if (id != reader) {
+        const auto& symbols = native.object->symbols;
+        const auto helper = std::ranges::find(symbols, std::string_view("local_step"), &obj::symbol::name_view);
+        if (helper == symbols.end() || helper->bind != obj::binding::local || helper->weak || !helper->defined() ||
+            std::ranges::count(symbols, std::string_view("local_step"), &obj::symbol::name_view) != 1)
+          return std::nullopt;
+      }
+      objects.push_back(*native.object);
+    }
+    auto linked = pl::link_executable(objects, "internal-inline");
+    if (!linked) return std::nullopt;
+    return std::move(*linked);
+  };
+  pl::Session warm, cold;
+  roots(warm, 17);
+  const auto first = image(warm);
+  const auto a = identity(warm, north), b = identity(warm, south);
+  const auto untouched = warm.get<pl::Tu>({south}).object;
+  check(first && a != ast::EntityId::none && b != ast::EntityId::none && a != b,
+        "two internal inline definitions link with a C++ consumer as distinct local symbols");
+  edit(warm, 19);
+  const auto changed = image(warm);
+  roots(cold, 19);
+  check(first && changed && changed != first && changed == image(cold) &&
+        identity(warm, north) == a && identity(warm, south) == b && warm.get<pl::Tu>({south}).object == untouched,
+        "the body edit changes the image, preserves both identities and leaves the sibling object untouched");
+  edit(warm, 17);
+  check(first && image(warm) == first, "restoring the original body restores the linked image");
+
+  constexpr pl::TuId probe{3}, provider{4};
+  constexpr auto path = "/c23-inline/missing.c";
+  const std::string declaration = "static inline int absent_step(void);\n";
+  install(warm, probe, path, declaration);
+  const auto& unused = warm.get<pl::Tu>({probe});
+  check(unused.object && unused.errors.empty() && unused.object->symbols.empty(),
+        "an unused internal inline declaration emits no native symbols");
+  install(warm, provider, "/c23-inline/provider.c", "int absent_step(void) { return 17; }\n");
+  check(warm.get<pl::Tu>({provider}).object.has_value(), "compile the separate external provider");
+  const auto call = declaration + "int route_missing(void) { return absent_step(); }\n";
+  install(warm, probe, path, call);
+  const auto& bad = warm.get<pl::TuFront>(probe);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.ends_with("missing.c:2:34") &&
+        bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+        bad.messages.front().notes.front().source->first.line == 1 &&
+        bad.messages.front().notes.front().source->first.column == 19 && !warm.get<pl::Tu>({probe}).object,
+        "an external provider cannot satisfy the call to an undefined internal function");
+  install(warm, probe, path, call + "extern inline int absent_step(void) { return 25; }\n");
+  const auto& repaired = warm.get<pl::Tu>({probe}).object;
+  check(repaired && std::ranges::any_of(repaired->symbols, [](const auto& symbol) {
+    return symbol.name_view() == "absent_step" && symbol.defined() && symbol.bind == obj::binding::local && !symbol.weak;
+  }), "a later extern inline definition inherits internal linkage and repairs the caller");
+}
+
 // [stmt.dcl], [dcl.inline] and Itanium C++ ABI §§5.1.6 and 5.2.
 // A C++ function with C linkage still has C++ local initialization.
 void cpp_static_local_controls() {
@@ -3128,6 +3220,8 @@ int main() {
   resident_static_locals(true);
   for_typedef_scope();
   cpp_static_local_controls();
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+    internal_inline_edits(mode);
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       string_array_edits(*target, mode, true);

@@ -35,6 +35,20 @@ gcc = "GCC 16.2 for the behavior recorded here."
 clang = "Upstream Clang 23.1 for the behavior recorded here."
 
 [[divergence]]
+id = "c23-repeated-internal-inline"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §6.7.4/5,7 and N3220 §6.7.5/5,7; #3610"
+probe = "Compile `inline static inline int local_value(void);` under strict C23."
+spec = "Treat repeated inline specifiers as one and retain their written token sites."
+gcc = "Accept repeated inline without a warning."
+clang = "Accept repeated inline. The duplicate-declaration-specifier warning is pending."
+gcc_observed = "GCC 16.2.0 accepts repeated inline under -std=c23 -pedantic-errors without a warning on Linux x86-64 and AArch64."
+clang_observed = "Clang 23.1.6 accepts repeated inline under -std=c23 -pedantic-errors and warns with -Wduplicate-decl-specifier on Linux x86-64 and AArch64."
+limits = "Effective internal linkage only. External inline remains in #3420."
+evidence = ["tests/own/c23/internal-inline/repeated.run.c", "tests/unit/c_frontend/translation_unit.cpp"]
+
+[[divergence]]
 id = "c23-ordinary-integer-shift-constant-expression"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

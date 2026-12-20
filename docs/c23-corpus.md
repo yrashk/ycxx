@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 950 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 462 rejection and 414 execution) and 112
+The [standalone runner][#3502] discovers 959 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 466 rejection and 419 execution) and 114
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 948 distinct fixtures to 99 clause entries. These include
-946 standalone C cases and two multi-source directories,
+The inventory maps 957 distinct fixtures to 100 clause entries. These include
+955 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -202,6 +202,17 @@ initialization on each iteration and visibility between declarators. The
 rejection controls cover duplicate declarations in one block and a name used
 after its block ends (N3096 §§6.2.1, 6.2.4, 6.5.1, 6.7 and 6.8, N3220
 §§6.2.1, 6.2.4, 6.5.2, 6.7.1 and 6.8.1).
+
+The [internal inline fixtures](../tests/own/c23/internal-inline) check
+that plain and `extern inline` definitions inherit internal linkage from
+earlier `static` declarations. Another translation unit defines external
+functions with the same names. Other cases check repeated specifiers,
+unused prototypes and a definition after the first call. The GNU spellings
+`__inline` and `__inline__` are extension controls for internal linkage.
+Rejections cover objects, hosted `main`, incompatible declarations and
+a missing definition even when the call is unreachable. C++ controls check
+inline variables and hosted `main` (N3096 §§6.2.2, 6.7, 6.7.4 and 6.9,
+N3220 §§6.2.2, 6.7.1, 6.7.5 and 6.9.1, C++ [dcl.inline] and [basic.start.main]).
 
 The [unnamed parameter fixtures](../tests/own/c23/unnamed-params) check
 argument side effects and the scope of names in a prior prototype. A C++

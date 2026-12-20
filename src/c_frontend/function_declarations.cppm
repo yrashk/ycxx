@@ -47,7 +47,7 @@ public:
   // The owner identifies a TU across edits. It must not be a fingerprint of its source bytes.
   FileScopeFunctions(ast::Interners& in, ast::Fp128 owner) : in_(in), owner_(owner) {}
 
-  // Consume non-inline file-scope declarations in source order. The visible type is the same
+  // Consume normalized file-scope declarations in source order. The visible type is the same
   // canonical prototype throughout this subset. Keep the original type for source diagnostics.
   std::expected<FunctionDeclarationGroup, FunctionDeclarationError> declare(const FunctionDeclaration& declaration);
   std::optional<FunctionDeclarationGroup> lookup(ast::NameId name) const;
