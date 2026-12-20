@@ -1100,9 +1100,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // (N3096 §6.8.4.1/3, N3220 §6.8.5.2/3).
     ast::Child alternative;
     if (kind(next) == kw_else) {
+      // N3096 §6.8.4.1/2. Exactly one arm is selected. Save the
+      // first arm's completion before parsing the alternative.
+      const bool then_terminal = terminal == close + 1;
       const u32 start = next + 1;
       const auto other = parse(start, nesting + 1, enclosing);
       if (!other) return std::unexpected(other.error());
+      if (then_terminal && terminal == start) terminal = at;
       alternative = {other->first, start - at};
       next = other->second;
     }

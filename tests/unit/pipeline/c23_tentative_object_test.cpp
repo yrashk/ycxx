@@ -2309,6 +2309,57 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   check(initial && inspect(warm, 3, 33) == initial, "repair restores the original nested lists and object");
 }
 
+// N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1p12 (#4295). YCXX currently
+// rejects reachable fallthrough here. C does not require that diagnostic.
+void if_completion_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto header = "/c23-completion/arms.h";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-completion/sign.c", "int sign(int x) {\n#include \"arms.h\"\n}\n",
+                       "sign.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto image = [&](pl::Session& session, const std::string& text)
+      -> std::optional<std::vector<std::uint8_t>> {
+    edit(session, text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return std::nullopt;
+    const auto& fn = unit.functions.front();
+    auto& tree = session.interners().ast;
+    const auto statements = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (statements.size() != 1 || !tree.is<ast::If>(statements.front().id)) return std::nullopt;
+    const auto& ir = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!ir.body || !ycxx::ir::verify(*ir.body)) return std::nullopt;
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (!object) return std::nullopt;
+    if (target.object_format != ast::ObjectFormat::elf) return ycxx::obj::macho::write_object(*object);
+    auto bytes = ycxx::obj::elf::write_object(*object);
+    if (!bytes) return std::nullopt;
+    return std::move(*bytes);
+  };
+  const std::string initial = "if (x < 0) return -1; else return 1;\n";
+  const std::string nested = "if (x < 0) { return -1; } else if (x == 0) return 0;";
+  const auto repaired = nested + " else { return 1; }\n";
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto first = image(warm, initial);
+  check(first.has_value(), "two returning arms emit the written if without a trailing return");
+  edit(warm, nested + "\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.ends_with("sign.c:3:1") &&
+        !warm.get<pl::Tu>({tu}).object, "a missing final else leaves a path to the closing brace and drops old output");
+  const auto fixed = image(warm, repaired);
+  check(fixed && first && fixed != first && fixed == image(cold, repaired),
+        "repairing the nested else changes the zero case and matches a cold object byte for byte");
+  check(first && image(warm, initial) == first, "restoring the simple if restores the original object bytes");
+}
+
 // N3096 §§6.2.4 and 6.8.4.2. Entering the second case directly
 // bypasses the declaration, but the static already exists.
 void static_case_entry() {
@@ -3311,6 +3362,7 @@ int main() {
       static_pointer_initializers(*target, mode);
       nested_pointer_edits(*target, mode);
       matrix_edits(*target, mode);
+      if_completion_edits(*target, mode);
       array_alias_list_edits(*target, mode);
       nested_file_addresses(*target, mode);
       for (const bool block : {false, true}) {

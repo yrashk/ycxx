@@ -752,6 +752,29 @@ int main() {
     }
   }
 
+  // N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1/12. Both paths return
+  // directly. No extra return statement is needed at the closing brace.
+  {
+    constexpr std::string_view text = "int f(void) { if (1) return 7; else return 11; }";
+    const auto input = pp::preprocess(text, "complete-if.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto start = body_begin(input.region);
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      check(stmts.size() == 1 && in.ast.is<ast::If>(stmts.front().id), text);
+      if (stmts.size() == 1 && in.ast.is<ast::If>(stmts.front().id)) {
+        const auto branch = in.ast.get<ast::If>(stmts.front().id);
+        const auto at = start + stmts.front().at;
+        check(in.ast.is<ast::Return>(branch.then_.id) && in.ast.is<ast::Return>(branch.else_.id) &&
+              input.region.locs[at + branch.then_.at].offset == text.find("return 7") &&
+              input.region.locs[at + branch.else_.at].offset == text.find("return 11"), text);
+      }
+      const auto lowered = generate(*body, start);
+      check(lowered && ir::verify(lowered->body).has_value(), "verify a final if with two returning arms");
+    }
+  }
+
   constexpr std::string_view loop_source = "int f(void) { int n = 5; while (n) n = n - 1; return n; }";
   const auto loop_input = pp::preprocess(loop_source, "while.c");
   const auto loop_body = analyze(loop_input.region);
@@ -1449,6 +1472,10 @@ int main() {
   for (const auto text : {"int f(void) { if (1) { return 7; } return 11; }",
                           "int f(void) { if (1) if (2) return 7; return 11; }",
                           "int f(void) { if (1) return 7; else return 11; return 13; }",
+                          "int f(void) { if (1) { return 7; } else { return 11; } }",
+                          "int f(void) { if (0) return 7; else if (1) return 11; else return 13; }",
+                          "int f(void) { if (1) if (0) return 7; else return 11; else return 13; }",
+                          "int f(void) { switch (0) { default: if (1) return 7; else return 11; } }",
                           "int f(void) { while (0) {} return 0; }",
                           "int f(void) { while (0) ; return 0; }",
                           "int f(void) { if (1) return 7; else ; return 0; }",
@@ -2097,7 +2124,13 @@ int main() {
   expect_failure("int f(void) { if () return 7; return 11; }", c23::IntExpressionProblem::expected_expression, 3);
   expect_failure("int f(void) { if (1.0) return 7; return 11; }", c23::IntExpressionProblem::unsupported_literal_type, 3);
   expect_failure("int f(void) { if (1) int x=0; return 1; }", IntReturnBodyProblem::unsupported_statement, 5);
-  expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 12);
+  expect_failure("int f(void) { if (0) return 7; }", IntReturnBodyProblem::unsupported_statement, 8);
+  expect_failure("int f(void) { if (0) return 7; else ; }", IntReturnBodyProblem::unsupported_statement, 10);
+  expect_failure("int f(void) { if (1) ; else return 11; }", IntReturnBodyProblem::unsupported_statement, 10);
+  expect_failure("int f(void) { if (0) if (1) return 7; else return 11; }",
+                 IntReturnBodyProblem::unsupported_statement, 16);
+  expect_failure("int f(void) { for (;;) { if (1) break; else return 7; } }",
+                 IntReturnBodyProblem::unsupported_statement, 18);
   // N3096 §§6.8.1 and 6.8.4.2. Reject repeated converted values
   // at the second label and diagnose a missing colon at its successor.
   expect_failure("int f(void) { case 1: return 0; }", IntReturnBodyProblem::misplaced_case, 1);
