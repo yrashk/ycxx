@@ -1530,6 +1530,123 @@ int main() {
     const auto lowered = generate(*body, body_begin(input.region));
     check(lowered && ir::verify(lowered->body).has_value(), "dispatch after the inner scope has closed");
   }
+  // N3096 §§6.2.1, 6.8.4.2. Dispatch can bypass a declaration
+  // without changing the lexical binding. Neither jump reads a skipped
+  // initializer. In particular, break bypasses the for step and test.
+  for (const auto text : {
+           "int f(void) { int n=0; switch(n) { case 0: int n=2; case 1: break; } return n; }",
+           "int f(void) { int n=0; switch(n) { for(int n=0; n; ++n) { default: break; } } return n; }"}) {
+    const auto input = pp::preprocess(text, "switch-entry.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto slots = in.seqs.elements(body->locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(slots.size() == 2 && slots[0].name == slots[1].name &&
+          !(slots[0].flags & ast::local_flag::bypass_indeterminate) &&
+          (slots[1].flags & ast::local_flag::bypass_indeterminate) &&
+          !(slots[1].flags & ast::local_flag::indeterminate) &&
+          in.ast.get<ast::LocalVar>(slots[1].decl).init.id != ast::NodeId::none, text);
+    const auto ret = in.ast.get<ast::Return>(stmts.back().id).value;
+    const auto read = in.ast.get<ast::ImplicitConversion>(ret.id);
+    check(in.ast.get<ast::LocalRef>(read.operand.id).local == 0,
+          "the return after the switch reads the original n");
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body), text);
+  }
+  const auto check_switch_bindings = [&] {
+    constexpr std::string_view text =
+        "int f(int n) { switch(n) { case 0: int n=2, spare; static int saved; "
+        "default: n=5; break; } int after=n; return after; }";
+    const auto input = pp::preprocess(text, "switch-bindings.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, text);
+    if (!parsed) return;
+    const auto bind = [&](ast::NameId name, ast::QualType type, ast::u32 slot, ast::u32 token) {
+      check(in.names.spelling(name) == "saved" && type == int_type && slot == 3 &&
+            input.region.site(token).offset == text.find("saved"), text);
+      return in.entities.add<ast::EntityId>(ast::seed("switch-bindings.c:saved"));
+    };
+    const auto evaluate = [](std::optional<ast::QualType>, ast::u32, ast::u32, c23::IntCallContext)
+        -> std::expected<ast::ConstId, c23::IntReturnBodyError> {
+      check(false, "a static with no initializer needs no expression evaluation");
+      return ast::ConstId::none;
+    };
+    ast::u64 budget = 1024;
+    const c23::StaticLocalContext statics{bind, evaluate, ast::Compatibility::spec, budget, item};
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup, {}, {}, false, {}, statics);
+    check(body.has_value(), text);
+    if (!body) return;
+    const auto slots = in.seqs.elements(body->locals);
+    check(slots.size() == 5, text);
+    if (slots.size() != 5) return;
+    for (unsigned i = 0; i < slots.size(); ++i) {
+      check(bool(slots[i].flags & ast::local_flag::bypass_indeterminate) == (i == 1 || i == 2) &&
+            bool(slots[i].flags & ast::local_flag::indeterminate) == (i == 2),
+            std::format("switch-entry and omitted-initializer flags for slot {}", i));
+    }
+    check(in.ast.is<ast::StaticVar>(slots[3].decl), text);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    const auto sw = in.ast.get<ast::Switch>(stmts.front().id);
+    const auto items = in.ast.children(in.ast.get<ast::Compound>(sw.body.id).stmts);
+    const auto label = std::ranges::find_if(items, [&](auto child) { return in.ast.is<ast::Default>(child.id); });
+    check(label != items.end(), text);
+    if (label == items.end()) return;
+    const auto at = start + stmts.front().at + sw.body.at + label->at;
+    const auto assigned = in.ast.get<ast::Default>(label->id).stmt;
+    const auto expr = in.ast.get<ast::ExprStmt>(assigned.id).expr;
+    const auto discarded = in.ast.get<ast::ImplicitConversion>(expr.id);
+    const auto store = in.ast.get<ast::ScalarAssign>(discarded.operand.id);
+    const auto after = in.ast.get<ast::LocalVar>(slots[4].decl).init;
+    const auto read = in.ast.get<ast::ImplicitConversion>(after.id);
+    check(input.region.site(at).offset == text.find("default") &&
+          input.region.site(at + assigned.at + expr.at).offset == text.find("n=5") &&
+          in.ast.get<ast::LocalRef>(store.lhs.id).local == 1 &&
+          in.ast.get<ast::LocalRef>(read.operand.id).local == 0,
+          "direct entry stores to the shadow while the declaration after the switch sees the parameter");
+  };
+  check_switch_bindings();
+
+  // Bound the sum of crossed automatic objects over all dispatch
+  // edges in the function. Separate null statements avoid nesting labels.
+  {
+    std::string prefix = "int f(void) { switch(0) {\n";
+    for (unsigned i = 0; i < 512; ++i) prefix += std::format("int v{}=0;\n", i);
+    for (unsigned i = 0; i < 128; ++i) prefix += std::format("case {}: ;\n", i);
+    const auto exact = pp::preprocess(prefix + "} return 0; }", "switch-limit.c");
+    const auto accepted = analyze(exact.region);
+    check(exact.diags.empty() && accepted && in.seqs.elements(accepted->locals).size() == 512,
+          "128 labels crossing 512 automatic declarations fit the 65536-object budget");
+    for (const auto extra : {"case 128: ;", "} switch(0) { int last=0; default: ;"}) {
+      const auto text = prefix + extra + " } return 0; }";
+      const auto input = pp::preprocess(text, "switch-excess.c");
+      const auto body = analyze(input.region);
+      check(input.diags.empty() && !body && has_problem(body.error(), IntReturnBodyProblem::case_entry_too_large) &&
+            input.region.site(body.error().token).offset == text.find(text.contains("default") ? "default" : "case 128"),
+            "diagnose the first case or default crossing the function budget at its keyword");
+    }
+  }
+
+  // Each dispatch edge crosses all 4096 elements despite there
+  // being only one array declaration and no explicit initializer.
+  {
+    std::string prefix = "int f(void) { switch(0) { long long row[4096];\n";
+    for (unsigned i = 0; i < 16; ++i) prefix += std::format("case {}: ;\n", i);
+    const auto exact = pp::preprocess(prefix + "} return 0; }", "switch-array-limit.c");
+    const auto accepted = analyze(exact.region);
+    check(exact.diags.empty() && accepted && in.seqs.elements(accepted->locals).size() == 1,
+          "16 labels crossing 4096 elements fit the switch-entry budget");
+    const auto excess = pp::preprocess(prefix + "case 16: ; } return 0; }", "switch-array-excess.c");
+    const auto rejected = analyze(excess.region);
+    check(excess.diags.empty() && !rejected &&
+          has_problem(rejected.error(), IntReturnBodyProblem::case_entry_too_large) &&
+          excess.region.site(rejected.error().token).offset == prefix.size(),
+          "the seventeenth case exceeds the weighted budget at its keyword");
+  }
+
   // On LP64, unary minus wraps at unsigned int width before the case
   // converts to long. Thus -1u and -1L are distinct (N3096 §§6.5.3.3, 6.8.4.2).
   {
@@ -2151,12 +2268,6 @@ int main() {
                  IntReturnBodyProblem::expected_case_colon, 12);
   expect_failure("int f(void) { switch(0) { case : ; } return 0; }",
                  IntReturnBodyProblem::unsupported_case_value, 7);
-  // YCXX currently cannot lower jumps past active initialized declarations.
-  // Shadowing changes the declaration count even if the set of names is unchanged.
-  expect_failure("int f(void) { int n=0; switch(n) { case 0: int n=2; case 1: break; } return n; }",
-                 IntReturnBodyProblem::unsupported_case_entry, 19);
-  expect_failure("int f(void) { int n=0; switch(n) { for(int n=0; n; ++n) { default: break; } } return n; }",
-                 IntReturnBodyProblem::unsupported_case_entry, 24);
   expect_failure("int f(void) { switch (0) { default: ; default: ; } return 1; }",
                  IntReturnBodyProblem::duplicate_default, 9);
   expect_failure("int f(void) { switch (1) { case 2 break; } return 0; }", IntReturnBodyProblem::expected_case_colon, 8);

@@ -451,7 +451,7 @@ class Gen {
     Place place;
     ast::EntityId destructor = ast::EntityId::none;
     ir::Storage storage = ir::Storage::automatic;
-    std::optional<uint32_t> vacuous_local = {};  // a declaration a jump can bypass
+    std::optional<uint32_t> bypassable_local = {};  // a declaration a jump can bypass
     bool conditional = false;  // a null pointer denotes a temporary that was not created
     // An exceptional obligation (`Obligation`, #1932): only a landing pad discharges it, by
     // calling `destructor` on the subobject or element at `place`, or else `release` with
@@ -490,9 +490,9 @@ class Gen {
     stateful(ir::Op::obj__begin, {}, ops, imms, flags);
   }
   void start_lifetime(const Place& p, ast::EntityId destructor = ast::EntityId::none,
-                      std::optional<uint32_t> vacuous_local = {}) {
+                      std::optional<uint32_t> bypassable_local = {}) {
     begin_lifetime(p);
-    scopes_.back().push_back({p, destructor, ir::Storage::automatic, vacuous_local});
+    scopes_.back().push_back({p, destructor, ir::Storage::automatic, bypassable_local});
   }
   void end_lifetime(const Ending& e, const CleanupCursor* cursor = nullptr) {
     if (e.end_catch) {
@@ -501,8 +501,8 @@ class Gen {
       return;
     }
     Place p = e.place;
-    if (e.vacuous_local)
-      if (auto b = jump_bindings_.find(*e.vacuous_local); b != jump_bindings_.end()) p.ptr = load(b->second);
+    if (e.bypassable_local)
+      if (auto b = jump_bindings_.find(*e.bypassable_local); b != jump_bindings_.end()) p.ptr = load(b->second.address);
     if (e.destructor != ast::EntityId::none) {
       if (cursor) {
         const NormalDestruction destruction{*cursor, Ending{p, ast::EntityId::none, e.storage}};
@@ -524,16 +524,23 @@ class Gen {
     return (rec.flags & ast::local_flag::indeterminate) ? ir::Init::indeterminate : ir::Init::erroneous;
   }
   void begin_bypassed(At at, const Ending& e, ir::Flags flags = 0) {
-    // Sema has rejected bypassing nonvacuous initialization ([stmt.dcl]/2).
-    if (!e.vacuous_local) unsupported(at, "past a declaration");
+    // C++ permits only vacuous initialization ([stmt.dcl]/2). A C
+    // dispatch can bypass an explicit initializer too (N3096 §6.8.4.2).
+    // The C++ constant-evaluation compatibility marker applies only to
+    // the former. Both paths need a fresh binding on direct entry.
+    if (!e.bypassable_local) unsupported(at, "past a declaration");
     if (!planned_bypasses_) {
-      bypassed_locals_.insert(*e.vacuous_local);
+      bypassed_locals_.insert(*e.bypassable_local);
       return;
     }
-    const auto rec = in_.seqs.at(fn_.body.locals, *e.vacuous_local);
-    Place p = begin_object(e.place.type, automatic_fill(rec));
-    begin_lifetime(p, flags);
-    store(jump_bindings_.at(*e.vacuous_local), p.ptr);
+    const auto rec = in_.seqs.at(fn_.body.locals, *e.bypassable_local);
+    const bool indeterminate = rec.flags & ast::local_flag::bypass_indeterminate;
+    auto& binding = jump_bindings_.at(*e.bypassable_local);
+    Place p = begin_object(e.place.type, indeterminate ? ir::Init::indeterminate : automatic_fill(rec),
+                           ir::Storage::automatic, 0, ast::local_flag::decode_align(rec.flags));
+    debug_.vars.at(binding.debug_index).nodes.push_back(last_node());
+    begin_lifetime(p, indeterminate ? ir::Flags{} : flags);
+    store(binding.address, p.ptr);
   }
   // Calls `destructor` on the object at `p`; an array's elements, the last first ([class.dtor]).
   void destroy(const Place& p, ast::EntityId destructor) {
@@ -740,7 +747,7 @@ class Gen {
         ast::QualType type = in_.seqs.at(fn_.body.locals, local).type;
         Place binding = begin_object(facts_.pointer_to(type), ir::Init::indeterminate);
         start_lifetime(binding);
-        jump_bindings_.emplace(local, binding);
+        jump_bindings_.emplace(local, JumpBinding{binding});
       }
     if (fn_.body.tree != ast::NodeId::none && ast_.is<ast::CoroutineBody>(fn_.body.tree)) {
       coroutine_body({fn_.body.tree, fn_.body_offset}, params);
@@ -1715,7 +1722,10 @@ class Gen {
     // The name is in scope in its own initializer ([basic.scope.pdecl]); reading it there reads an
     // object whose lifetime has not begun.
     slots_[v.local] = Place{p.ptr, p.type};
-    if (auto b = jump_bindings_.find(v.local); b != jump_bindings_.end()) store(b->second, p.ptr);
+    if (auto b = jump_bindings_.find(v.local); b != jump_bindings_.end()) {
+      b->second.debug_index = debug_.vars.size() - 1;
+      store(b->second.address, p.ptr);
+    }
     bool lifetime_started = false;
     if (has_init && !peer_root) {
       SelectionGuard guard(*this, selection, true);
@@ -1738,9 +1748,10 @@ class Gen {
       completed_local_.reset();
       selecting_initializer_ = false;
     }
-    bool vacuous = v.destructor == ast::EntityId::none && (!has_init || is<ast::DefaultInit>(child(a, v.init)));
+    const bool bypassable = v.destructor == ast::EntityId::none &&
+        (!has_init || is<ast::DefaultInit>(child(a, v.init)) || (rec.flags & ast::local_flag::bypass_indeterminate));
     if (lifetime_started) scopes_.back().push_back({p, v.destructor});
-    else start_lifetime(p, v.destructor, vacuous ? std::optional(v.local) : std::nullopt);
+    else start_lifetime(p, v.destructor, bypassable ? std::optional(v.local) : std::nullopt);
   }
 
   bool class_selection(At e) {
@@ -6371,7 +6382,7 @@ class Gen {
   using PadKey = std::tuple<std::uint32_t, std::uint32_t, std::uint8_t, bool, std::int64_t, std::uint32_t>;
   static PadKey pad_key(const Ending& e) {
     return {ir::raw(e.place.ptr), std::to_underlying(e.destructor), std::to_underlying(e.storage), e.conditional,
-            e.vacuous_local ? std::int64_t(*e.vacuous_local) : -1, e.obligation};
+            e.bypassable_local ? std::int64_t(*e.bypassable_local) : -1, e.obligation};
   }
   // The last pad of the chain goes on to `last`: the resume pad, or a try block's handler.
   ir::BlockId landing_pad(std::span<const Ending> pending, ir::BlockId last) {
@@ -7380,7 +7391,7 @@ class Gen {
         unsupported(a, "naming a local that is not declared yet");
       }
       Place p = *slots_[i];
-      if (auto binding = jump_bindings_.find(i); binding != jump_bindings_.end()) p.ptr = load(binding->second);
+      if (auto binding = jump_bindings_.find(i); binding != jump_bindings_.end()) p.ptr = load(binding->second.address);
       return p;
     }
     // A derived class's object as its direct base's ([conv.ptr]/3, [dcl.init.ref]): the base
@@ -7664,7 +7675,11 @@ class Gen {
   const std::set<uint32_t>* planned_bypasses_;
   ConstantByteCapture* capture_;
   std::set<uint32_t> bypassed_locals_;       // discovered from scope transitions during first emission
-  std::map<uint32_t, Place> jump_bindings_;  // local index to the address of its current instance
+  struct JumpBinding {
+    Place address;  // points to the address of the current instance
+    std::size_t debug_index = 0;
+  };
+  std::map<uint32_t, JumpBinding> jump_bindings_;
   std::optional<ValueId> this_;              // a non-static member function's `this`
   std::optional<ValueId> vtt_;               // a base-object variant's VTT (`FunctionInput::vtt_parameter`)
   ast::EntityId pending_constructor_table_ = ast::EntityId::none;  // installed before the first member

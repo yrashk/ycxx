@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1160 C23 cases under `tests/own/c23`
-(13 preprocessing, 64 acceptance, 561 rejection and 522 execution) and 154
+The [standalone runner][#3502] discovers 1168 C23 cases under `tests/own/c23`
+(13 preprocessing, 64 acceptance, 563 rejection and 528 execution) and 156
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1158 distinct fixtures to 102 clause entries. These include
-1156 standalone C cases and two multi-source directories,
+The inventory maps 1166 distinct fixtures to 102 clause entries. These include
+1164 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -864,7 +864,17 @@ The [computed labels](../tests/own/c23/switch-ice) exercise nested
 conditionals, short-circuit evaluation, integer casts, unevaluated operands
 of `sizeof` and duplicate detection after conversion to the promoted
 control type (N3096 §§6.6 and 6.8.4.2, N3220 §§6.6 and 6.8.5.3).
-Jumps past initialized declarations still need separate coverage.
+
+The [switch entry fixtures](../tests/own/c23/switch-entry) compare
+fallthrough with direct entry past initialized automatic declarations.
+They assign skipped scalars and array elements before reading them,
+check shadowing and count initializer effects after jumps into
+`for` and `while` bodies. Rejections cover duplicate cases and repeated
+declarations in the same block. C++ controls allow a jump past a scalar
+declaration with vacuous initialization and reject a jump past an explicit
+initializer (N3096 §§6.2.1, 6.2.4, 6.7, 6.7.10, 6.8.1–2, 6.8.4.2,
+6.8.5.1 and 6.8.5.3, N3220 §§6.2.1, 6.2.4, 6.7.1, 6.7.11, 6.8.2–3,
+6.8.5.3, 6.8.6.2 and 6.8.6.4, C++ [stmt.dcl]).
 
 The sizeof group (#3593, #3619, #3771) covers integer and pointer
 type names, operand precedence, array and string bounds, and suppression

@@ -1246,7 +1246,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_case_value:
         return "C case requires an integer constant expression" +
                (body.detail.empty() ? std::string{} : ": " + body.detail);
-      case unsupported_case_entry: return "C switch entry past a local declaration is unsupported";
+      case case_entry_too_large: return "C switch dispatch exceeds the function limit of 65536 bypassed automatic elements";
       case expected_do_while: return "expected while after C do body";
       case misplaced_break: return "C break requires an enclosing loop or switch";
       case misplaced_continue: return "C continue requires an enclosing loop";
