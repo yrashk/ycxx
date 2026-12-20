@@ -361,12 +361,38 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     u32 count = u32(fixed_extent.value_or(0));
     if (!alias_bound) ++pos;
+    // N3096 §§6.2.1/7, 6.7.6.2. Read dimensions in source order
+    // before binding the name. Form array types from the inside out.
+    // The scalar budget covers uninitialized storage too. A separate
+    // rank limit bounds recursion and edges even for extents of one.
+    constexpr u32 max_rank = 32;
+    auto array_element = element;
+    u32 scalar_count = count;
+    if (kind(pos) == l_square) {
+      if (!count || is_static || !admitted_integer_value(in, element))
+        return failure(unsupported_local_declarator, pos);
+      std::vector<u32> extents;
+      const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
+      while (kind(pos) == l_square) {
+        if (extents.size() == max_rank - 1) return failure(unsupported_local_declarator, pos);
+        const auto at = ++pos;
+        const auto bound = constant_prefix(pos, unsupported_local_declarator, unsupported_local_declarator);
+        if (!bound) return std::unexpected(bound.error());
+        const auto size = fixed_array_count(in, target, mode, *bound, bytes * scalar_count);
+        if (!size || *size > remaining_elements / scalar_count)
+          return failure(unsupported_local_declarator, at);
+        scalar_count *= u32(*size);
+        extents.push_back(u32(*size));
+        ++pos;
+      }
+      for (auto extent : extents | std::views::reverse) array_element = types.array(array_element, extent);
+    }
     // The bound sees any outer typedef until the declarator ends.
     slots.insert_or_assign(local.name, Binding{name_token, index});
     // N3096 §§6.2.1/7, 6.7.10. Within a designator sizeof sees
     // the newly declared array. An inferred bound remains incomplete
     // until the closing brace, even after an earlier designator.
-    local.type = count ? types.array(element, count) : types.array_unknown(element);
+    local.type = count ? types.array(array_element, count) : types.array_unknown(element);
     // N3096 §§6.2.4/3, 6.7.10/11. A static array without an
     // initializer has the same constant image as an empty list. The
     // dense storage was charged above, separately from automatic slots.
@@ -377,139 +403,151 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(pos) == semi || kind(pos) == comma) {
       if (!count) return failure(missing_local_initializer, pos);
       if (is_static) return static_image();
-      remaining_elements -= count;
+      remaining_elements -= scalar_count;
       return Initializer{local.type};
     }
     if (kind(pos) == eof || kind(pos) == r_brace) return failure(expected_semicolon, pos);
     if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
-    const u32 init = ++pos;
-    // N3096 §§6.7.10/12, 6.3.1.3. Convert as for assignment to the
-    // unqualified value type (including modulo conversion to unsigned
-    // char). Keep qualifiers on the array element through decay and reads.
-    const auto value_type = ast::without_cv(element);
-    std::vector<ast::Child> elements;
-    const bool braced = kind(pos) == l_brace;
-    const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
-      if (is_static) {
-        ++pos;  // Closing brace of a checked positional list.
-        return static_image();
-      }
-      if (!count) {
-        if (elements.empty()) return failure(unsupported_local_initializer, pos);
-        count = u32(elements.size());
-        local.type = types.array(element, count);
-      }
-      remaining_elements -= count;
-      const auto type = local.type;
-      elements.resize(count);
-      if (std::ranges::find(elements, ast::Child{}) != elements.end()) {
-        const auto zero = builder.add(ast::ValueInit{{value_type, ast::ValueCategory::prvalue, 0}}, 1);
-        std::ranges::replace(elements, ast::Child{}, ast::Child{zero, tail_at});
-      }
-      if (braced) {
-        if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
-        ++pos;
-      }
-      // N3096 §6.7.10, N3220 §6.7.11. Clauses are indeterminately
-      // sequenced. Choose increasing destination order for surviving
-      // expressions. No clause can observe a partially initialized array.
-      const auto list = builder.add(ast::InitList{{type, ast::ValueCategory::prvalue, 0}, builder.list(elements)}, pos - init);
-      return Initializer{type, list, init};
-    };
-    if (braced) ++pos;
-    // In a pointer list the literal instead initializes a single slot
-    // by array-to-pointer conversion (N3096 §6.3.2.1/3).
-    if (kind(pos) == string_lit && !ast::is_pointer(in, element)) {
-      // N3096 §6.7.10. Initialize independent elements from the decoded
-      // run, including embedded zeros. An exact fit omits only the final
-      // null, unlike C++ [dcl.init.string].
-      const auto start = pos;
-      const auto destination = ast::builtin_of(in, value_type);
-      if (!destination || !sema::ordinary_string_element(*destination) || !ordinary_string_literal(region, begin + pos))
-        return failure(unsupported_local_initializer, pos);
-      const auto& units = region.literal(tokens[pos]).units;
-      const auto length = units.size();
-      if (!count && is_static) {
-        const auto extent = length + 1;
-        if (extent > ast::max_array_bytes(target, statics->compatibility))
-          return failure(static_array_bound_too_large, pos);
-        if (!charge_dense_initializer(statics->remaining_table_bytes, extent, 1))
-          return failure(dense_static_array_initializer_too_large, pos);
-        local.type = types.array(element, extent);
-      } else if (!count && !fits(length + 1)) {
-        return failure(unsupported_local_declarator, pos);
-      }
-      const auto copied = sema::string_initializer_count(length + 1, count ? count : length + 1,
-                                                         sema::StringTerminator::if_room);
-      if (!copied) return failure(unsupported_local_initializer, pos);
-      ++pos;
-      while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued)) ++pos;
-      if (is_static) {
+    ++pos;
+    // Preserve row types and brace-relative offsets in the shared
+    // InitList. An omitted row gets one row-typed ValueInit.
+    const auto list_initializer = [&](this auto&& parse, ast::QualType type, bool nested)
+        -> std::expected<Initializer, IntReturnBodyError> {
+      const u32 init = pos;
+      const auto shape = types.rec(type);
+      const auto element = shape.inner;
+      auto count = u32(shape.bound);
+      const bool rows = ast::is_array(in, element);
+      if (nested && stack::deep()) return failure(statement_nesting_too_deep, pos);
+      if (nested && kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
+      // N3096 §§6.7.10/12, 6.3.1.3. Convert as for assignment to the
+      // unqualified value type (including modulo conversion to unsigned
+      // char). Keep qualifiers on the array element through decay and reads.
+      const auto value_type = ast::without_cv(element);
+      std::vector<ast::Child> elements;
+      const bool braced = kind(pos) == l_brace;
+      const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
+        if (is_static) {
+          ++pos;  // Closing brace of a checked positional list.
+          return static_image();
+        }
+        if (!count) {
+          if (elements.empty()) return failure(unsupported_local_initializer, pos);
+          count = u32(elements.size());
+          type = local.type = types.array(element, count);
+        }
+        if (!nested) remaining_elements -= scalar_count ? scalar_count : count;
+        elements.resize(count);
+        if (std::ranges::find(elements, ast::Child{}) != elements.end()) {
+          const auto zero = builder.add(ast::ValueInit{{value_type, ast::ValueCategory::prvalue, 0}}, 1);
+          std::ranges::replace(elements, ast::Child{}, ast::Child{zero, tail_at});
+        }
         if (braced) {
-          if (kind(pos) == comma) ++pos;
           if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
           ++pos;
         }
-        return Initializer{.type = local.type, .constant = static_string_array(in, target, local.type, units)};
-      }
-      if (*copied > remaining_string_nodes) return failure(body_too_large, start);
-      remaining_string_nodes -= *copied;
-      const auto append = [&](u32 unit) {
-        const auto byte = sema::integer_literal_node(in, target, *destination, unit);
-        elements.push_back({builder.add(byte, pos - start), start - init});
+        // N3096 §6.7.10, N3220 §6.7.11. Clauses are indeterminately
+        // sequenced. Choose increasing destination order for surviving
+        // expressions. No clause can observe a partially initialized array.
+        const auto list = builder.add(ast::InitList{{type, ast::ValueCategory::prvalue, 0}, builder.list(elements)}, pos - init);
+        return Initializer{type, list, init};
       };
-      for (auto unit : units) append(unit);
-      if (*copied > length) append(0);
-      if (braced && kind(pos) == comma) ++pos;
-      return finish(start - init);
-    }
-    if (!braced) return failure(is_static ? expected_static_array_initializer : unsupported_local_initializer, pos);
-    // The next positional clause follows the most recent designator,
-    // even when it moves backwards. Keep the high-water mark separately
-    // in elements.size() for arrays of unknown bound (N3096 §6.7.10).
-    u32 next = 0;
-    while (kind(pos) != r_brace) {
-      if (!is_static && kind(pos) == l_square) {
-        const auto index_at = ++pos;
-        const auto index = constant_prefix(pos, expected_array_designator_index, expected_array_designator_close);
-        if (!index) return std::unexpected(index.error());
-        const auto bits = ast::int_bits(in, *index);
-        const auto type = in.values.get<ast::VInt>(*index).type;
-        if (ast::is_signed(target, *ast::builtin_of(in, type)) && ast::is_negative(bits))
-          return failure(negative_array_designator, index_at);
-        if (count && (bits.hi || bits.lo >= count)) return failure(array_designator_out_of_bounds, index_at);
-        if (bits.hi || bits.lo >= remaining_elements) return failure(unsupported_local_declarator, index_at);
-        next = u32(bits.lo);
-        if (kind(++pos) != equal) return failure(expected_array_designator_equal, pos);
+      if (braced) ++pos;
+      // In a pointer list the literal instead initializes a single slot
+      // by array-to-pointer conversion (N3096 §6.3.2.1/3).
+      if (kind(pos) == string_lit && !ast::is_pointer(in, element)) {
+        // N3096 §6.7.10. Initialize independent elements from the decoded
+        // run, including embedded zeros. An exact fit omits only the final
+        // null, unlike C++ [dcl.init.string].
+        const auto start = pos;
+        const auto destination = ast::builtin_of(in, value_type);
+        if (!destination || !sema::ordinary_string_element(*destination) || !ordinary_string_literal(region, begin + pos))
+          return failure(unsupported_local_initializer, pos);
+        const auto& units = region.literal(tokens[pos]).units;
+        const auto length = units.size();
+        if (!count && is_static) {
+          const auto extent = length + 1;
+          if (extent > ast::max_array_bytes(target, statics->compatibility))
+            return failure(static_array_bound_too_large, pos);
+          if (!charge_dense_initializer(statics->remaining_table_bytes, extent, 1))
+            return failure(dense_static_array_initializer_too_large, pos);
+          local.type = types.array(element, extent);
+        } else if (!count && !fits(length + 1)) {
+          return failure(unsupported_local_declarator, pos);
+        }
+        const auto copied = sema::string_initializer_count(length + 1, count ? count : length + 1,
+                                                           sema::StringTerminator::if_room);
+        if (!copied) return failure(unsupported_local_initializer, pos);
+        ++pos;
+        while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued)) ++pos;
+        if (is_static) {
+          if (braced) {
+            if (kind(pos) == comma) ++pos;
+            if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
+            ++pos;
+          }
+          return Initializer{.type = local.type, .constant = static_string_array(in, target, local.type, units)};
+        }
+        if (*copied > remaining_string_nodes) return failure(body_too_large, start);
+        remaining_string_nodes -= *copied;
+        const auto append = [&](u32 unit) {
+          const auto byte = sema::integer_literal_node(in, target, *destination, unit);
+          elements.push_back({builder.add(byte, pos - start), start - init});
+        };
+        for (auto unit : units) append(unit);
+        if (*copied > length) append(0);
+        if (braced && kind(pos) == comma) ++pos;
+        return finish(start - init);
+      }
+      if (!braced) return failure(is_static ? expected_static_array_initializer : unsupported_local_initializer, pos);
+      // The next positional clause follows the most recent designator,
+      // even when it moves backwards. Keep the high-water mark separately
+      // in elements.size() for arrays of unknown bound (N3096 §6.7.10).
+      u32 next = 0;
+      while (kind(pos) != r_brace) {
+        if (!is_static && !nested && !rows && kind(pos) == l_square) {
+          const auto index_at = ++pos;
+          const auto index = constant_prefix(pos, expected_array_designator_index, expected_array_designator_close);
+          if (!index) return std::unexpected(index.error());
+          const auto bits = ast::int_bits(in, *index);
+          const auto type = in.values.get<ast::VInt>(*index).type;
+          if (ast::is_signed(target, *ast::builtin_of(in, type)) && ast::is_negative(bits))
+            return failure(negative_array_designator, index_at);
+          if (count && (bits.hi || bits.lo >= count)) return failure(array_designator_out_of_bounds, index_at);
+          if (bits.hi || bits.lo >= remaining_elements) return failure(unsupported_local_declarator, index_at);
+          next = u32(bits.lo);
+          if (kind(++pos) != equal) return failure(expected_array_designator_equal, pos);
+          ++pos;
+        }
+        const u32 start = pos;
+        if (is_static) {
+          if (constants.size() == count) return failure(excess_static_array_initializer_elements, pos);
+          pos = initializer_end(tokens, pos, r_square);
+          if (start == pos) return failure(unsupported_local_initializer, pos);
+          const auto value = evaluate_static(value_type, start, pos);
+          if (!value)
+            return std::unexpected(IntReturnBodyError{value.error().token, nonconstant_static_array_initializer,
+                                                       value.error().detail});
+          constants.push_back(*value);
+        } else {
+          if (count && next == count) return failure(unsupported_local_initializer, pos);
+          if (!fits(next + 1)) return failure(unsupported_local_declarator, pos);
+          if (!rows) pos = initializer_end(tokens, pos, r_square);
+          if (!rows && start == pos) return failure(unsupported_local_initializer, pos);
+          const auto value = rows ? parse(element, true) : automatic_initializer(local.name, value_type, start, pos);
+          if (!value) return std::unexpected(value.error());
+          // Check every clause before replacing the slot. C permits
+          // omitting the entire evaluation of an overridden initializer.
+          if (elements.size() <= next) elements.resize(next + 1);
+          elements[next++] = {value->node, start - init};
+        }
+        if (kind(pos) == r_brace) break;
+        if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
         ++pos;
       }
-      const u32 start = pos;
-      if (is_static) {
-        if (constants.size() == count) return failure(excess_static_array_initializer_elements, pos);
-        pos = initializer_end(tokens, pos, r_square);
-        if (start == pos) return failure(unsupported_local_initializer, pos);
-        const auto value = evaluate_static(value_type, start, pos);
-        if (!value)
-          return std::unexpected(IntReturnBodyError{value.error().token, nonconstant_static_array_initializer,
-                                                     value.error().detail});
-        constants.push_back(*value);
-      } else {
-        if (count && next == count) return failure(unsupported_local_initializer, pos);
-        if (!fits(next + 1)) return failure(unsupported_local_declarator, pos);
-        pos = initializer_end(tokens, pos, r_square);
-        if (start == pos) return failure(unsupported_local_initializer, pos);
-        const auto value = automatic_initializer(local.name, value_type, start, pos);
-        if (!value) return std::unexpected(value.error());
-        // Check every clause before replacing the slot. C permits
-        // omitting the entire evaluation of an overridden initializer.
-        if (elements.size() <= next) elements.resize(next + 1);
-        elements[next++] = {value->node, start - init};
-      }
-      if (kind(pos) == r_brace) break;
-      if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
-      ++pos;
-    }
-    return finish(pos - init);
+      return finish(pos - init);
+    };
+    return list_initializer(local.type, false);
   };
   const auto scalar_initializer = [&](ast::NameId name, ast::QualType type, u32& pos, bool is_static)
       -> std::expected<Initializer, IntReturnBodyError> {

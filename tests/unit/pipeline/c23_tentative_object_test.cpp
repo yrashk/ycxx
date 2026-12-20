@@ -2110,6 +2110,77 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
   check(three && inspect(warm, positional, 3) == three, "repair restores the automatic pointer array and call");
 }
 
+// N3096 §§6.3.2.1, 6.5.2.1, 6.5.3.4, 6.7.6.2 and 6.7.10
+// (#4287). Both the row stride and sizeof depend on the included declaration.
+void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto header = "/c23-matrix/rows.h";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-matrix/read.c",
+        "unsigned long score(unsigned row) {\n#include \"rows.h\"\n"
+        "  return matrix[row][1] + matrix[0][1] + sizeof matrix + sizeof matrix[0];\n}\n",
+        "read.o", {}, config);
+  };
+  const auto inspect = [&](pl::Session& session, unsigned width, int last) -> std::optional<ycxx::obj::object> {
+    const auto text = std::format("int matrix[2][{}] = {{{{11}}, {{22, {}}}}};\n", width, last);
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || !unit.variables.empty() || unit.functions.size() != 1) return std::nullopt;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto row = ast::array_of(in, target, integer, ast::int_value(in, target, target.size_type, width));
+    const auto matrix = ast::array_of(in, target, row, ast::int_value(in, target, target.size_type, 2));
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 2 || slots[1].type != matrix || !in.ast.is<ast::LocalVar>(slots[1].decl))
+      return std::nullopt;
+    const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+    if (!in.ast.is<ast::InitList>(init.id)) return std::nullopt;
+    const auto rows = in.ast.children(in.ast.get<ast::InitList>(init.id).elems);
+    if (rows.size() != 2) return std::nullopt;
+    for (unsigned i = 0; i < 2; ++i) {
+      if (!in.ast.is<ast::InitList>(rows[i].id)) return std::nullopt;
+      const auto list = in.ast.get<ast::InitList>(rows[i].id);
+      const auto cells = in.ast.children(list.elems);
+      if (list.info.type != row || cells.size() != width) return std::nullopt;
+      for (unsigned j = 0; j < width; ++j) {
+        const auto node = cells[j].id;
+        if (j > i) {
+          if (!in.ast.is<ast::ValueInit>(node) || in.ast.get<ast::ValueInit>(node).info.type != integer)
+            return std::nullopt;
+        } else {
+          const int value = i == 0 ? 11 : j == 0 ? 22 : last;
+          if (!in.ast.is<ast::Literal>(node) ||
+              in.ast.get<ast::Literal>(node).value != ast::int_value(in, target, integer, value))
+            return std::nullopt;
+        }
+      }
+    }
+    const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ycxx::ir::verify(*lowered.body)) return std::nullopt;
+    return session.get<pl::Tu>({tu}).object;
+  };
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto initial = inspect(warm, 3, 33);
+  const auto changed = inspect(warm, 3, 47);
+  check(initial && changed && initial != changed, "a second-row edit changes only the written cell in the nested lists");
+  const auto wider = inspect(warm, 4, 47);
+  check(wider && wider != changed && wider == inspect(cold, 4, 47),
+        "growing the row adds a zero to each tail and matches cold indexed reads and sizes");
+  const std::string excess = "int matrix[2][2] = {{11}, {22, 23, 47}};\n";
+  warm.db().set<pp::FileContent>(pp::path_id(header), excess);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() &&
+        bad.messages.front().where.ends_with(std::format("rows.h:1:{}", excess.find("47") + 1)) &&
+        !warm.get<pl::Tu>({tu}).object, "the second row overflows despite space in the first row");
+  check(initial && inspect(warm, 3, 33) == initial, "repair restores the original nested lists and object");
+}
+
 // N3096 §§6.2.4 and 6.8.4.2. Entering the second case directly
 // bypasses the declaration, but the static already exists.
 void static_case_entry() {
@@ -3017,6 +3088,7 @@ int main() {
       static_block_uint_arrays(*target, mode);
       static_pointer_initializers(*target, mode);
       nested_pointer_edits(*target, mode);
+      matrix_edits(*target, mode);
       nested_file_addresses(*target, mode);
       for (const bool block : {false, true}) {
         file_address_initializers(*target, mode, false, block);
