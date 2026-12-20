@@ -1621,9 +1621,36 @@ void sizeof_typedef_names() {
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
   reject("typedef int Row[3]; int probe(void) { return sizeof(Row *); }", "*", unsupported_sizeof_operand);
-  reject("typedef int Row[3]; int probe(void) { return sizeof(Row[2]); }", "[", unsupported_sizeof_operand);
   reject("int probe(void) { return sizeof(Row); } typedef int Row[3];", "Row", unresolved_identifier);
-  reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "[", unsupported_sizeof_operand);
+  reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "n", unresolved_identifier);
+  reject("int f(void) { return sizeof(int[]); }", "]", unsupported_sizeof_operand);
+  reject("int f(void) { return sizeof(int[2 - 2]); }", "2", unsupported_sizeof_operand);
+  reject("int f(void) { return sizeof(int[-1]); }", "-", unsupported_sizeof_operand);
+  reject("int f(void) { return sizeof(int[3); }", ")", unsupported_sizeof_operand);
+  reject("int f(void) { return sizeof(int[1ULL << 62]); }", "1ULL", unsupported_sizeof_operand);
+  reject("int f(void) { return sizeof(int[2 + missing]); }", "missing", unresolved_identifier);
+
+  // Dimension count includes the array already supplied by the alias.
+  for (const bool alias : {false, true}) {
+    std::string prefix = alias ? "typedef int Row[1]; int f(void) { return sizeof(Row" :
+                                 "int f(void) { return sizeof(int";
+    for (unsigned i = unsigned(alias); i < 32; ++i) prefix += "[1]";
+    const auto limit = pp::preprocess(session, prefix + "); }", file);
+    check(limit.diags.empty() && analyze(limit.region), "allow 32 fixed dimensions including the base type");
+    const auto overflow = pp::preprocess(session, prefix + "[1]); }", file);
+    const auto rejected = analyze(overflow.region);
+    const auto* error = rejected ? nullptr : std::get_if<c23::IntReturnBodyError>(&rejected.error().failure);
+    check(overflow.diags.empty() && error && has_return_problem(*error, unsupported_sizeof_operand) &&
+          overflow.region.site(error->token).offset == prefix.size(), "reject the first surplus dimension");
+  }
+  // Nesting a type name in a bound must not reset the expression depth.
+  std::string nested = "1";
+  for (unsigned i = 0; i < 130; ++i) nested = "sizeof(char[" + nested + "])";
+  const auto deep = pp::preprocess(session, "int f(void) { return " + nested + "; }", file);
+  const auto result_depth = analyze(deep.region);
+  const auto* depth = result_depth ? nullptr : std::get_if<c23::IntReturnBodyError>(&result_depth.error().failure);
+  check(deep.diags.empty() && depth && has_return_problem(*depth, nested_too_deeply),
+        "bound parsing shares the enclosing expression depth limit");
 }
 
 // N3096 §§6.2.1, 6.5.4 and 6.7.7–8. A visible typedef introduces
@@ -2973,6 +3000,30 @@ void static_address_offsets() {
         const auto local = in.ast.get<ast::StaticVar>(slots.front().decl);
         check(local.value == second && local.init.id == ast::NodeId::none,
               "block and file initializers share the same constant address without a runtime load");
+      }
+    }
+  }
+
+  // A local may supply its type to an unevaluated operand while the
+  // actual relocation must still name an object of static duration.
+  constexpr std::string_view shadow =
+      "int base[8]; char width; void f(void) { short width; "
+      "static int *p = base + sizeof width; static int *q = base + sizeof(char[sizeof width]); }";
+  const auto tokens = pp::preprocess(shadow, file);
+  const auto scoped = analyze(tokens.region);
+  check(tokens.diags.empty() && scoped && scoped->objects.size() == 2 &&
+        scoped->functions.size() == 1 && scoped->functions.front().definition, shadow);
+  if (scoped && scoped->objects.size() == 2 && scoped->functions.size() == 1 && scoped->functions.front().definition) {
+    const auto slots = in.seqs.elements(scoped->functions.front().definition->body.locals);
+    const auto base = in.intern_value(ast::VEntity{scoped->objects.front().entity});
+    constexpr std::array<ast::u32, 1> indices{2};
+    const auto path = in.intern_seq(std::span<const ast::u32>(indices));
+    const auto expected = in.intern_value(ast::VLvalue{base, path, 8});
+    check(slots.size() == 3, shadow);
+    if (slots.size() == 3) {
+      for (unsigned i : {1u, 2u}) {
+        const auto pointer = in.ast.get<ast::StaticVar>(slots[i].decl);
+        check(pointer.value == expected && pointer.init.id == ast::NodeId::none, shadow);
       }
     }
   }
@@ -5868,6 +5919,14 @@ int main() {
              SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T volatile); }", 2, 5},
              SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
              SizeCase{"typedef void T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
+             SizeCase{"unsigned long f(void) { return sizeof(int[3]); }", 12, 7},
+             SizeCase{"unsigned long f(void) { return sizeof(const int[1+2][4]); }", 48, 13},
+             SizeCase{"unsigned long f(void) { return sizeof(int *[2][3]); }", 48, 11},
+             SizeCase{"unsigned long f(void) { return sizeof(char[sizeof(int[3])]); }", 12, 13},
+             SizeCase{"typedef int Row[3]; unsigned long f(void) { return sizeof(Row[2]); }", 24, 7},
+             SizeCase{"unsigned long f(void) { typedef short T; return sizeof(T[2+1]); }", 6, 9},
+             SizeCase{"typedef char *P; unsigned long f(void) { return sizeof(P[3]); }", 24, 7},
+             SizeCase{"unsigned long f(short n) { return sizeof(int[sizeof n]); }", 8, 8},
              SizeCase{"typedef short Row[3]; unsigned long f(void) { return sizeof(Row); }", 6, 4},
              SizeCase{"typedef short Row[3]; unsigned long f(void) { return sizeof(const Row); }", 6, 5},
              SizeCase{"typedef short Row[3]; unsigned long f(Row Row) { return sizeof(Row); }", 8, 4},

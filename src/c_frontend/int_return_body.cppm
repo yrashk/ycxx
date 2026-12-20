@@ -89,12 +89,6 @@ struct IntReturnBodyError {
 // accounted for by the declaration. Check before collecting the prefix.
 bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 image_bytes_per_element);
 
-// Check a typed integer constant before conversion to size_t.
-enum class ArrayBoundProblem { nonpositive, too_large };
-std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
-    const ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
-    ast::ConstId bound, ast::u64 element_bytes);
-
 // N3096 §6.7.10/11. Default and empty initialization of static scalars.
 ast::ConstId static_scalar_zero(ast::Interners& in, const ast::Target& target, ast::QualType type);
 

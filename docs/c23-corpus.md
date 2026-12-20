@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1024 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 497 rejection and 453 execution) and 128
+The [standalone runner][#3502] discovers 1034 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 502 rejection and 458 execution) and 130
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1022 distinct fixtures to 100 clause entries. These include
-1020 standalone C cases and two multi-source directories,
+The inventory maps 1032 distinct fixtures to 100 clause entries. These include
+1030 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -504,6 +504,16 @@ Both operands must satisfy their constraints. The right operand still
 determines the type of the comma expression. A static assertion rejects an
 evaluated comma in C and a C++ control accepts it (N3096 §§6.5.13–15,
 6.5.17 and 6.6, N3220 §§6.5.14–16, 6.5.18 and 6.6).
+
+The [array type size fixtures](../tests/own/c23/sizeof-arrays) check
+`sizeof` on fixed arrays with multiple dimensions, computed bounds,
+pointer elements and typedef names. A block-static pointer uses the size
+of a local array as an offset into file storage. Rejections cover an
+incomplete type, nonpositive bounds, a runtime offset and an address
+into an automatic array. C++ controls check complete and incomplete
+array types (N3096 §§6.2.1, 6.5.3.4, 6.6, 6.7.6.2, 6.7.7–8 and 6.7.10,
+N3220 §§6.2.1, 6.5.4.4, 6.6, 6.7.7.3, 6.7.8–9 and 6.7.11,
+C++ [expr.sizeof] and [dcl.array]).
 
 The [block-static size fixtures](../tests/own/c23/static-sizeof) use
 `sizeof` on visible file objects, automatic arrays and parameters in
