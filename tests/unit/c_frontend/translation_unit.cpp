@@ -3333,6 +3333,23 @@ void static_pointer_tables() {
     }
   }
 
+  constexpr std::string_view braced =
+      "int n; int *items[] = {{}, [2] = {&n,}, {nullptr}}; "
+      "void f(void) { static int *local[] = {{0}, {}, {&n}, {}}; }";
+  const auto braces = pp::preprocess(braced, file);
+  const auto pointers = analyze(braces.region);
+  check(braces.diags.empty() && pointers && pointers->objects.size() == 2 && pointers->objects[1].initializer &&
+        pointers->functions.size() == 1 && pointers->functions.front().definition, braced);
+  if (pointers && pointers->objects.size() == 2 && pointers->objects[1].initializer &&
+      pointers->functions.size() == 1 && pointers->functions.front().definition) {
+    const auto base = in.intern_value(ast::VEntity{pointers->objects[0].entity});
+    const auto address = in.intern_value(ast::VLvalue{base, in.intern_seq(std::span<const ast::u32>{}), 0});
+    const auto expected = pointers->objects[1].initializer->value;
+    image(expected, array(pointer, 4), {null, null, address, null});
+    const auto slots = in.seqs.elements(pointers->functions.front().definition->body.locals);
+    check(slots.size() == 1 && in.ast.get<ast::StaticVar>(slots.front().decl).value == expected, braced);
+  }
+
   constexpr std::string_view storage =
       "extern char *unknown[]; extern char *zero[2] = {}; extern char *const frozen[2] = {0}; "
       "int *plain[2]; static int *private_slots[2]; extern int *private_slots[]; int *one[];";
@@ -3553,7 +3570,7 @@ void static_local_arrays() {
     constexpr std::string_view text =
         "unsigned long f(void) { static const int m[2][3]; static const int blank[2][3] = {}; "
         "static const int partial[2][1 + 2] = {{3 * 7}, {}}; "
-        "static unsigned char cube[2][2][3] = {{{258, -1,}, {}},}; "
+        "static unsigned char cube[2][2][3] = {{{{258,}, {-1}, {},}, {}},}; "
         "cube[1][0][1] = 4; return sizeof cube; }";
     const auto input = pp::preprocess(text, file);
     const auto unit = analyze(input.region);
@@ -3998,8 +4015,8 @@ void static_table_initializers() {
   reject("static const unsigned short a[1] = {1} int b;", "int b", Problem::expected_array_initializer_end);
   constexpr auto deferred = Problem::unsupported_static_const_array_initializer;
   reject("int items[1] = {2 * 3, 4 + 5};", "4 +", Problem::excess_array_initializer_elements);
-  reject("int items[1] = {{1 + 2}};", "{1", deferred);
-  reject("static const unsigned short a[1] = {{1}};", "{1", deferred);
+  verify("int items[1] = {{1 + 2}};", B::int_, {3});
+  verify("static const unsigned short a[1] = {{1}};", B::unsigned_short, {1}, true);
   reject("static const unsigned short a[1] = {1+2, (4)};", "(4", Problem::excess_array_initializer_elements);
   reject("static const unsigned short a[1] = {1.0};", "1.0", deferred);
 }
@@ -4021,7 +4038,7 @@ void internal_file_matrices() {
       "static const unsigned short rows[2][1 + 2] = {{65537, 3 * 7},}; "
       "static const void *second = &rows[1]; "
       "static int bare[3][2], blank[3][2] = {}; extern int bare[3][2], blank[3][2]; "
-      "static int cube[2][3][2] = {{{1}, {2, 3}}, {}};";
+      "static int cube[2][3][2] = {{{{1,}, {}}, {{2}, 3}}, {}};";
   const auto input = pp::preprocess(text, file);
   const auto unit = analyze(input.region);
   check(input.diags.empty() && unit && unit->objects.size() == 5, text);
@@ -4158,6 +4175,11 @@ void static_array_designators() {
     for (int number : expected)
       check(cells[index++] == ast::int_value(in, target, kind, number), text);
   };
+  // Braces delimit one scalar, even when empty. Only the enclosing
+  // list advances the array position and determines the inferred extent.
+  compare("static int a[] = {{}};", B::int_, {0});
+  compare("static const unsigned char a[] = {[2]={258,}, [0]={7}, {}, [2]={-1}, {4+5,},};",
+          B::unsigned_char, {7, 0, 255, 9});
   compare("static int a[] = {1};", B::int_, {1});
   compare("static char a[] = {1};", B::char_, {1});
   compare("static int a[2] = {[1]=7};", B::int_, {0, 7});
@@ -4177,6 +4199,12 @@ void static_array_designators() {
             input.region.site(unit.error().at.offset).offset == text.find(marker), text);
     }
   };
+  reject("static int a[] = {[2]={1, 42}, [2]={3}};", "42", File::unsupported_static_const_array_initializer,
+         Block::unsupported_local_initializer);
+  reject("static int a[2][2] = {{{1, 42}}};", "42", File::unsupported_static_const_array_initializer,
+         Block::unsupported_local_initializer);
+  reject("static int *p[] = {{nullptr, 0}};", "0}", File::unsupported_static_const_array_initializer,
+         Block::unsupported_local_initializer);
   reject("static int a[] = {[] = 7};", "] = 7", File::expected_array_designator_index,
          Block::expected_array_designator_index);
   reject("static int a[] = {[n] = 7};", "n]", File::expected_array_designator_index,
@@ -4515,6 +4543,10 @@ void automatic_array_designators() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) && unit.error().at.item == item &&
           error->token == unit.error().at.offset && input.region.site(error->token).offset == text.rfind(marker), text);
   };
+  reject("int a[] = {[2] = {n, 42}, [2] = {3}};", "42", unsupported_local_initializer);
+  reject("int *p[] = {{&n, nullptr}};", "nullptr", unsupported_local_initializer);
+  reject("int a[2][2] = {{{n, 42}}};", "42", unsupported_local_initializer);
+  reject("int a[1] = {{n}, {7}};", "{7}", excess_local_array_initializer_elements);
   reject(R"(char a[1] = {"ab"[0], 9};)", "9", excess_local_array_initializer_elements);
   reject(R"(int a[] = {"ab"[missing]};)", "missing", unsupported_local_initializer);
   reject(R"(static int a[1] = {"ab"[0]};)", "\"ab\"", unsupported_local_initializer);
@@ -4916,6 +4948,7 @@ void automatic_matrix_objects() {
                            "const unsigned short m" + dimensions + ";",
                            std::string{"const bool m[2][1][2] = {{{2}}, {{0, 1}}}; bool b = m[1][0][1];"},
                            std::string{"int m[2][2][2] = {{{1, 2}, {}}, {{3}}}; m[1][1][0] = 4;"},
+                           std::string{"int m[2][2] = {{{1}, {}}, {{2,}, 3}};"},
                            std::string{"int m[2][3] = {}; int *row = m[1]; *row = 4;"}}) {
     const auto tokens = pp::preprocess("void f(void) { " + decl + " }", file);
     check(tokens.diags.empty() && analyze(tokens.region), decl);
@@ -4928,6 +4961,7 @@ void automatic_matrix_objects() {
   reject("const int m[65][64];", "64", unsupported_local_declarator);
   reject("const int m[2][3] = {}; int *row = m[1];", "m[1]", unsupported_local_initializer);
   reject("const int m[2][3] = {}; void *p = &m;", "&m", unsupported_local_initializer);
+  reject("int m[2][2] = {{[1] = {3}}};", "[1]", unsupported_local_initializer);
   reject("int m[2][3] = {1, 2};", "1,", unsupported_local_initializer);
   reject("int m[2][1] = {{1, 2}};", "2}", excess_local_array_initializer_elements);
   reject("int m[1][2] = {{1}, {2}};", "{2}", excess_local_array_initializer_elements);

@@ -15,9 +15,11 @@ ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk
 
 struct ScalarInitializerRange {
   ast::u32 begin, end, next;
+  // Only {} consumes a closing brace without an expression.
+  bool empty_braces() const { return begin == end && next != end; }
 };
 
-// Callers handle empty initialization separately. An error locates the offending token.
+// An error locates the offending token.
 std::expected<ScalarInitializerRange, ast::u32> scalar_initializer_range(
     std::span<const lex::Tok> tokens, ast::u32 pos);
 

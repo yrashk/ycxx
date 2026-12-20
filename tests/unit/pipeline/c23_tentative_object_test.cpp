@@ -596,6 +596,10 @@ void inferred_array_initializer(const ast::Target& target, ast::Compatibility mo
   check(first && edited && first->entity == edited->entity && first->type != edited->type &&
         first->value != edited->value && edited == inspect(cold, large, 4),
         "growing the list preserves identity and matches the cold type, aggregate and object");
+  // N3096 §6.7.10 (#4333). A braced scalar is still one array element.
+  const auto braced = prefix + " samples[] = {[2] = {}, {0x12345678,}, [0] = {-1}, {+17}};\n";
+  check(edited && inspect(warm, braced, 4) == edited,
+        "empty and singleton leaves preserve the inferred high-water bound and converted aggregate");
   const auto fixed = (internal ? "static " : "extern ") + type + " samples[3];\n";
   const auto padded = fixed + (internal ? "extern " : "") + type + " samples[] = {-1, +17};\n";
   check(inspect(warm, padded, 3) == first && first, "a prior complete bound takes precedence and supplies a zero tail");
@@ -1135,6 +1139,21 @@ void grouped_object_edits(const ast::Target& target, ast::Compatibility mode, bo
         overflow.messages.front().where.ends_with(std::format("objects.h:2:{}", column)) &&
         !warm.get<pl::Tu>({tu}).object, "the positional clause after the final designator is the excess element");
   check(first && inspect(warm, valid) == first, "repairing only the designator restores the native object");
+
+  // N3096 §6.7.10 (#4333). An excess initializer inside one scalar
+  // cannot spill into the next array element, even when it remains open.
+  auto braced = grouped;
+  braced.replace(braced.find("{1, 2}"), 6, "{[0] = {1,}, {2}}");
+  check(first && inspect(warm, braced) == first, "scalar braces preserve the designated and following values");
+  auto extra = braced;
+  extra.insert(extra.find("{1,}") + 3, " 99");
+  edit(warm, extra);
+  const auto& leaf = warm.get<pl::TuFront>(tu);
+  check(leaf.has_errors() && leaf.messages.size() == 1 &&
+        leaf.messages.front().where.ends_with(std::format("objects.h:2:{}", extra.find("99") - extra.find('\n'))) &&
+        !warm.get<pl::Tu>({tu}).object, "the second scalar initializer is diagnosed at its own token");
+  check(first && inspect(warm, braced) == first && inspect(cold, braced) == first,
+        "deleting the extra scalar restores the original file or automatic array bytes");
 }
 
 // N3096 §§6.2.1, 6.2.2, 6.3.2.1 and 6.5.1. Resolve each reference
@@ -2332,6 +2351,12 @@ void static_pointer_tables(const ast::Target& target, ast::Compatibility mode, b
   const auto moved = inspect(warm, 2);
   check(first && moved && first != moved && moved == inspect(cold, 2),
         "editing one pointer slot changes its relocation and preserves the literal, local and two nulls");
+  // N3096 §6.7.10 (#4333). Empty pointer initialization must not
+  // consume the following address or leave the overridden relocation.
+  warm.db().set<pp::FileContent>(pp::path_id(header), std::string{
+      "[4] = {&local,}, [1] = {&local}, [0] = {\"abc\" + 1}, {}, {remote + 2,},\n"});
+  check(moved && warm.get<pl::Tu>({tu}).object == moved,
+        "braced addresses and an empty override preserve only the three surviving relocations");
   edit(warm, 5);
   check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
         "an invalid static address in the header drops the whole pointer table");
@@ -2680,6 +2705,8 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
   setup(fresh, array_body);
   check(three && four && three != four && inspect(fresh, designated, 4) == four,
         "a header designator grows the array and updates sizeof and native storage as in a cold build");
+  check(three && inspect(warm, "int *entries[] = {{*slot,}, {}, {*slot}};\n", 3) == three,
+        "braced automatic pointer values and an empty leaf retain the inferred bound and null middle slot");
   edit(warm, "int *entries[] = {*slot, 7};\n");
   const auto& invalid = warm.get<pl::TuFront>(tu);
   check(invalid.has_errors() && !invalid.messages.empty() &&
@@ -2894,6 +2921,11 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
         bad.messages.front().where.ends_with(std::format("rows.h:1:{}", excess.find("47") + 1)) &&
         !warm.get<pl::Tu>({tu}).object, "the second row overflows despite space in the first row");
   check(initial && inspect(warm, 3, 33) == initial, "repair restores the original nested lists and object");
+  // N3096 §6.7.10 (#4333). Keep both row boundaries explicit.
+  const std::string leaves = " = {{{11,}, {}}, {{22}, {33}}};\n";
+  edit(warm, "int matrix[2][3]" + leaves);
+  check(initial && warm.get<pl::Tu>({tu}).object == initial,
+        "bracing individual automatic cells preserves the nested array and row tails");
 
   // N3096 §§6.3.2.1, 6.5.2.1, 6.7.3, 6.7.6.2 and 6.7.10 (#4320).
   // Decay of the matrix and decay of a subscripted row both retain const.
@@ -3020,6 +3052,9 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   const auto before = stored(warm, partial, S::data, {11, 0, 0, 22, 33, 0});
   check(before && stored(cpp, partial, S::data, {11, 0, 0, 22, 33, 0}),
         "C and C++ store the same two partially initialized rows without a dynamic guard");
+  check(before && stored(warm, table + leaves, S::data, {11, 0, 0, 22, 33, 0}) == before &&
+        stored(cpp, table + leaves, S::data, {11, 0, 0, 22, 33, 0}),
+        "C and C++ scalar braces inside static rows produce the same bytes, including explicit empty cells");
   const auto after = stored(warm, shorter, S::data, {11, 12, 0, 0, 0, 0});
   pl::Session clean;
   setup(clean, mutable_rows);
