@@ -686,11 +686,11 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     const auto& definition = *function.definition;
     const auto offset = definition.begin - item->begin;
     if (spelling == "main" && declaration.linkage == ast::Linkage::external) {
-      // Hosted and native startup can both select this symbol. This slice admits
-      // the zero-parameter entry form of N3096 §5.1.2.2.1.
       const auto type = in.types.get<ast::TFunction>(in.canonical(declaration.type));
-      if (!c23::supported_main_signature(in, type)) {
-        error(function.group.definition->at.offset, "unsupported C entry signature; use 'int main(void)'");
+      if (!c23::supported_main_signature(in, type, hosted)) {
+        error(function.group.definition->at.offset, hosted
+            ? "hosted C entry requires 'int main(void)' or 'int main(int, char **)'"
+            : "unsupported C entry signature; use 'int main(void)'");
         return out;
       }
       out.unit.main = declaration.entity;

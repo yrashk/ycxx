@@ -154,8 +154,9 @@ using BindFileIntObject = std::function_ref<ast::EntityId(ast::NameId, ast::Qual
 
 using BindEntity = std::function_ref<ast::EntityId(sema::EntityRec)>;
 
-// The supported entry signature is common to hosted and native startup.
-bool supported_main_signature(ast::Interners& in, const ast::TFunction& function);
+// Hosted startup supplies argc and argv. The freestanding entry path
+// still admits only the zero-parameter form.
+bool supported_main_signature(ast::Interners& in, const ast::TFunction& function, bool hosted);
 
 // Analyze an already preprocessed C23 region. `owner` identifies the TU across edits and
 // `source_item` anchors region token offsets until the resident item splitter supplies its
