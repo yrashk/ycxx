@@ -2540,6 +2540,79 @@ void static_local_objects() {
         in.ast.get<ast::LocalRef>(result.lhs.id).local == 0, "leaving the nested block restores the outer static");
 }
 
+// N3096 §§6.2.1/7, 6.5.3.4, 6.6 and 6.7.10. The bound sees
+// the outer array. Its initializer sees the completed inner declarator.
+void block_static_sizeof() {
+  constexpr auto file = "/c23-unit/block-static-sizeof.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  constexpr std::string_view text =
+      "extern int file_data[5]; extern int incomplete[];\n"
+      "void f(short n, int p[3]) {\n"
+      "  short a[3]; typedef unsigned char Byte;\n"
+      "  static int count = sizeof a / sizeof a[0], own = {sizeof own}, prior = sizeof count;\n"
+      "  { static int a[sizeof a / sizeof a[0]] = {sizeof a, sizeof n, sizeof p}; }\n"
+      "  static int restored = sizeof a, bytes = sizeof file_data, width = sizeof incomplete[0];\n"
+      "  static int unevaluated = sizeof a[n++], alias = sizeof(Byte);\n"
+      "}";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+  if (unit && unit->functions.size() == 1 && unit->functions.front().definition) {
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto row = ast::array_of(in, target, integer, ast::int_value(in, target, target.size_type, 3));
+    constexpr std::array names{"count", "own", "prior", "a", "restored", "bytes", "width", "unevaluated", "alias"};
+    constexpr std::array expected{3, 4, 4, 0, 6, 20, 4, 2, 1};
+    check(slots.size() == 3 + names.size() && fn.static_locals.size() == names.size(), text);
+    if (slots.size() == 3 + names.size() && fn.static_locals.size() == names.size()) {
+      for (unsigned i = 0; i < names.size(); ++i) {
+        const auto& slot = slots[i + 3];
+        const auto [index, token] = fn.static_locals[i];
+        check(index == i + 3 && in.names.spelling(slot.name) == names[i] &&
+              input.region.spelling(input.region.tokens[token]) == names[i] && in.ast.is<ast::StaticVar>(slot.decl), text);
+        if (!in.ast.is<ast::StaticVar>(slot.decl)) continue;
+        const auto decl = in.ast.get<ast::StaticVar>(slot.decl);
+        check(decl.init.id == ast::NodeId::none && decl.local == index, names[i]);
+        if (i != 3) {
+          check(slot.type == integer && decl.value == ast::int_value(in, target, integer, expected[i]), names[i]);
+          continue;
+        }
+        check(slot.type == row && in.values.is<ast::VAggregate>(decl.value), text);
+        if (!in.values.is<ast::VAggregate>(decl.value)) continue;
+        const auto array = in.values.get<ast::VAggregate>(decl.value);
+        const auto cells = in.seqs.elements(array.elems);
+        check(array.type == row && cells.size() == 3 &&
+              cells[0] == ast::int_value(in, target, integer, 12) &&
+              cells[1] == ast::int_value(in, target, integer, 2) &&
+              cells[2] == ast::int_value(in, target, integer, target.pointer_size), text);
+      }
+    }
+  }
+
+  using enum c23::IntReturnBodyProblem;
+  const auto reject = [&](std::string_view source, std::string_view marker, c23::IntReturnBodyProblem reason) {
+    const auto bad = pp::preprocess(source, file);
+    const auto result = analyze(bad.region);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(bad.diags.empty() && error && has_return_problem(*error, reason) &&
+          bad.region.site(result.error().at.offset).offset == source.find(marker), source);
+  };
+  reject("void f(void) { static int n = sizeof later; int later; }", "later", nonconstant_static_initializer);
+  reject("extern int a[]; void f(void) { static int n = sizeof a; } int a[3];",
+         "a;", unsupported_local_initializer);
+  reject("void f(void) { static int a[sizeof missing]; }", "missing", expected_static_array_bound);
+  reject("void f(void) { static int a[1] = {sizeof missing}; }", "missing", nonconstant_static_array_initializer);
+  reject("void f(int n) { static int k = sizeof n + n; }", "n;", nonconstant_static_initializer);
+  reject("void f(void) { int v; static int *p = &v; }", "v; }", unsupported_local_initializer);
+}
+
 // N3096 §§6.2.4 and 6.7.10. The null pointer value is shared across types,
 // but every static object has its own identity and no runtime initializer.
 void static_pointer_objects() {
@@ -5065,6 +5138,7 @@ int main() {
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();
+  block_static_sizeof();
   static_pointer_objects();
   file_pointer_addresses();
   file_nested_pointers();

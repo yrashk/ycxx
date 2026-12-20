@@ -3163,6 +3163,48 @@ void static_block_uint_arrays(const ast::Target& target, ast::Compatibility mode
   install(warm, left, original);
   check(before && warm.get<pl::Tu>({left}).object == before && inspect(warm, left, original, "first", first_values) == a,
         "repair restores the original static bytes, owner and declaration site");
+
+  // N3096 §§6.2.1p7, 6.5.3.4, 6.6, 6.7.6.2 and 6.7.10 (#4299).
+  // The automatic array hides an incomplete file array. No element is read.
+  constexpr auto header = "/c23-block-array/rows.h";
+  constexpr auto body =
+      "extern int rows[];\n"
+      "unsigned long measure(unsigned long i) {\n"
+      "#include \"rows.h\"\n"
+      "  static int count = sizeof rows / sizeof rows[0];\n"
+      "  static const unsigned int table[sizeof rows / sizeof rows[0]] = "
+      "{sizeof rows, sizeof rows[0], sizeof i, sizeof count};\n"
+      "  return table[i] + count;\n"
+      "}\n";
+  const auto edit = [&](pl::Session& session, std::string contents) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(contents));
+  };
+  const auto measure = [&](pl::Session& session, unsigned extent) {
+    edit(session, std::format("int rows[{}];\n", extent));
+    std::vector<std::uint32_t> expected{4 * extent, 4, 8, 4};
+    expected.resize(extent);
+    const auto table = inspect(session, left, body, "measure", expected);
+    const auto& unit = session.get<pl::TuUnit>(left);
+    const auto count = std::ranges::find(unit.entities, std::string_view("count"), &pl::Entity::name);
+    const auto value = ast::int_value(session.interners(), target, ast::Builtin::int_, extent);
+    check(table && unit.variables.size() == 2 && count != unit.entities.end() &&
+          std::ranges::any_of(unit.variables, [&](const auto& v) {
+            return v.entity == count->id && v.init == value && !v.dynamic && !v.guarded;
+          }), "sizeof folds the scalar, table extent and elements from the visible declarations");
+    return session.get<pl::Tu>({left}).object;
+  };
+  install(warm, left, body);
+  const auto small = measure(warm, 5);
+  const auto large = measure(warm, 7);
+  pl::Session fresh;
+  install(fresh, left, body);
+  check(small && large && small != large && large == measure(fresh, 7),
+        "editing only the automatic array bound updates both static constants like a cold build");
+  edit(warm, "");
+  const auto& failed = warm.get<pl::TuFront>(left);
+  check(failed.has_errors() && !failed.messages.empty() && failed.messages.front().where.ends_with("left.c:4:29") &&
+        !warm.get<pl::Tu>({left}).object, "removing the local array exposes the incomplete operand at sizeof");
+  check(small && measure(warm, 5) == small, "restoring the local array recovers the original static bytes");
 }
 
 // N3096 §§6.2.2, 6.4.5 and 6.7.10 (#4237). The same terminator

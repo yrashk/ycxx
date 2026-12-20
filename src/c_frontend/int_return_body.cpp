@@ -190,8 +190,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (hides_file_object(name) || !lookup_object) return std::nullopt;
       return (*lookup_object)(name);
     };
-    IntCallContext scope{.lookup_typedef = visible_typedef, .compatibility = statics->compatibility};
-    if (destination && ast::is_pointer(in, *destination)) scope.lookup_object = LookupIntObject{visible_object};
+    IntCallContext scope{.lookup_typedef = visible_typedef, .lookup_object = visible_object,
+                         .compatibility = statics->compatibility};
+    // N3096 §§6.5.3.4, 6.6. Integer constants may use a local's
+    // type in sizeof. Keep automatic storage out of address constants.
+    if (!destination || !ast::is_pointer(in, *destination)) {
+      scope.locals = locals;
+      scope.find_slot = find_local;
+    }
     return statics->evaluate(destination, begin + first, begin + end, scope);
   };
   // A declaration may relocate locals. Borrow the current span only for
