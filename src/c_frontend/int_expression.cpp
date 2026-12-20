@@ -149,6 +149,10 @@ public:
     // The conditional parser consumes its own colons, including nested
     // selections. The caller checks the following ':' or ']'.
     if (use != ExpressionUse::constant_prefix && !complete()) return invalid_continuation();
+    // N3096 §6.7.10. The shared InitList orders its children. Admit a
+    // clause only if its evaluation cannot observe that choice of order.
+    if (use == ExpressionUse::array_element && integer_tree(expr->node) == ast::NodeId::none)
+      return failure_at(begin, IntExpressionProblem::unsupported_identifier_operand);
     const auto destination = calls_ ? calls_->destination : std::nullopt;
     if (destination && ast::is_pointer(in_, *destination))
       return pointer_store_value(*expr, *destination, begin);
@@ -256,17 +260,16 @@ private:
     return value.constant_token && region_.tokens[*value.constant_token].kind == Tk::kw_nullptr;
   }
 
-  // N3096 §6.6. Only a closed integer expression may enter the
-  // evaluator. In particular, neither a read nor an assignment becomes
-  // an integer constant expression just because the result is known.
-  // sizeof already produced an integer literal and _Generic retained
-  // only the selected expression. Keep this check independent of the
-  // caller's draft transaction (direct calls use Builder::try_append).
-  bool integer_constant_zero(IntExpression value) {
-    if (!admitted_integer_value(in_, value.type)) return false;
-    ast::Builder constants(in_);
+  struct ConstantCopy {
+    ast::Builder& builder;
     bool comma = false;
-    const auto copy = [&](this auto&& visit, ast::NodeId id) -> ast::NodeId {
+  };
+
+  // Common arithmetic subset for read-only integer clauses and closed
+  // constant expressions. Only the former may load nonvolatile objects.
+  // Do not copy or commit the caller's draft for the read-only check.
+  ast::NodeId integer_tree(ast::NodeId root, ConstantCopy* closed = nullptr) {
+    const auto check = [&](this auto&& visit, ast::NodeId id) -> ast::NodeId {
       if (stack::deep()) return ast::NodeId::none;
       return ast::dispatch<ast::Nodes>(ast::kind_of(id), [&]<class T>(std::type_identity<T>) -> ast::NodeId {
         if constexpr (std::is_same_v<T, ast::Literal> || std::is_same_v<T, ast::Paren> ||
@@ -274,12 +277,22 @@ private:
                       std::is_same_v<T, ast::Binary> || std::is_same_v<T, ast::OrderedBinary> ||
                       std::is_same_v<T, ast::Conditional>) {
           auto node = builder_.get<T>(id);
-          if constexpr (std::is_same_v<T, ast::OrderedBinary>) comma |= node.op == ast::OrderedOp::comma;
+          if constexpr (std::is_same_v<T, ast::OrderedBinary>) {
+            if (closed && node.op == ast::OrderedOp::comma) closed->comma = true;
+          }
+          if constexpr (std::is_same_v<T, ast::Unary>) {
+            using enum ast::UnaryOp;
+            if (node.op != plus && node.op != minus && node.op != not_ && node.op != compl_)
+              return ast::NodeId::none;
+          }
           if constexpr (std::is_same_v<T, ast::ImplicitConversion>) {
             using enum ast::ConversionKind;
-            if (node.conversion != integral && node.conversion != boolean && node.conversion != to_void)
+            if (node.conversion != integral && node.conversion != boolean && node.conversion != to_void &&
+                (closed || node.conversion != lvalue_to_rvalue))
               return ast::NodeId::none;
-          } else if (!admitted_integer_value(in_, node.info.type)) return ast::NodeId::none;
+          } else if (closed ? !admitted_integer_value(in_, node.info.type) : !admitted_integer_object(in_, node.info.type)) {
+            return ast::NodeId::none;
+          }
           bool valid = true;
           ast::for_each_ref(node, [&](auto& ref) {
             if constexpr (std::is_same_v<std::remove_cvref_t<decltype(ref)>, ast::NodeId>) {
@@ -289,14 +302,29 @@ private:
               }
             }
           });
-          if (valid) return constants.add(node, builder_.width(id));
+          if (valid) return closed ? closed->builder.add(node, builder_.width(id)) : id;
+        } else if constexpr (std::is_same_v<T, ast::LocalRef> || std::is_same_v<T, ast::DeclRef>) {
+          if (!closed && admitted_integer_object(in_, builder_.get<T>(id).info.type)) return id;
         }
         return ast::NodeId::none;
       });
     };
-    value.node = copy(value.node);
+    return check(root);
+  }
+
+  // N3096 §6.6. Only a closed integer expression may enter the
+  // evaluator. In particular, neither a read nor an assignment becomes
+  // an integer constant expression just because the result is known.
+  // sizeof already produced an integer literal and _Generic retained
+  // only the selected expression. Keep this check independent of the
+  // caller's draft transaction (direct calls use Builder::try_append).
+  bool integer_constant_zero(IntExpression value) {
+    if (!admitted_integer_value(in_, value.type)) return false;
+    ast::Builder constants(in_);
+    ConstantCopy copy{constants};
+    value.node = integer_tree(value.node, &copy);
     if (value.node == ast::NodeId::none) return false;
-    if (comma && evaluated_comma(constants.commit(value.node), 0)) return false;
+    if (copy.comma && evaluated_comma(constants.commit(value.node), 0)) return false;
     const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
     const auto result = integer_constant_value(in_, target_, mode, constants, value, value.type, {});
     return result && ast::wide::is_zero(ast::int_bits(in_, *result));

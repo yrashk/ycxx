@@ -271,6 +271,7 @@ tests = [
   "array-consumers/hidden-type.reject.c",
   "array-consumers/hidden.run.c",
   "array-consumers/restored.run.c",
+  "array-expressions/later.reject.c",
   "auto-storage/mixed-declarators.run.c",
   "block-typedefs/array-bound.run.c",
   "block-typedefs/hidden-value.reject.c",
@@ -571,6 +572,7 @@ title = "Boolean type"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-expressions/converted.run.c",
   "bool-compound/addition.run.c",
   "compound-values/converted.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
@@ -598,6 +600,7 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "array-expressions/converted.run.c",
   "bit-precise/promotions-and-conversions.run.c",
   "byte-range/byte-conversion.run.c",
   "compound-values/converted.run.c",
@@ -1485,6 +1488,7 @@ title = "Logical AND operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-expressions/selection.run.c",
   "constant-comma/logical.run.c",
   "discard-scalar/for.run.c",
   "discard-scalar/logical.run.c",
@@ -1509,6 +1513,7 @@ title = "Logical OR operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-expressions/selection.run.c",
   "constant-comma/invalid-left.reject.c",
   "constant-comma/logical.run.c",
   "discard-scalar/for.run.c",
@@ -1537,6 +1542,7 @@ owner = 3421
 tests = [
   "array-alias/conditional.accept.c",
   "array-alias/unselected.reject.c",
+  "array-expressions/selection.run.c",
   "byte-range/partial-dynamic.run.c",
   "computed-extents/conditional.run.c",
   "constant-comma/conditional.run.c",
@@ -1643,6 +1649,7 @@ title = "Simple assignment"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-expressions/pointer.reject.c",
   "atomic/core-operations.run.c",
   "bool-compound/addition.run.c",
   "byte-range/discard-byte-const.reject.c",
@@ -1770,6 +1777,8 @@ tags = ["implementation-defined"]
 tests = [
   "array-alias/conditional.accept.c",
   "array-alias/repeat.accept.c",
+  "array-expressions/index.reject.c",
+  "array-expressions/static.reject.c",
   "block-typedefs/static-initializer.run.c",
   "computed-extents/conditional.run.c",
   "computed-extents/preceding.run.c",
@@ -2265,6 +2274,15 @@ tests = [
   "alias-objects/excess.reject.c",
   "alias-objects/separate.run.c",
   "alias-objects/string.run.c",
+  "array-expressions/converted.run.c",
+  "array-expressions/designated.run.c",
+  "array-expressions/excess.reject.c",
+  "array-expressions/index.reject.c",
+  "array-expressions/later.reject.c",
+  "array-expressions/pointer.reject.c",
+  "array-expressions/positional.run.c",
+  "array-expressions/selection.run.c",
+  "array-expressions/static.reject.c",
   "array-range/excess-array-element.reject.c",
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",

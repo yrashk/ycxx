@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 699 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 337 rejection and 291 execution) and 59
+The [standalone runner][#3502] discovers 708 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 342 rejection and 295 execution) and 61
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 697 distinct fixtures to 98 clause entries. These include
-695 standalone C cases and two multi-source directories,
+The inventory maps 706 distinct fixtures to 98 clause entries. These include
+704 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -596,6 +596,17 @@ tails and repeated declarations (N3096 §§6.3.1.3, 6.7.10, 6.9.2 and
 N3220 §§6.3.1.3, 6.7.11, 6.9.3). Redeclarations with plain `char` or
 `unsigned short` elements are incompatible. The C++ control checks
 that 256 narrows for an eight-bit byte but fits an unsigned short.
+
+The [automatic array initializer fixtures](../tests/own/c23/array-expressions)
+use parameters and local values in positional and designated initializers.
+They check inferred bounds, replacement of earlier values, zero-filled gaps,
+conversion to `bool` and narrowing to eight-bit bytes. Logical and conditional
+operators skip division by zero. Rejections cover runtime indices, static
+initialization from a parameter, excess elements, names declared later and
+pointer-to-integer initialization. C++ controls check positional initialization
+and rejection of narrowing (N3096 §§6.2.1, 6.3.1.2–3, 6.5.13–15, 6.5.16.1,
+6.6 and 6.7.10, N3220 §§6.2.1, 6.3.1.2–3, 6.5.14–16, 6.5.17.2, 6.6 and
+6.7.11, C++ [dcl.init.aggr] and [dcl.init.list]).
 
 The [array index designators](../tests/own/c23/initialization/index-designators)
 check that a positional initializer follows the most recent designator.

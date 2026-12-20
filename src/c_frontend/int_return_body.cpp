@@ -253,6 +253,33 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                  std::move(value.error().message)});
     return *value;
   };
+  const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, u32 init, u32 pos, ExpressionUse use)
+      -> std::expected<Initializer, IntReturnBodyError> {
+    bool self = false;
+    const auto read = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
+      if (operand == name) {
+        self = true;
+        return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
+      }
+      return resolve(operand);
+    };
+    auto calls = call_context();
+    calls.destination = type;
+    const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
+                                              ResolveIntLocal{read}, &calls, use);
+    if (!value) {
+      const auto error = value.error();
+      if (self) return failure(self_initializer, error.token - begin);
+      if (!error.call && (error.problem == IntExpressionProblem::unsupported_pointer_assignment ||
+                          error.problem == IntExpressionProblem::unresolved_identifier ||
+                          error.problem == IntExpressionProblem::unsupported_identifier_operand))
+        return failure(unsupported_local_initializer, error.token - begin);
+      return std::unexpected(expression_error(error));
+    }
+    // Each initializer is a full expression, converted as for assignment
+    // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
+    return Initializer{type, value->node, init};
+  };
   const auto array_initializer = [&](u32 index, u32 name_token, u32& pos, bool is_static,
                                      std::optional<ast::u64> alias_bound)
       -> std::expected<Initializer, IntReturnBodyError> {
@@ -415,17 +442,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       } else {
         if (count && next == count) return failure(unsupported_local_initializer, pos);
         if (!fits(next + 1)) return failure(unsupported_local_declarator, pos);
-        // Restrict each expression to one literal and an optional unary
-        // operator. No evaluation order is observable in this shared InitList.
-        if (sema::arithmetic_prefix_operator(kind(pos))) ++pos;
-        if (kind(pos) == identifier && name_at(pos) == local.name) return failure(self_initializer, pos);
-        if (kind(pos) != int_lit && kind(pos) != char_lit) return failure(unsupported_local_initializer, pos);
-        ++pos;
-        const auto value = analyze_int_expression(in, builder, target, region, begin + start, begin + pos);
-        if (!value) return std::unexpected(expression_error(value.error()));
+        pos = initializer_end(pos);
+        if (start == pos) return failure(unsupported_local_initializer, pos);
+        const auto value = automatic_initializer(local.name, value_type, start, pos, ExpressionUse::array_element);
+        if (!value) return std::unexpected(value.error());
         // Only the last initializer for a slot contributes to the list.
         if (elements.size() <= next) elements.resize(next + 1);
-        elements[next++] = {integer_store_value(in, builder, *value, value_type), start - init};
+        elements[next++] = {value->node, start - init};
       }
       if (kind(pos) == r_brace) break;
       if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
@@ -469,30 +492,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{.type = type, .constant = *constant};
     }
 
-    bool self = false;
-    const auto read = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
-      if (operand == name) {
-        self = true;
-        return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
-      }
-      return resolve(operand);
-    };
-    auto calls = call_context();
-    calls.destination = type;
-    const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
-                                              ResolveIntLocal{read}, &calls);
-    if (!value) {
-      const auto error = value.error();
-      if (self) return failure(self_initializer, error.token - begin);
-      if (!error.call && (error.problem == IntExpressionProblem::unsupported_pointer_assignment ||
-                          error.problem == IntExpressionProblem::unresolved_identifier ||
-                          error.problem == IntExpressionProblem::unsupported_identifier_operand))
-        return failure(unsupported_local_initializer, error.token - begin);
-      return std::unexpected(expression_error(error));
-    }
-    // Each initializer is a full expression, converted as for assignment
-    // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
-    return Initializer{type, value->node, init};
+    return automatic_initializer(name, type, init, pos, ExpressionUse::integer_value);
   };
   const auto declaration = [&](u32 at, Scope& scope, bool for_init = false)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {

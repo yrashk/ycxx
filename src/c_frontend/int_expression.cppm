@@ -146,7 +146,7 @@ bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 // A direct void call needs a discarded operation or a nonfinal comma operand.
 // A scalar condition requests a bool prvalue, including for an object pointer.
 enum class ExpressionUse {
-  integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_operation
+  integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_operation, array_element
 };
 
 // Analyze [begin, end) before region EOF. A constant prefix consumes just the

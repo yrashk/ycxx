@@ -2297,6 +2297,62 @@ void automatic_array_designators() {
     }
   }
 
+  // Runtime clauses undergo the same assignment conversions as scalar initializers.
+  for (const bool boolean : {false, true}) {
+    const auto text = std::format(
+        "int f(int n) {{ int y = n; {0} ref = y + n; "
+        "const {0} a[{1}] = {{ n, n + 2, [4] = 7, [4] = y + n }}; return a[1]; }}",
+        boolean ? "bool" : "unsigned char", boolean ? "6" : "");
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+    if (!unit || unit->functions.size() != 1 || !unit->functions.front().definition) continue;
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    check(slots.size() == 4 && stmts.size() == 4, text);
+    if (slots.size() != 4 || stmts.size() != 4) continue;
+    const auto elem = ast::builtin(in, boolean ? ast::Builtin::bool_ : ast::Builtin::unsigned_char);
+    const auto count = boolean ? 6u : 5u;
+    const auto array = in.types.get<ast::TArray>(slots[3].type);
+    const auto init = in.ast.get<ast::LocalVar>(slots[3].decl).init;
+    const auto list = in.ast.get<ast::InitList>(init.id);
+    const auto elems = in.ast.children(list.elems);
+    const auto base = fn.begin + stmts[2].at + init.at;
+    check(array.elem == ast::with_cv(elem, ast::Cv::const_) && array.bound != ast::ConstId::none &&
+          ast::int_bits(in, array.bound) == ast::Bits128{count, 0} &&
+          list.info.type == slots[3].type && elems.size() == count && input.region.site(base).offset == text.find("{ n"),
+          text);
+    if (elems.size() != count) continue;
+    const auto conversion = boolean ? ast::ConversionKind::boolean : ast::ConversionKind::integral;
+    for (unsigned i = 0; i < count; ++i) {
+      const auto offset = input.region.site(base + elems[i].at).offset;
+      if (i == 2 || i == 3 || i == 5) {
+        check(in.ast.is<ast::ValueInit>(elems[i].id) && in.ast.get<ast::ValueInit>(elems[i].id).info.type == elem &&
+              offset == text.find('}'), text);
+        continue;
+      }
+      const auto cast = in.ast.get<ast::ImplicitConversion>(elems[i].id);
+      check(cast.conversion == conversion && cast.info.type == elem && cast.operand.at == 0, text);
+      if (i == 0) {
+        check(cast.operand.id == in.ast.get<ast::LocalVar>(slots[1].decl).init.id && offset == text.find("n,"), text);
+      } else if (i == 1) {
+        const auto sum = in.ast.get<ast::Binary>(cast.operand.id);
+        check(sum.op == ast::BinaryOp::add && sum.lhs.id == in.ast.get<ast::LocalVar>(slots[1].decl).init.id &&
+              sum.rhs.at == 2 && offset == text.find("n + 2"), text);
+      } else {
+        check(elems[i].id == in.ast.get<ast::LocalVar>(slots[2].decl).init.id && offset == text.rfind("y + n"), text);
+      }
+    }
+  }
+  for (const auto text : {"int f(int x) { int a[] = {x, x+2}; return a[1]; }",
+                          "int f(int n) { int a[] = {1 + 2, [2] = 7, [2] = n}; return a[2]; }",
+                          "int f(int n) { int a[2] = {n ? (short)n : 5, n && 5}; return a[0]; }"}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+  }
+
   constexpr std::string_view limit =
       "int f(void) { int a[] = { [4095] = 1, [4095] = 2, [0] = 3 }; return sizeof a; }";
   const auto at_limit = pp::preprocess(session, limit, file);
@@ -2323,7 +2379,10 @@ void automatic_array_designators() {
   reject("int a[4] = { [2 + 2] = 7 };", "2 +", array_designator_out_of_bounds);
   reject("int a[4] = { [18446744073709551615ULL] = 7 };", "1844", array_designator_out_of_bounds);
   reject("int a[4] = { [3] = 7, 89 };", "89", unsupported_local_initializer);
-  reject("int a[] = { [2] = 7, [2] = n };", "n }", unsupported_local_initializer);
+  reject("int a[] = { [2] = n++, [2] = 7 };", "n++", unsupported_local_initializer);
+  reject("int a[] = { 1 + ++n };", "1 +", unsupported_local_initializer);
+  reject("int a[] = { n = 2 };", "n =", unsupported_local_initializer);
+  reject("int a[] = { [2] = (n += 1) };", "(n +=", unsupported_local_initializer);
   reject("int a[] = { [4096] = 7 };", "4096", unsupported_local_declarator);
   reject("int a[] = { [4095] = 7, 89 };", "89", unsupported_local_declarator);
   reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
@@ -5007,11 +5066,14 @@ int main() {
            BadArray{"int n = 2; long a[n];", "n", unsupported_local_declarator},
            BadArray{"int a[] = {};", "}", unsupported_local_initializer},
            BadArray{"int a[1] = {1, 2};", "2", unsupported_local_initializer},
-           BadArray{"int a[] = {1 + 2};", "+", unsupported_local_initializer},
            BadArray{"int a[] = {a};", "a", self_initializer}}) {
     reject.operator()<c23::IntReturnBodyError>(std::format("int f(void) {{ {} return 0; }}", declaration), token, {},
         [&](auto error) { return has_return_problem(error, problem); });
   }
+  reject.operator()<c23::IntReturnBodyError>(
+      "int next(void); int f(void) { int a[] = {1 + next()}; return 0; }", "1", {}, [](auto error) {
+    return has_return_problem(error, unsupported_local_initializer);
+  });
   reject.operator()<c23::IntReturnBodyError>(
       "int consume(int *); int f(void) { int values[] = {1}; return consume(&values); }", "values", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
