@@ -12,6 +12,21 @@ import ycxx.sema.integer_literal;
 import ycxx.stack;
 
 namespace ycxx::c23 {
+std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
+    const ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+    ast::ConstId bound, ast::u64 element_bytes) {
+  // N3096 §6.7.6.2. A negative signed value and unsigned negation
+  // can have identical low bits but different validity as extents.
+  const auto& value = in.values.get<ast::VInt>(bound);
+  const auto size = value.bits;
+  const auto type = value.type;
+  if (ast::wide::is_zero(size) || (ast::is_signed(target, *ast::builtin_of(in, type)) && ast::is_negative(size)))
+    return std::unexpected(ArrayBoundProblem::nonpositive);
+  if (size.hi || !ast::array_size_fits(element_bytes, size.lo, ast::max_array_bytes(target, mode)))
+    return std::unexpected(ArrayBoundProblem::too_large);
+  return size.lo;
+}
+
 ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk closing) {
   using enum lex::Tk;
   // Only an outer comma separates declarators or elements. A conditional's
@@ -630,7 +645,9 @@ private:
           if (slot && *slot < calls_->locals.size()) {
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
-            if (ast::is_array(in_, type) && (unevaluated_ || local.decl != ast::NodeId::none))
+            // Static initializers can inspect a local type but must
+            // never decay an automatic array into an address constant.
+            if (ast::is_array(in_, type) && (unevaluated_ || (resolve_ && local.decl != ast::NodeId::none)))
               return array_identifier(int_local_designator(builder_, type, *slot).node, type);
             // A scalar is in scope in its own initializer. sizeof needs
             // its type even where an evaluated read would be rejected.
@@ -847,9 +864,15 @@ private:
     return left;
   }
 
+  struct SizeBound {
+    ast::ConstId value;
+    u32 at;
+  };
+
   // N3096 §§6.3.2.1, 6.5.3.4, N3220 §§6.3.2.1, 6.5.4.4. All admitted
   // operands have fixed size. Only the size_t constant reaches the body.
-  Expression sizeof_value(ast::QualType type, u32 begin, u32 operand_at) {
+  Expression sizeof_value(ast::QualType type, u32 begin, u32 operand_at,
+                          std::span<const SizeBound> bounds = {}) {
     using enum IntExpressionProblem;
     const sema::Types types(in_, target_);
     if (ast::is_void(in_, type)) return failure_at(operand_at, incomplete_sizeof_type);
@@ -862,6 +885,15 @@ private:
       layout = ast::array_placed(*layout, object.bound, ast::ptrdiff_max_bytes(target_));
       if (layout->overflow) return failure_at(operand_at, unsupported_sizeof_operand);
     }
+    // N3096 §§6.7.6.2, 6.7.7. Apply abstract declarator suffixes
+    // inside out, starting with the entire element (possibly a typedef).
+    const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
+    for (const auto& bound : std::views::reverse(bounds)) {
+      const auto count = fixed_array_count(in_, target_, mode, bound.value, layout->size);
+      if (!count) return failure_at(bound.at, unsupported_sizeof_operand);
+      layout = ast::array_placed(*layout, *count, ast::ptrdiff_max_bytes(target_));
+      if (layout->overflow) return failure_at(bound.at, unsupported_sizeof_operand);
+    }
     return integer_literal(target_.size_type, layout->size, pos_ - begin);
   }
 
@@ -870,6 +902,22 @@ private:
   void type_specifiers(BuiltinSpecifiers& specs, u32& next) {
     const auto lookup = calls_ ? calls_->lookup_typedef : std::nullopt;
     while (next < end_ && specs.add(region_.tokens[next].kind, next, lookup)) ++next;
+  }
+
+  // Use the enclosing parser's frame and stack guards even when the
+  // bound contains another sizeof. A fixed bound must itself be constant
+  // even inside an unevaluated operand. Only its own effects count.
+  Expression sizeof_bound(u32& depth) {
+    const auto constant = std::exchange(constant_, true);
+    const auto unevaluated = std::exchange(unevaluated_, false);
+    const auto comma = std::exchange(has_constant_comma_, false);
+    const auto effects = std::exchange(effects_, 0);
+    auto bound = expression(depth);
+    effects_ = effects;
+    has_constant_comma_ = comma;
+    unevaluated_ = unevaluated;
+    constant_ = constant;
+    return bound;
   }
 
   Expression sizeof_type(u32& depth, BuiltinSpecifiers& specs) {
@@ -884,19 +932,40 @@ private:
     auto operand = in_.canonical(**type);
     if (!pointer_declarator(in_, operand, std::span(region_.tokens).first(end_), pos_))
       return failure(unsupported_sizeof_operand);
+    std::vector<SizeBound> bounds;
+    if (kind() == Tk::l_square) {
+      const sema::Types types(in_, target_);
+      u32 rank = 0;
+      for (auto t = types.rec(operand); t.kind == sema::TypeKind::array; t = types.rec(t.inner)) ++rank;
+      const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
+      while (kind() == Tk::l_square) {
+        if (++rank > max_fixed_array_rank) return failure(unsupported_sizeof_operand);
+        const auto at = ++pos_;
+        if (kind() == Tk::r_square) return failure(unsupported_sizeof_operand);
+        u32 child_depth = 0;
+        const auto bound = sizeof_bound(child_depth);
+        if (!bound) return bound;
+        if (kind() != Tk::r_square) return failure(unsupported_sizeof_operand);
+        ++pos_;
+        const auto value = checked_integer_operand(in_, target_, mode, builder_, *bound, {{}, at});
+        if (!value) return failure_at(value.error().where.offset, unsupported_sizeof_operand);
+        depth = std::max(depth, child_depth);
+        bounds.push_back({*value, at});
+      }
+    }
     if (kind() == Tk::eof) return failure(expected_close_paren);
     if (kind() != Tk::r_paren) return failure(unsupported_sizeof_operand);
     ++pos_;
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
     // As for a named array object, sizeof preserves the complete
     // array type supplied by a typedef (N3096 §§6.5.3.4, 6.7.8).
-    if (ast::is_array(in_, operand)) return sizeof_value(operand, begin, type_at);
+    if (ast::is_array(in_, operand)) return sizeof_value(operand, begin, type_at, bounds);
     auto element = operand;
     while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);
     const auto base = ast::builtin_of(in_, element);
     if (!base || (*base != ast::Builtin::void_ && !ast::is_integral(*base)))
       return failure_at(type_at, unsupported_sizeof_operand);
-    return sizeof_value(operand, begin, type_at);
+    return sizeof_value(operand, begin, type_at, bounds);
   }
 
   Expression unary(u32& depth) {

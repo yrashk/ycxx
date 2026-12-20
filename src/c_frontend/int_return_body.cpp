@@ -16,21 +16,6 @@ import ycxx.stack;
 
 namespace ycxx::c23 {
 
-std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
-    const ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
-    ast::ConstId bound, ast::u64 element_bytes) {
-  // N3096 §6.7.6.2. A negative signed value and unsigned negation
-  // can have identical low bits but different validity as extents.
-  const auto& value = in.values.get<ast::VInt>(bound);
-  const auto size = value.bits;
-  const auto type = value.type;
-  if (ast::wide::is_zero(size) || (ast::is_signed(target, *ast::builtin_of(in, type)) && ast::is_negative(size)))
-    return std::unexpected(ArrayBoundProblem::nonpositive);
-  if (size.hi || !ast::array_size_fits(element_bytes, size.lo, ast::max_array_bytes(target, mode)))
-    return std::unexpected(ArrayBoundProblem::too_large);
-  return size.lo;
-}
-
 bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 image_bytes_per_element) {
   const auto cost = 2 * sizeof(ast::ConstId) + image_bytes_per_element;
   if (!ast::array_size_fits(cost, count, remaining)) return false;
@@ -193,12 +178,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     };
     IntCallContext scope{.lookup_typedef = visible_typedef, .lookup_object = visible_object,
                          .compatibility = statics->compatibility};
-    // N3096 §§6.5.3.4, 6.6. Integer constants may use a local's
-    // type in sizeof. Keep automatic storage out of address constants.
-    if (!destination || !ast::is_pointer(in, *destination)) {
-      scope.locals = locals;
-      scope.find_slot = find_local;
-    }
+    // N3096 §§6.5.3.4, 6.6. Even an address offset may use sizeof
+    // on a local. No runtime resolver is supplied for evaluated reads.
+    scope.locals = locals;
+    scope.find_slot = find_local;
     return statics->evaluate(destination, begin + first, begin + end, scope);
   };
   // A declaration may relocate locals. Borrow the current span only for
@@ -379,7 +362,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // before binding the name. Form array types from the inside out.
     // The scalar budget covers uninitialized storage too. A separate
     // rank limit bounds recursion and edges even for extents of one.
-    constexpr u32 max_rank = 32;
     auto array_element = element;
     u32 scalar_count = count;
     if (kind(pos) == l_square) {
@@ -387,7 +369,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return failure(unsupported_local_declarator, pos);
       std::vector<u32> extents;
       while (kind(pos) == l_square) {
-        if (extents.size() == max_rank - 1) return failure(unsupported_local_declarator, pos);
+        if (extents.size() == max_fixed_array_rank - 1) return failure(unsupported_local_declarator, pos);
         const auto at = ++pos;
         const auto size = block_extent(pos, bytes * scalar_count);
         if (!size) return std::unexpected(size.error());
