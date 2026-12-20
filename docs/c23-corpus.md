@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 883 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 431 rejection and 381 execution) and 99
+The [standalone runner][#3502] discovers 895 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 436 rejection and 388 execution) and 101
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 881 distinct fixtures to 99 clause entries. These include
-879 standalone C cases and two multi-source directories,
+The inventory maps 893 distinct fixtures to 99 clause entries. These include
+891 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -343,6 +343,18 @@ the initializer requirement for const pointers (N3096 §§6.2.2, 6.2.7,
 6.3.2.1, 6.3.2.3, 6.5.16, 6.5.16.1, 6.7.3, 6.7.6.1, 6.7.8, 6.7.10 and
 6.9.2, N3220 §§6.2.2, 6.2.7, 6.3.2.1, 6.3.2.3, 6.5.17.1–2, 6.7.4.1,
 6.7.7.2, 6.7.9, 6.7.11 and 6.9.3, C++ [basic.start.static] and [dcl.init]).
+
+The [nested pointer fixtures](../tests/own/c23/nested-pointer) check
+writes to a pointer and its target, typedefs, static storage, `sizeof`,
+`&*p` on a null pointer and conversions through `void *`. A C++ provider
+passes a pointer array to C to check parameter adjustment and stride.
+C permits adding `const` to the immediately pointed-to pointer. Only C++
+allows conversion from `int **` to `const int *const *`. Rejections also
+cover `void **`, unsafe qualification changes and writes through const
+lvalues (N3096 §§6.2.4, 6.3.2.3, 6.5.3.2, 6.5.3.4, 6.5.4, 6.5.6, 6.5.15–16,
+6.5.16.1, 6.7.6.1, 6.7.6.3 and 6.7.8, N3220 §§6.2.4, 6.3.2.3, 6.5.4.2,
+6.5.4.4, 6.5.5, 6.5.7, 6.5.16, 6.5.17.1–2, 6.7.7.2, 6.7.7.4 and 6.7.9,
+C++ [conv.qual]).
 
 The [typed pointer cast fixtures](../tests/own/c23/typed-pointer-casts)
 restore pointers to integer objects from void pointers, including through

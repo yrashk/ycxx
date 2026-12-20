@@ -1620,7 +1620,6 @@ void sizeof_typedef_names() {
   reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
-  reject("typedef int *P; int probe(void) { return sizeof(P *); }", "*", unsupported_sizeof_operand);
   reject("typedef int Row[3]; int probe(void) { return sizeof(Row *); }", "*", unsupported_sizeof_operand);
   reject("typedef int Row[3]; int probe(void) { return sizeof(Row[2]); }", "[", unsupported_sizeof_operand);
   reject("int probe(void) { return sizeof(Row); } typedef int Row[3];", "Row", unresolved_identifier);
@@ -1896,8 +1895,6 @@ void block_scalar_typedefs() {
                             "void f(void) { int T; typedef int U, *T; }",
                             "void f(void) { int T; typedef int U, T; }"})
     reject(source, "T", duplicate_local_name);
-  reject("void f(void) { typedef int **P; }", "*", unsupported_local_declarator);
-  reject("void f(void) { typedef int *P; P *q; }", "*", unsupported_local_declarator);
   reject("void f(void) { typedef int *P; P a[2]; }", "[", unsupported_local_declarator);
   reject("void f(int *q) { typedef const int *P; P p = q; p[0] = 1; }", "[", unmodifiable_indexed_target);
   reject("typedef int *P; void f(int *q) { const P p = q; p = q; }", "p", unsupported_while_assignment_target);
@@ -1907,6 +1904,107 @@ void block_scalar_typedefs() {
          c23::IntExpressionProblem::unsupported_identifier_operand);
   reject("int next(void); int f(void) { typedef int next; return next(); }", "next",
          c23::DirectIntCallProblem::unsupported_designator);
+}
+
+// N3096 §§6.5.3.2, 6.7.6.1 and 6.7.6.3. Adjustment adds a pointer
+// outside the written element type. Each indirection reads one pointer.
+void nested_pointer_objects() {
+  constexpr auto file = "/c23-unit/nested-pointers.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef int *P; int read(int **); int read(int *a[]) { return **a; } "
+      "int use(int *p, void *v) { typedef int **Pair; P *q = &p; static Pair saved; "
+      "Pair other = (int **)v; return read(q); } "
+      "unsigned long size(void) { return sizeof(P *); }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->functions.size() == 4 && unit->functions[1].definition &&
+        unit->functions[2].definition && unit->functions[3].definition, text);
+  const auto integer = ast::builtin(in, ast::Builtin::int_);
+  const auto pointer = ast::pointer_to(in, integer);
+  const auto nested = ast::pointer_to(in, pointer);
+  if (unit && unit->functions.size() == 4 && unit->functions[1].definition &&
+      unit->functions[2].definition && unit->functions[3].definition) {
+    const auto& read = unit->functions[1];
+    const auto params = in.seqs.elements(read.definition->body.locals);
+    check(read.declaration.entity == unit->functions[0].declaration.entity &&
+          read.declaration.type == unit->functions[0].declaration.type &&
+          params.size() == 1 && params.front().type == nested, text);
+    auto id = returned_expression(in, *read.definition);
+    for (const auto type : {integer, pointer}) {
+      const auto load = in.ast.get<ast::ImplicitConversion>(id);
+      const auto deref = in.ast.get<ast::Unary>(load.operand.id);
+      check(load.conversion == ast::ConversionKind::lvalue_to_rvalue && load.info.type == type &&
+            deref.op == ast::UnaryOp::deref && deref.info.type == type && deref.operand.at == 1 &&
+            deref.info.category == ast::ValueCategory::lvalue, text);
+      id = deref.operand.id;
+    }
+    const auto source = in.ast.get<ast::ImplicitConversion>(id);
+    check(source.info.type == nested && in.ast.get<ast::LocalRef>(source.operand.id).local == 0, text);
+    const auto& use = *unit->functions[2].definition;
+    const auto slots = in.seqs.elements(use.body.locals);
+    check(slots.size() == 5 && slots[2].type == nested && slots[3].type == nested && slots[4].type == nested, text);
+    if (slots.size() == 5) {
+      const auto address = in.ast.get<ast::Unary>(in.ast.get<ast::LocalVar>(slots[2].decl).init.id);
+      const auto saved = in.ast.get<ast::StaticVar>(slots[3].decl);
+      const auto cast = in.ast.get<ast::ImplicitConversion>(in.ast.get<ast::LocalVar>(slots[4].decl).init.id);
+      check(address.op == ast::UnaryOp::address_of && address.info.type == nested &&
+            in.ast.get<ast::LocalRef>(address.operand.id).local == 0 &&
+            saved.init.id == ast::NodeId::none && in.values.is<ast::VNullptr>(saved.value) &&
+            cast.conversion == ast::ConversionKind::pointer && cast.info.type == nested && cast.operand.at == 5, text);
+      const auto call = in.ast.get<ast::Call>(returned_expression(in, use));
+      const auto args = in.ast.children(call.args);
+      check(call.function == read.declaration.entity && args.size() == 1 &&
+            in.ast.get<ast::ImplicitConversion>(args[0].id).info.type == nested, text);
+    }
+    const auto size = returned_expression(in, *unit->functions[3].definition);
+    check(in.ast.width(size) == 5 && in.ast.get<ast::Literal>(size).value ==
+          ast::int_value(in, target, target.size_type, target.pointer_size), text);
+  }
+
+  auto deepest = integer;
+  for (unsigned i = 0; i < 128; ++i) deepest = ast::pointer_to(in, deepest);
+  for (const bool alias : {false, true}) {
+    for (const bool overflow : {false, true}) {
+      const auto stars = std::string(128u - unsigned(alias) + unsigned(overflow), '*');
+      const auto code = std::format("void f(void) {{ {} {}p; }}", alias ? "typedef int *P; P" : "int", stars);
+      const auto tokens = pp::preprocess(code, file);
+      const auto result = analyze(tokens.region);
+      if (overflow) {
+        const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+        check(tokens.diags.empty() && error &&
+              has_return_problem(*error, c23::IntReturnBodyProblem::unsupported_local_declarator) &&
+              tokens.region.site(error->token).offset == code.rfind('*'), code);
+      } else {
+        check(tokens.diags.empty() && result && result->functions.size() == 1 && result->functions[0].definition, code);
+        if (!result || result->functions.size() != 1 || !result->functions[0].definition) continue;
+        const auto slots = in.seqs.elements(result->functions[0].definition->body.locals);
+        check(slots.size() == 1 && slots.front().type == deepest, code);
+      }
+    }
+  }
+  // The typedef contributes one star and adjustment contributes the last.
+  for (const bool overflow : {false, true}) {
+    const auto code = std::format("typedef int *P; int f(P {}p[]);", std::string(overflow ? 127 : 126, '*'));
+    const auto tokens = pp::preprocess(code, file);
+    const auto result = analyze(tokens.region);
+    if (overflow) {
+      const auto* error = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
+      check(tokens.diags.empty() && error &&
+            error->problem == c23::PrototypeProblem::unsupported_parameter_declarator &&
+            tokens.region.site(result.error().at.offset).offset == code.find('['), code);
+    } else {
+      const auto type = ast::function_type(in, integer, std::array{deepest}, {.linkage = ast::LangLinkage::c});
+      check(tokens.diags.empty() && result && result->functions.size() == 1 &&
+            result->functions.front().declaration.type == type, code);
+    }
+  }
 }
 
 // N3096 §§6.2.1–2 and 6.7. A block extern retains the visible
@@ -3501,13 +3599,7 @@ void fixed_parameter_array_limits() {
             std::pmr::monotonic_buffer_resource arena;
             const auto tu = c23::analyze_translation_unit(in, *target, mode, ast::seed(file), ast::ItemId{1},
                                                           input.region, &arena);
-            if (count == last && pointer && ending != ";") {
-              // The bound is valid. Body analysis still rejects the adjusted int ** parameter.
-              const auto* body = tu ? nullptr : std::get_if<c23::IntReturnBodyError>(&tu.error().failure);
-              check(input.diags.empty() && body &&
-                    has_return_problem(*body, c23::IntReturnBodyProblem::unsupported_pointer_parameter) &&
-                    input.region.site(tu.error().at.offset).offset == text.find("int *"), text);
-            } else if (count == last) {
+            if (count == last) {
               check(input.diags.empty() && tu && tu->functions.size() == 1, text);
             } else {
               const auto* problem = tu ? nullptr : std::get_if<Problem>(&tu.error().failure);
@@ -4332,6 +4424,7 @@ int main() {
   sizeof_typedef_names();
   integer_typedef_casts();
   block_scalar_typedefs();
+  nested_pointer_objects();
   block_extern_objects();
   for_storage_declarations();
   static_table_initializers();
@@ -5872,6 +5965,7 @@ int main() {
   };
   for (const auto& [text, token, index] : std::array{
            std::tuple{"int **get(void);", "*", 2u},
+           std::tuple{"int **object;", "*", 2u},
            std::tuple{"int *const get(void);", "const", 2u},
            std::tuple{"int *volatile get(void);", "volatile", 2u},
            std::tuple{"int *volatile object;", "volatile", 2u},
@@ -6373,8 +6467,16 @@ int main() {
     return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int *); int f(int *p) { return g(&p); }", "p", {}, [](auto error) {
-    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
+      "int g(const int **); int f(int **p) { return g(p); }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int **); int f(int *const *p) { return g(p); }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int *); int f(int *p) { return g(&p); }", "&", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int g(double *); int f(void) { int n = 3; return g(&n); }", "g", {}, [](auto error) {

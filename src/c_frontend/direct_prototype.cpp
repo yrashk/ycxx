@@ -156,16 +156,15 @@ private:
     }
 
     auto type = **base;
-    if (ast::is_array(in_, type) && kind() == Tk::star)
+    if (!pointer_declarator(in_, type, tokens_, pos_))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token());
-    while (take(Tk::star)) type = pointer_after_star(in_, type, tokens_, pos_);
 
     std::optional<u32> name;
     if (take(Tk::identifier)) name = token() - 1;
     if (kind() == Tk::l_square) {
       const auto element = ast::builtin_of(in_, type);
-      const bool pointer_element = ast::is_pointer(in_, type) && ast::builtin_of(in_, ast::pointee_of(in_, type));
-      if (!element && !pointer_element) return failure(PrototypeProblem::unsupported_parameter_declarator, token());
+      if (!element && (!ast::is_pointer(in_, type) || pointer_depth(in_, type) >= max_pointer_depth))
+        return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       if (element == ast::Builtin::void_) return failure(PrototypeProblem::invalid_array_element_type, token());
       // No admitted bound needs evaluation. Retain its spelling separately
       // and apply the shared parameter adjustment to the qualified element

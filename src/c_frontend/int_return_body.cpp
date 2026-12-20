@@ -571,8 +571,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const u32 first = vars.empty() ? at : pos;
       auto type = in.canonical(**resolved);
       if (kind(pos) == star) {
-        const auto star_at = pos++;
-        type = pointer_after_star(in, type, tokens, pos);
+        const auto star_at = pos;
+        if (!pointer_declarator(in, type, tokens, pos)) return failure(unsupported_local_declarator, pos);
         if (!admitted_call_pointer(in, type)) return failure(unsupported_local_declarator, star_at);
       }
       // An alias can already denote the pointer. Apply the same object

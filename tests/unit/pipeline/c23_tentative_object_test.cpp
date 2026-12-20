@@ -1851,6 +1851,81 @@ void string_address_initializers(const ast::Target& target, ast::Compatibility m
   check(first && inspect(warm, 'b') == first, "repair restores the literal storage and pointer");
 }
 
+// N3096 §§6.3.2.1, 6.5.3.2, 6.5.3.4, 6.5.16.1 and 6.7.6.1–3
+// (#4281). Only the parameter adjusts from array of pointers to int **.
+void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  constexpr pl::TuId peer{1};
+  constexpr auto header = "/c23-nested/alias.h";
+  constexpr auto body =
+      "int observe(int **p);\nint relay(int **slot);\n"
+      "int relay(int *slot[]) {\n"
+      "#include \"alias.h\"\n"
+      "  Link *cursor = slot;\n"
+      "  static int **saved;\n"
+      "  saved = (int **)cursor;\n"
+      "  **saved = PAYLOAD;\n"
+      "  return observe(saved) + sizeof(int **);\n"
+      "}\n";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-nested/relay.c", body, "relay.o", {}, config);
+    if (&target != &ast::x86_64_linux) return;
+    config.standard = ycxx::lex::SourceStandard::cxx26;
+    session.set_source(peer, "/c23-nested/peer.cpp",
+        "extern \"C\" { int relay(int **); int observe(int **p) { return **p; } }\n"
+        "int main() { int n = 0; int *p = &n; int result = relay(&p); "
+        "return result != n + 8 || n == 0; }\n", "peer.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    edit(session, text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 1 || !object) {
+      check(false, text);
+      return object;
+    }
+    auto& in = session.interners();
+    const auto pointer = ast::pointer_to(in, ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_)));
+    const auto& saved = unit.variables.front();
+    check(in.canonical(saved.type) == pointer && !saved.dynamic && !saved.guarded &&
+          saved.init != ast::ConstId::none && in.values.is<ast::VNullptr>(saved.init),
+          "one null-initialized block static holds the adjusted pointer type");
+    const auto& lowered = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    check(lowered.body && ir::verify(*lowered.body) &&
+          std::ranges::count(lowered.body->nodes, ir::Op::call, &ir::Node::op) == 1 &&
+          std::ranges::count(lowered.body->nodes, ir::Op::store, &ir::Node::op) >= 2 &&
+          std::ranges::count(lowered.body->nodes, ir::Op::load, &ir::Node::op) >= 2,
+          "ordinary loads and stores suffice for nested indirection and one outbound call");
+    if (&target == &ast::x86_64_linux) {
+      const auto& cpp = session.get<pl::Tu>({peer}).object;
+      check(cpp && pl::link_executable(std::array{*object, *cpp}, "nested-pointer").has_value(),
+            "C++ calls the adjusted C definition and C calls the C++ observer through C linkage");
+    }
+    return object;
+  };
+  const std::string initial = "typedef int *Link;\n#define PAYLOAD 41\n";
+  const std::string changed = "typedef int *Link;\n#define PAYLOAD 73\n";
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto first = inspect(warm, initial);
+  const auto updated = inspect(warm, changed);
+  check(first && updated && first != updated && updated == inspect(cold, changed),
+        "a header edit changes the indirect store and agrees with a cold build");
+  edit(warm, "typedef const int *Link;\n#define PAYLOAD 73\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().where.ends_with("relay.c:5:18") &&
+        !warm.get<pl::Tu>({tu}).object, "int ** cannot initialize const int ** through the edited alias");
+  check(first && inspect(warm, initial) == first, "repair restores the original nested pointer object");
+}
+
 // N3096 §§6.2.4 and 6.8.4.2. Entering the second case directly
 // bypasses the declaration, but the static already exists.
 void static_case_entry() {
@@ -2756,6 +2831,7 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
       static_pointer_initializers(*target, mode);
+      nested_pointer_edits(*target, mode);
       for (const bool block : {false, true}) {
         file_address_initializers(*target, mode, false, block);
         file_address_initializers(*target, mode, true, block);

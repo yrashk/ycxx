@@ -55,4 +55,27 @@ ast::QualType pointer_after_star(ast::Interners& in, ast::QualType pointee,
   return pointer;
 }
 
+ast::u32 pointer_depth(const ast::Interners& in, ast::QualType type) {
+  ast::u32 count = 0;
+  while (ast::is_pointer(in, type)) {
+    ++count;
+    type = ast::pointee_of(in, type);
+  }
+  return count;
+}
+
+bool pointer_declarator(ast::Interners& in, ast::QualType& type,
+                        std::span<const lex::Tok> tokens, ast::u32& pos) {
+  if (pos >= tokens.size() || tokens[pos].kind != Tk::star) return true;
+  if (ast::is_array(in, type)) return false;
+  auto depth = pointer_depth(in, type);
+  do {
+    if (depth >= max_pointer_depth) return false;
+    ++depth;
+    ++pos;
+    type = pointer_after_star(in, type, tokens, pos);
+  } while (pos < tokens.size() && tokens[pos].kind == Tk::star);
+  return true;
+}
+
 }  // namespace ycxx::c23

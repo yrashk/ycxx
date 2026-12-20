@@ -200,6 +200,7 @@ int main() {
              SizeCase{"sizeof true", 1, 2}, SizeCase{"sizeof false", 1, 2},
              SizeCase{"sizeof(char)", 1, 4}, SizeCase{"sizeof(unsigned short)", 2, 5},
              SizeCase{"sizeof(const _Bool)", 1, 5}, SizeCase{"sizeof(long)", word, 4},
+             SizeCase{"sizeof(int **)", word, 6}, SizeCase{"sizeof(const int *const **)", word, 9},
              SizeCase{"sizeof(void *)", word, 5}, SizeCase{"sizeof(long long)", 8, 5},
              SizeCase{R"(sizeof "")", 1, 2}, SizeCase{R"(sizeof (("A\0" "B")))", 4, 7},
              SizeCase{R"(sizeof (0, "xy"))", word, 6},
@@ -532,7 +533,6 @@ int main() {
   expect_failure("sizeof(2 + value)", IntExpressionProblem::unresolved_identifier, 4);
   expect_failure("sizeof(void *", IntExpressionProblem::expected_close_paren, 4);
   expect_failure("sizeof(int *name)", IntExpressionProblem::unsupported_sizeof_operand, 4);
-  expect_failure("sizeof(int **)", IntExpressionProblem::unsupported_sizeof_operand, 4);
   expect_failure("sizeof(float *)", IntExpressionProblem::unsupported_sizeof_operand, 2);
   expect_failure("sizeof(int[3])", IntExpressionProblem::unsupported_sizeof_operand, 3);
   expect_failure("(int)", IntExpressionProblem::expected_expression, 3);

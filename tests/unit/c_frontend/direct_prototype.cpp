@@ -140,6 +140,39 @@ int main() {
           !parameter.array->bound_parameter, "keep both levels of element cv and the written name and brackets");
   }
 
+  const auto nested = parse({{Tk::l_paren}, {Tk::kw_const}, {Tk::kw_char}, {Tk::star},
+      {Tk::kw_const}, {Tk::star}, {Tk::kw_const}, {Tk::identifier, 0, 4}, {Tk::r_paren}});
+  check(nested && pointer_array && pointer_array->parameters.size() == 1 &&
+        nested->function_type == pointer_array->function_type &&
+        nested->parameters.size() == 1 && nested->parameters.front().name == 17 &&
+        nested->parameters.front().object_type == with_cv(pointer_array->parameters.front().object_type, Cv::const_),
+        "array adjustment and a written pointer preserve inner const and erase only outer parameter const");
+
+  // Adjustment contributes one level to the same limit as a written star.
+  auto deepest = int_type;
+  for (unsigned i = 0; i < 128; ++i) deepest = pointer_to(in, deepest);
+  for (const bool adjusted : {false, true}) {
+    for (const bool overflow : {false, true}) {
+      std::vector<Tok> tokens{{Tk::l_paren}, {Tk::kw_int}};
+      tokens.insert(tokens.end(), 128u - unsigned(adjusted) + unsigned(overflow), Tok{Tk::star});
+      tokens.push_back(Tok{Tk::identifier, 0, 4});
+      if (adjusted) {
+        tokens.push_back(Tok{Tk::l_square});
+        tokens.push_back(Tok{Tk::r_square});
+      }
+      tokens.push_back(Tok{Tk::r_paren});
+      const auto result = parse_direct_prototype(in, int_type, Compatibility::spec, tokens, 10);
+      if (overflow) {
+        const auto* error = result ? nullptr : std::get_if<PrototypeError>(&result.error());
+        check(error && error->problem == PrototypeProblem::unsupported_parameter_declarator &&
+              error->token == (adjusted ? 141u : 140u), "reject the 129th pointer level at its star or bracket");
+      } else {
+        check(result && result->parameters.size() == 1 && result->parameters.front().object_type == deepest,
+              "accept 128 levels of pointer indirection including adjustment");
+      }
+    }
+  }
+
   const auto pointer_bound = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::comma},
       {Tk::kw_char}, {Tk::star}, {Tk::identifier, 0, 4}, {Tk::l_square}, {Tk::identifier, 0, 3},
       {Tk::r_square}, {Tk::r_paren}, {Tk::semi}});
@@ -207,8 +240,13 @@ int main() {
   expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::comma}, {Tk::kw_char}, {Tk::star},
                   {Tk::identifier, 0, 4}, {Tk::l_square}, {Tk::identifier, 0, 3},
                   {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}}, PrototypeProblem::unsupported_array_parameter_definition, 17);
-  expect_failure({{Tk::l_paren}, {Tk::kw_char}, {Tk::star}, {Tk::star}, {Tk::identifier, 0, 4},
-                  {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}}, PrototypeProblem::unsupported_parameter_declarator, 15);
+  const auto triple = parse({{Tk::l_paren}, {Tk::kw_char}, {Tk::star}, {Tk::star}, {Tk::identifier, 0, 4},
+                             {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}});
+  const auto chars = pointer_to(in, builtin(in, Builtin::char_));
+  check(triple && triple->parameters.size() == 1 && triple->parameters.front().array &&
+        triple->parameters.front().array->open == 15 &&
+        triple->parameters.front().object_type == pointer_to(in, pointer_to(in, chars)),
+        "a pointer-to-pointer element adjusts to a triple pointer");
   expect_failure({{Tk::l_paren}, {Tk::kw_void}, {Tk::identifier, 0, 1}, {Tk::l_paren},
                   {Tk::kw_int}, {Tk::r_paren}, {Tk::r_paren}},
                  PrototypeProblem::unsupported_parameter_declarator, 13);
