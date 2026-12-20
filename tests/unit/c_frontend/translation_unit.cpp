@@ -1829,7 +1829,6 @@ void block_scalar_typedefs() {
   reject("void f(void) { typedef int **P; }", "*", unsupported_local_declarator);
   reject("void f(void) { typedef int *P; P *q; }", "*", unsupported_local_declarator);
   reject("void f(void) { typedef int *P; P a[2]; }", "[", unsupported_local_declarator);
-  reject("void f(void) { typedef int *P; static P p; }", "static", unsupported_local_declarator);
   reject("void f(int *q) { typedef const int *P; P p = q; p[0] = 1; }", "[", unmodifiable_indexed_target);
   reject("typedef int *P; void f(int *q) { const P p = q; p = q; }", "p", unsupported_while_assignment_target);
   reject("void f(void) { typedef int A[2]; }", "[", unsupported_local_declarator);
@@ -2132,7 +2131,7 @@ void static_local_objects() {
         in.ast.get<ast::LocalRef>(result.lhs.id).local == 0, "leaving the nested block restores the outer static");
 }
 
-// N3096 §§6.2.4 and 6.7.10. Null pointer values are shared by type,
+// N3096 §§6.2.4 and 6.7.10. The null pointer value is shared across types,
 // but every static object has its own identity and no runtime initializer.
 void static_pointer_objects() {
   constexpr auto file = "/c23-unit/static-pointers.c";
@@ -2140,7 +2139,7 @@ void static_pointer_objects() {
       "typedef const void *Handle; extern int *root; int *root = {}, count = 1, *const fixed = {}; "
       "static Handle context = {}; "
       "int *exchange(int *next) { static int *saved, hits, *const backup = {}; static Handle local = {}; "
-      "int *old = saved; saved = next; { static int *saved = {}; } return old; }";
+      "int *old = saved; saved = next; { typedef int *P; static P saved; } return old; }";
   const auto& target = ast::x86_64_linux;
   ast::Interners in;
   std::pmr::monotonic_buffer_resource arena;
@@ -2158,7 +2157,7 @@ void static_pointer_objects() {
   const auto handle = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, ast::Cv::const_));
   const auto null = values.null_pointer(pointer);
   const auto erased = values.null_pointer(handle);
-  check(in.values.is<ast::VNullptr>(null) && in.values.is<ast::VNullptr>(erased) && null != erased, text);
+  check(in.values.is<ast::VNullptr>(null) && null == erased, text);
   const std::array file_types{pointer, integer, frozen, handle};
   const std::array file_values{null, ast::int_value(in, target, integer, 1), null, erased};
   constexpr std::array definitions{"root =", "count =", "fixed =", "context ="};
@@ -2173,7 +2172,7 @@ void static_pointer_objects() {
   const auto& fn = *unit->functions.front().definition;
   const auto slots = in.seqs.elements(fn.body.locals);
   constexpr std::array indices{1u, 2u, 3u, 4u, 6u};
-  constexpr std::array names{"saved,", "hits,", "backup =", "local =", "saved = {}"};
+  constexpr std::array names{"saved,", "hits,", "backup =", "local =", "saved; }"};
   const std::array local_types{pointer, integer, frozen, handle, pointer};
   const std::array local_values{null, ast::int_value(in, target, integer, 0), null, erased, null};
   check(slots.size() == 7 && fn.static_locals.size() == indices.size(), text);
