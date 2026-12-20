@@ -3434,7 +3434,7 @@ void automatic_array_designators() {
   check(at_limit.diags.empty() && accepted && accepted->functions.size() == 1 && accepted->functions.front().definition,
         "replacing the last permitted element does not consume another expansion slot");
 
-  const auto reject = [&](std::string_view declaration, std::string_view marker, c23::IntReturnBodyProblem expected) {
+  const auto reject = [&](std::string_view declaration, std::string_view marker, auto expected) {
     const auto text = std::format("int f(int n) {{ {} return 0; }}", declaration);
     const auto input = pp::preprocess(session, text, file);
     const auto unit = analyze(input.region);
@@ -3442,8 +3442,8 @@ void automatic_array_designators() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) && unit.error().at.item == item &&
           error->token == unit.error().at.offset && input.region.site(error->token).offset == text.rfind(marker), text);
   };
-  reject("int *a[] = {1};", "1", unsupported_local_initializer);
-  reject("int *a[] = {nullptr, 0, [1] = 7};", "7", unsupported_local_initializer);
+  reject("int *a[] = {1};", "1", c23::IntExpressionProblem::nonzero_pointer_assignment);
+  reject("int *a[] = {nullptr, 0, [1] = 7};", "7", c23::IntExpressionProblem::nonzero_pointer_assignment);
   reject("short *a[] = {&n};", "&n", unsupported_local_initializer);
   reject("const int *p = &n; int *a[] = {p};", "p}", unsupported_local_initializer);
   reject("int *const a[1] = {}; a[0] = 0;", "[0]", unmodifiable_indexed_target);
