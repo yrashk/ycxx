@@ -26,6 +26,7 @@ enum class IntReturnBodyProblem {
   negative_array_designator,
   array_designator_out_of_bounds,
   nonconstant_static_initializer,
+  nonconstant_address_initializer,
   expected_static_array_bound,
   expected_static_array_bound_close,
   nonpositive_static_array_bound,

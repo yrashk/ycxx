@@ -1875,7 +1875,7 @@ void static_pointer_initializers(const ast::Target& target, ast::Compatibility m
 
 // All supported native targets use an eight-byte absolute data relocation here.
 std::optional<std::size_t> pointer_referent(const ycxx::obj::object& object, bool elf, std::string_view name,
-                                            ycxx::obj::binding binding) {
+                                            ycxx::obj::binding binding, std::int64_t addend = 0) {
   namespace obj = ycxx::obj;
   const auto pointer = std::ranges::find_if(object.symbols, [&](const auto& symbol) {
     return symbol.name_view() == name;
@@ -1887,7 +1887,7 @@ std::optional<std::size_t> pointer_referent(const ycxx::obj::object& object, boo
   if (data.segment != "__DATA" || data.name != "__data" || data.align_log2 != 3 ||
       data.bytes != std::vector<std::uint8_t>(8) || data.relocs.size() != 1) return std::nullopt;
   const auto& reloc = data.relocs.front();
-  if (reloc.kind != obj::reloc_kind::abs64 || reloc.offset != pointer->offset || reloc.addend != 0 ||
+  if (reloc.kind != obj::reloc_kind::abs64 || reloc.offset != pointer->offset || reloc.addend != addend ||
       reloc.symbol >= object.symbols.size()) return std::nullopt;
   return reloc.symbol;
 }
@@ -1913,8 +1913,9 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     session.db().set<pp::FileContent>(pp::path_id(header), block ?
         "const int *peek(void) {\nstatic " + decl + "return chosen;\n}\n" : decl);
   };
-  const auto inspect = [&](pl::Session& session, std::string_view name) -> std::optional<obj::object> {
-    edit(session, name);
+  const auto inspect = [&](pl::Session& session, std::string_view name, std::string_view expression = {},
+                           ast::u32 position = 0) -> std::optional<obj::object> {
+    edit(session, expression.empty() ? name : expression);
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto& object = session.get<pl::Tu>({tu}).object;
     if (unit.front_failed || unit.variables.size() != 3 || !object) return std::nullopt;
@@ -1926,13 +1927,18 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     const auto variable = std::ranges::find_if(unit.variables, [&](const auto& v) { return v.entity == chosen->id; });
     auto& in = session.interners();
     const auto type = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_));
+    // A plain decay retains the empty path. Movement records an element
+    // index in the semantic value and a byte displacement in the relocation.
+    const auto path = position ? std::span<const ast::u32>(&position, 1) : std::span<const ast::u32>{};
+    const std::int64_t addend = 4 * position;
     const auto address = in.intern_value(ast::VLvalue{in.intern_value(ast::VEntity{base->id}),
-                                                      in.intern_seq(std::span<const ast::u32>{}), 0});
+                                                      in.intern_seq(path), addend});
     if (variable == unit.variables.end() || variable->type != type || variable->init != address ||
         variable->dynamic || variable->guarded) return std::nullopt;
 
     const auto symbol = std::string(elf ? "" : "_") + (block ? "peek.chosen" : "chosen");
-    const auto index = pointer_referent(*object, elf, symbol, block ? obj::binding::local : obj::binding::global);
+    const auto binding = block ? obj::binding::local : obj::binding::global;
+    const auto index = pointer_referent(*object, elf, symbol, binding, addend);
     if (!index) return std::nullopt;
     const auto& referent = object->symbols[*index];
     if (referent.name_view() != std::format("{}{}", elf ? "" : "_", name) ||
@@ -1986,6 +1992,26 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     const auto& cpp = warm.get<pl::Tu>({peer}).object;
     check(object && cpp && pl::link_executable(std::array{*object, *cpp}, "block-address").has_value(),
           "the C block-static relocation resolves to a C++ definition with C linkage");
+  }
+  // N3096 §§6.5.3.2p3, 6.5.6p8 and 6.6 (#4306). The out-of-range
+  // edit exercises a YCXX guard, not a required diagnostic for undefined behavior.
+  if (decay) {
+    const auto inside = inspect(warm, "local", "local + 1", 1);
+    const auto end = inspect(warm, "local", "local + 3", 3);
+    pl::Session cold;
+    setup(cold);
+    check(inside && end && inside != end && end == inspect(cold, "local", "local + 3", 3),
+          "an offset-only edit changes the addend to one past the array and matches cold emission");
+    check(inside && inspect(warm, "local", "&local[1]", 1) == inside &&
+          inspect(warm, "local", "local + 3 - 2", 1) == inside,
+          "subscript address and reversal from one past reproduce the same element relocation");
+    edit(warm, "local + 4 - 3");
+    const auto& outside = warm.get<pl::TuFront>(tu);
+    check(outside.has_errors() && !outside.messages.empty() &&
+          outside.messages.front().where.ends_with(block ? "select.h:2:36" : "select.h:1:29") &&
+          !warm.get<pl::Tu>({tu}).object, "reject the first invalid movement before a compensating subtraction");
+    check(inside && inspect(warm, "local", "local + 1", 1) == inside,
+          "repair restores the checked path and the original four-byte addend");
   }
   edit(warm, "missing");
   const auto& invalid = warm.get<pl::TuFront>(tu);

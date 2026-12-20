@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1014 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 493 rejection and 447 execution) and 126
+The [standalone runner][#3502] discovers 1024 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 497 rejection and 453 execution) and 128
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1012 distinct fixtures to 100 clause entries. These include
-1010 standalone C cases and two multi-source directories,
+The inventory maps 1022 distinct fixtures to 100 clause entries. These include
+1020 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -333,6 +333,17 @@ conversion and the const elements of a string literal
 (N3096 §§6.2.1–2, 6.2.4, 6.3.2.1, 6.4.5, 6.5.16.1, 6.6, 6.7.10 and 6.9.2,
 N3220 §§6.2.1–2, 6.2.4, 6.3.2.1, 6.4.5, 6.5.17.2, 6.6, 6.7.11 and 6.9.3,
 C++ [conv.array] and [lex.string]).
+
+The [static address offset fixtures](../tests/own/c23/address-offsets)
+form pointers into arrays and strings by addition and by taking the address
+of an element. They step back from one-past pointers to scalars and arrays,
+advance a block-static cursor across calls and write into an array supplied
+by C++. Rejections cover offsets read from variables or parameters, a stored
+pointer read and qualifier loss. C++ controls check pointer arithmetic,
+element addresses and qualifier loss (N3096 §§6.2.2, 6.2.4, 6.3.2.1, 6.4.5,
+6.5.2.1, 6.5.3.2, 6.5.6, 6.5.16.1, 6.6 and 6.7.10, N3220 §§6.2.2,
+6.2.4, 6.3.2.1, 6.4.5, 6.5.3.2, 6.5.4.2, 6.5.7, 6.5.17.2, 6.6 and 6.7.11,
+C++ [expr.add], [expr.unary.op], [dcl.link] and [conv.qual]).
 
 The [block-scope address fixtures](../tests/own/c23/block-address)
 initialize static pointers from file-scope integers and arrays. They check
