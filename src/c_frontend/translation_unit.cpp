@@ -382,10 +382,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     auto type = specifiers.resolve(in);
     if (!type) return failure(type.error().token, type.error());
     if (!*type) return failure(pos, missing_type_specifier);
-    // An array synonym is visible in type names and parameters. Storage
-    // and further declarator derivations need separate handling.
-    if (ast::is_array(in, **type))
-      return failure(pos, is_typedef ? unsupported_typedef_declarator : unsupported_declarator);
+    // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies the
+    // element qualifiers and bound. Further derivations are separate.
+    const bool array_alias = ast::is_array(in, **type);
+    if (array_alias && is_typedef) return failure(pos, unsupported_typedef_declarator);
     if (is_typedef) {
       // A typedef introduces a synonym in the ordinary identifier namespace
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
@@ -460,20 +460,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7, 6.7.6. Each init-declarator starts from the
     // same specifiers. Publish its binding before the next declarator.
     const bool is_function = kind(pos + 1) == l_paren;
+    if (array_alias && is_function) return failure(pos, unsupported_declarator);
     while (!is_function) {
-      auto object_type = **type;
+      auto object_type = array_alias ? in.canonical(**type) : **type;
       const u32 name_token = pos++;
       const auto name = name_at(name_token);
-      const bool array = kind(pos) == l_square;
-      const bool const_string = array && storage != ast::Storage::static_ &&
-                                object_type == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
+      if (array_alias && kind(pos) == l_square) return failure(name_token, unsupported_declarator);
+      const bool array = array_alias || kind(pos) == l_square;
+      bool const_string = false;
       bool writable_character = false;
       bool writable_array = false;
       if (array) {
         // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
         // magnitude before conversion to size_t or native data allocation.
         const bool internal = storage == ast::Storage::static_;
-        const auto element = in.canonical(object_type);
+        const auto element = array_alias ? types.rec(object_type).inner : in.canonical(object_type);
+        const_string = !internal && element == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
         const auto base = ast::builtin_of(in, element);
         if (!base) return failure(pos, unsupported_declarator);
         // N3096 §§6.2.5, 6.7.6.2. Apply the same unqualified integer
@@ -484,15 +486,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const bool table = internal && (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
                            element == ast::builtin(in, *base, ast::Cv::const_);
         if (!table && !const_string && !writable_array) {
-          // Diagnose conflicting internal declarations before constructing
-          // an invalid type such as void[1].
-          if (internal && previous && previous->linkage == ast::Linkage::internal &&
-              in.types.is<ast::TArray>(previous->type))
+          // Diagnose conflicting elements (including qualification)
+          // before constructing an invalid type such as void[1].
+          if (previous && in.types.is<ast::TArray>(previous->type) &&
+              !in.same_type(types.rec(previous->type).inner, element))
             return failure(name_token, incompatible_object_type,
                            ast::Loc{source_item, previous->first_bound.value_or(previous->first_token)});
           return failure(pos, unsupported_declarator);
         }
-        if (kind(pos + 1) == r_square) {
+        if (!array_alias && kind(pos + 1) == r_square) {
           const bool complete = previous && previous->first_bound;
           // N3096 §6.9.2/3. An internal tentative definition needs a
           // complete composite type here, before end-of-TU completion.
@@ -507,10 +509,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           object_type = types.array_unknown(element);
           pos += 2;
         } else {
-          const auto start = pos + 1;
-          const auto fixed = fixed_array(element, pos, false);
-          if (!fixed) return std::unexpected(fixed.error());
-          object_type = *fixed;
+          const auto start = array_alias ? name_token : pos + 1;
+          if (!array_alias) {
+            const auto fixed = fixed_array(element, pos, false);
+            if (!fixed) return std::unexpected(fixed.error());
+            object_type = *fixed;
+          }
           // Read-only data needs real bytes. Charge each definition once,
           // sharing the TU storage budget with initialized block statics.
           if (table && !previous) {

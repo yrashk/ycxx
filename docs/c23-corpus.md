@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 778 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 378 rejection and 329 execution) and 75
+The [standalone runner][#3502] discovers 787 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 382 rejection and 334 execution) and 77
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 776 distinct fixtures to 98 clause entries. These include
-774 standalone C cases and two multi-source directories,
+The inventory maps 785 distinct fixtures to 98 clause entries. These include
+783 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -134,6 +134,17 @@ excess values, short bounds and initialization from a parameter. C++ controls
 check first-call initialization and the required string terminator
 (N3096 §§6.2.4, 6.7.3, 6.7.6.2, 6.7.8 and 6.7.10, N3220 §§6.2.4, 6.7.4.1,
 6.7.7.3, 6.7.9 and 6.7.11, C++ [stmt.dcl] and [dcl.init.string]).
+
+The [file-scope array typedef fixtures](../tests/own/c23/file-alias)
+check composite bounds, tentative definitions, separate objects in one
+declaration and writable strings. Const strings use typedefs for both the
+element and the whole array. A C++ translation unit reads an exported
+array and defines a separate object with the same name as an internal C
+array. Rejections cover incompatible bounds and qualifiers, duplicate
+initialization and excess elements. C++ controls check independent writes
+and the required string terminator (N3096 §§6.2.2, 6.2.7, 6.7.3, 6.7.6.2,
+6.7.8, 6.7.10 and 6.9.2, N3220 §§6.2.2, 6.2.7, 6.7.4.1, 6.7.7.3, 6.7.9,
+6.7.11 and 6.9.3, C++ [dcl.typedef] and [dcl.init.string]).
 
 The [automatic array fixtures](../tests/own/c23/alias-objects) use array
 typedefs in block and `for` declarations. They check separate storage for
