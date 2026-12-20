@@ -442,10 +442,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // specifiers. Pointer qualifiers and bounds apply to that alias alone.
       for (;;) {
         auto alias_type = **type;
-        if (!pointer_declarator(in, alias_type, tokens, pos) || kind(pos) == l_paren || kind(pos) == l_square)
+        if (!pointer_declarator(in, alias_type, tokens, pos) || kind(pos) == l_square)
           return failure(pos, unsupported_typedef_declarator);
-        if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
-        const u32 name_token = pos++;
+        const auto site = object_name(in, alias_type, tokens, pos);
+        if (!site) return failure(pos, kind(pos) == l_paren ? unsupported_typedef_declarator : expected_typedef_name);
+        const u32 name_token = *site;
+        ++pos;
         const auto name = name_at(name_token);
         const bool array = kind(pos) == l_square;
         if (array) {
@@ -493,10 +495,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     for (;;) {
       auto object_type = array_alias ? in.canonical(**type) : **type;
       const auto declarator = pos;
-      if (!pointer_declarator(in, object_type, tokens, pos) || kind(pos) == l_paren || kind(pos) == l_square)
+      const auto base_type = object_type;
+      if (!pointer_declarator(in, object_type, tokens, pos) || kind(pos) == l_square)
         return failure(pos, unsupported_declarator);
-      if (kind(pos) != identifier) {
-        if (pos != declarator) return failure(pos, unsupported_declarator);
+      const auto site = object_name(in, object_type, tokens, pos);
+      if (!site) {
+        if (pos != declarator || kind(pos) == l_paren) return failure(pos, unsupported_declarator);
         return failure(pos, declarator == first ? expected_function_name : expected_object_declarator);
       }
       is_function = kind(pos + 1) == l_paren;
@@ -504,9 +508,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A qualifier after the last star belongs to the result itself.
       // Earlier ones belong to the object it points to (N3096 §6.7.6.1).
       const bool extern_array = storage == ast::Storage::extern_ && kind(pos + 1) == l_square;
-      if (!extern_array && pos != declarator && ast::cv_of(object_type) != ast::Cv::none &&
+      if (!extern_array && object_type != base_type && ast::cv_of(object_type) != ast::Cv::none &&
           (is_function || !admitted_call_pointer(in, in.canonical(object_type)))) {
-        auto qualifier = pos - 1;
+        auto qualifier = *site - 1;
         while (qualifier > declarator && kind(qualifier - 1) != star) --qualifier;
         return failure(qualifier, unsupported_declarator);
       }
@@ -516,8 +520,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         *type = object_type;
         break;
       }
-      const u32 name_token = pos++;
+      const u32 name_token = *site;
       const auto name = name_at(name_token);
+      ++pos;
       if (array_alias && kind(pos) == l_square) return failure(name_token, unsupported_declarator);
       const bool array = array_alias || kind(pos) == l_square;
       bool const_string = false;

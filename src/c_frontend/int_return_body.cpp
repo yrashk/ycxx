@@ -618,21 +618,19 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     while (true) {
       const u32 first = vars.empty() ? at : pos;
       auto type = in.canonical(**resolved);
-      if (kind(pos) == star) {
-        const auto star_at = pos;
-        if (!pointer_declarator(in, type, tokens, pos)) return failure(unsupported_local_declarator, pos);
-        if (!admitted_call_pointer(in, type)) return failure(unsupported_local_declarator, star_at);
-      }
-      // An alias can already denote the pointer. Apply the same object
-      // restrictions whether the star appears here or in its typedef.
+      const auto declarator = pos;
+      const auto base = type;
+      if (!pointer_declarator(in, type, tokens, pos)) return failure(unsupported_local_declarator, pos);
+      const auto site = object_name(in, type, tokens, pos);
+      if (!site) return failure(unsupported_local_declarator, pos);
       const bool pointer = admitted_call_pointer(in, type);
-      if (kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
-      const auto name_token = pos;
-      const auto name = name_at(pos);
+      if (type != base && !pointer) return failure(unsupported_local_declarator, declarator);
+      const auto name_token = *site;
+      const auto name = name_at(name_token);
       const auto prior = binding(name);
       const bool same_scope = prior && prior->at >= scope.first;
       if (storage == kw_typedef || storage == kw_extern) {
-        if (!pointer && !admitted_integer_object(in, type)) return failure(unsupported_local_declarator, pos);
+        if (!pointer && !admitted_integer_object(in, type)) return failure(unsupported_local_declarator, name_token);
         const bool is_extern = storage == kw_extern;
         // Scope begins after the entire declarator. Evaluate a bound
         // with the previous binding, then publish before the next comma.
@@ -651,10 +649,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           // entity, including internal linkage. First declarations in
           // a block require separate publication and are not handled here.
           if (prior && !std::holds_alternative<FileBinding>(prior->value))
-            return failure(same_scope ? duplicate_local_name : unsupported_local_declarator, pos);
+            return failure(same_scope ? duplicate_local_name : unsupported_local_declarator, name_token);
           const auto object = lookup_object ? (*lookup_object)(name) : std::nullopt;
           if (!object || !in.same_type(object->info.type, type))
-            return failure(unsupported_local_declarator, pos);
+            return failure(unsupported_local_declarator, name_token);
         } else if (same_scope) {
           // N3096 §§6.7/3, 6.7.8. A repeated non-VM typedef must
           // designate the same qualified type.
@@ -673,7 +671,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         ++pos;
         continue;
       }
-      if (same_scope) return failure(duplicate_local_name, pos);
+      if (same_scope) return failure(duplicate_local_name, name_token);
       ++pos;
       // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies
       // the same element and extent as a written fixed declarator.

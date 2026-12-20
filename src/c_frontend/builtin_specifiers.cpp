@@ -73,4 +73,29 @@ bool pointer_declarator(ast::Interners& in, ast::QualType& type,
   return true;
 }
 
+std::optional<ast::u32> object_name(ast::Interners& in, ast::QualType& type,
+                                     std::span<const lex::Tok> tokens, ast::u32& pos) {
+  // N3096 §6.7.6/6. Parentheses around an identifier or a pointer
+  // declarator do not create a type. Consume them without recursion.
+  const auto kind = [&](ast::u32 at) { return at < tokens.size() ? tokens[at].kind : Tk::eof; };
+  if (kind(pos) == Tk::identifier) return pos;
+  auto next = pos;
+  ast::u32 groups = 0;
+  const auto outer = type;
+  while (kind(next) == Tk::l_paren) {
+    ++groups;
+    ++next;
+    if (!pointer_declarator(in, type, tokens, next)) return std::nullopt;
+  }
+  if (kind(next) != Tk::identifier) return std::nullopt;
+  const auto name = next++;
+  for (; groups; --groups)
+    if (kind(next++) != Tk::r_paren) return std::nullopt;
+  // Never flatten (*p)[n] into *p[n], or (*f)() into a function.
+  // A suffix on a bare grouped name, (a)[n], still declares an array.
+  if (kind(next) == Tk::l_paren || (kind(next) == Tk::l_square && type != outer)) return std::nullopt;
+  pos = next - 1;
+  return name;
+}
+
 }  // namespace ycxx::c23

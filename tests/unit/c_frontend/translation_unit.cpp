@@ -1906,6 +1906,110 @@ void block_scalar_typedefs() {
          c23::DirectIntCallProblem::unsupported_designator);
 }
 
+// N3096 §§6.7.6/1,6, 6.7.6.1–2 and 6.7.8. Parentheses around
+// an identifier preserve its binding and the locations of its initializer.
+void grouped_object_declarators() {
+  constexpr auto file = "/c23-unit/grouped-objects.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef int ((Word)), (*(Ptr)), (Pair)[2]; typedef int *Ptr;\n"
+      "extern Ptr link; Word ((root)) = 7, ((*link)) = &root, (data)[2] = {3, 4};\n"
+      "extern Pair data; int *const (*(view)) = &link;\n"
+      "int read(void) {\n"
+      "  int ((value)) = 13, (*p) = &value, (row)[2] = {1, 2};\n"
+      "  typedef int ((*Local)), ((Cells))[2];\n"
+      "  Local (alias) = p; Cells (copy) = {}; int *(items)[2] = {alias, link};\n"
+      "  int *((*const locked)) = &p;\n"
+      "  return *items[0] + row[1] + **locked;\n"
+      "}";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->objects.size() == 4 && unit->array_aliases.size() == 1 &&
+        unit->functions.size() == 1 && unit->functions.front().definition, text);
+  const auto integer = ast::builtin(in, ast::Builtin::int_);
+  const auto pointer = ast::pointer_to(in, integer);
+  const auto count = ast::int_value(in, target, target.size_type, 2);
+  const auto pair = ast::array_of(in, target, integer, count);
+  const auto pointers = ast::array_of(in, target, pointer, count);
+  const auto view = ast::pointer_to(in, ast::with_cv(pointer, ast::Cv::const_));
+  const auto locked = ast::with_cv(ast::pointer_to(in, pointer), ast::Cv::const_);
+  if (unit && unit->objects.size() == 4 && unit->array_aliases.size() == 1) {
+    const auto& alias = unit->array_aliases.front();
+    check(in.names.spelling(alias.name) == "Pair" && in.canonical(alias.type) == pair &&
+          input.region.site(alias.first_token).offset == text.find("Pair"), text);
+    constexpr std::array names{"link", "root", "data", "view"};
+    const std::array types{pointer, integer, pair, view};
+    for (unsigned i = 0; i < names.size(); ++i) {
+      const auto& object = unit->objects[i];
+      check(in.names.spelling(object.name) == names[i] && in.canonical(object.type) == types[i] &&
+            input.region.site(object.first_token).offset == text.find(names[i]) && object.initializer &&
+            input.region.site(object.initializer->definition_token).offset ==
+                text.find(names[i], text.find("Word ((")), names[i]);
+    }
+    check(unit->objects[2].first_bound == unit->objects[2].first_token, text);
+  }
+  if (unit && unit->functions.size() == 1 && unit->functions.front().definition) {
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    constexpr std::array names{"value", "p", "row", "alias", "copy", "items", "locked"};
+    const std::array types{integer, pointer, pair, pointer, pair, pointers, locked};
+    check(slots.size() == names.size(), text);
+    if (slots.size() == names.size()) {
+      for (unsigned i = 0; i < names.size(); ++i)
+        check(in.names.spelling(slots[i].name) == names[i] && in.canonical(slots[i].type) == types[i], names[i]);
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto decls = in.ast.children(in.ast.get<ast::DeclStmt>(stmts.front().id).decls);
+      constexpr std::array starts{"13", "&value", "{1, 2}"};
+      check(decls.size() == starts.size(), text);
+      if (decls.size() == starts.size()) {
+        for (unsigned i = 0; i < starts.size(); ++i) {
+          const auto init = in.ast.get<ast::LocalVar>(slots[i].decl).init;
+          const auto start = fn.begin + stmts.front().at + decls[i].at + init.at;
+          check(decls[i].id == slots[i].decl && input.region.site(start).offset == text.find(starts[i]), starts[i]);
+        }
+      }
+    }
+  }
+
+  using enum c23::TranslationUnitProblem;
+  constexpr std::string_view conflict = "extern int ((entry)); extern int (*entry);";
+  const auto tokens = pp::preprocess(conflict, file);
+  const auto mismatch = analyze(tokens.region);
+  const auto* problem = mismatch ? nullptr : std::get_if<c23::TranslationUnitProblem>(&mismatch.error().failure);
+  check(tokens.diags.empty() && problem && *problem == incompatible_object_type && mismatch.error().previous &&
+        tokens.region.site(mismatch.error().at.offset).offset == conflict.rfind("entry") &&
+        tokens.region.site(mismatch.error().previous->offset).offset == conflict.find("entry"), conflict);
+
+  for (const auto& [source, reason] : std::array{
+           std::pair{"int ((broken);", unsupported_declarator},
+           std::pair{"int (fn)(void);", unsupported_declarator},
+           std::pair{"int ((array[2]));", unsupported_declarator},
+           std::pair{"int ((*ptr))[2];", unsupported_declarator},
+           std::pair{"typedef int ((*Ptr))[2];", unsupported_typedef_declarator},
+           std::pair{"typedef int (Row[2]);", unsupported_typedef_declarator}}) {
+    const auto bad = pp::preprocess(source, file);
+    const auto result = analyze(bad.region);
+    const auto* error = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+    check(bad.diags.empty() && error && *error == reason &&
+          bad.region.site(result.error().at.offset).offset == std::string_view(source).find('('), source);
+  }
+  for (const std::string_view source : {"void f(void) { int ((broken); }", "void f(void) { int (*ptr)[2]; }",
+                                        "void f(void) { int (items[2]); }", "void f(void) { typedef int (*Fn)(int); }"}) {
+    const auto bad = pp::preprocess(source, file);
+    const auto result = analyze(bad.region);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(bad.diags.empty() && error &&
+          has_return_problem(*error, c23::IntReturnBodyProblem::unsupported_local_declarator) &&
+          bad.region.site(error->token).offset == source.find('(', source.find('{')), source);
+  }
+}
+
 // N3096 §§6.5.3.2, 6.7.6.1 and 6.7.6.3. Adjustment adds a pointer
 // outside the written element type. Each indirection reads one pointer.
 void nested_pointer_objects() {
@@ -4951,6 +5055,7 @@ int main() {
   sizeof_typedef_names();
   integer_typedef_casts();
   block_scalar_typedefs();
+  grouped_object_declarators();
   nested_pointer_objects();
   block_extern_objects();
   for_storage_declarations();
