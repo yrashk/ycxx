@@ -1869,10 +1869,15 @@ void static_case_entry() {
         "bypassing an automatic declaration remains outside the supported subset");
 }
 
-void resident_static_locals() {
+// N3096 §§6.8.5p2 and 6.8.5.3 (#4279). The for scope limits the
+// name's visibility, while the object retains static storage duration.
+void resident_static_locals(bool loop) {
   constexpr pl::TuId right{1};
   constexpr auto header = "/c23-block/state.h";
-  const std::string original = "static int *state(void) { static int value=7; return &value; }\n";
+  const std::string original = loop ?
+      "static int *state(void) { int *result = 0; for (static int value=7; value; --value) "
+      "{ if (value > 4) continue; result = &value; break; } return result; }\n" :
+      "static int *state(void) { static int value=7; return &value; }\n";
   const auto setup = [&](pl::Session& session) {
     pp::Config config;
     config.target = &ast::x86_64_linux;
@@ -1896,10 +1901,26 @@ void resident_static_locals() {
   const auto& b = warm.get<pl::TuUnit>(right).variables;
   check(first[0] && first[1] && a.size() == 1 && b.size() == 1 && a[0].entity != b[0].entity,
         "the same header function owns separate static storage in its two translation units");
+  const auto storage = [&](pl::TuId id, int expected) {
+    const auto& unit = warm.get<pl::TuUnit>(id);
+    if (unit.variables.size() != 1) return false;
+    const auto& variable = unit.variables.front();
+    const auto e = std::ranges::find(unit.entities, variable.entity, &pl::Entity::id);
+    if (e == unit.entities.end() || variable.dynamic || variable.guarded || e->guard ||
+        variable.init != ast::int_value(warm.interners(), ast::x86_64_linux, ast::Builtin::int_, expected))
+      return false;
+    const auto fn = std::ranges::find_if(unit.functions, [&](const auto& f) { return f.entity == e->local_function; });
+    if (fn == unit.functions.end() || !fn->guards.empty()) return false;
+    const auto& ir = warm.get<pl::FunctionIr>({id, fn->entity});
+    return ir.body && ycxx::ir::verify(*ir.body) &&
+           std::ranges::none_of(ir.body->nodes, [](const auto& node) { return node.op == ycxx::ir::Op::call; });
+  };
+  check(storage(tu, 7) && storage(right, 7), "both static definitions use the folded value without a guard call");
   auto changed = original;
   changed.replace(changed.find('7'), 1, "3 + 5");
   edit(warm, changed);
   const auto updated = objects(warm);
+  check(storage(tu, 8) && storage(right, 8), "a header edit updates the constant in both static definitions");
   pl::Session cold;
   setup(cold);
   edit(cold, changed);
@@ -1917,6 +1938,24 @@ void resident_static_locals() {
   }
   edit(warm, original);
   check(objects(warm) == first, "repair restores both original objects");
+}
+
+// N3096 §§6.2.1, 6.8.5p2 and 6.8.5.3 (#4279). The typedef in
+// clause 1 shadows the file alias in the condition, step and body only.
+void for_typedef_scope() {
+  pl::Session warm;
+  const auto compile = [&](std::string_view start, std::string_view inner) {
+    source(warm, std::format("typedef int Width; int measure(unsigned long n) {{ "
+                             "for ({0}; n > sizeof({1}); n -= sizeof({1})) {{ "
+                             "{1} k = n; if (k == 3) break; }} return sizeof(Width); }}", start, inner));
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    check(!unit.front_failed && unit.variables.empty() && unit.functions.size() == 1,
+          "a for typedef introduces a type without static storage");
+    return warm.get<pl::Tu>({tu}).object;
+  };
+  const auto direct = compile("", "unsigned char");
+  const auto alias = compile("typedef unsigned char Width", "Width");
+  check(direct && direct == alias, "the loop uses the byte type and the return uses the outer int type");
 }
 
 // [stmt.dcl], [dcl.inline] and Itanium C++ ABI §§5.1.6 and 5.2.
@@ -2696,7 +2735,9 @@ int main() {
   resident_object_types();
   static_local_storage();
   static_case_entry();
-  resident_static_locals();
+  resident_static_locals(false);
+  resident_static_locals(true);
+  for_typedef_scope();
   cpp_static_local_controls();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
