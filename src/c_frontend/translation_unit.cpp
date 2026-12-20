@@ -373,7 +373,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(at, undeclared_array_typedef_bound_name);
       return failure(at, unsupported_array_typedef_bound);
     }
-    const auto count = fixed_array_count(in, target, compatibility, *bound, target[*ast::builtin_of(in, element)].size);
+    const auto layout = sema::scalar_placement(target, types.rec(element));
+    if (!layout) return failure(open, alias ? unsupported_array_typedef_element : unsupported_declarator);
+    const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
     if (!count) {
       if (count.error() == ArrayBoundProblem::nonpositive)
         return failure(start, alias ? nonpositive_array_typedef_bound : invalid_object_array_bound);
@@ -500,7 +502,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       is_function = kind(pos + 1) == l_paren;
       // A qualifier after the last star belongs to the result itself.
       // Earlier ones belong to the object it points to (N3096 §6.7.6.1).
-      if (pos != declarator && ast::cv_of(object_type) != ast::Cv::none &&
+      const bool extern_array = storage == ast::Storage::extern_ && kind(pos + 1) == l_square;
+      if (!extern_array && pos != declarator && ast::cv_of(object_type) != ast::Cv::none &&
           (is_function || !admitted_call_pointer(in, in.canonical(object_type)))) {
         auto qualifier = pos - 1;
         while (qualifier > declarator && kind(qualifier - 1) != star) --qualifier;
@@ -526,15 +529,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto element = array_alias ? types.rec(object_type).inner : in.canonical(object_type);
         const_string = !internal && element == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
         const auto base = ast::builtin_of(in, element);
-        if (!base) return failure(pos, unsupported_declarator);
+        // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
+        // layout, not a load. Preserve cv on the element separately
+        // from cv on its pointee. Decay adds one pointer level.
+        const bool pointer_array = extern_array && ast::is_pointer(in, element) &&
+                                   pointer_depth(in, element) < max_pointer_depth && kind(pos + 1) != r_square;
         // N3096 §§6.2.5, 6.7.6.2. Apply the same unqualified integer
         // rule as for scalar values, including through a typedef.
         writable_array = admitted_integer_value(in, element);
-        writable_character = writable_array && sema::ordinary_string_element(*base);
+        writable_character = writable_array && base && sema::ordinary_string_element(*base);
         const auto* previous = find_object(name);
-        const bool table = internal && (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
+        const bool table = internal && base && (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
                            element == ast::builtin(in, *base, ast::Cv::const_);
-        if (!table && !const_string && !writable_array) {
+        if (!table && !const_string && !writable_array && !pointer_array) {
           // Diagnose conflicting elements (including qualification)
           // before constructing an invalid type such as void[1].
           if (previous && in.types.is<ast::TArray>(previous->type) &&
@@ -574,6 +581,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             remaining_table_bytes -= width * count;
           }
         }
+        // An initializer would turn even an extern declaration into a definition.
+        if (pointer_array && !declarator_end(pos)) return failure(pos, unsupported_declarator);
         if (const_string) {
           if (kind(pos) != equal && !(storage == ast::Storage::extern_ && declarator_end(pos)))
             return failure(pos, unsupported_declarator);

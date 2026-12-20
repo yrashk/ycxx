@@ -1229,6 +1229,81 @@ void tentative_object_layout() {
   }
 }
 
+// N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
+// Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
+void declaration_only_pointer_arrays(const ast::Target& target, ast::Compatibility mode) {
+  using enum ast::Cv;
+  const std::string two = "#define POINTER_CV const volatile\n"
+                          "typedef const char ZoneCode;\n"
+                          "extern ZoneCode * POINTER_CV zone_labels[2];\n"
+                          "extern const char * volatile const zone_labels[02U];\n";
+  const auto install = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "zones.c", text, "zones.o", {}, config);
+  };
+  struct Snapshot {
+    ast::Fp128 entity, type;
+    ycxx::obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text, ast::Cv pointee, ast::Cv element,
+                           unsigned extent) -> std::optional<Snapshot> {
+    install(session, text);
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (sema.has_errors() || sema.unit.entities.size() != 1 || !sema.unit.variables.empty() ||
+        !object || !object->symbols.empty() || std::ranges::any_of(object->sections, [](const auto& section) {
+          return !section.relocs.empty() || (section.segment == "__DATA" && section.size() != 0);
+        })) return std::nullopt;
+    auto& in = session.interners();
+    const auto& entity = sema.unit.entities.front();
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, pointee), element);
+    const auto bound = ast::int_value(in, target, target.size_type, extent);
+    const auto expected = ast::array_of(in, target, pointer, bound);
+    const auto site = std::ranges::find_if(sema.declared, [&](const auto& entry) { return entry.first == entity.id; });
+    if (entity.name != "zone_labels" || entity.lang != ast::LangLinkage::c ||
+        entity.linkage != ast::Linkage::external || in.canonical(entity.type) != expected ||
+        site == sema.declared.end() || session.byte_offset(tu, site->second) != text.find("zone_labels"))
+      return std::nullopt;
+    return Snapshot{in.entities.fp(entity.id), in.types.fp(expected), *object};
+  };
+
+  pl::Session warm;
+  const auto first = inspect(warm, two, const_, const_volatile, 2);
+  check(first.has_value(), "compatible extern pointer arrays publish one binding and no native storage or reference");
+  for (const auto& [text, pointee, element, extent] : std::array{
+           std::tuple{"extern const char * const volatile zone_labels[3];\n", const_, const_volatile, 3u},
+           std::tuple{"extern const char * const zone_labels[2];\n", const_, const_, 2u},
+           std::tuple{"extern char * const volatile zone_labels[2];\n", none, const_volatile, 2u},
+           std::tuple{"extern volatile const char * const volatile zone_labels[2];\n",
+                      const_volatile, const_volatile, 2u}}) {
+    const auto edited = inspect(warm, text, pointee, element, extent);
+    pl::Session cold;
+    check(first && edited && edited->entity == first->entity && edited->type != first->type &&
+          edited->object == first->object && edited == inspect(cold, text, pointee, element, extent),
+          "extent and per-level qualifier edits update only the type and agree with a cold build");
+
+    install(warm, two + text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    const auto first_column = std::string_view("extern ZoneCode * POINTER_CV ").size() + 1;
+    const auto later_column = std::string_view(text).find("zone_labels") + 1;
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().text == "incompatible declarations of C object" &&
+          front.messages.front().source && front.messages.front().source->first.line == 5 &&
+          front.messages.front().source->first.column == later_column &&
+          front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+          front.messages.front().notes.front().source->first.line == 3 &&
+          front.messages.front().notes.front().source->first.column == first_column &&
+          !warm.get<pl::Tu>({tu}).object,
+          "a conflict points to both written names despite the expanded pointer qualifiers");
+  }
+  check(first && inspect(warm, two, const_, const_volatile, 2) == first,
+        "repair restores the original qualified array declaration and empty object");
+}
+
 // N3096 §§6.2.2, 6.7.6.1 and 6.9.2 (#4261). Changing only the
 // pointee changes the semantic type even though the storage is identical.
 void pointer_header_objects() {
@@ -2928,6 +3003,7 @@ int main() {
       string_array_edits(*target, mode, true);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
+      declaration_only_pointer_arrays(*target, mode);
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
       empty_integer_array_initializer(*target, mode);

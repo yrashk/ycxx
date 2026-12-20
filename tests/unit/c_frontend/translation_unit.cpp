@@ -4051,6 +4051,52 @@ void file_scope_tentative_int_arrays() {
         check(false, "retain the initialized array payload");
       }
     }
+    // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2. Redeclarations
+    // preserve the first bound site and qualifications at each pointer level.
+    constexpr std::string_view pointers =
+        "#define COUNT 2U\n"
+        "typedef const char Code; typedef int *P;\n"
+        "extern Code *labels[COUNT]; extern const char *labels[02]; extern Code *labels[1+1];\n"
+        "extern const void *payloads[3]; extern volatile int *const volatile entries[3];\n"
+        "extern int volatile *volatile const entries[03]; extern P *slots[2]; extern int **slots[2];\n"
+        "extern int count, *const fixed[3]; extern const P fixed[3];";
+    const auto pointer_input = pp::preprocess(session, pointers, file);
+    const auto pointer_unit = analyze(pointer_input.region);
+    check(pointer_input.diags.empty() && pointer_unit && pointer_unit->objects.size() == 6 &&
+          pointer_unit->functions.empty(), pointers);
+    if (pointer_unit && pointer_unit->objects.size() == 6) {
+      const auto two = ast::int_value(in, target, target.size_type, 2);
+      const auto pointer = ast::pointer_to(in, int_type);
+      const auto code = ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
+      const auto opaque = ast::builtin(in, ast::Builtin::void_, ast::Cv::const_);
+      const auto entry = ast::pointer_to(in, ast::with_cv(int_type, ast::Cv::volatile_));
+      const std::array types{
+          ast::array_of(in, target, ast::pointer_to(in, code), two),
+          ast::array_of(in, target, ast::pointer_to(in, opaque), three),
+          ast::array_of(in, target, ast::with_cv(entry, ast::Cv::const_volatile), three),
+          ast::array_of(in, target, ast::pointer_to(in, pointer), two), int_type,
+          ast::array_of(in, target, ast::with_cv(pointer, ast::Cv::const_), three)};
+      constexpr std::array names{"labels", "payloads", "entries", "slots", "count", "fixed"};
+      std::set<ast::EntityId> entities;
+      for (unsigned i = 0; i < types.size(); ++i) {
+        const auto& object = pointer_unit->objects[i];
+        check(in.canonical(object.type) == types[i] && object.linkage == ast::Linkage::external &&
+              !object.first_tentative && !object.initializer && object.entity != ast::EntityId::none &&
+              entities.insert(object.entity).second && in.names.spelling(object.name) == names[i] &&
+              pointer_input.region.site(object.first_token).offset == pointers.find(names[i]) &&
+              (i == 4 ? !object.first_bound : object.first_bound == object.first_token), pointers);
+      }
+    }
+    const auto stars = std::string(127, '*');
+    const auto deepest = pp::preprocess(session, "extern int " + stars + "slots[1];", file);
+    check(deepest.diags.empty() && analyze(deepest.region), "the last pointer level is available for decay");
+    const auto beyond = "typedef int *P; extern P " + stars + "slots[1];";
+    const auto too_deep = pp::preprocess(session, beyond, file);
+    const auto overflowed = analyze(too_deep.region);
+    const auto* depth = overflowed ? nullptr : std::get_if<Problem>(&overflowed.error().failure);
+    check(too_deep.diags.empty() && depth && *depth == Problem::unsupported_declarator &&
+          too_deep.region.site(overflowed.error().at.offset).offset == beyond.find('['), beyond);
+
     // N3096 §§6.2.2, 6.7 and 6.9.2. Each declarator starts from the
     // common specifiers and inherits linkage and prior bounds by name.
     constexpr std::string_view mixed =
@@ -4276,6 +4322,10 @@ void file_scope_tentative_int_arrays() {
                         Problem::invalid_object_array_bound},
              std::tuple{std::string_view{"static const unsigned short rows[18446744073709551615ULL];"},
                         std::string_view{"1844"}, Problem::object_array_bound_too_large},
+             std::tuple{std::string_view{"extern const char *const rows[0];"}, std::string_view{"0"},
+                        Problem::invalid_object_array_bound},
+             std::tuple{std::string_view{"extern char *rows[18446744073709551615ULL];"}, std::string_view{"1844"},
+                        Problem::object_array_bound_too_large},
              std::tuple{std::string_view{"int rows[0];"}, std::string_view{"0"}, Problem::invalid_object_array_bound},
              std::tuple{std::string_view{"int rows[-1];"}, std::string_view{"-"}, Problem::invalid_object_array_bound},
              std::tuple{std::string_view{"int rows[2 - 2];"}, std::string_view{"2 -"}, Problem::invalid_object_array_bound},
@@ -4337,6 +4387,17 @@ void file_scope_tentative_int_arrays() {
                        Problem::duplicate_initialized_object},
              std::pair{std::string_view{"extern int rows[3]; static int rows[3];"},
                        Problem::unsupported_mixed_object_linkage},
+             std::pair{std::string_view{"extern char *rows[2]; extern char *rows[02]; extern char *rows[3];"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"extern char *rows[2]; extern const char *rows[2];"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"extern char *rows[2]; extern char *const rows[2];"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"extern char *volatile rows[2]; extern char *rows[2];"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"extern int rows; extern char *rows[2];"}, Problem::incompatible_object_type},
+             std::pair{std::string_view{"extern char *rows[2]; extern int rows;"}, Problem::incompatible_object_type},
+             std::pair{std::string_view{"extern char *rows[2]; int rows(void);"}, Problem::object_name_conflict},
              std::pair{std::string_view{"int rows[]; int rows;"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows; int rows[];"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows[]; int rows(void);"}, Problem::object_name_conflict},
@@ -4357,6 +4418,11 @@ void file_scope_tentative_int_arrays() {
              std::pair{"static const signed char rows[3];", "["},
              std::pair{"const unsigned char rows[3];", "["},
              std::pair{"const int rows[];", "["},
+             std::pair{"extern char *rows[2] = {};", "="},
+             std::pair{"extern char *const rows[2] = {0};", "="},
+             std::pair{"extern char *rows[];", "["},
+             std::pair{"int *rows[2];", "["},
+             std::pair{"static int *rows[2];", "["},
              std::pair{"int *rows[];", "["},
              std::pair{"typedef const int Int; Int rows[];", "["}}) {
       const auto outside = pp::preprocess(session, text, file);
