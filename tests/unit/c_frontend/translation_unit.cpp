@@ -294,6 +294,57 @@ void direct_call_statements() {
           "a matching nested result passes unchanged before the final conversion to int");
   }
 
+  // N3096 §§6.3.2.1–2, 6.5.4, 6.5.17. A written cast discards
+  // the value after lvalue conversion and accounts for its three tokens.
+  {
+    constexpr std::string_view text =
+        "int tick(void); int f(void *const p, const unsigned short s, int n) { "
+        "(void)p, (void)s; (void)n++; tick(); (void)tick(); return (void)++n, n; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (tu && tu->size() == 2 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto integer = ast::builtin(in, B::int_);
+      const auto discarded = [&](ast::NodeId id) {
+        const auto cast = in.ast.get<ast::ImplicitConversion>(id);
+        check(cast.conversion == K::to_void && ast::is_void(in, cast.info.type) && cast.operand.at == 3 &&
+              in.ast.width(id) == 3 + in.ast.width(cast.operand.id), text);
+        return cast.operand.id;
+      };
+      check(stmts.size() == 5, text);
+      if (stmts.size() == 5) {
+        const auto expression = [&](unsigned i) { return in.ast.get<ast::ExprStmt>(stmts[i].id).expr.id; };
+        const auto chain = in.ast.get<ast::OrderedBinary>(expression(0));
+        check(chain.op == ast::OrderedOp::comma && ast::is_void(in, chain.info.type) &&
+              chain.lhs.at == 0 && chain.rhs.at == 5 && in.ast.width(stmts[0].id) == 10, text);
+        const auto parameter = [&](ast::Child child, unsigned slot, ast::QualType type) {
+          const auto read = in.ast.get<ast::ImplicitConversion>(discarded(child.id));
+          const auto ref = in.ast.get<ast::LocalRef>(read.operand.id);
+          check(read.conversion == K::lvalue_to_rvalue && read.info.type == type && read.operand.at == 0 &&
+                ref.local == slot && ref.info.type == ast::with_cv(type, ast::Cv::const_) &&
+                ref.info.category == ast::ValueCategory::lvalue && in.ast.width(child.id) == 4, text);
+        };
+        parameter(chain.lhs, 0, ast::pointer_to(in, ast::builtin(in, B::void_)));
+        parameter(chain.rhs, 1, ast::builtin(in, B::unsigned_short));
+        for (const auto id : {expression(2), discarded(expression(3))}) {
+          const auto call = in.ast.get<ast::Call>(id);
+          check(call.function == tu->front().declaration.entity && call.info.type == integer &&
+                in.ast.width(id) == 3, "the call retains its ABI result under an explicit discard");
+        }
+        const auto result = in.ast.get<ast::OrderedBinary>(returned_expression(in, fn));
+        check(result.op == ast::OrderedOp::comma && result.info.type == integer && result.rhs.at == 6, text);
+        for (const auto& [id, op] : std::array{std::pair{expression(1), ast::UnaryOp::post_inc},
+                                              std::pair{result.lhs.id, ast::UnaryOp::pre_inc}}) {
+          const auto step = in.ast.get<ast::Unary>(discarded(id));
+          check(step.op == op && step.info.type == integer && in.ast.width(id) == 5 &&
+                in.ast.get<ast::LocalRef>(step.operand.id).local == 2, text);
+        }
+      }
+    }
+  }
+
   // N3096 §§6.5.2.2, 6.5.17. A comma between arguments belongs
   // to the call. Only the comma after the call sequences two effects.
   {
@@ -523,6 +574,25 @@ void direct_call_statements() {
     check(error && has_return_problem(*error, reason) && parsed.error().at.item == item &&
           input.region.locs[parsed.error().at.offset].offset == offset, text);
   };
+  {
+    std::string chain = "int f(int n) { (void)n";
+    for (unsigned i = 1; i < 128; ++i) chain += ", (void)n";
+    const auto full = chain + "; return n; }";
+    const auto input = pp::preprocess(session, full, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition,
+          "128 explicit discards fit the statement comma budget");
+    reject(chain + ", (void)n; return n; }", c23::IntReturnBodyProblem::too_many_comma_operands, chain.size());
+    constexpr std::string_view qualified = "void f(volatile int n) { (void)n; }";
+    reject(qualified, c23::IntReturnBodyProblem::unsupported_parameter_type, qualified.find("volatile"));
+    for (const std::string_view text : {"int f(int n) { return (void)n; }",
+                                        "int f(int n) { return 1 + (void)n; }",
+                                        "int f(int n) { return n, (void)n; }",
+                                        "int f(int n) { if ((void)n) return 1; return 0; }"})
+      reject(text, c23::IntExpressionProblem::unsupported_body_int_cast_type, text.find("void"));
+    constexpr std::string_view argument = "int take(int,int); int f(int n) { return take((void)n, n); }";
+    reject(argument, unsupported_argument, argument.find("void"));
+  }
   {
     // N3096 §6.5.1.1/2. A call must preserve the nested association diagnostic.
     constexpr std::string_view duplicate =

@@ -706,6 +706,12 @@ title = "void"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/discard-parameter/argument.reject.c",
+  "expressions/discard-parameter/arithmetic.reject.c",
+  "expressions/discard-parameter/calls.run.c",
+  "expressions/discard-parameter/discard.run.c",
+  "expressions/discard-parameter/return.reject.c",
+  "expressions/discard-parameter/update.run.c",
   "void-comma/arithmetic.reject.c",
   "void-comma/final.reject.c",
   "void-comma/return.run.c",
@@ -1031,6 +1037,8 @@ tests = [
   "byte-range/discard-byte-const.reject.c",
   "call-subscripts/discarded.run.c",
   "call-subscripts/once.run.c",
+  "expressions/discard-parameter/argument.reject.c",
+  "expressions/discard-parameter/calls.run.c",
   "expressions/fixed-string-arguments/embedded-units.run.c",
   "expressions/fixed-string-arguments/integer-pointer.reject.c",
   "expressions/fixed-string-arguments/missing-fixed-argument.reject.c",
@@ -1265,6 +1273,9 @@ scope = "leaf"
 owner = 3421
 tests = [
   "block-typedefs/static-initializer.run.c",
+  "expressions/discard-parameter/calls.run.c",
+  "expressions/discard-parameter/discard.run.c",
+  "expressions/discard-parameter/update.run.c",
   "expressions/integer-casts/indexed-character.run.c",
   "expressions/integer-casts/missing-cast-close.reject.c",
   "expressions/integer-casts/missing-cast-operand.reject.c",
@@ -1317,6 +1328,7 @@ tests = [
   "compound-values/difference.reject.c",
   "compound-values/offset.reject.c",
   "compound-values/pointer.run.c",
+  "expressions/discard-parameter/arithmetic.reject.c",
   "expressions/pointer-order/relations.run.c",
   "first-native/scalar-call.run.c",
   "integer-elements/boolean.run.c",
@@ -1655,6 +1667,10 @@ tests = [
   "constant-comma/nested.run.c",
   "constant-comma/selected.reject.c",
   "expressions/assignment-values/comma-order.run.c",
+  "expressions/discard-parameter/calls.run.c",
+  "expressions/discard-parameter/discard.run.c",
+  "expressions/discard-parameter/return.reject.c",
+  "expressions/discard-parameter/update.run.c",
   "expressions/loop-comma/call-separators.run.c",
   "expressions/loop-comma/continue-step.run.c",
   "expressions/loop-comma/loop-comma.run.c",
@@ -2411,6 +2427,8 @@ owner = 3419
 tests = [
   "call-subscripts/discarded.run.c",
   "call-subscripts/once.run.c",
+  "expressions/discard-parameter/calls.run.c",
+  "expressions/discard-parameter/discard.run.c",
   "loop-jumps/null-body.run.c",
 ]
 
@@ -2593,6 +2611,8 @@ title = "The return statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/discard-parameter/return.reject.c",
+  "expressions/discard-parameter/update.run.c",
   "hosted-return/bare-return.reject.c",
   "hosted-return/conditional-explicit.run.c",
   "narrow-abi/bare-return.reject.c",

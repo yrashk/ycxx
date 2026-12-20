@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 654 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 312 rejection and 271 execution) and 48
+The [standalone runner][#3502] discovers 660 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 315 rejection and 274 execution) and 49
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 652 distinct fixtures to 98 clause entries. These include
-650 standalone C cases and two multi-source directories,
+The inventory maps 658 distinct fixtures to 98 clause entries. These include
+656 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -174,6 +174,13 @@ operands run. Generic selection checks that C logical operators yield `int`,
 and a C++ overload checks for `bool`. Rejections cover addition, bitwise
 complement and `switch` (N3096 §§6.2.5, 6.3.1.2, 6.5.3.3, 6.5.13–15,
 6.8.4–5, N3220 §§6.2.5, 6.3.1.2, 6.5.4.3, 6.5.14–16 and 6.8.5–6).
+
+The [explicit discard fixtures](../tests/own/c23/expressions/discard-parameter)
+cast named parameters, increments and integer-returning calls to `void`.
+They check ordered side effects and reject a void expression where an
+argument, arithmetic operand or return must provide an integer (N3096
+§§6.3.2.2, 6.5.4, 6.5.17 and 6.8.3, N3220 §§6.3.2.2, 6.5.5, 6.5.18
+and 6.8.4).
 
 The [void call fixtures](../tests/own/c23/void-comma) check that a direct
 `void` call on the left of a comma completes before the right operand runs.

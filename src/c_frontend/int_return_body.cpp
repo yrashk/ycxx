@@ -658,7 +658,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto next = operand->next - begin;
       const auto& value = operand->expression;
       // Keep the true type on standalone calls for ABI lowering.
-      if (value.direct_call() && ((first && next == rhs_end) || ast::is_void(in, value.type)))
+      if (ast::is_void(in, value.type) || (value.direct_call() && first && next == rhs_end))
         return std::pair{value.node, next};
       return std::pair{discard(value.node, next - at), next};
     }
