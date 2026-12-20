@@ -298,10 +298,12 @@ shadowing and addresses in static initializers. A C++ provider checks
 external references and independent internal storage. C23 permits an
 `extern` declaration in a `for` loop, but block-scope objects with linkage
 cannot have initializers. Other rejections cover incompatible storage
-classes and a same-scope local declaration. C++ controls check inherited
-linkage and the initializer constraint (N3096 §§6.2.1–2, 6.2.7, 6.7, 6.7.1,
+classes and a same-scope local declaration. YCXX does not yet support
+block-scope `extern` in C++. The C++ controls instead check a namespace-scope
+redeclaration of an internal object and reject assignment to a const
+object from a function (N3096 §§6.2.1–2, 6.2.7, 6.7, 6.7.1,
 6.7.10, 6.8.5 and 6.9.2, N3220 §§6.2.1–2, 6.2.7, 6.7.1–2, 6.7.11, 6.8.6.1,
-6.8.6.4 and 6.9.3, C++ [basic.link] and [dcl.stc]).
+6.8.6.4 and 6.9.3, C++ [basic.link] and [expr.assign]).
 
 The [file-scope address fixtures](../tests/own/c23/file-address) initialize
 pointers from visible integer objects, including earlier declarators and
