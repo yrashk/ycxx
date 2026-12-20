@@ -158,6 +158,8 @@ private:
     }
 
     auto type = **base;
+    if (in_.types.is<ast::TClass>(in_.canonical(type)))
+      return failure(PrototypeProblem::unsupported_parameter_type, begin);
     if (!pointer_declarator(in_, type, tokens_, pos_))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token());
 

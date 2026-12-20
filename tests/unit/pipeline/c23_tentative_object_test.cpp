@@ -1,12 +1,15 @@
 import std;
 import ycxx.ast;
+import ycxx.engine;
 import ycxx.ir;
+import ycxx.ir.lower;
 import ycxx.lex;
 import ycxx.obj;
 import ycxx.obj.elf;
 import ycxx.obj.macho;
 import ycxx.pipeline;
 import ycxx.pp;
+import ycxx.sema;
 import ycxx.trace;
 import ycxx.unit;
 
@@ -14,6 +17,39 @@ namespace ast = ycxx::ast;
 namespace pl = ycxx::pipeline;
 namespace pp = ycxx::pp;
 using ycxx::unit::check;
+
+namespace c23_tentative_object_test {
+
+// Adapt the a2a84274f probe to read the canonical alias through the active target's layout queries.
+struct RecordLayoutProbe {
+  using Key = pl::TuId;
+  using Value = std::vector<std::uint64_t>;
+
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.has_errors() || front.declared.size() != 4) co_return Value{};
+    const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
+    const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    const auto& target = *source.config.target;
+    auto& world = *pl::universe().world_for(target);
+    const auto* alias = world.entities.find(front.declared.back().first);
+    if (!alias || alias->kind != ycxx::sema::EntityKind::type_alias || shapes.classes.size() != 1)
+      co_return Value{};
+    const auto& record = shapes.classes.front();
+    const auto type = world.ins.canonical(alias->type);
+    if (record.fields.size() != 2 || type != world.ins.intern_type(ast::TClass{record.entity})) co_return Value{};
+    pl::QueryLayout layout(cx, shapes, index, target, source.config.compatibility);
+    const auto size = layout.type(type);
+    if (size.kind != ycxx::ir::TypeKind::record) co_return Value{};
+    Value result{size.size, size.align};
+    for (std::uint32_t i = 0; i != 2; ++i)
+      result.push_back(layout.step(type, {ycxx::ir::Step::field, i}).offset);
+    co_return result;
+  }
+};
+
+}  // namespace c23_tentative_object_test
 
 namespace {
 
@@ -1360,6 +1396,75 @@ void tentative_object_layout() {
       }
     }
   }
+}
+
+// N3096 §§6.2.7, 6.7.2.1, 6.7.2.3 and 6.7.8 (#4322).
+void record_typedef_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId sibling{1};
+  constexpr auto header = "/c23-record/alias.h";
+  const std::string original = "typedef struct { long long a; long double b; } Alias;\n";
+  const std::string changed = "\ntypedef struct { long long a; char b; } Alias;\n";
+  const auto setup = [&](pl::Session& session, pl::TuId id) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(id, id == tu ? "/c23-record/use.c" : "/c23-record/peer.c",
+                       id == tu ? "#include \"alias.h\"\n" : original, id == tu ? "use.o" : "peer.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  using Ids = std::array<ast::EntityId, 4>;
+  const auto inspect = [&](pl::Session& session, pl::TuId id, const std::string& text,
+                           const Probe::Value& expected) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(id);
+    const auto& native = session.get<pl::Tu>({id});
+    if (front.has_errors() || front.declared.size() != 4 || !native.object || !native.errors.empty() ||
+        !native.object->symbols.empty() || session.get<Probe>(id) != expected) return std::nullopt;
+    const auto& classes = session.get<pl::UnitShapes>(id).classes;
+    if (classes.size() != 1) return std::nullopt;
+    const auto& shape = classes.front();
+    auto& in = session.interners();
+    if (shape.entity != front.declared.front().first || shape.field_names.size() != 2 ||
+        in.names.spelling(shape.field_names[0]) != "a" || in.names.spelling(shape.field_names[1]) != "b")
+      return std::nullopt;
+    const std::array offsets{text.find("struct"), text.find("a;"), text.find("b;"), text.find("Alias")};
+    Ids ids;
+    for (std::size_t i = 0; i != ids.size(); ++i) {
+      ids[i] = front.declared[i].first;
+      if (ids[i] == ast::EntityId::none || session.byte_offset(id, front.declared[i].second) != offsets[i])
+        return std::nullopt;
+    }
+    return ids;
+  };
+  const Probe::Value small{16, 8, 0, 8};
+  const auto initial = &target == &ast::aarch64_darwin ? small : Probe::Value{32, 16, 0, 16};
+  pl::Session warm, cold;
+  setup(warm, tu);
+  setup(warm, sibling);
+  edit(warm, original);
+  const auto first = inspect(warm, tu, original, initial);
+  const auto peer = inspect(warm, sibling, original, initial);
+  check(first && peer && (*first)[0] != (*peer)[0], "each translation unit owns its tagless type without a symbol");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  edit(warm, changed);
+  const auto updated = inspect(warm, tu, changed, small);
+  setup(cold, tu);
+  edit(cold, changed);
+  check(first && updated && (*first)[0] == (*updated)[0] && (*first)[1] == (*updated)[1] &&
+        (*first)[2] != (*updated)[2] && (*first)[3] == (*updated)[3] && inspect(cold, tu, changed, small),
+        "editing a field changes only its identity and yields the cold layout at the moved source sites");
+  check(peer && inspect(warm, sibling, original, initial) == peer && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "the independent definition retains its layout and cached analysis");
+  edit(warm, original + original);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 &&
+        bad.messages.front().where.ends_with(std::format("alias.h:2:{}", original.find("Alias") + 1)) &&
+        bad.messages.front().notes.size() == 1 && !warm.get<pl::Tu>({tu}).object,
+        "a second tagless definition conflicts at the alias and identifies its earlier declaration");
+  edit(warm, original);
+  check(first && inspect(warm, tu, original, initial) == first, "repair restores the original identities and layout");
 }
 
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
@@ -3879,8 +3984,10 @@ int main() {
         static_pointer_tables(*target, mode, block);
       }
     }
-  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    record_typedef_edits(*target);
     string_array_edits(*target, ast::Compatibility::spec, StringStorage::external_const);
+  }
   resident_object_list();
   source_order_of_definitions();
   mixed_declaration_order();

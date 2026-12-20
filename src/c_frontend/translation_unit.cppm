@@ -52,6 +52,11 @@ enum class TranslationUnitProblem {
   inline_requires_function,
   hosted_inline_main,
   unsupported_external_inline,
+  unsupported_record_member,
+  unsupported_member_declarator,
+  duplicate_member,
+  unsupported_record_layout,
+  unsupported_record_use,
   expected_typedef_name,
   unsupported_typedef_declarator,
   unsupported_array_typedef_element,
@@ -137,7 +142,22 @@ struct FileScopeArrayAlias {
   ast::u32 first_token;
 };
 
+struct RecordMember {
+  ast::NameId name;
+  ast::QualType type;
+  ast::EntityId entity;
+  ast::u32 name_token;
+};
+
+struct FileScopeRecord {
+  ast::QualType type;
+  ast::EntityId alias;
+  ast::u32 struct_token, name_token;
+  std::vector<RecordMember> members;
+};
+
 struct FileScopeDeclarations {
+  std::vector<FileScopeRecord> records;
   std::vector<FileScopeArrayAlias> array_aliases;
   std::vector<FileScopeFunction> functions;
   std::vector<FileScopeIntObject> objects;

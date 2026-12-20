@@ -4718,6 +4718,119 @@ void automatic_array_aliases() {
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
 }
 
+// N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3. Each untagged definition
+// introduces a distinct type and a separate member name space.
+void anonymous_record_typedefs() {
+  constexpr auto file = "/c23-unit/record-typedefs.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "int value;\n"
+      "typedef struct { int value; unsigned short count; } First;\n"
+      "typedef struct { int value; unsigned short count; } Second;\n"
+      "typedef First First;\n";
+  const auto& target = ast::x86_64_linux;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  const auto identities = [&](ast::Fp128 owner, bool reorder) {
+    pp::Session session(host, config);
+    ast::Interners in;
+    if (reorder) {
+      (void)in.names.intern("Second");
+      (void)in.names.intern("count");
+    }
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, source, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, owner,
+                                                    item, input.region, &arena);
+    std::vector<ast::Fp128> result;
+    check(input.diags.empty() && unit && unit->records.size() == 2 && unit->objects.size() == 1 &&
+          unit->array_aliases.empty() && unit->functions.empty(), source);
+    if (!unit || unit->records.size() != 2 || unit->objects.size() != 1) return result;
+    const auto remember = [&](ast::EntityId entity) {
+      const auto fp = in.entities.fp(entity);
+      check(entity != ast::EntityId::none && std::ranges::find(result, fp) == result.end(),
+            "record, alias, members and file object each have their own identity");
+      result.push_back(fp);
+    };
+    remember(unit->objects.front().entity);
+    std::size_t start = 0;
+    for (const auto& record : unit->records) {
+      const auto keyword = source.find("struct", start);
+      const auto name = source.find(start == 0 ? "First" : "Second");
+      check(input.region.site(record.struct_token).offset == keyword &&
+            input.region.site(record.name_token).offset == name && record.members.size() == 2 &&
+            record.type == in.canonical(record.type) && in.types.is<ast::TClass>(record.type), source);
+      if (in.types.is<ast::TClass>(record.type)) remember(in.types.get<ast::TClass>(record.type).entity);
+      remember(record.alias);
+      if (record.members.size() == 2) {
+        const auto member = [&](unsigned index, std::string_view spelling, ast::Builtin builtin) {
+          const auto& field = record.members[index];
+          check(in.names.spelling(field.name) == spelling && field.type == ast::builtin(in, builtin) &&
+                input.region.site(field.name_token).offset == source.find(spelling, keyword), spelling);
+          remember(field.entity);
+        };
+        member(0, "value", ast::Builtin::int_);
+        member(1, "count", ast::Builtin::unsigned_short);
+      }
+      start = name;
+    }
+    return result;
+  };
+  const auto first = identities(ast::seed(file), false);
+  check(first == identities(ast::seed(file), true), "record identities are independent of name interning order");
+  const auto other = identities(ast::seed("/c23-unit/other-record.c"), false);
+  if (first.size() == 9 && other.size() == 9) {
+    check(first.front() == other.front(), "the file object has external linkage");
+    for (std::size_t i = 1; i < first.size(); ++i)
+      check(first[i] != other[i], "record, alias and member identities belong to their translation unit");
+  }
+
+  using enum c23::TranslationUnitProblem;
+  const auto reject = [&](std::string_view text, std::string_view token, c23::TranslationUnitProblem expected,
+                          bool note = false) {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto result = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                      item, input.region, &arena);
+    const auto* problem = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+    check(input.diags.empty() && problem && *problem == expected && result.error().at.item == item &&
+          input.region.site(result.error().at.offset).offset == text.rfind(token) &&
+          result.error().previous.has_value() == note &&
+          (!note || input.region.site(result.error().previous->offset).offset == text.find(token)), text);
+  };
+  reject("typedef struct { int x; long x; } Pair;", "x", duplicate_member, true);
+  reject("typedef struct { int x; } Pair; typedef struct { int x; } Pair;", "Pair", conflicting_typedef_type, true);
+  reject("typedef int Pair; typedef struct { int x; } Pair;", "Pair", conflicting_typedef_type, true);
+  reject("typedef struct { int x; } Pair; typedef int Pair;", "Pair", conflicting_typedef_type, true);
+  reject("typedef struct { int x; } Pair; int Pair;", "Pair", object_name_conflict, true);
+  reject("typedef int Word; typedef struct { Word x; } Pair;", "Word", unsupported_record_member);
+  reject("typedef struct { int *x; } Pair;", "*", unsupported_member_declarator);
+  reject("typedef struct { int x[2]; } Pair;", "[", unsupported_member_declarator);
+
+  // These valid declarations are outside the typedef-only subset.
+  reject("typedef struct { int x; } Pair; Pair object;", "Pair", unsupported_record_use);
+  reject("typedef struct { int x; } Pair; Pair *object;", "Pair", unsupported_record_use);
+  reject("typedef struct { int x; } Pair; Pair make(void);", "Pair", unsupported_record_use);
+  reject("typedef struct { int x; } Pair; Pair *make(void);", "Pair", unsupported_record_use);
+  for (const std::string_view text : {"typedef struct { int x; } Pair; int read(Pair value);",
+                                      "typedef struct { int x; } Pair; int read(Pair *value);"}) {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto result = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                      item, input.region, &arena);
+    const auto* error = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
+    check(input.diags.empty() && error && error->problem == c23::PrototypeProblem::unsupported_parameter_type &&
+          result.error().at == ast::Loc{item, error->token} && !result.error().previous &&
+          input.region.site(error->token).offset == text.rfind("Pair"), text);
+  }
+}
+
 // N3096 §§6.6, 6.7.6.2 and 6.7.8. The extent belongs to the canonical
 // array type. A repeated spelling introduces neither a new alias nor storage.
 void fixed_array_typedefs() {
@@ -6090,6 +6203,7 @@ int main() {
   automatic_matrix_objects();
   computed_automatic_array_bounds();
   automatic_array_aliases();
+  anonymous_record_typedefs();
   fixed_array_typedefs();
   fixed_parameter_array_limits();
   fixed_matrix_parameters();

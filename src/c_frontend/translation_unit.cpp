@@ -346,6 +346,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (bind_entity) return (*bind_entity)(std::move(record));
     return sema::Entities(in, types).identity(record);
   };
+  const auto alias_owner = ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner);
+  const auto bind_alias = [&](ast::NameId name, ast::QualType type) {
+    // A resident world keeps immutable alias targets. Scope identity
+    // includes the canonical type so a bound or target edit cannot reuse it.
+    const auto canonical = in.canonical(type);
+    const auto scope = register_entity({.kind = sema::EntityKind::namespace_, .name = in.names.intern(""),
+        .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = ast::mix(alias_owner, in.types.fp(canonical))});
+    return register_entity({.kind = sema::EntityKind::type_alias, .name = name,
+        .type = canonical, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = scope});
+  };
   const auto object_location = [&](ast::NameId name) -> std::optional<ast::Loc> {
     if (const auto* object = find_object(name)) return ast::Loc{source_item, object->first_token};
     return std::nullopt;
@@ -497,6 +507,64 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ++next;
     return ast::array_of(in, target, element, *bound);
   };
+  // N3096 §§6.7.2.1, 6.7.2.3, 6.7.8. The ordinary typedef name
+  // identifies this unnamed definition within the TU across edits. It
+  // does not introduce a tag. Member names have their own namespace.
+  const auto record_typedef = [&](u32& pos) -> std::expected<void, TranslationUnitError> {
+    const auto keyword = pos + 1;
+    pos += 3;  // typedef struct {
+    if (!region.possibly_packed.empty() || region.has_clang_attribute_pragma)
+      return failure(keyword, unsupported_record_layout);
+    std::vector<RecordMember> members;
+    std::vector<ast::Placed> placements;
+    std::unordered_map<ast::NameId, u32> names;
+    while (kind(pos) != r_brace) {
+      const u32 start = pos;
+      BuiltinSpecifiers specs;
+      while (specs.add(kind(pos), pos)) ++pos;
+      const auto type = specs.resolve(in);
+      if (!type) return failure(type.error().token, type.error());
+      if (!*type) return failure(start, unsupported_record_member);
+      const auto placement = sema::scalar_placement(target, types.rec(**type));
+      if (!placement) return failure(start, unsupported_record_member);
+      if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+      const auto token = pos++;
+      const auto name = name_at(token);
+      if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
+      const auto [prior, fresh] = names.emplace(name, token);
+      if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, prior->second});
+      members.push_back({name, **type, ast::EntityId::none, token});
+      placements.push_back(*placement);
+      ++pos;
+    }
+    if (members.empty()) return failure(pos, unsupported_record_member);
+    ++pos;
+    if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
+    const auto name_token = pos++;
+    const auto name = name_at(name_token);
+    if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
+    ++pos;
+    if (const auto function = functions.lookup(name))
+      return failure(name_token, ordinary_name_conflict, function->first.at);
+    if (const auto prior = object_location(name)) return failure(name_token, object_name_conflict, prior);
+    // A second definition is a distinct type even for identical fields.
+    if (const auto prior = typedefs.find(name); prior != typedefs.end())
+      return failure(name_token, conflicting_typedef_type, prior->second.at);
+    const auto key = ast::mix(ast::mix(ast::seed("ycxx.c23.unnamed_struct"), owner), in.names.fp(name));
+    const auto entity = register_entity({.kind = sema::EntityKind::class_, .name = in.names.intern(""),
+        .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = key});
+    if (ast::record_layout({}, placements, false, true, std::to_underlying(entity), nullptr, 0,
+                           ast::max_record_bytes(target, compatibility)).overflow)
+      return failure(keyword, unsupported_record_layout);
+    const auto type = types.class_type(entity);
+    for (auto& member : members)
+      member.entity = register_entity({.kind = sema::EntityKind::data_member, .name = member.name,
+          .type = member.type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
+    const auto alias = bind_alias(name, type);
+    typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{type, alias}), {source_item, name_token}});
+    result.records.push_back({type, alias, keyword, name_token, std::move(members)});
+    return {};
+  };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
     if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
@@ -508,6 +576,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
   while (kind(pos) != eof) {
     const u32 begin = pos;
+    if (kind(pos) == kw_typedef && kind(pos + 1) == kw_struct && kind(pos + 2) == l_brace) {
+      if (const auto record = record_typedef(pos); !record) return std::unexpected(record.error());
+      continue;
+    }
     if (kind(pos) == kw_static_assert) {
       const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
                                                       file_scope);
@@ -546,6 +618,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies the
     // element qualifiers and bound. Further derivations are separate.
     const bool array_alias = ast::is_array(in, **type);
+    const bool record_alias = in.types.is<ast::TClass>(in.canonical(**type));
+    if (record_alias && !is_typedef) return failure(begin, unsupported_record_use);
     if (is_typedef && !inline_tokens.empty()) return failure(inline_tokens.front(), inline_requires_function);
     if (array_alias && is_typedef) return failure(pos, unsupported_typedef_declarator);
     if (is_typedef) {
@@ -554,6 +628,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Each comma starts another declarator over the original
       // specifiers. Pointer qualifiers and bounds apply to that alias alone.
       for (;;) {
+        if (record_alias && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
         auto alias_type = **type;
         if (!pointer_declarator(in, alias_type, tokens, pos) || kind(pos) == l_square)
           return failure(pos, unsupported_typedef_declarator);
@@ -580,19 +655,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!in.same_type(prior->second.type, alias_type))
             return failure(name_token, conflicting_typedef_type, prior->second.at);
         } else {
-          const auto owner_key = ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner);
-          ast::EntityId entity;
-          if (array) {
-            // A resident world keeps immutable alias targets. Scope identity
-            // includes the canonical type so a bound edit cannot reuse it.
-            const auto canonical = in.canonical(alias_type);
-            const auto scope = register_entity({.kind = sema::EntityKind::namespace_, .lang = ast::LangLinkage::c,
-                .linkage = ast::Linkage::none, .head = ast::mix(owner_key, in.types.fp(canonical))});
-            entity = register_entity({.kind = sema::EntityKind::type_alias, .name = name,
-                .type = canonical, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = scope});
-          } else {
-            entity = in.entities.add<ast::EntityId>(ast::mix(owner_key, in.names.fp(name)));
-          }
+          const auto entity = array || record_alias ? bind_alias(name, alias_type)
+              : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
           const auto alias = in.intern_type(ast::STypedef{alias_type, entity});
           typedefs.emplace(name, TypedefBinding{alias, {source_item, name_token}});
           if (array) result.array_aliases.push_back({name, alias, entity, name_token});
@@ -1022,6 +1086,11 @@ std::string describe(const TranslationUnitFailure& failure) {
       case repeated_storage_class: return "repeated C storage-class specifier";
       case unsupported_declaration_specifier: return "unsupported C declaration specifier";
       case unsupported_declarator: return "unsupported C declarator";
+      case unsupported_record_member: return "expected a supported builtin C struct member type";
+      case unsupported_member_declarator: return "expected one named C struct member followed by ';'";
+      case duplicate_member: return "duplicate C struct member name";
+      case unsupported_record_layout: return "unsupported C struct layout";
+      case unsupported_record_use: return "C struct types are supported only in typedef declarations";
       case expected_typedef_name: return "expected a C typedef name";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
       case unsupported_array_typedef_element: return "C array typedef currently requires an ordinary integer element type";
