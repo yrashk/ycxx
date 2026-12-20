@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import signal
 import subprocess
 import sys
@@ -222,6 +223,76 @@ class ReportSuites(unittest.TestCase):
                                      'archive_sha256': self.pin['sha256'],
                                      'inventory_sha256': self.pin['inventory_sha256'],
                                      'verified_file_count': 1, 'result': case_results[name]})
+
+    def test_all_keeps_rows_when_filecheck_is_not_installed(self):
+        from tests.driver import c_testsuite, clang_c23_oracles, gcc_c23_oracles, gcc_torture_reference, toolchain
+
+        # Run the actual Clang adapter against an authenticated, synthetic FileCheck recipe.
+        case = str(clang_c23_oracles.DIRECTORY / 'tokens.c')
+        recipe = '%clang_cc1 -std=c23 -E %s | FileCheck %s'
+        contents = f'// RUN: {recipe}\n// CHECK: int value;\nint value;\n'.encode()
+        data = archive([(f'release/{case}', contents)])
+        clang_pin = {**pin(data, {case: hashlib.sha256(contents).hexdigest()}), 'files': [case],
+                     'version': '23.1.6', 'revision': self.clang_revision}
+        bundle = self.cache.parent / 'tokens.tar.gz'
+        bundle.write_bytes(data)
+        FETCH['fetch']('clang', clang_pin, self.cache, bundle)
+        self.pins.write_text(json.dumps({**self.suite_pins, 'clang': clang_pin}), encoding='utf-8')
+
+        versions = {'ycxx': 'native', 'gcc': 'gcc 16.2.0', 'clang': self.clang_banner}
+        compilers = {name: toolchain.Compiler(name, f'/synthetic/{name}', features={'preprocess'},
+                                             version=version, standard='c23')
+                     for name, version in versions.items()}
+        stdout = StringIO()
+        with (mock.patch.object(toolchain, 'discover', return_value=compilers),
+              mock.patch.object(toolchain, 'TARGETS', {'native': toolchain.HOST}),
+              mock.patch.dict(RUN['main'].__globals__, {'default_target': mock.Mock(return_value='native')}),
+              mock.patch.dict(os.environ, {'PATH': str(self.cache.parent)}),
+              mock.patch.object(clang_c23_oracles.Transcript, 'run', side_effect=AssertionError('unexpected command')),
+              mock.patch.object(c_testsuite, 'run', return_value={'cases': [{'path': 'example.c'}]}),
+              mock.patch.object(gcc_c23_oracles, 'run', return_value={'cases': [{'path': 'syntax.c'}]}),
+              mock.patch.object(gcc_torture_reference, 'run', return_value={'direct_cases': [{'path': 'probe.c'}]}),
+              redirect_stdout(stdout)):
+            self.assertEqual(RUN['main'](['all', '--cache', str(self.cache)]), 0)
+        report = json.loads(stdout.getvalue())
+        self.assertIsNone(report['tools']['FileCheck']['path'])
+        suites = report['suites']
+        self.assertEqual(suites['c-testsuite']['result']['cases'], [{'path': 'example.c'}])
+        self.assertEqual(suites['gcc']['result']['cases'], [{'path': 'syntax.c'}])
+        self.assertEqual(suites['gcc-torture']['result']['direct_cases'], [{'path': 'probe.c'}])
+        result = suites['clang']['result']
+        self.assertEqual(result['run_count'], 1)
+        row, = result['runs']
+        self.assertEqual((row['path'], row['line'], row['upstream_run']), (case, 1, recipe))
+        for compiler in ('reference', 'ycxx'):
+            self.assertEqual(row[compiler]['verdict'], 'tool-unavailable')
+            self.assertEqual(row[compiler]['reason'], 'FileCheck unavailable')
+        self.assertEqual(result['evidence_totals']['ycxx'], {'tool-unavailable': 1})
+
+    def test_all_rejects_invalid_explicit_filecheck_before_dispatch(self):
+        from tests.driver import c_testsuite, clang_c23_oracles, gcc_c23_oracles, gcc_torture_reference, toolchain
+
+        compilers = {name: toolchain.Compiler(name, None, standard='c23') for name in ('ycxx', 'gcc', 'clang')}
+        blocked = self.cache.parent / 'not-executable'
+        blocked.touch(mode=0o600)
+        for path in ('', self.cache.parent / 'missing', blocked):
+            stdout, stderr = StringIO(), StringIO()
+            with (self.subTest(path=path),
+                  mock.patch.object(toolchain, 'discover', return_value=compilers),
+                  mock.patch('shutil.which', wraps=shutil.which) as lookup,
+                  mock.patch.object(toolchain, '_version', side_effect=AssertionError('unexpected tool probe')),
+                  mock.patch.object(c_testsuite, 'run') as native, mock.patch.object(gcc_c23_oracles, 'run') as gcc,
+                  mock.patch.object(clang_c23_oracles, 'run') as clang,
+                  mock.patch.object(gcc_torture_reference, 'run') as torture,
+                  redirect_stdout(stdout), redirect_stderr(stderr)):
+                with self.assertRaises(SystemExit) as finished:
+                    RUN['main'](['all', '--cache', str(self.cache), '--filecheck', str(path)])
+                self.assertEqual(finished.exception.code, 1)
+                self.assertIn(f'FileCheck is not executable: {path}', stderr.getvalue())
+                self.assertEqual(stdout.getvalue(), '')
+                lookup.assert_called_once_with(str(path))
+                for adapter in (native, gcc, clang, torture):
+                    adapter.assert_not_called()
 
     def test_each_standalone_adapter_excludes_ineligible_peers(self):
         from tests.driver import c_testsuite, clang_c23_oracles, gcc_c23_oracles, toolchain

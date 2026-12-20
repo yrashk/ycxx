@@ -109,9 +109,9 @@ def observe(args, verified, pins):
         compilers[name] = replace(compilers[name], exe=path, why_missing='' if path else peers[name]['status'])
     filecheck = None
     if 'clang' in verified:
-        filecheck = (shutil.which(args.filecheck) if args.filecheck else
+        filecheck = (shutil.which(args.filecheck) if args.filecheck is not None else
                      shutil.which('FileCheck-23') or shutil.which('FileCheck'))
-        if args.filecheck and not filecheck:
+        if args.filecheck is not None and not filecheck:
             raise ValueError(f'FileCheck is not executable: {args.filecheck}')
         if filecheck:
             filecheck = str(Path(filecheck).absolute())
