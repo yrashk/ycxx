@@ -3244,7 +3244,7 @@ void static_table_initializers() {
     const auto bound = ast::int_value(in, target, target.size_type, expected.size());
     const auto type = ast::array_of(in, target, element, bound);
     check(in.canonical(object.type) == type && in.canonical(value.type) == type &&
-          elems.size() == expected.size(), text);
+          elems.size() == expected.size() && (!frozen || object.linkage == ast::Linkage::internal), text);
     if (elems.size() != expected.size()) return;
     std::size_t index = 0;
     for (const auto number : expected)
@@ -3252,6 +3252,17 @@ void static_table_initializers() {
   };
   verify("int a[] = {2 * 3, 1 + 2};", B::int_, {6, 3});
   verify("int a[1] = {1 + 2};", B::int_, {3});
+  verify("static const unsigned short a[] = {1};", B::unsigned_short, {1}, true);
+  verify("static const int a[2] = {3, 4};", B::int_, {3, 4}, true);
+  verify("static const bool a[] = {-2, 0, 1 + 1};", B::bool_, {1, 0, 1}, true);
+  verify("typedef long long Wide; static const Wide a[3]; extern const Wide a[] = {sizeof a, -1};",
+         B::long_long, {24, -1, 0}, true);
+  verify("static const unsigned char a[] = {258, -1}; extern const unsigned char a[2];",
+         B::unsigned_char, {2, 255}, true);
+  verify(R"(static const char a[] = "a\0" "b";)", B::char_, {97, 0, 98, 0}, true);
+  verify(R"(static const unsigned char a[2] = {"\377x",};)", B::unsigned_char, {255, 120}, true);
+  verify(R"(static const signed char a[4]; extern const signed char a[] = "ab";)",
+         B::signed_char, {97, 98, 0, 0}, true);
   verify("static const unsigned short a[4] = {1 + 2, (1U << 16) + 7, 'A' + 1,};",
          B::unsigned_short, {3, 7, 66, 0}, true);
   verify("typedef unsigned char Byte; static Byte a[] = {'A', (Byte)258 + 255, 512 / 2};",
@@ -3272,6 +3283,26 @@ void static_table_initializers() {
     const auto unit = analyze(input.region);
     check(input.diags.empty() && !unit && unit.error().at.item == ast::ItemId{1} &&
           input.region.site(unit.error().at.offset).offset == std::string_view(text).find(marker), text);
+  }
+
+  constexpr std::string_view tables =
+      "static const signed char rows[3]; static const unsigned short a[1] = {}; "
+      "static const int data[3]; static const int data[] = {};";
+  const auto declarations = pp::preprocess(session, tables, file);
+  const auto zeroes = analyze(declarations.region);
+  check(declarations.diags.empty() && zeroes && zeroes->objects.size() == 3, tables);
+  if (zeroes && zeroes->objects.size() == 3) {
+    constexpr std::array kinds{B::signed_char, B::unsigned_short, B::int_};
+    constexpr std::array counts{3, 1, 3};
+    for (unsigned i = 0; i < kinds.size(); ++i) {
+      const auto& object = zeroes->objects[i];
+      const auto element = ast::builtin(in, kinds[i], ast::Cv::const_);
+      const auto size = ast::int_value(in, target, target.size_type, counts[i]);
+      check(object.linkage == ast::Linkage::internal && object.type == ast::array_of(in, target, element, size) &&
+            object.first_bound == object.first_token && object.first_tentative.has_value() == (i != 1) &&
+            object.initializer.has_value() == (i != 0) &&
+            (!object.initializer || object.initializer->value == ast::ConstId::none), tables);
+    }
   }
 
   // The shared budget includes target bytes once per object plus two
@@ -3303,8 +3334,8 @@ void static_table_initializers() {
     }
     reject(near_limit(limit + 1), "{", Problem::dense_array_initializer_too_large);
   }
-  // Only the initialized writable array needs a dense representation.
-  // Reserve two elements and both copies of their constant IDs.
+  // Reserve the image once and two copies of each constant ID. The
+  // bound can be inferred, written here or inherited from a prior declaration.
   struct Dense { B kind; std::string_view declaration; };
   for (const auto& [kind, declaration] : std::array{
            Dense{B::unsigned_int, "extern unsigned int items[2]; unsigned int items[] = {1};"},
@@ -3312,17 +3343,27 @@ void static_table_initializers() {
            Dense{B::unsigned_int, "static unsigned int items[2]; extern unsigned int items[] = {1};"},
            Dense{B::unsigned_int, "static unsigned int items[] = {1,-2,}; extern unsigned int items[2];"},
            Dense{B::bool_, "bool items[2] = {2};"},
+           Dense{B::int_, "static const int items[] = {1,2}; extern const int items[2];"},
+           Dense{B::int_, "static const int items[2] = {1};"},
+           Dense{B::long_long, "static const long long items[2]; extern const long long items[] = {1};"},
            Dense{B::unsigned_short, "typedef unsigned short Word; static Word items[] = {1,2};"},
            Dense{B::long_long, "typedef long long Wide; static Wide items[2]; extern Wide items[] = {1};"}}) {
     const auto available = (ast::u64{1} << 28) - 2 * (target[kind].size + 2 * sizeof(ast::ConstId));
-    const auto writable = [&](ast::u64 count) {
+    const auto reserve = [&](ast::u64 count) {
       return std::format("static const unsigned char space[{}]; {}", count, declaration);
     };
-    const auto exact = pp::preprocess(session, writable(available), file);
+    const auto exact = pp::preprocess(session, reserve(available), file);
     const auto fits = analyze(exact.region);
     check(exact.diags.empty() && fits && fits->objects.size() == 2, declaration);
-    reject(writable(available + 1), "{", Problem::dense_array_initializer_too_large);
+    reject(reserve(available + 1), "{", Problem::dense_array_initializer_too_large);
   }
+  constexpr std::string_view compact_const =
+      "static const int a[67108864]; static const int a[] = {};";
+  const auto full = pp::preprocess(session, compact_const, file);
+  const auto image = analyze(full.region);
+  check(full.diags.empty() && image && image->objects.size() == 1 && image->objects[0].initializer &&
+        image->objects[0].initializer->value == ast::ConstId::none, compact_const);
+  reject(std::string(compact_const) + " static const char b[1];", "1]", Problem::static_array_budget_exceeded);
   // Each zero array alone exceeds the dense budget. Neither needs an element list.
   constexpr std::string_view compact =
       "static int a[67108865], b[67108865] = {}; extern int a[], b[];";
@@ -3347,7 +3388,8 @@ void static_table_initializers() {
   reject("int items[1] = {1} int tail;", "int tail", Problem::expected_array_initializer_end);
   reject("extern unsigned int items[]; unsigned int items[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
   reject("int items[] = {1, -};", "}", Problem::expected_array_initializer_element);
-  reject("static const unsigned short a[] = {1};", "[", Problem::omitted_static_const_array_initializer_bound);
+  reject("static const int a[];", "[", Problem::incomplete_internal_tentative_array);
+  reject("static const int a[1]; static const int a[] = {1, 2};", "2", Problem::excess_array_initializer_elements);
   reject("static const unsigned short a[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
   reject("static const unsigned short a[1] = {,1};", ",", Problem::expected_array_initializer_element);
   reject("static const unsigned short a[1] = {1} int b;", "int b", Problem::expected_array_initializer_end);
@@ -3356,7 +3398,7 @@ void static_table_initializers() {
   reject("unsigned int items[] = {[1] = 7};", "[1]", deferred);
   reject("int items[1] = {{1 + 2}};", "{1", deferred);
   reject("unsigned int items[2] = {[1] = 7};", "[1]", deferred);
-  reject("static const unsigned short a[1] = {};", "}", deferred);
+  reject("static const int a[] = {[2] = 4};", "[2]", deferred);
   reject("static const unsigned short a[1] = {{1}};", "{1", deferred);
   reject("static const unsigned short a[1] = {1+2, (4)};", "(4", Problem::excess_array_initializer_elements);
   reject("static const unsigned short a[1] = {1.0};", "1.0", deferred);
@@ -4225,13 +4267,18 @@ void file_scope_string_arrays() {
 
   // Reserve room for two bytes and both copies of their constant IDs.
   const auto available = (ast::u64{1} << 28) - 2 * (target[B::unsigned_char].size + 2 * sizeof(ast::ConstId));
-  const auto dense = [](ast::u64 count) {
-    return std::format(R"(static const unsigned char space[{}]; static unsigned char route[] = {{"a",}};)", count);
-  };
-  const auto exact = pp::preprocess(session, dense(available), file);
-  const auto fits = analyze(exact.region);
-  check(exact.diags.empty() && fits && fits->objects.size() == 2, "a two-byte string fits the remaining budget");
-  reject(dense(available + 1), "\"a\"", dense_array_initializer_too_large);
+  for (const auto definition : {R"(static unsigned char route[] = {"a",};)",
+                                R"(static const char route[] = "a";)",
+                                R"(static const char route[2]; extern const char route[] = "a";)"}) {
+    const auto dense = [&](ast::u64 count) {
+      return std::format("static const unsigned char space[{}]; {}", count, definition);
+    };
+    const auto exact = pp::preprocess(session, dense(available), file);
+    const auto fits = analyze(exact.region);
+    check(exact.diags.empty() && fits && fits->objects.size() == 2, definition);
+    reject(dense(available + 1), "\"a\"", dense_array_initializer_too_large);
+  }
+  reject(R"(static const char route[1] = "ab";)", "\"ab\"", string_array_too_short);
   reject(R"(char route[4294967296UL] = "a";)", "\"a\"", dense_array_initializer_too_large);
   reject(R"(unsigned char route[1] = {"a\0"};)", "\"a", string_array_too_short);
   reject(R"(static signed char route[1] = "a" "b";)", "\"a\"", string_array_too_short);
@@ -4780,7 +4827,6 @@ void file_scope_tentative_int_arrays() {
     for (const auto& [text, token] : std::array{
              std::pair{"volatile unsigned short rows[3];", "["},
              std::pair{"const unsigned short rows[3];", "["},
-             std::pair{"static const signed char rows[3];", "["},
              std::pair{"const unsigned char rows[3];", "["},
              std::pair{"const int rows[];", "["},
              std::pair{"extern char *rows[2] = {};", "="},
