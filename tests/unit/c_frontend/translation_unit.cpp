@@ -2284,6 +2284,55 @@ void file_pointer_addresses() {
         left->objects[5].entity != right->objects[5].entity, "internal address bases belong to the current owner");
 }
 
+// N3096 §§6.3.2.1, 6.4.5 and 6.6. Decay names the first element
+// without reading it. A named array and an identical literal have distinct bases.
+void static_pointer_decay() {
+  constexpr auto file = "/c23-unit/static-decay.c";
+  constexpr std::string_view text =
+      "extern int numbers[]; const int *first = (numbers); "
+      "static const unsigned short words[2] = {3, 4}; const void *table = words; "
+      R"(static char bytes[] = "A\0B", *named = bytes; char *literal = "A\0B"; )"
+      R"(void f(void) { static const char *local = {"A\0" "B",}; })";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto input = pp::preprocess(text, file);
+  const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                  ast::ItemId{1}, input.region, &arena);
+  check(input.diags.empty() && unit && unit->objects.size() == 7 && unit->functions.size() == 1 &&
+        unit->functions.front().definition, text);
+  if (!unit || unit->objects.size() != 7 || unit->functions.size() != 1 || !unit->functions.front().definition) return;
+  const auto path = in.intern_seq(std::span<const ast::u32>{});
+  const auto address = [&](ast::ConstId base) {
+    return in.intern_value(ast::VLvalue{base, path, 0});
+  };
+  const auto verify = [&](unsigned index, ast::QualType pointee, ast::ConstId base, std::string_view site) {
+    const auto& object = unit->objects[index];
+    check(object.type == ast::pointer_to(in, pointee) && object.initializer &&
+          object.initializer->value == address(base) &&
+          input.region.site(object.initializer->definition_token).offset == text.find(site), text);
+  };
+  using B = ast::Builtin;
+  const auto character = ast::builtin(in, B::char_);
+  const auto entity = [&](unsigned index) { return in.intern_value(ast::VEntity{unit->objects[index].entity}); };
+  verify(1, ast::builtin(in, B::int_, ast::Cv::const_), entity(0), "first");
+  verify(3, ast::builtin(in, B::void_, ast::Cv::const_), entity(2), "table");
+  verify(5, character, entity(4), "named");
+  constexpr std::array<ast::u32, 4> units{'A', 0, 'B', 0};
+  const auto type = ast::array_of(in, target, character, ast::int_value(in, target, target.size_type, units.size()));
+  const auto string = in.intern_value(ast::VString{type, in.intern_seq(std::span<const ast::u32>(units))});
+  verify(6, character, string, "literal");
+  const auto& fn = *unit->functions.front().definition;
+  const auto slots = in.seqs.elements(fn.body.locals);
+  check(slots.size() == 1 && fn.static_locals.size() == 1 && in.ast.is<ast::StaticVar>(slots.front().decl), text);
+  if (slots.size() != 1 || fn.static_locals.size() != 1 || !in.ast.is<ast::StaticVar>(slots.front().decl)) return;
+  const auto [index, token] = fn.static_locals.front();
+  const auto decl = in.ast.get<ast::StaticVar>(slots.front().decl);
+  check(index == 0 && input.region.site(token).offset == text.find("local") &&
+        slots.front().type == ast::pointer_to(in, ast::with_cv(character, ast::Cv::const_)) &&
+        decl.value == address(string) && decl.init.id == ast::NodeId::none, text);
+}
+
 // N3096 §§6.2.4, 6.7.10. Each declaration owns its static storage,
 // even when the complete constant value is shared with a shadowing array.
 void static_local_arrays() {
@@ -4013,6 +4062,7 @@ int main() {
   static_local_objects();
   static_pointer_objects();
   file_pointer_addresses();
+  static_pointer_decay();
   static_local_arrays();
   file_scope_initializers();
   pointer_results();
@@ -5936,6 +5986,10 @@ int main() {
     return problem == c23::TranslationUnitProblem::duplicate_initialized_object;
   });
   for (const auto& [text, token, index] : std::array{
+           std::tuple{"static const unsigned short a[2]; unsigned short *p = a;", "a", 14u},
+           std::tuple{"int a[2]; short *p = a;", "a", 10u},
+           std::tuple{"int a[2]; int *p = a + 1;", "a", 10u},
+           std::tuple{"int a[2], *p = a, *q = p;", "p", 14u},
            std::tuple{"int n; short *p = &n;", "&", 7u},
            std::tuple{"const int n = 3; int *p = &n;", "&", 10u},
            std::tuple{"int *p = &missing;", "missing", 5u},
@@ -6290,6 +6344,11 @@ int main() {
       return has_return_problem(error, c23::IntReturnBodyProblem::nonconstant_static_initializer);
     });
   }
+  // Named array decay at block scope remains outside the static initializer subset.
+  reject.operator()<c23::IntReturnBodyError>(
+      "int a[2]; void f(void) { static int *p = a; }", "a", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::nonconstant_static_initializer);
+  }, 17);
   for (const auto& [text, token, index] : std::array{
            std::tuple{"void f(void) { static int *p = 7; }", "7", 11u},
            std::tuple{"void f(void) { static int *p = {7}; }", "7", 12u},

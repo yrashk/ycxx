@@ -62,21 +62,32 @@ std::optional<ast::ConstId> static_pointer_value(ast::Interners& in, const ast::
       id = builder.get<ast::Paren>(id).operand.id;
     return id;
   };
+  // N3096 §§6.3.2.1/3, 6.4.5, 6.6. Decay points to the first element
+  // of the original array. Keep an entity or literal base for relocation.
+  const auto address = [&](ast::NodeId operand) -> std::optional<ast::ConstId> {
+    const auto object = ungroup(operand);
+    sema::Types types(in, target);
+    sema::Values values(in, types);
+    if (ast::kind_of(object) == ast::Nodes::index_of<ast::DeclRef>())
+      return values.address(expression.type, values.entity(builder.get<ast::DeclRef>(object).entity), 0);
+    if (ast::kind_of(object) == ast::Nodes::index_of<ast::Literal>()) {
+      const auto literal = builder.get<ast::Literal>(object).value;
+      if (in.values.is<ast::VString>(literal)) return values.address(expression.type, literal, 0);
+    }
+    return std::nullopt;
+  };
   auto id = ungroup(expression.node);
   while (ast::kind_of(id) == ast::Nodes::index_of<ast::ImplicitConversion>()) {
     const auto conversion = builder.get<ast::ImplicitConversion>(id);
     if (conversion.conversion == null_pointer) return static_scalar_zero(in, target, expression.type);
+    if (conversion.conversion == array_to_pointer) return address(conversion.operand.id);
     if (conversion.conversion != qualification && conversion.conversion != pointer) return std::nullopt;
     id = ungroup(conversion.operand.id);
   }
   if (ast::kind_of(id) != ast::Nodes::index_of<ast::Unary>()) return std::nullopt;
   const auto unary = builder.get<ast::Unary>(id);
   if (unary.op != ast::UnaryOp::address_of) return std::nullopt;
-  const auto object = ungroup(unary.operand.id);
-  if (ast::kind_of(object) != ast::Nodes::index_of<ast::DeclRef>()) return std::nullopt;
-  sema::Types types(in, target);
-  sema::Values values(in, types);
-  return values.address(expression.type, values.entity(builder.get<ast::DeclRef>(object).entity), 0);
+  return address(unary.operand.id);
 }
 
 bool invalid_constant_operand(IntExpressionProblem problem) {
