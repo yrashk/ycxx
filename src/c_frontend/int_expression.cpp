@@ -643,11 +643,11 @@ private:
 
   Expression array_identifier(ast::NodeId object, ast::QualType type) {
     // A fixed matrix decays to a pointer to its first row. Array cv
-    // resides on the leaf, so only admit unqualified integer matrices.
+    // resides on the leaf (N3096 §6.7.3). Preserve it through decay.
     const sema::Types types(in_, target_);
     const auto element = types.rec(type).inner;
     if (ast::is_array(in_, element)) {
-      if (!admitted_integer_value(in_, types.innermost_array_element(element)))
+      if (!admitted_integer_object(in_, types.innermost_array_element(element)))
         return failure(IntExpressionProblem::unsupported_identifier_operand);
     } else if (!admitted_scalar_object(in_, element)) {
       return failure(IntExpressionProblem::unsupported_identifier_operand);

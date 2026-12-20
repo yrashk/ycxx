@@ -2616,19 +2616,22 @@ void string_element_edits(const ast::Target& target, ast::Compatibility mode) {
 // (#4287). Both the row stride and sizeof depend on the included declaration.
 void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   constexpr auto header = "/c23-matrix/rows.h";
-  const auto setup = [&](pl::Session& session) {
+  constexpr auto mutable_rows =
+      "unsigned long score(unsigned row) {\n#include \"rows.h\"\n"
+      "  return matrix[row][1] + matrix[0][1] + sizeof matrix + sizeof matrix[0];\n}\n";
+  const auto setup = [&](pl::Session& session, const char* body) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
     config.target = &target;
     config.compatibility = mode;
-    session.set_source(tu, "/c23-matrix/read.c",
-        "unsigned long score(unsigned row) {\n#include \"rows.h\"\n"
-        "  return matrix[row][1] + matrix[0][1] + sizeof matrix + sizeof matrix[0];\n}\n",
-        "read.o", {}, config);
+    session.set_source(tu, "/c23-matrix/read.c", body, "read.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
   };
   const auto inspect = [&](pl::Session& session, unsigned width, int last) -> std::optional<ycxx::obj::object> {
     const auto text = std::format("int matrix[2][{}] = {{{{11}}, {{22, {}}}}};\n", width, last);
-    session.db().set<pp::FileContent>(pp::path_id(header), text);
+    edit(session, text);
     const auto& unit = session.get<pl::TuUnit>(tu);
     if (unit.front_failed || !unit.variables.empty() || unit.functions.size() != 1) return std::nullopt;
     const auto& fn = unit.functions.front();
@@ -2666,8 +2669,8 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
     return session.get<pl::Tu>({tu}).object;
   };
   pl::Session warm, cold;
-  setup(warm);
-  setup(cold);
+  setup(warm, mutable_rows);
+  setup(cold, mutable_rows);
   const auto initial = inspect(warm, 3, 33);
   const auto changed = inspect(warm, 3, 47);
   check(initial && changed && initial != changed, "a second-row edit changes only the written cell in the nested lists");
@@ -2675,12 +2678,48 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   check(wider && wider != changed && wider == inspect(cold, 4, 47),
         "growing the row adds a zero to each tail and matches cold indexed reads and sizes");
   const std::string excess = "int matrix[2][2] = {{11}, {22, 23, 47}};\n";
-  warm.db().set<pp::FileContent>(pp::path_id(header), excess);
+  edit(warm, excess);
   const auto& bad = warm.get<pl::TuFront>(tu);
   check(bad.has_errors() && !bad.messages.empty() &&
         bad.messages.front().where.ends_with(std::format("rows.h:1:{}", excess.find("47") + 1)) &&
         !warm.get<pl::Tu>({tu}).object, "the second row overflows despite space in the first row");
   check(initial && inspect(warm, 3, 33) == initial, "repair restores the original nested lists and object");
+
+  // N3096 §§6.3.2.1, 6.5.2.1, 6.7.3, 6.7.6.2 and 6.7.10 (#4320).
+  // Decay of the matrix and decay of a subscripted row both retain const.
+  constexpr auto fixed =
+      "#include \"rows.h\"\n"
+      "int score(unsigned row) {\n"
+      "  const int matrix[2][3] = {{11}, {22, 33}};\n"
+      "  return sample(matrix) + first(matrix[row]);\n"
+      "}\n";
+  const auto qualified = [&](pl::Session& session) -> std::optional<ycxx::obj::object> {
+    edit(session, "int sample(const int a[][3]);\nint first(const int a[3]);\n");
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || !unit.variables.empty()) return std::nullopt;
+    auto& in = session.interners();
+    const auto element = ast::builtin(in, ast::Builtin::int_, ast::Cv::const_);
+    const auto row = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 3));
+    const auto matrix = ast::array_of(in, target, row, ast::int_value(in, target, target.size_type, 2));
+    const auto& fn = unit.functions.front();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 2 || slots[1].type != matrix) return std::nullopt;
+    const auto& ir = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!ir.body || !ycxx::ir::verify(*ir.body) ||
+        std::ranges::count(ir.body->nodes, ycxx::ir::Op::call, &ycxx::ir::Node::op) != 2) return std::nullopt;
+    return session.get<pl::Tu>({tu}).object;
+  };
+  pl::Session fresh;
+  setup(warm, fixed);
+  setup(fresh, fixed);
+  const auto original = qualified(warm);
+  check(original && original == qualified(fresh),
+        "the automatic const matrix supplies both qualified parameters in cold and resident objects");
+  edit(warm, "int sample(int a[][3]);\nint first(const int a[3]);\n");
+  const auto& loss = warm.get<pl::TuFront>(tu);
+  check(loss.has_errors() && !loss.messages.empty() && loss.messages.front().where.ends_with("read.c:4:17") &&
+        !warm.get<pl::Tu>({tu}).object, "dropping const in the header invalidates the matrix argument at the call");
+  check(original && qualified(warm) == original, "restoring the qualified row parameter recovers native output");
 }
 
 // N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1p12 (#4295). YCXX currently

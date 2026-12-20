@@ -411,7 +411,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     auto array_element = element;
     u32 scalar_count = count;
     if (kind(pos) == l_square) {
-      if (!count || is_static || !admitted_integer_value(in, element))
+      if (!count || is_static || !admitted_integer_object(in, element))
         return failure(unsupported_local_declarator, pos);
       std::vector<u32> extents;
       while (kind(pos) == l_square) {
