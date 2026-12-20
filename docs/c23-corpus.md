@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 770 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 374 rejection and 325 execution) and 73
+The [standalone runner][#3502] discovers 778 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 378 rejection and 329 execution) and 75
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 768 distinct fixtures to 98 clause entries. These include
-766 standalone C cases and two multi-source directories,
+The inventory maps 776 distinct fixtures to 98 clause entries. These include
+774 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -125,6 +125,15 @@ They check wide arithmetic, skipped conditional arms, nonpositive or
 noninteger bounds, oversized arrays and excess initializers (N3096 §§6.2.1,
 6.5.3.4, 6.6, 6.7.6.2 and 6.7.10, N3220 §§6.2.1, 6.5.4.4, 6.6, 6.7.7.3
 and 6.7.11).
+
+The [block-scope static array typedef fixtures](../tests/own/c23/static-alias)
+check separate storage across comma declarators and persistent writes across
+calls. The typedef supplies the bound for zero initialization, positional
+lists and ordinary strings. Rejections cover writes to const elements,
+excess values, short bounds and initialization from a parameter. C++ controls
+check first-call initialization and the required string terminator
+(N3096 §§6.2.4, 6.7.3, 6.7.6.2, 6.7.8 and 6.7.10, N3220 §§6.2.4, 6.7.4.1,
+6.7.7.3, 6.7.9 and 6.7.11, C++ [stmt.dcl] and [dcl.init.string]).
 
 The [automatic array fixtures](../tests/own/c23/alias-objects) use array
 typedefs in block and `for` declarations. They check separate storage for

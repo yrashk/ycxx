@@ -287,47 +287,52 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.7.6.2, 6.7.10. Check the target and expansion budget
     // before materializing elements, including a large unwritten tail.
     if (!alias_bound) ++pos;
+    const auto bytes = target[*ast::builtin_of(in, element)].size;
     const auto fits = [&](ast::u64 count) {
       return count && count <= remaining_elements &&
-             ast::array_size_fits(target[*ast::builtin_of(in, element)].size, count, ast::ptrdiff_max_bytes(target));
+             ast::array_size_fits(bytes, count, ast::ptrdiff_max_bytes(target));
     };
-    u32 count = 0;
-    if (alias_bound) {
-      if (!fits(*alias_bound)) return failure(unsupported_local_declarator, name_token);
-      count = u32(*alias_bound);
-    } else if (is_static && kind(pos) == r_square) {
+    const auto bound_at = alias_bound ? name_token : pos;
+    auto fixed_extent = alias_bound;
+    if (!fixed_extent && is_static && kind(pos) == r_square) {
       // Only a string supplies an omitted static bound here. Leave other
       // forms at the closing bracket until list inference is supported.
       const auto init = pos + 2;
       if (kind(pos + 1) != equal || kind(init + (kind(init) == l_brace)) != string_lit)
         return failure(expected_static_array_bound, pos);
-    } else if (is_static) {
+    } else if (!fixed_extent && is_static) {
       // Check the original constant before conversion to size_t. Static
       // tables store constant handles without per-element InitList edges.
-      const auto bound_at = pos;
       pos = initializer_end(tokens, pos, r_square);
       if (kind(pos) != r_square) return failure(expected_static_array_bound_close, pos);
       if (pos == bound_at) return failure(expected_static_array_bound, pos);
       const auto bound = statics->evaluate(std::nullopt, begin + bound_at, begin + pos, LookupTypedef{visible_typedef});
       if (!bound)
         return std::unexpected(IntReturnBodyError{bound.error().token, expected_static_array_bound, bound.error().detail});
-      const auto bytes = target[*ast::builtin_of(in, element)].size;
       const auto size = fixed_array_count(in, target, statics->compatibility, *bound, bytes);
       if (!size) return failure(size.error() == ArrayBoundProblem::nonpositive
                                    ? nonpositive_static_array_bound : static_array_bound_too_large, bound_at);
-      if (!charge_dense_initializer(statics->remaining_table_bytes, *size, bytes))
-        return failure(dense_static_array_initializer_too_large, bound_at);
-      count = u32(*size);
-    } else if (kind(pos) != r_square) {
-      const auto bound_at = pos;
+      fixed_extent = *size;
+    } else if (!fixed_extent && kind(pos) != r_square) {
       const auto bound = constant_prefix(pos, unsupported_local_declarator, unsupported_local_declarator);
       if (!bound) return std::unexpected(bound.error());
       const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
-      const auto bytes = target[*ast::builtin_of(in, element)].size;
       const auto size = fixed_array_count(in, target, mode, *bound, bytes);
-      if (!size || *size > remaining_elements) return failure(unsupported_local_declarator, bound_at);
-      count = u32(*size);
+      if (!size) return failure(unsupported_local_declarator, bound_at);
+      fixed_extent = *size;
     }
+    // A typedef supplies the same checked size as a written bound.
+    // Check the storage budget for each object before narrowing the count.
+    if (fixed_extent) {
+      if (is_static) {
+        if (!std::in_range<u32>(*fixed_extent) ||
+            !charge_dense_initializer(statics->remaining_table_bytes, *fixed_extent, bytes))
+          return failure(dense_static_array_initializer_too_large, bound_at);
+      } else if (!fits(*fixed_extent)) {
+        return failure(unsupported_local_declarator, bound_at);
+      }
+    }
+    u32 count = u32(fixed_extent.value_or(0));
     if (!alias_bound) ++pos;
     // The bound sees any outer typedef until the declarator ends.
     slots.insert_or_assign(local.name, Binding{name_token, index});
@@ -582,7 +587,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // the same element and extent as a written fixed declarator.
       std::optional<ast::u64> alias_bound;
       if (ast::is_array(in, type)) {
-        if (is_static) return failure(unsupported_local_declarator, name_token);
         if (kind(pos) == l_square) return failure(unsupported_local_declarator, pos);
         const auto shape = sema::Types(in, target).rec(type);
         alias_bound = shape.bound;
