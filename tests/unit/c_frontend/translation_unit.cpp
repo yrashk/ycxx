@@ -1617,6 +1617,59 @@ void integer_typedef_casts() {
             read.info.type == integer && in.ast.width(cast.operand.id) == 1, text);
     }
 
+    // N3096 §§6.3.2.3 and 6.5.4. Explicit casts can change pointee
+    // qualification. A typedef still contributes its own written width.
+    struct PointerCast { std::string_view from, written; bool to_const; ast::u32 prefix; };
+    for (const auto& [from, written, to_const, prefix] : std::array{
+             PointerCast{"void", "int *", false, 4}, PointerCast{"const void", "P", false, 3},
+             PointerCast{"void", "const I *", true, 5}, PointerCast{"int", "P", false, 3},
+             PointerCast{"int", "const int *", true, 5}, PointerCast{"const int", "I *", false, 4}}) {
+      const auto text = std::format(
+          "typedef int I; typedef I *P; {}int *f({} *p) {{ return ({})p; }}", to_const ? "const " : "", from, written);
+      const auto tokens = pp::preprocess(session, text, file);
+      const auto parsed = analyze(tokens.region);
+      check(tokens.diags.empty() && parsed && parsed->functions.size() == 1 && parsed->functions[0].definition, text);
+      if (!parsed || parsed->functions.size() != 1 || !parsed->functions[0].definition) continue;
+      const auto& fn = *parsed->functions[0].definition;
+      const auto id = returned_expression(in, fn);
+      const auto cast = in.ast.get<ast::ImplicitConversion>(id);
+      const auto read = in.ast.get<ast::ImplicitConversion>(cast.operand.id);
+      const auto source = ast::builtin(in, from.ends_with("void") ? B::void_ : B::int_,
+                                       from.starts_with("const") ? ast::Cv::const_ : ast::Cv::none);
+      const auto dest = to_const ? ast::with_cv(integer, ast::Cv::const_) : integer;
+      check(in.canonical(cast.info.type) == ast::pointer_to(in, dest) &&
+            cast.info.category == ast::ValueCategory::prvalue &&
+            cast.conversion == (from.ends_with("void") ? K::pointer : K::qualification) &&
+            cast.operand.at == prefix && in.ast.width(id) == prefix + 1 &&
+            tokens.region.site(fn.begin + 2 + prefix).offset == text.rfind("p;"), text);
+      check(read.conversion == K::lvalue_to_rvalue && read.info.type == ast::pointer_to(in, source) &&
+            read.operand.at == 0 && in.ast.get<ast::LocalRef>(read.operand.id).local == 0, text);
+    }
+
+    // Integer zero and a null void pointer reach the same destination
+    // through different conversions. Neither typed result is a null pointer constant.
+    constexpr std::string_view nulls =
+        "typedef int *P; int *direct(void) { return (P)0; } int *nested(void) { return (int *)(void *)0; }";
+    const auto null_input = pp::preprocess(session, nulls, file);
+    const auto casts = analyze(null_input.region);
+    check(null_input.diags.empty() && casts && casts->functions.size() == 2 &&
+          casts->functions[0].definition && casts->functions[1].definition, nulls);
+    if (casts && casts->functions.size() == 2 && casts->functions[0].definition && casts->functions[1].definition) {
+      const auto direct = returned_expression(in, *casts->functions[0].definition);
+      const auto nested = returned_expression(in, *casts->functions[1].definition);
+      const auto pointer = ast::pointer_to(in, integer);
+      const auto zero = in.ast.get<ast::ImplicitConversion>(direct);
+      const auto outer = in.ast.get<ast::ImplicitConversion>(nested);
+      const auto inner = in.ast.get<ast::ImplicitConversion>(outer.operand.id);
+      check(in.canonical(zero.info.type) == pointer && zero.conversion == K::null_pointer &&
+            zero.operand.at == 3 && in.ast.width(direct) == 4 &&
+            in.ast.get<ast::Literal>(zero.operand.id).value == ast::int_value(in, target, integer, 0), nulls);
+      check(outer.info.type == pointer && outer.conversion == K::pointer &&
+            outer.operand.at == 4 && in.ast.width(nested) == 9 &&
+            inner.info.type == ast::pointer_to(in, ast::builtin(in, B::void_)) &&
+            inner.conversion == K::null_pointer && inner.operand.at == 4 && inner.operand.id == zero.operand.id, nulls);
+    }
+
     constexpr std::string_view scopes =
         "typedef unsigned char T; int param(int T) { return (T) + 7; } "
         "int local(void) { { int T = 4; int x = (T) + 7; } return (T) + 7; }";
@@ -1644,16 +1697,21 @@ void integer_typedef_casts() {
             "leaving the block restores the cast of unary plus");
     }
 
-    const auto reject = [&](std::string_view text, std::string_view token) {
+    using Problem = c23::IntExpressionProblem;
+    const auto reject = [&](std::string_view text, std::string_view token,
+                            Problem reason = Problem::unsupported_body_int_cast_type) {
       const auto source = pp::preprocess(session, text, file);
       const auto invalid = analyze(source.region);
       const auto* error = invalid ? nullptr : std::get_if<c23::IntReturnBodyError>(&invalid.error().failure);
-      check(source.diags.empty() && error &&
-            has_return_problem(*error, c23::IntExpressionProblem::unsupported_body_int_cast_type) &&
+      check(source.diags.empty() && error && has_return_problem(*error, reason) &&
             invalid.error().at.item == item && error->token == invalid.error().at.offset &&
             source.region.site(error->token).offset == text.rfind(token), text);
     };
-    reject("typedef int *P; int f(void) { return (P)0; }", "P");
+    reject("typedef int *P; int f(void) { return (P)0; }", "(P)", Problem::unsupported_identifier_operand);
+    reject("typedef int *P; int *f(short *q) { return (P)q; }", "q;");
+    reject("int *f(unsigned int *q) { return (int *)q; }", "q;");
+    reject("int *f(int n, int *p) { return n ? p : (char *)0; }", "?",
+           c23::IntExpressionProblem::invalid_pointer_conditional);
     reject("typedef float Real; int f(void) { return (Real)1; }", "Real");
     reject("typedef short T; int f(void) { return (T int)1; }", "int");
   }
@@ -5839,8 +5897,11 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(volatile int) { return 1; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_parameter_type);
   }, 3);
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return (int)p; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_body_int_cast_type);
+  }, 12);
   for (const auto text : {"int f(int *p) { return 2 * p; }", "int f(int *p) { return p << 2; }",
-                          "int f(int *p) { return 2 >> p; }", "int f(int *p) { return (int)p; }"}) {
+                          "int f(int *p) { return 2 >> p; }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
       return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
     });

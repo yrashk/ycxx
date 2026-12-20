@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 795 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 386 rejection and 338 execution) and 79
+The [standalone runner][#3502] discovers 802 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 389 rejection and 342 execution) and 81
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 793 distinct fixtures to 98 clause entries. These include
-791 standalone C cases and two multi-source directories,
+The inventory maps 800 distinct fixtures to 98 clause entries. These include
+798 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -248,6 +248,16 @@ both `b += p` and `b -= p` (N3096 §6.5.16.2p1, N3220 §6.5.17.3p1).
 GCC and Clang accept `b += p`, so that rejection is an expected failure
 on both peers. The [native peer test](../tests/daemon/c23_native_peers.py)
 checks this extension and single evaluation of the indexed left operand.
+
+The [typed pointer cast fixtures](../tests/own/c23/typed-pointer-casts)
+restore pointers to integer objects from void pointers, including through
+typedefs. They check single evaluation, explicit qualifier changes and null
+pointers formed from constant zero or `nullptr`. Rejections cover implicit
+qualifier loss and incompatible uses of typed null pointers. C++ controls
+check explicit and implicit conversions from void pointers
+(N3096 §§6.3.2.3, 6.5.4, 6.5.15, 6.5.16.1, 6.7.8 and 6.8.6.4,
+N3220 §§6.3.2.3, 6.5.5, 6.5.16, 6.5.17.2, 6.7.9 and 6.8.7.5,
+C++ [conv.ptr], [expr.static.cast] and [expr.const.cast]).
 
 The [void pointer cast fixtures](../tests/own/c23/void-pointer-casts) check
 address preservation and single evaluation of nested calls. An explicit cast
