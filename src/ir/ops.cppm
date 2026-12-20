@@ -113,6 +113,7 @@ export enum class Flag : std::uint8_t {
   bit_cast_padding,
   in_place,  // throw_ throws the object exc.alloc made, not a staged copy
   catch_all,  // eh.match of catch (...)
+  nonnegative_lhs,  // shl requires the left operand, interpreted as signed, to be nonnegative
 };
 export using Flags = std::uint32_t;  // one bit per `Flag`
 export constexpr Flags bit(Flag f) { return Flags(1u << std::to_underlying(f)); }
@@ -204,7 +205,7 @@ export enum class Op : std::uint16_t {
   udiv [[=pinned({V, V}, {V}).accepts({exact})]],
   srem [[=pinned({V, V}, {V})]],
   urem [[=pinned({V, V}, {V})]],
-  shl [[=pure({V, V}, {V}).accepts({nsw, nuw})]],
+  shl [[=pure({V, V}, {V}).accepts({nsw, nuw, nonnegative_lhs})]],
   lshr [[=pure({V, V}, {V}).accepts({exact})]],
   ashr [[=pure({V, V}, {V}).accepts({exact})]],
   and_ [[=pure({V, V}, {V}).with({commutative})]],
