@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 941 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 458 rejection and 409 execution) and 110
+The [standalone runner][#3502] discovers 950 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 462 rejection and 414 execution) and 112
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 939 distinct fixtures to 99 clause entries. These include
-937 standalone C cases and two multi-source directories,
+The inventory maps 948 distinct fixtures to 99 clause entries. These include
+946 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -110,6 +110,16 @@ compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+The [array typedef lists](../tests/own/c23/array-alias-lists) mix scalar,
+pointer and fixed array names at file and block scope. Later bounds can
+use earlier names. An inner typedef can use the outer type in its own
+bound before hiding it. Cases check restoration after the block, equivalent
+redeclarations and initialization through the aliases. Rejections cover
+conflicting bounds, negative sizes, name collisions and premature use.
+C++ controls check same-list bounds and incompatible redeclarations
+(N3096 §§6.2.1, 6.7, 6.7.6.2, 6.7.8 and 6.7.10, N3220 §§6.2.1, 6.7.1,
+6.7.7.3, 6.7.9 and 6.7.11, C++ [dcl.typedef]).
 
 The [fixed array typedef fixtures](../tests/own/c23/array-alias) check
 file-scope declarations with literal and conditional bounds. They verify

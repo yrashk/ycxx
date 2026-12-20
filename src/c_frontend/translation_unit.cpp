@@ -434,10 +434,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A typedef introduces a synonym in the ordinary identifier namespace
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
       // Each comma starts another declarator over the original
-      // specifiers. A star and its qualifiers belong to that alias alone.
-      const auto first_alias = pos;
+      // specifiers. Pointer qualifiers and bounds apply to that alias alone.
       for (;;) {
-        const bool first = pos == first_alias;
         auto alias_type = **type;
         if (!pointer_declarator(in, alias_type, tokens, pos) || kind(pos) == l_paren || kind(pos) == l_square)
           return failure(pos, unsupported_typedef_declarator);
@@ -446,14 +444,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto name = name_at(name_token);
         const bool array = kind(pos) == l_square;
         if (array) {
-          if (!first)
-            return failure(pos, unsupported_typedef_declarator);
           if (!admitted_integer_value(in, ast::without_cv(in.canonical(alias_type))))
             return failure(pos, unsupported_array_typedef_element);
           const auto fixed = fixed_array(alias_type, pos, true);
           if (!fixed) return std::unexpected(fixed.error());
           alias_type = *fixed;
-          if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
         }
         if (!declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
         if (const auto function = functions.lookup(name))

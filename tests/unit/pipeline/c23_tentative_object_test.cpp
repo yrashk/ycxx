@@ -952,6 +952,65 @@ void aliased_object() {
         object->symbols.front().defined(), "a tentative definition through an alias publishes one plain int object");
 }
 
+// N3096 §§6.2.1, 6.7, 6.7.6.2, 6.7.8 and 6.7.10 (#4290).
+// Each later bound depends on a name introduced earlier in the same list.
+void array_alias_list_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto header = "/c23-alias-list/width.h";
+  constexpr auto body =
+      "#include \"width.h\"\n"
+      "Row cells = {7, 9};\n"
+      "unsigned long extent(void) {\n"
+      "  typedef short Base[sizeof(Row) / sizeof(Unit)], *Ptr, Local[sizeof(Base) / sizeof(short)];\n"
+      "  Local copy = {11};\n"
+      "  return sizeof copy + copy[0];\n"
+      "}\n";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-alias-list/width.c", body, "width.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, unsigned count) {
+    session.db().set<pp::FileContent>(pp::path_id(header),
+        std::format("typedef int Base[{}], Unit, *Link, Row[sizeof(Base) / sizeof(Unit)];\n", count));
+  };
+  const auto inspect = [&](pl::Session& session, unsigned count) -> std::optional<ycxx::obj::object> {
+    edit(session, count);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.variables.size() != 1 || unit.functions.size() != 1 ||
+        !object || count < 2) return std::nullopt;
+    auto& in = session.interners();
+    const auto bound = ast::int_value(in, target, target.size_type, count);
+    const auto array = [&](ast::Builtin kind) { return ast::array_of(in, target, ast::builtin(in, kind), bound); };
+    const auto locals = in.seqs.elements(unit.functions.front().body.locals);
+    if (in.canonical(unit.variables.front().type) != array(ast::Builtin::int_) || locals.size() != 1 ||
+        in.canonical(locals.front().type) != array(ast::Builtin::short_)) return std::nullopt;
+    const auto name = target.object_format == ast::ObjectFormat::elf ? "cells" : "_cells";
+    const auto symbol = std::ranges::find(object->symbols, std::string_view(name), &ycxx::obj::symbol::name_view);
+    if (symbol == object->symbols.end() || !symbol->section || *symbol->section >= object->sections.size())
+      return std::nullopt;
+    std::vector<std::uint8_t> bytes(4 * count);
+    bytes[0] = 7;
+    bytes[4] = 9;
+    if (object->sections[*symbol->section].bytes != bytes) return std::nullopt;
+    return object;
+  };
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto initial = inspect(warm, 2);
+  const auto changed = inspect(warm, 5);
+  check(initial && changed && initial != changed && changed == inspect(cold, 5),
+        "a header edit resizes both array objects using the visible file and shadowing block aliases");
+  edit(warm, 1);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().where.ends_with("width.c:2:17") &&
+        !warm.get<pl::Tu>({tu}).object, "a shrunken alias invalidates the excess initializer in the consumer");
+  check(initial && inspect(warm, 2) == initial, "repair restores both array types and the original object");
+}
+
 // N3096 §§6.2.1, 6.2.2, 6.3.2.1 and 6.5.1. Resolve each reference
 // at its point of use, including declarations contributed by a header.
 void visible_global_reads() {
@@ -3089,6 +3148,7 @@ int main() {
       static_pointer_initializers(*target, mode);
       nested_pointer_edits(*target, mode);
       matrix_edits(*target, mode);
+      array_alias_list_edits(*target, mode);
       nested_file_addresses(*target, mode);
       for (const bool block : {false, true}) {
         file_address_initializers(*target, mode, false, block);
