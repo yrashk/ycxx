@@ -146,7 +146,8 @@ struct IntCallContext {
 };
 
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
-bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
+// One past the full phase-5 run, including continued source tokens.
+std::optional<ast::u32> ordinary_string_end(const pp::Region& region, ast::u32 at);
 // Unqualified integer values shared by parameters, results and scalar locals.
 bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
 // Ordinary integer storage can also carry const, but no volatile accesses.
@@ -180,6 +181,19 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target,
     const pp::Region& region, ast::u32 begin, ast::u32 end, ResolveIntLocal resolve,
     const IntCallContext& calls, ExpressionUse use);
+
+inline constexpr ast::u32 max_fixed_array_rank = 32;
+
+// Check a typed integer constant before conversion to size_t.
+enum class ArrayBoundProblem { nonpositive, too_large };
+std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
+    const ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+    ast::ConstId bound, ast::u64 element_bytes);
+
+// Check and evaluate a draft integer operand without consuming its enclosing expression.
+std::expected<ast::ConstId, sema::PredicateError> checked_integer_operand(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+    ast::Builder& builder, IntExpression value, ast::Loc begin);
 
 // Convert a checked integer constant expression to its destination before
 // evaluation. The location is the first token of the expression in its TU.

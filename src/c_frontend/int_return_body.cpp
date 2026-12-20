@@ -16,21 +16,6 @@ import ycxx.stack;
 
 namespace ycxx::c23 {
 
-std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
-    const ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
-    ast::ConstId bound, ast::u64 element_bytes) {
-  // N3096 §6.7.6.2. A negative signed value and unsigned negation
-  // can have identical low bits but different validity as extents.
-  const auto& value = in.values.get<ast::VInt>(bound);
-  const auto size = value.bits;
-  const auto type = value.type;
-  if (ast::wide::is_zero(size) || (ast::is_signed(target, *ast::builtin_of(in, type)) && ast::is_negative(size)))
-    return std::unexpected(ArrayBoundProblem::nonpositive);
-  if (size.hi || !ast::array_size_fits(element_bytes, size.lo, ast::max_array_bytes(target, mode)))
-    return std::unexpected(ArrayBoundProblem::too_large);
-  return size.lo;
-}
-
 bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 image_bytes_per_element) {
   const auto cost = 2 * sizeof(ast::ConstId) + image_bytes_per_element;
   if (!ast::array_size_fits(cost, count, remaining)) return false;
@@ -191,8 +176,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (hides_file_object(name) || !lookup_object) return std::nullopt;
       return (*lookup_object)(name);
     };
-    IntCallContext scope{.lookup_typedef = visible_typedef, .compatibility = statics->compatibility};
-    if (destination && ast::is_pointer(in, *destination)) scope.lookup_object = LookupIntObject{visible_object};
+    IntCallContext scope{.lookup_typedef = visible_typedef, .lookup_object = visible_object,
+                         .compatibility = statics->compatibility};
+    // N3096 §§6.5.3.4, 6.6. Even an address offset may use sizeof
+    // on a local. No runtime resolver is supplied for evaluated reads.
+    scope.locals = locals;
+    scope.find_slot = find_local;
     return statics->evaluate(destination, begin + first, begin + end, scope);
   };
   // A declaration may relocate locals. Borrow the current span only for
@@ -373,7 +362,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // before binding the name. Form array types from the inside out.
     // The scalar budget covers uninitialized storage too. A separate
     // rank limit bounds recursion and edges even for extents of one.
-    constexpr u32 max_rank = 32;
     auto array_element = element;
     u32 scalar_count = count;
     if (kind(pos) == l_square) {
@@ -381,7 +369,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return failure(unsupported_local_declarator, pos);
       std::vector<u32> extents;
       while (kind(pos) == l_square) {
-        if (extents.size() == max_rank - 1) return failure(unsupported_local_declarator, pos);
+        if (extents.size() == max_fixed_array_rank - 1) return failure(unsupported_local_declarator, pos);
         const auto at = ++pos;
         const auto size = block_extent(pos, bytes * scalar_count);
         if (!size) return std::unexpected(size.error());
@@ -459,16 +447,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return Initializer{type, list, init};
       };
       if (braced) ++pos;
-      // In a pointer list the literal instead initializes a single slot
-      // by array-to-pointer conversion (N3096 §6.3.2.1/3).
-      if (kind(pos) == string_lit && !ast::is_pointer(in, element)) {
+      // N3096 §§6.5.2.1, 6.7.10/15. In an automatic list only a
+      // complete string clause initializes a whole character array.
+      // Otherwise parse the expression and convert it to one element.
+      const auto destination = ast::builtin_of(in, value_type);
+      const bool character = destination && sema::ordinary_string_element(*destination);
+      const auto string_end = ordinary_string_end(region, begin + pos);
+      const auto after = string_end ? kind(*string_end - begin) : eof;
+      if (kind(pos) == string_lit && !ast::is_pointer(in, element) &&
+          (!string_end || is_static || !braced || (character && (after == r_brace || after == comma)))) {
         // N3096 §6.7.10. Initialize independent elements from the decoded
         // run, including embedded zeros. An exact fit omits only the final
         // null, unlike C++ [dcl.init.string].
         const auto start = pos;
-        const auto destination = ast::builtin_of(in, value_type);
-        if (!destination || !sema::ordinary_string_element(*destination) || !ordinary_string_literal(region, begin + pos))
-          return failure(unsupported_local_initializer, pos);
+        if (!character || !string_end) return failure(unsupported_local_initializer, pos);
         const auto& units = region.literal(tokens[pos]).units;
         const auto length = units.size();
         if (!count && is_static) {
@@ -484,8 +476,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto copied = sema::string_initializer_count(length + 1, count ? count : length + 1,
                                                            sema::StringTerminator::if_room);
         if (!copied) return failure(unsupported_local_initializer, pos);
-        ++pos;
-        while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued)) ++pos;
+        pos = *string_end - begin;
         if (is_static) {
           if (braced) {
             if (kind(pos) == comma) ++pos;

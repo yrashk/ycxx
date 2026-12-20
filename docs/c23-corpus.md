@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 986 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 479 rejection and 433 execution) and 120
+The [standalone runner][#3502] discovers 1034 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 502 rejection and 458 execution) and 130
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 984 distinct fixtures to 100 clause entries. These include
-982 standalone C cases and two multi-source directories,
+The inventory maps 1032 distinct fixtures to 100 clause entries. These include
+1030 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -334,6 +334,17 @@ conversion and the const elements of a string literal
 N3220 §§6.2.1–2, 6.2.4, 6.3.2.1, 6.4.5, 6.5.17.2, 6.6, 6.7.11 and 6.9.3,
 C++ [conv.array] and [lex.string]).
 
+The [static address offset fixtures](../tests/own/c23/address-offsets)
+form pointers into arrays and strings by addition and by taking the address
+of an element. They step back from one-past pointers to scalars and arrays,
+advance a block-static cursor across calls and write into an array supplied
+by C++. Rejections cover offsets read from variables or parameters, a stored
+pointer read and qualifier loss. C++ controls check pointer arithmetic,
+element addresses and qualifier loss (N3096 §§6.2.2, 6.2.4, 6.3.2.1, 6.4.5,
+6.5.2.1, 6.5.3.2, 6.5.6, 6.5.16.1, 6.6 and 6.7.10, N3220 §§6.2.2,
+6.2.4, 6.3.2.1, 6.4.5, 6.5.3.2, 6.5.4.2, 6.5.7, 6.5.17.2, 6.6 and 6.7.11,
+C++ [expr.add], [expr.unary.op], [dcl.link] and [conv.qual]).
+
 The [block-scope address fixtures](../tests/own/c23/block-address)
 initialize static pointers from file-scope integers and arrays. They check
 persistent updates, writes to objects supplied by a C++ provider and the
@@ -494,6 +505,26 @@ determines the type of the comma expression. A static assertion rejects an
 evaluated comma in C and a C++ control accepts it (N3096 §§6.5.13–15,
 6.5.17 and 6.6, N3220 §§6.5.14–16, 6.5.18 and 6.6).
 
+The [array type size fixtures](../tests/own/c23/sizeof-arrays) check
+`sizeof` on fixed arrays with multiple dimensions, computed bounds,
+pointer elements and typedef names. A block-static pointer uses the size
+of a local array as an offset into file storage. Rejections cover an
+incomplete type, nonpositive bounds, a runtime offset and an address
+into an automatic array. C++ controls check complete and incomplete
+array types (N3096 §§6.2.1, 6.5.3.4, 6.6, 6.7.6.2, 6.7.7–8 and 6.7.10,
+N3220 §§6.2.1, 6.5.4.4, 6.6, 6.7.7.3, 6.7.8–9 and 6.7.11,
+C++ [expr.sizeof] and [dcl.array]).
+
+The [block-static size fixtures](../tests/own/c23/static-sizeof) use
+`sizeof` on visible file objects, automatic arrays and parameters in
+bounds and initializers. A bound sees an outer name before the new
+declarator ends. The initializer can then use the new object’s own size.
+Rejections cover missing names, incomplete arrays, evaluated reads and
+automatic addresses. C++ controls check array size and first-call
+initialization (N3096 §§6.2.1, 6.5.3.4, 6.6, 6.7.6.2 and 6.7.10,
+N3220 §§6.2.1, 6.5.4.4, 6.6, 6.7.7.3 and 6.7.11,
+C++ [expr.sizeof] and [stmt.dcl]).
+
 The [initializer scope fixtures](../tests/own/c23/initializer-scope) check
 which names a file-scope initializer can use in casts and `sizeof`.
 An object can supply its own size. An incomplete array can supply its
@@ -541,6 +572,17 @@ C++ controls check writes and narrowing from 256 to `bool` (N3096 §§6.2.5,
 6.2.7, 6.3.1.2–3, 6.7.6.2, 6.7.8, 6.7.10 and 6.9.2, N3220 §§6.2.5, 6.2.7,
 6.3.1.2–3, 6.7.7.3, 6.7.9, 6.7.11 and 6.9.3, C++ [dcl.init.list]).
 
+The [internal const array fixtures](../tests/own/c23/const-file-arrays)
+check inferred and inherited bounds, empty and partial initialization,
+integer conversions and the bytes of ordinary strings in character arrays.
+A C++ provider exports a separate array with the same name. Rejections
+cover writes, qualifier loss on decay, an incomplete tentative definition
+and initializers that exceed the bound. C++ controls check inferred bounds,
+zero filling and rejection of writes (N3096 §§6.2.1–2, 6.2.7, 6.3.1.2–3,
+6.3.2.1, 6.4.5, 6.5.16, 6.7.6.2, 6.7.10 and 6.9.2, N3220 §§6.2.1–2,
+6.2.7, 6.3.1.2–3, 6.3.2.1, 6.4.5, 6.5.17.2, 6.7.7.3, 6.7.11 and 6.9.3,
+C++ [dcl.init.aggr], [dcl.init.string], [expr.assign] and [dcl.link]).
+
 The [internal array fixtures](../tests/own/c23/internal-arrays) check that
 a later `extern` declaration retains internal linkage. A C program writes to
 its own array and to a separately compiled C++ array with the same name.
@@ -582,6 +624,16 @@ assume eight-bit bytes. Rejections cover short bounds, extra initializers,
 wide strings and writes to const elements. C++ controls check persistence
 and the required terminator (N3096 §§6.2.4, 6.4.5, 6.5.16 and 6.7.10,
 N3220 §§6.2.4, 6.4.5, 6.5.17.1 and 6.7.11, C++ [dcl.init.string]).
+
+The [string element fixtures](../tests/own/c23/string-elements) distinguish
+whole character array initialization from subscripting a string to initialize
+one element. They check concatenation, inferred bounds, pointer elements
+and a runtime index that increments once. Rejections cover a pointer index,
+a character value used as a pointer, a runtime index in a static initializer
+and an overlong string. C++ controls exercise indexing and require space for
+the terminator (N3096 §§6.3.2.1, 6.4.5, 6.5.2.1, 6.6 and 6.7.10,
+N3220 §§6.3.2.1, 6.4.5, 6.5.3.2, 6.6 and 6.7.11, C++ [expr.sub] and
+[dcl.init.string]).
 
 The [byte string fixtures](../tests/own/c23/byte-strings) initialize
 automatic `signed char` and `unsigned char` arrays from ordinary strings.
@@ -1062,3 +1114,38 @@ Native C and C/C++ mixed linking, peer objects and hosted target integration are
 tracked in [#3419](https://github.com/yrashk/ycxx/issues/3419) and
 [#3424](https://github.com/yrashk/ycxx/issues/3424). Resident edits, traces and
 cache isolation are tracked in [#3417](https://github.com/yrashk/ycxx/issues/3417).
+
+## Reproduce the freestanding sweep
+
+From a full checkout with a built compiler, choose a new report filename.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_freestanding.py build/bin/ycxx sweep.json.gz
+```
+
+The runner checks syntax for C acceptance, rejection and execution fixtures.
+It also emits and checks target objects for execution fixtures. It compares
+cold and resident results on Linux x86-64, Linux AArch64 and Darwin arm64 in
+spec, gcc and clang profiles. It does not run target code. Use the hosted
+driver separately for execution, preprocessing, peer units and C++ controls.
+
+The gzip JSON report lists SHA-256 hashes under `inputs`, relative to
+`tests/`. The runner checks literal quoted includes recursively before
+compiling and checks staged bytes again afterwards. Missing companions
+stop the run. System includes depend on the selected compiler resources
+and sysroot. An unavailable header counts under `infrastructure` and
+cannot contribute to `identical`. The runner also excludes timeouts,
+abnormal exits and failures without a located error from agreement.
+
+Each target and profile has separate `own` and `wg14` stage totals.
+`attempted` counts pairs. `identical` includes equal compiler failures.
+`both` requires equal results that meet the stage expectation. Rejections
+use the driver's exact set of marked files, lines and any marked columns.
+Inspect the recorded diagnostics for cause before making a language claim.
+For example, rejecting an unsupported type on the line that tests a width
+limit cannot demonstrate a correct width check.
+
+Require `complete` and an empty `daemon_failures` list before using the
+report. Any failed expectation, unavailable input or difference returns
+a nonzero exit, even when the matrix finished. The policy stage includes
+controls for removing, modifying and restoring companion files.

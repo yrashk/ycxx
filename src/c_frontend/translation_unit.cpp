@@ -50,44 +50,117 @@ std::string_view generic_diagnostic(IntExpressionProblem problem) {
   }
 }
 
-// N3096 §§6.3.2.3, 6.5.3.2, 6.6 and 6.7.10. The expression analyzer
-// checks pointer conversions and proves null constants. A direct & of a
-// file object identifies storage without reading its value. In particular,
-// never look through a pointer load, even from a const pointer object.
-std::optional<ast::ConstId> static_pointer_value(ast::Interners& in, const ast::Target& target,
-                                                 ast::Builder& builder, IntExpression expression) {
+// N3096 §§6.3.2.1, 6.5.3.2, 6.5.6, 6.6, 6.7.10. Keep the symbolic
+// object or literal for relocation. Do not fetch even a const pointer
+// object or manufacture interpreter storage for an external definition.
+std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+    ast::Builder& builder, IntExpression expression, ast::Loc begin) {
   using enum ast::ConversionKind;
-  const auto ungroup = [&](ast::NodeId id) {
-    while (ast::kind_of(id) == ast::Nodes::index_of<ast::Paren>())
-      id = builder.get<ast::Paren>(id).operand.id;
-    return id;
+  const auto unsupported = std::unexpected(IntReturnBodyError{
+      begin.offset, IntExpressionProblem::unsupported_pointer_assignment});
+  const auto error = [](ast::u32 token, std::string detail) {
+    return std::unexpected(IntReturnBodyError{token, IntReturnBodyProblem::nonconstant_address_initializer,
+                                              std::move(detail)});
   };
-  // N3096 §§6.3.2.1/3, 6.4.5, 6.6. Decay points to the first element
-  // of the original array. Keep an entity or literal base for relocation.
-  const auto address = [&](ast::NodeId operand) -> std::optional<ast::ConstId> {
-    const auto object = ungroup(operand);
-    sema::Types types(in, target);
-    sema::Values values(in, types);
-    if (ast::kind_of(object) == ast::Nodes::index_of<ast::DeclRef>())
-      return values.address(expression.type, values.entity(builder.get<ast::DeclRef>(object).entity), 0);
-    if (ast::kind_of(object) == ast::Nodes::index_of<ast::Literal>()) {
-      const auto literal = builder.get<ast::Literal>(object).value;
-      if (in.values.is<ast::VString>(literal)) return values.address(expression.type, literal, 0);
+  const auto type_of = [&](ast::NodeId id) {
+    return ast::dispatch<ast::Nodes>(ast::kind_of(id), [&]<class T>(std::type_identity<T>) -> ast::QualType {
+      if constexpr (requires(T node) { node.info.type; }) return builder.get<T>(id).info.type;
+      else return {};
+    });
+  };
+  struct Step {
+    IntExpression amount;
+    ast::u32 at;
+    ast::QualType element;
+    bool subtract;
+  };
+  std::vector<Step> steps;
+  ast::Child cursor{expression.node, begin.offset};
+  const auto descend = [&](ast::Child child) { cursor = {child.id, cursor.at + child.at}; };
+  const auto ungroup = [&] {
+    while (ast::kind_of(cursor.id) == ast::Nodes::index_of<ast::Paren>())
+      descend(builder.get<ast::Paren>(cursor.id).operand);
+  };
+  for (;;) {
+    ungroup();
+    const auto id = cursor.id;
+    if (ast::kind_of(id) == ast::Nodes::index_of<ast::ImplicitConversion>()) {
+      const auto conversion = builder.get<ast::ImplicitConversion>(id);
+      if (conversion.conversion == null_pointer) {
+        if (!steps.empty()) return error(steps.back().at, "arithmetic on a null pointer");
+        return static_scalar_zero(in, target, expression.type);
+      }
+      descend(conversion.operand);
+      if (conversion.conversion == array_to_pointer) break;
+      if (conversion.conversion != qualification && conversion.conversion != pointer) return unsupported;
+    } else if (ast::kind_of(id) == ast::Nodes::index_of<ast::Unary>()) {
+      const auto unary = builder.get<ast::Unary>(id);
+      if (unary.op != ast::UnaryOp::address_of) return unsupported;
+      descend(unary.operand);
+      ungroup();
+      // &*p cancels. In &a[i] the underlying addition still takes place.
+      if (ast::kind_of(cursor.id) != ast::Nodes::index_of<ast::Unary>()) break;
+      const auto operand = builder.get<ast::Unary>(cursor.id);
+      if (operand.op != ast::UnaryOp::deref) return unsupported;
+      descend(operand.operand);
+    } else if (ast::kind_of(id) == ast::Nodes::index_of<ast::Binary>()) {
+      const auto binary = builder.get<ast::Binary>(id);
+      const bool subtract = binary.op == ast::BinaryOp::sub;
+      if ((!subtract && binary.op != ast::BinaryOp::add) || !ast::is_pointer(in, binary.info.type))
+        return unsupported;
+      const bool left = ast::is_pointer(in, type_of(binary.lhs.id));
+      const auto amount = left ? binary.rhs : binary.lhs;
+      steps.push_back({{amount.id, type_of(amount.id)}, cursor.at + amount.at,
+                       ast::pointee_of(in, binary.info.type), subtract});
+      descend(left ? binary.lhs : binary.rhs);
+    } else {
+      return unsupported;
     }
-    return std::nullopt;
-  };
-  auto id = ungroup(expression.node);
-  while (ast::kind_of(id) == ast::Nodes::index_of<ast::ImplicitConversion>()) {
-    const auto conversion = builder.get<ast::ImplicitConversion>(id);
-    if (conversion.conversion == null_pointer) return static_scalar_zero(in, target, expression.type);
-    if (conversion.conversion == array_to_pointer) return address(conversion.operand.id);
-    if (conversion.conversion != qualification && conversion.conversion != pointer) return std::nullopt;
-    id = ungroup(conversion.operand.id);
   }
-  if (ast::kind_of(id) != ast::Nodes::index_of<ast::Unary>()) return std::nullopt;
-  const auto unary = builder.get<ast::Unary>(id);
-  if (unary.op != ast::UnaryOp::address_of) return std::nullopt;
-  return address(unary.operand.id);
+  ungroup();
+  sema::Types types(in, target);
+  sema::Values values(in, types);
+  ast::ConstId base;
+  if (ast::kind_of(cursor.id) == ast::Nodes::index_of<ast::DeclRef>()) {
+    base = values.entity(builder.get<ast::DeclRef>(cursor.id).entity);
+  } else if (ast::kind_of(cursor.id) == ast::Nodes::index_of<ast::Literal>()) {
+    base = builder.get<ast::Literal>(cursor.id).value;
+    if (!in.values.is<ast::VString>(base)) return unsupported;
+  } else {
+    return unsupported;
+  }
+  if (steps.empty()) return values.address(expression.type, base, 0);
+
+  // Check each move, including intermediate one-past positions. Ordinary
+  // promoted offsets fit the shared wide arithmetic without narrowing or
+  // negating the signed minimum. Scalars act as arrays of one (§6.5.6/8).
+  const auto type = type_of(cursor.id);
+  const auto object = types.rec(type);
+  const bool array = object.kind == sema::TypeKind::array;
+  const auto element = array ? object.inner : type;
+  const auto layout = sema::scalar_placement(target, types.rec(element));
+  if (!layout) return unsupported;
+  ast::u64 index = 0;
+  for (const auto& step : std::views::reverse(steps)) {
+    if (ast::without_cv(in.canonical(element)) != ast::without_cv(in.canonical(step.element))) return unsupported;
+    auto value = checked_integer_operand(in, target, mode, builder, step.amount, {begin.item, step.at});
+    if (!value) return error(value.error().where.offset, std::move(value.error().message));
+    const auto by = ast::int_bits(in, *value);
+    if (array && object.bound_value == ast::ConstId::none && !ast::wide::is_zero(by))
+      return error(step.at, "unsupported nonzero offset with unknown array bound");
+    const auto next = step.subtract ? ast::wide::sub(ast::bits_of(index), by)
+                                    : ast::wide::add(ast::bits_of(index), by);
+    if (next.hi || next.lo > (array ? object.bound : 1))
+      return error(step.at, "pointer moves outside the object and its one-past position");
+    index = next.lo;
+  }
+  if (!std::in_range<ast::u32>(index)) return error(steps.front().at, "unsupported array path index");
+  const auto placement = ast::array_placed(*layout, index, ast::ptrdiff_max_bytes(target));
+  if (placement.overflow) return error(steps.front().at, "address offset exceeds target limit");
+  const ast::u32 path = static_cast<ast::u32>(index);
+  return values.address(expression.type, base, static_cast<std::int64_t>(placement.size),
+                        std::span<const ast::u32>(&path, array ? 1 : 0));
 }
 
 bool invalid_constant_operand(IntExpressionProblem problem) {
@@ -136,10 +209,10 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
   const lex::Literal* message = nullptr;
   if (kind(pos) == comma) {
     ++pos;
-    if (!ordinary_string_literal(region, pos)) return fail(pos, unsupported_assertion_message);
+    const auto end = ordinary_string_end(region, pos);
+    if (!end) return fail(pos, unsupported_assertion_message);
     message = &region.literal(region.tokens[pos]);
-    ++pos;
-    while (kind(pos) == string_lit && (region.tokens[pos].flags & lex::tok_flag::continued)) ++pos;
+    pos = *end;
   }
   if (kind(pos) != r_paren) return fail(pos, expected_assertion_close_paren);
   if (kind(++pos) != semi) return fail(pos, expected_assertion_end);
@@ -231,10 +304,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                    std::nullopt, &scope, use);
     if (!expression)
       return std::unexpected(IntReturnBodyError{expression.error().token, expression.error().problem});
-    if (pointer) {
-      if (const auto value = static_pointer_value(in, target, builder, *expression)) return *value;
-      return std::unexpected(IntReturnBodyError{start, IntExpressionProblem::unsupported_pointer_assignment});
-    }
+    if (pointer) return static_pointer_value(in, target, compatibility, builder, *expression, {source_item, start});
     auto value = integer_constant_value(in, target, compatibility, builder, *expression,
                                         destination.value_or(expression->type), {source_item, start});
     if (!value)
@@ -284,7 +354,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (value) return *value;
     auto& error = value.error();
     const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
-    if (!problem) return failure(error.token, ObjectInitializerError{std::move(error.detail)});
+    if (!problem) {
+      const auto* body = std::get_if<IntReturnBodyProblem>(&error.problem);
+      return failure(error.token, ObjectInitializerError{std::move(error.detail),
+          body && *body == IntReturnBodyProblem::nonconstant_address_initializer});
+    }
     if (element) {
       using enum IntExpressionProblem;
       if (*problem == invalid_integer_constant) return failure(error.token, invalid_object_initializer_literal);
@@ -303,16 +377,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     object.type = types.array(types.rec(object.type).inner, extent);
     object.first_bound = name_token;
   };
+  // Fixed internal read-only arrays pay for their image at the first
+  // complete declaration, even without an initializer. Other dense arrays
+  // pay for image bytes and element handles together as the extent emerges.
+  const auto initializer_bytes = [&](const FileScopeIntObject& object) -> ast::u64 {
+    const auto element = types.rec(object.type).inner;
+    if (object.first_bound && object.linkage == ast::Linkage::internal && ast::cv_of(element) == ast::Cv::const_)
+      return 0;
+    return target[*ast::builtin_of(in, element)].size;
+  };
   const auto static_array_list = [&](FileScopeIntObject& object, u32 name_token, u32& next)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     if (kind(next) != l_brace) return failure(next, unsupported_static_const_array_initializer);
     if (kind(next + 1) == r_brace) return failure(next + 1, unsupported_static_const_array_initializer);
     const auto open = next;
     const auto array = types.rec(object.type);
-    // Read-only tables already paid for the image on first declaration.
-    // Writable arrays use compact zero fill until a list appears, even
-    // when extern inherits internal linkage from a prior declaration.
-    const auto bytes = ast::cv_of(array.inner) == ast::Cv::const_ ? 0 : target[*ast::builtin_of(in, array.inner)].size;
+    const auto bytes = initializer_bytes(object);
     if (object.first_bound && !charge_dense_initializer(remaining_table_bytes, array.bound, bytes))
       return failure(next, dense_array_initializer_too_large);
     const auto element = ast::without_cv(array.inner);
@@ -519,49 +599,43 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++pos;
       if (array_alias && kind(pos) == l_square) return failure(name_token, unsupported_declarator);
       const bool array = array_alias || kind(pos) == l_square;
-      bool const_string = false;
-      bool writable_character = false;
-      bool writable_array = false;
+      const auto* prior = find_object(name);
+      const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
+                                              prior ? prior->linkage : ast::Linkage::external);
+      bool external_string = false;
+      bool character_array = false;
       if (array) {
         // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
         // magnitude before conversion to size_t or native data allocation.
-        const bool internal = storage == ast::Storage::static_;
+        const bool internal = linkage == ast::Linkage::internal;
         const auto element = array_alias ? types.rec(object_type).inner : in.canonical(object_type);
-        const_string = !internal && element == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
+        external_string = !internal && element == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
         const auto base = ast::builtin_of(in, element);
         // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
         // layout, not a load. Preserve cv on the element separately
         // from cv on its pointee. Decay adds one pointer level.
         const bool pointer_array = extern_array && ast::is_pointer(in, element) &&
                                    pointer_depth(in, element) < max_pointer_depth && kind(pos + 1) != r_square;
-        // N3096 §§6.2.5, 6.7.6.2. Apply the same unqualified integer
-        // rule as for scalar values, including through a typedef.
-        writable_array = admitted_integer_value(in, element);
-        writable_character = writable_array && base && sema::ordinary_string_element(*base);
-        const auto* previous = find_object(name);
-        const bool table = internal && base && (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
-                           element == ast::builtin(in, *base, ast::Cv::const_);
-        if (!table && !const_string && !writable_array && !pointer_array) {
+        // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
+        // element types as block statics, preserving element qualification.
+        const bool integer_array = internal ? admitted_integer_object(in, element) : admitted_integer_value(in, element);
+        character_array = integer_array && base && sema::ordinary_string_element(*base);
+        const bool table = integer_array && ast::cv_of(element) == ast::Cv::const_;
+        if (!external_string && !integer_array && !pointer_array) {
           // Diagnose conflicting elements (including qualification)
           // before constructing an invalid type such as void[1].
-          if (previous && in.types.is<ast::TArray>(previous->type) &&
-              !in.same_type(types.rec(previous->type).inner, element))
+          if (prior && in.types.is<ast::TArray>(prior->type) &&
+              !in.same_type(types.rec(prior->type).inner, element))
             return failure(name_token, incompatible_object_type,
-                           ast::Loc{source_item, previous->first_bound.value_or(previous->first_token)});
+                           ast::Loc{source_item, prior->first_bound.value_or(prior->first_token)});
           return failure(pos, unsupported_declarator);
         }
         if (!array_alias && kind(pos + 1) == r_square) {
-          const bool complete = previous && previous->first_bound;
+          const bool complete = prior && prior->first_bound;
           // N3096 §6.9.2/3. An internal tentative definition needs a
           // complete composite type here, before end-of-TU completion.
           if (internal && !complete && declarator_end(pos + 2))
             return failure(pos, incomplete_internal_tentative_array);
-          if (table) {
-            if (kind(pos + 2) != equal) return failure(pos, omitted_static_const_array_bound);
-            if (!complete && kind(pos + 3) == l_brace && kind(pos + 4) == r_brace)
-              return failure(pos + 3, empty_initializer_for_incomplete_array);
-            return failure(pos, omitted_static_const_array_initializer_bound);
-          }
           object_type = types.array_unknown(element);
           pos += 2;
         } else {
@@ -573,7 +647,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
           // Read-only data needs real bytes. Charge each definition once,
           // sharing the TU storage budget with initialized block statics.
-          if (table && !previous) {
+          if (table && !prior) {
             const auto width = target[*base].size;
             const auto count = types.rec(object_type).bound;
             if (!ast::array_size_fits(width, count, remaining_table_bytes))
@@ -583,11 +657,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         // An initializer would turn even an extern declaration into a definition.
         if (pointer_array && !declarator_end(pos)) return failure(pos, unsupported_declarator);
-        if (const_string) {
+        if (external_string) {
           if (kind(pos) != equal && !(storage == ast::Storage::extern_ && declarator_end(pos)))
             return failure(pos, unsupported_declarator);
         } else if (!declarator_end(pos)) {
-          if (kind(pos) != equal || (!table && !writable_character && kind(pos + 1) != l_brace))
+          if (kind(pos) != equal || (!table && !character_array && kind(pos + 1) != l_brace))
             return failure(pos, unsupported_declarator);
         }
       }
@@ -595,7 +669,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // For ordinary scalar objects compatibility requires the same type,
       // including qualification, through typedefs (N3096 §§6.2.7, 6.7/4).
       // Check the prior declaration even for a currently unsupported scalar.
-      const auto* prior = find_object(name);
       if (prior && !ast::is_void(in, object_type) && !in.same_type(prior->type, object_type) &&
           !types.differs_only_by_missing_array_bound(prior->type, object_type)) {
         const auto previous = array ? prior->first_bound.value_or(prior->first_token) : prior->first_token;
@@ -603,8 +676,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       const auto canonical = in.canonical(object_type);
       if (!array && !admitted_scalar_object(in, canonical)) return failure(pos, unsupported_declarator);
-      const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
-                                              prior ? prior->linkage : ast::Linkage::external);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
       if (prior && prior->linkage != linkage)
         return failure(name_token, unsupported_mixed_object_linkage, ast::Loc{source_item, prior->first_token});
@@ -636,22 +707,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          ast::Loc{source_item, declared.initializer->definition_token});
         const u32 initializer = ++pos;
         const bool braced = kind(pos) == l_brace;
-        if (const_string || (writable_character && kind(pos + braced) == string_lit)) {
+        if (external_string || (character_array && kind(pos + braced) == string_lit)) {
           if (braced) ++pos;
           // N3096 §§6.4.5, 6.7.10/15. Only an array still incomplete
           // after composition takes its bound from the merged literal.
-          if (!ordinary_string_literal(region, pos)) return failure(pos, unsupported_string_array_initializer);
+          const auto end = ordinary_string_end(region, pos);
+          if (!end) return failure(pos, unsupported_string_array_initializer);
           const auto& units = region.literal(tokens[pos]).units;
           const auto extent = units.size() + 1;
           if (!declared.first_bound && extent > ast::max_array_bytes(target, compatibility))
             return failure(pos, object_array_bound_too_large);
+          const auto bytes = initializer_bytes(declared);
           infer_extent(declared, name_token, extent);
           const auto destination = types.rec(declared.type);
           const auto copied = sema::string_initializer_count(extent, destination.bound, sema::StringTerminator::if_room);
           if (!copied) return failure(pos, string_array_too_short);
-          if (!charge_dense_initializer(remaining_table_bytes, destination.bound, 1))
+          if (!charge_dense_initializer(remaining_table_bytes, destination.bound, bytes))
             return failure(pos, dense_array_initializer_too_large);
-          do { ++pos; } while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued));
+          pos = *end;
           if (braced) {
             if (kind(pos) == comma) ++pos;
             if (kind(pos) != r_brace) return failure(pos, unsupported_string_array_initializer);
@@ -660,7 +733,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!declarator_end(pos)) return failure(pos, unsupported_string_array_initializer);
           const auto value = static_string_array(in, target, declared.type, units);
           declared.initializer = FileScopeIntInitializer{name_token, value};
-        } else if (writable_array && kind(pos) == l_brace && kind(pos + 1) == r_brace) {
+        } else if (array && kind(pos) == l_brace && kind(pos + 1) == r_brace) {
           // N3096 §6.7.10/4,11 and N3220 §6.7.11. The composite type
           // must be complete here. End-of-TU completion is too late.
           if (!declared.first_bound) return failure(pos, empty_initializer_for_incomplete_array);
@@ -857,8 +930,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 }
 
 std::string describe(const TranslationUnitFailure& failure) {
-  if (const auto* initializer = std::get_if<ObjectInitializerError>(&failure))
+  if (const auto* initializer = std::get_if<ObjectInitializerError>(&failure)) {
+    if (initializer->address) return "C address initializer: " + initializer->detail;
     return "C file-scope initializer is not an integer constant expression: " + initializer->detail;
+  }
   if (const auto* assertion = std::get_if<StaticAssertionError>(&failure)) {
     using enum StaticAssertionError::Kind;
     switch (assertion->kind) {
@@ -905,9 +980,6 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_object_array_bound: return "C object array bound requires a supported integer constant expression";
       case incomplete_internal_tentative_array:
         return "C static array tentative definition requires a complete type";
-      case omitted_static_const_array_bound: return "C static const array currently requires a written bound";
-      case omitted_static_const_array_initializer_bound:
-        return "C static const array initializer currently needs a written bound";
       case empty_initializer_for_incomplete_array: return "an incomplete C array cannot have an empty initializer";
       case unsupported_string_array_initializer: return "expected an ordinary C string literal initializer";
       case string_array_too_short: return "C character array is too small for the string contents";
@@ -992,6 +1064,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonconstant_static_array_initializer:
         return "C block static array requires integer constant initializer elements" +
                (body.detail.empty() ? std::string{} : ": " + body.detail);
+      case nonconstant_address_initializer: return "C block static address initializer: " + body.detail;
       case nonconstant_static_initializer:
         return "C block static initializer requires an integer constant expression" +
                (body.detail.empty() ? std::string{} : ": " + body.detail);

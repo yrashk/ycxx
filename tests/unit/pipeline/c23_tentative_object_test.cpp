@@ -748,6 +748,11 @@ void initialized_object_layout() {
       Case{"static long long x[] = {-4294967297LL, 4294967296LL};", S::data, true,
            {255, 255, 255, 255, 254, 255, 255, 255, 0, 0, 0, 0, 1, 0, 0, 0}, 8},
       Case{"unsigned long long x[3] = {};", S::bss, false, std::vector<std::uint8_t>(24), 8},
+      // #4301. Static const arrays retain their local read-only storage.
+      Case{"static const int x[] = {3, -2};", S::rodata, true, {3, 0, 0, 0, 254, 255, 255, 255}, 4},
+      Case{"static const unsigned long long x[] = {0x8070605040302010ULL, -1};", S::rodata, true,
+           {16, 32, 48, 64, 80, 96, 112, 128, 255, 255, 255, 255, 255, 255, 255, 255}, 8},
+      Case{"static const int x[3]; static const int x[] = {};", S::rodata, true, std::vector<std::uint8_t>(12), 4},
       // #4261. Only qualification of the pointer itself makes its storage read-only.
       Case{"int *const x; extern int *const x;", S::rodata, false, std::vector<std::uint8_t>(8)},
       Case{"typedef void *Handle; static const Handle x;", S::rodata, true, std::vector<std::uint8_t>(8)},
@@ -1870,7 +1875,7 @@ void static_pointer_initializers(const ast::Target& target, ast::Compatibility m
 
 // All supported native targets use an eight-byte absolute data relocation here.
 std::optional<std::size_t> pointer_referent(const ycxx::obj::object& object, bool elf, std::string_view name,
-                                            ycxx::obj::binding binding) {
+                                            ycxx::obj::binding binding, std::int64_t addend = 0) {
   namespace obj = ycxx::obj;
   const auto pointer = std::ranges::find_if(object.symbols, [&](const auto& symbol) {
     return symbol.name_view() == name;
@@ -1882,7 +1887,7 @@ std::optional<std::size_t> pointer_referent(const ycxx::obj::object& object, boo
   if (data.segment != "__DATA" || data.name != "__data" || data.align_log2 != 3 ||
       data.bytes != std::vector<std::uint8_t>(8) || data.relocs.size() != 1) return std::nullopt;
   const auto& reloc = data.relocs.front();
-  if (reloc.kind != obj::reloc_kind::abs64 || reloc.offset != pointer->offset || reloc.addend != 0 ||
+  if (reloc.kind != obj::reloc_kind::abs64 || reloc.offset != pointer->offset || reloc.addend != addend ||
       reloc.symbol >= object.symbols.size()) return std::nullopt;
   return reloc.symbol;
 }
@@ -1908,8 +1913,9 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     session.db().set<pp::FileContent>(pp::path_id(header), block ?
         "const int *peek(void) {\nstatic " + decl + "return chosen;\n}\n" : decl);
   };
-  const auto inspect = [&](pl::Session& session, std::string_view name) -> std::optional<obj::object> {
-    edit(session, name);
+  const auto inspect = [&](pl::Session& session, std::string_view name, std::string_view expression = {},
+                           ast::u32 position = 0) -> std::optional<obj::object> {
+    edit(session, expression.empty() ? name : expression);
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto& object = session.get<pl::Tu>({tu}).object;
     if (unit.front_failed || unit.variables.size() != 3 || !object) return std::nullopt;
@@ -1921,13 +1927,18 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     const auto variable = std::ranges::find_if(unit.variables, [&](const auto& v) { return v.entity == chosen->id; });
     auto& in = session.interners();
     const auto type = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_));
+    // A plain decay retains the empty path. Movement records an element
+    // index in the semantic value and a byte displacement in the relocation.
+    const auto path = position ? std::span<const ast::u32>(&position, 1) : std::span<const ast::u32>{};
+    const std::int64_t addend = 4 * position;
     const auto address = in.intern_value(ast::VLvalue{in.intern_value(ast::VEntity{base->id}),
-                                                      in.intern_seq(std::span<const ast::u32>{}), 0});
+                                                      in.intern_seq(path), addend});
     if (variable == unit.variables.end() || variable->type != type || variable->init != address ||
         variable->dynamic || variable->guarded) return std::nullopt;
 
     const auto symbol = std::string(elf ? "" : "_") + (block ? "peek.chosen" : "chosen");
-    const auto index = pointer_referent(*object, elf, symbol, block ? obj::binding::local : obj::binding::global);
+    const auto binding = block ? obj::binding::local : obj::binding::global;
+    const auto index = pointer_referent(*object, elf, symbol, binding, addend);
     if (!index) return std::nullopt;
     const auto& referent = object->symbols[*index];
     if (referent.name_view() != std::format("{}{}", elf ? "" : "_", name) ||
@@ -1981,6 +1992,26 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     const auto& cpp = warm.get<pl::Tu>({peer}).object;
     check(object && cpp && pl::link_executable(std::array{*object, *cpp}, "block-address").has_value(),
           "the C block-static relocation resolves to a C++ definition with C linkage");
+  }
+  // N3096 §§6.5.3.2p3, 6.5.6p8 and 6.6 (#4306). The out-of-range
+  // edit exercises a YCXX guard, not a required diagnostic for undefined behavior.
+  if (decay) {
+    const auto inside = inspect(warm, "local", "local + 1", 1);
+    const auto end = inspect(warm, "local", "local + 3", 3);
+    pl::Session cold;
+    setup(cold);
+    check(inside && end && inside != end && end == inspect(cold, "local", "local + 3", 3),
+          "an offset-only edit changes the addend to one past the array and matches cold emission");
+    check(inside && inspect(warm, "local", "&local[1]", 1) == inside &&
+          inspect(warm, "local", "local + 3 - 2", 1) == inside,
+          "subscript address and reversal from one past reproduce the same element relocation");
+    edit(warm, "local + 4 - 3");
+    const auto& outside = warm.get<pl::TuFront>(tu);
+    check(outside.has_errors() && !outside.messages.empty() &&
+          outside.messages.front().where.ends_with(block ? "select.h:2:36" : "select.h:1:29") &&
+          !warm.get<pl::Tu>({tu}).object, "reject the first invalid movement before a compensating subtraction");
+    check(inside && inspect(warm, "local", "local + 1", 1) == inside,
+          "repair restores the checked path and the original four-byte addend");
   }
   edit(warm, "missing");
   const auto& invalid = warm.get<pl::TuFront>(tu);
@@ -2297,6 +2328,67 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
         invalid.messages.front().where.ends_with("alias.h:1:26") && !warm.get<pl::Tu>({tu}).object,
         "a nonzero integer in a pointer slot diagnoses the header element and drops stale output");
   check(three && inspect(warm, positional, 3) == three, "repair restores the automatic pointer array and call");
+}
+
+// N3096 §§6.3.2.1p3, 6.4.5, 6.5.2.1 and 6.7.10 (#4304).
+// The tokens after the adjacent strings determine whether the initializer
+// supplies the whole array or just one element.
+void string_element_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto header = "/c23-string-element/bytes.h";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-string-element/read.c",
+        "int read_byte(unsigned i) {\n#include \"bytes.h\"\nreturn bytes[0] + sizeof bytes;\n}\n",
+        "read.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text, unsigned extent, bool whole)
+      -> std::optional<ycxx::obj::object> {
+    edit(session, text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || !unit.variables.empty()) return std::nullopt;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto array = ast::array_of(in, target, ast::builtin(in, ast::Builtin::char_),
+                                     ast::int_value(in, target, target.size_type, extent));
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 2 || slots[1].type != array || !in.ast.is<ast::LocalVar>(slots[1].decl))
+      return std::nullopt;
+    const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+    if (!in.ast.is<ast::InitList>(init.id)) return std::nullopt;
+    const auto list = in.ast.get<ast::InitList>(init.id);
+    const auto elems = in.ast.children(list.elems);
+    if (list.info.type != array || elems.size() != extent || in.ast.is<ast::Literal>(elems.front().id) != whole)
+      return std::nullopt;
+    const auto& ir = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!ir.body || !ycxx::ir::verify(*ir.body)) return std::nullopt;
+    return session.get<pl::Tu>({tu}).object;
+  };
+  const std::string whole = "char bytes[] = {\"a\" \"b\",};\n";
+  const std::string indexed = "char bytes[] = {\"a\" \"b\"[i],};\n";
+  const std::string mixed = "char bytes[] = {\"a\" \"b\"[i], 'b', 0};\n";
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto first = inspect(warm, whole, 3, true);
+  const auto same_size = inspect(warm, mixed, 3, false);
+  check(first && same_size && first != same_size,
+        "an unchanged bound cannot hide the new runtime subscript in the first element");
+  const auto one = inspect(warm, indexed, 1, false);
+  check(one && one != same_size && one == inspect(cold, indexed, 1, false),
+        "a single subscript supplies one byte without a terminator in both cold and resident output");
+  const std::string broken = "char bytes[] = {\"a\" \"b\"[missing],};\n";
+  edit(warm, broken);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() &&
+        bad.messages.front().where.ends_with(std::format("bytes.h:1:{}", broken.find("missing") + 1)) &&
+        !warm.get<pl::Tu>({tu}).object, "an undeclared index diagnoses the header token and drops old output");
+  check(first && inspect(warm, whole, 3, true) == first, "repair restores whole-string initialization");
 }
 
 // N3096 §§6.3.2.1, 6.5.2.1, 6.5.3.4, 6.7.6.2 and 6.7.10
@@ -2778,9 +2870,10 @@ void static_short_array_tentatives(const ast::Target& target, ast::Compatibility
                 incomplete.find('['), needs_complete),
         "an incomplete internal tentative array cannot acquire a default or later extent");
   const auto complete_then_omitted = "static const unsigned short held[7];\n" + std::string(incomplete);
-  check(rejects(complete_then_omitted, complete_then_omitted.rfind('['),
-                "C static const array currently requires a written bound"),
-        "the supported written-bound slice explicitly defers an otherwise complete omitted-bound repeat");
+  install(warm, primary, file, complete_then_omitted);
+  const auto composite = inspect(warm, primary, complete_then_omitted, 7);
+  check(composite && updated && composite->entity == updated->entity && composite->type == updated->type &&
+        composite->object == updated->object, "an omitted bound retains the prior extent and read-only zero bytes");
 
   install(warm, primary, file, aliases);
   const auto& removed = warm.get<pl::Tu>({primary});
@@ -3000,8 +3093,10 @@ void static_table_initializers(const ast::Target& target, ast::Compatibility mod
   check(array_failure("[2] = {1,,2};\n", ",2", "expected a C array initializer element") &&
         array_failure("[2] = {1 2};\n", "2}", "expected ',' or '}' after C array initializer element"),
         "diagnose malformed separators at the unexpected token");
-  check(array_failure("[] = {17};\n", "[", "C static const array initializer currently needs a written bound"),
-        "an initialized internal array still requires a written extent");
+  const auto inferred = declarator + "[] = {17};\n";
+  install(warm, first, left, inferred);
+  check(inspect(warm, first, inferred, Elements{17}).has_value(),
+        "an initialized internal array infers its one-element bound and read-only storage");
   check(array_failure("[1] = {1, [0] = 7};\n", "[0]",
                       "C array initializer currently needs a nonempty braced list of positional "
                       "integer constant expressions"),
@@ -3163,20 +3258,65 @@ void static_block_uint_arrays(const ast::Target& target, ast::Compatibility mode
   install(warm, left, original);
   check(before && warm.get<pl::Tu>({left}).object == before && inspect(warm, left, original, "first", first_values) == a,
         "repair restores the original static bytes, owner and declaration site");
+
+  // N3096 §§6.2.1p7, 6.5.3.4, 6.6, 6.7.6.2 and 6.7.10 (#4299).
+  // The automatic array hides an incomplete file array. No element is read.
+  constexpr auto header = "/c23-block-array/rows.h";
+  constexpr auto body =
+      "extern int rows[];\n"
+      "unsigned long measure(unsigned long i) {\n"
+      "#include \"rows.h\"\n"
+      "  static int count = sizeof rows / sizeof rows[0];\n"
+      "  static const unsigned int table[sizeof rows / sizeof rows[0]] = "
+      "{sizeof rows, sizeof rows[0], sizeof i, sizeof count};\n"
+      "  return table[i] + count;\n"
+      "}\n";
+  const auto edit = [&](pl::Session& session, std::string contents) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(contents));
+  };
+  const auto measure = [&](pl::Session& session, unsigned extent) {
+    edit(session, std::format("int rows[{}];\n", extent));
+    std::vector<std::uint32_t> expected{4 * extent, 4, 8, 4};
+    expected.resize(extent);
+    const auto table = inspect(session, left, body, "measure", expected);
+    const auto& unit = session.get<pl::TuUnit>(left);
+    const auto count = std::ranges::find(unit.entities, std::string_view("count"), &pl::Entity::name);
+    const auto value = ast::int_value(session.interners(), target, ast::Builtin::int_, extent);
+    check(table && unit.variables.size() == 2 && count != unit.entities.end() &&
+          std::ranges::any_of(unit.variables, [&](const auto& v) {
+            return v.entity == count->id && v.init == value && !v.dynamic && !v.guarded;
+          }), "sizeof folds the scalar, table extent and elements from the visible declarations");
+    return session.get<pl::Tu>({left}).object;
+  };
+  install(warm, left, body);
+  const auto small = measure(warm, 5);
+  const auto large = measure(warm, 7);
+  pl::Session fresh;
+  install(fresh, left, body);
+  check(small && large && small != large && large == measure(fresh, 7),
+        "editing only the automatic array bound updates both static constants like a cold build");
+  edit(warm, "");
+  const auto& failed = warm.get<pl::TuFront>(left);
+  check(failed.has_errors() && !failed.messages.empty() && failed.messages.front().where.ends_with("left.c:4:29") &&
+        !warm.get<pl::Tu>({left}).object, "removing the local array exposes the incomplete operand at sizeof");
+  check(small && measure(warm, 5) == small, "restoring the local array recovers the original static bytes");
 }
 
-// N3096 §§6.2.2, 6.4.5 and 6.7.10 (#4237). The same terminator
+// N3096 §§6.2.2, 6.4.5 and 6.7.10 (#4237, #4301). The same terminator
 // and bound rules apply to read-only and writable character arrays.
-void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool writable) {
+enum class StringStorage { writable, external_const, internal_const };
+void string_array_edits(const ast::Target& target, ast::Compatibility mode, StringStorage storage) {
   namespace obj = ycxx::obj;
   constexpr auto file = "/c23-fixed-string/arrays.c";
   constexpr auto header = "/c23-fixed-string/payload.h";
-  const std::string type = writable ? "char" : "const char";
-  const auto forward = "extern " + type + " route[];\n";
+  const bool writable = storage == StringStorage::writable;
+  const bool internal = storage == StringStorage::internal_const;
+  const std::string type = writable ? "char" : internal ? "static const char" : "const char";
+  const auto forward = internal ? std::string{} : "extern " + type + " route[];\n";
   const auto declaration = forward + "#include \"payload.h\"\n" + forward;
   const std::string siblings = writable
       ? "static signed char twin[3] = { \"r\" \"ed\", };\nstatic unsigned char escaped[] = \"a\\0\\377\";\n"
-      : "const char twin[3] = \"red\";\nconst char escaped[] = \"a\\0\\377\";\n";
+      : type + " twin[3] = \"red\";\n" + type + " escaped[] = \"a\\0\\377\";\n";
   const auto initial = type + " route[3] = \"r\" \"ed\";\n" + siblings;
   const auto same_bound = type + " route[3] = \"oak\";\n" + siblings;
   const auto wider = type + " route[5] = \"oak\";\n" + siblings;
@@ -3218,13 +3358,15 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool
           *found->section >= object.sections.size() || (elf && found->object_size != bytes.size())) return false;
       const auto& section = object.sections[*found->section];
       if (writable && (section.segment != "__DATA" || section.name != "__data")) return false;
+      if (internal && (section.segment != "__TEXT" || section.name != "__const")) return false;
       return !section.is_zerofill() && found->offset <= section.bytes.size() &&
           bytes.size() <= section.bytes.size() - found->offset &&
           std::equal(bytes.begin(), bytes.end(), section.bytes.begin() + static_cast<std::ptrdiff_t>(found->offset),
                      [](char unit, std::uint8_t byte) { return static_cast<unsigned char>(unit) == byte; });
     };
-    const auto sibling_binding = writable ? obj::binding::local : obj::binding::global;
-    if (!matches(route, expected, obj::binding::global) || !matches(twin, "red", sibling_binding) ||
+    const auto sibling_binding = writable || internal ? obj::binding::local : obj::binding::global;
+    if (!matches(route, expected, internal ? obj::binding::local : obj::binding::global) ||
+        !matches(twin, "red", sibling_binding) ||
         !matches(escaped, std::string_view("a\0\377\0", 4), sibling_binding) ||
         (route->section == twin->section && route->offset == twin->offset)) return std::nullopt;
     const auto entity = std::ranges::find(sema.unit.entities, std::string_view("route"), &pl::Entity::name);
@@ -3244,7 +3386,7 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool
   payload(warm, same_bound);
   const auto changed = inspect(warm, "oak");
   check(changed && changed->identity == first->identity && changed->object != first->object,
-        "a same-bound header edit changes the bytes and preserves the extern identity");
+        "a same-bound header edit changes the bytes and preserves the object identity");
   payload(warm, wider);
   const auto enlarged = inspect(warm, std::string_view("oak\0\0", 5));
   pl::Session cold;
@@ -3254,7 +3396,7 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool
   // A prior bound changes the size of the same initializer. Removing
   // just that declaration restores the inferred terminator and extent.
   const auto inferred = type + " route[] = \"cedar\";\n" + siblings;
-  payload(warm, "extern " + type + " route[5];\n" + inferred);
+  payload(warm, (internal ? "" : "extern ") + type + " route[5];\n" + inferred);
   const auto prior = inspect(warm, "cedar");
   check(prior && prior->identity == first->identity, "a prior complete bound permits an exact fit");
   payload(warm, inferred);
@@ -3263,11 +3405,11 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool
   setup(fresh, inferred);
   check(completed && completed->identity == first->identity && completed == inspect(fresh, std::string_view("cedar\0", 6)),
         "the inferred extent and terminator agree in warm and cold compilation");
-  payload(warm, "");
+  payload(warm, internal ? "extern const char route[];\n" : "");
   const auto& removed = warm.get<pl::TuSema>(tu);
   const auto& no_storage = warm.get<pl::Tu>({tu}).object;
   check(!removed.has_errors() && removed.unit.variables.empty() && no_storage && no_storage->symbols.empty(),
-        "removing the definition leaves only incomplete extern declarations and no storage");
+        "removing the definitions leaves no storage");
 
   payload(warm, short_bound);
   const auto& invalid = warm.get<pl::TuFront>(tu);
@@ -3279,7 +3421,7 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool
   payload(warm, initial);
   check(inspect(warm, "red") == first, "repair restores the original exact-fit object bytes and identities");
 
-  if (writable) return;
+  if (storage != StringStorage::external_const) return;
   const auto cpp_source = [&](pl::Session& session, std::string text) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::cxx26;
@@ -3405,7 +3547,8 @@ int main() {
     internal_inline_edits(mode);
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
-      string_array_edits(*target, mode, true);
+      string_array_edits(*target, mode, StringStorage::writable);
+      string_array_edits(*target, mode, StringStorage::internal_const);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
       declaration_only_pointer_arrays(*target, mode);
@@ -3424,6 +3567,7 @@ int main() {
       parameter_bound_edits(*target, mode);
       nested_pointer_edits(*target, mode);
       matrix_edits(*target, mode);
+      string_element_edits(*target, mode);
       if_completion_edits(*target, mode);
       array_alias_list_edits(*target, mode);
       nested_file_addresses(*target, mode);
@@ -3435,7 +3579,7 @@ int main() {
       }
     }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
-    string_array_edits(*target, ast::Compatibility::spec, false);
+    string_array_edits(*target, ast::Compatibility::spec, StringStorage::external_const);
   resident_object_list();
   source_order_of_definitions();
   mixed_declaration_order();
