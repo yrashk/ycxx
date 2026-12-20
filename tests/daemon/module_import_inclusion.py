@@ -102,12 +102,12 @@ def c_text_dispatch(world):
         header.write_text(header_text)
         assert compare(mode, 'c', c_text) == (0, original, b''), mode
         assert compare(mode, 'c++', cpp_pasted) == cpp, mode
-        accepted = 'int class(void) { return 41; }\n'
-        rejected = 'int class(void) { static int saved = 41; return saved; }\n'
+        accepted = 'int class(int input) { static int saved = 41; return saved; }\n'
+        rejected = accepted.replace('= 41;', '= input;')
         assert compare(mode, 'c', accepted, '-fsyntax-only') == (0, b'', b''), mode
         status, output, diagnostics = compare(mode, 'c', rejected, '-fsyntax-only')
-        column = rejected.index('static') + 1
-        expected = f'same.input:1:{column}: error: unsupported C statement'.encode()
+        column = rejected.rindex('input') + 1
+        expected = f'same.input:1:{column}: error: C block static initializer requires an integer constant expression'.encode()
         assert status == 1 and not output and expected in diagnostics, (mode, status, output, diagnostics)
         assert compare(mode, 'c', accepted, '-fsyntax-only') == (0, b'', b''), mode
 
