@@ -40,14 +40,19 @@ private:
 inline constexpr ast::u32 max_pointer_depth = 128;
 inline constexpr ast::u32 max_fixed_array_rank = 32;
 ast::u32 pointer_depth(const ast::Interners& in, ast::QualType type);
+// Only callers that bind array suffixes inside grouped pointer layers
+// can admit (*p)[n] or a pointer to an array typedef.
+enum class RowPointers { reject, bind };
 bool pointer_declarator(ast::Interners& in, ast::QualType& type,
-                        std::span<const lex::Tok> tokens, ast::u32& pos);
+                        std::span<const lex::Tok> tokens, ast::u32& pos,
+                        RowPointers rows = RowPointers::reject);
 
 // Read an identifier or transparent group after any outer pointer
 // prefix. Return the identifier site, leaving pos on the last token
 // of the direct declarator (before any suffix).
 std::optional<ast::u32> object_name(ast::Interners& in, ast::QualType& type,
-                                     std::span<const lex::Tok> tokens, ast::u32& pos);
+                                     std::span<const lex::Tok> tokens, ast::u32& pos,
+                                     RowPointers rows = RowPointers::reject);
 
 // Stop on the matching ] or the first enclosing declaration boundary.
 bool scan_array_bound(std::span<const lex::Tok> tokens, ast::u32& pos);
