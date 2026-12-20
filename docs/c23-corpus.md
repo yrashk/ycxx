@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 986 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 479 rejection and 433 execution) and 120
+The [standalone runner][#3502] discovers 996 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 484 rejection and 438 execution) and 122
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 984 distinct fixtures to 100 clause entries. These include
-982 standalone C cases and two multi-source directories,
+The inventory maps 994 distinct fixtures to 100 clause entries. These include
+992 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -493,6 +493,16 @@ Both operands must satisfy their constraints. The right operand still
 determines the type of the comma expression. A static assertion rejects an
 evaluated comma in C and a C++ control accepts it (N3096 §§6.5.13–15,
 6.5.17 and 6.6, N3220 §§6.5.14–16, 6.5.18 and 6.6).
+
+The [block-static size fixtures](../tests/own/c23/static-sizeof) use
+`sizeof` on visible file objects, automatic arrays and parameters in
+bounds and initializers. A bound sees an outer name before the new
+declarator ends. The initializer can then use the new object’s own size.
+Rejections cover missing names, incomplete arrays, evaluated reads and
+automatic addresses. C++ controls check array size and first-call
+initialization (N3096 §§6.2.1, 6.5.3.4, 6.6, 6.7.6.2 and 6.7.10,
+N3220 §§6.2.1, 6.5.4.4, 6.6, 6.7.7.3 and 6.7.11,
+C++ [expr.sizeof] and [stmt.dcl]).
 
 The [initializer scope fixtures](../tests/own/c23/initializer-scope) check
 which names a file-scope initializer can use in casts and `sizeof`.
