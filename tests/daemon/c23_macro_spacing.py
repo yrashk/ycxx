@@ -86,15 +86,17 @@ def check_draft_example(world, source):
 
 
 def check_semantic_boundary(world, source):
-    accepted = '#define VALUE 3\nint unchanged(void) { return VALUE; }\n'
-    rejected = accepted.replace('return VALUE;', 'static int saved = VALUE; return saved;')
-    column = rejected.splitlines()[1].index('static') + 1
+    # N3096 §6.7.10/5. Macro expansion supplies a constant, but adding
+    # the function parameter makes the static initializer invalid.
+    accepted = '#define VALUE 3\nint unchanged(int input) { static int saved = VALUE; return saved; }\n'
+    rejected = accepted.replace('= VALUE;', '= input + VALUE;')
+    column = rejected.splitlines()[1].rindex('input') + 1
     for profile in PROFILES:
         source.write_text(accepted)
         assert compare(world, source, profile, action='-fsyntax-only') == (0, b'', b''), profile
         source.write_text(rejected)
         status, output, diagnostics = compare(world, source, profile, action='-fsyntax-only')
-        expected = f'{source.name}:2:{column}: error: unsupported C statement'.encode()
+        expected = f'{source.name}:2:{column}: error: C block static initializer requires an integer constant expression'.encode()
         assert status == 1 and not output and expected in diagnostics, (profile, status, output, diagnostics)
         source.write_text(accepted)
         assert compare(world, source, profile, action='-fsyntax-only') == (0, b'', b''), profile
