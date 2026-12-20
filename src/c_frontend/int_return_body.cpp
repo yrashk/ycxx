@@ -275,6 +275,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                  std::move(value.error().message)});
     return *value;
   };
+  // N3096 §§6.7.6.2, 6.7.8. Fixed block typedefs and automatic
+  // objects share extent checks. Only an object consumes storage.
+  const auto block_extent = [&](u32& pos, ast::u64 bytes) -> std::expected<ast::u64, IntReturnBodyError> {
+    const auto at = pos;
+    const auto bound = constant_prefix(pos, unsupported_local_declarator, unsupported_local_declarator);
+    if (!bound) return std::unexpected(bound.error());
+    const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
+    const auto size = fixed_array_count(in, target, mode, *bound, bytes);
+    if (!size) return failure(unsupported_local_declarator, at);
+    return *size;
+  };
   const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, u32 init, u32 pos)
       -> std::expected<Initializer, IntReturnBodyError> {
     bool self = false;
@@ -340,11 +351,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                    ? nonpositive_static_array_bound : static_array_bound_too_large, bound_at);
       fixed_extent = *size;
     } else if (!fixed_extent && kind(pos) != r_square) {
-      const auto bound = constant_prefix(pos, unsupported_local_declarator, unsupported_local_declarator);
-      if (!bound) return std::unexpected(bound.error());
-      const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
-      const auto size = fixed_array_count(in, target, mode, *bound, bytes);
-      if (!size) return failure(unsupported_local_declarator, bound_at);
+      const auto size = block_extent(pos, bytes);
+      if (!size) return std::unexpected(size.error());
       fixed_extent = *size;
     }
     // A typedef supplies the same checked size as a written bound.
@@ -371,14 +379,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!count || is_static || !admitted_integer_value(in, element))
         return failure(unsupported_local_declarator, pos);
       std::vector<u32> extents;
-      const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
       while (kind(pos) == l_square) {
         if (extents.size() == max_rank - 1) return failure(unsupported_local_declarator, pos);
         const auto at = ++pos;
-        const auto bound = constant_prefix(pos, unsupported_local_declarator, unsupported_local_declarator);
-        if (!bound) return std::unexpected(bound.error());
-        const auto size = fixed_array_count(in, target, mode, *bound, bytes * scalar_count);
-        if (!size || *size > remaining_elements / scalar_count)
+        const auto size = block_extent(pos, bytes * scalar_count);
+        if (!size) return std::unexpected(size.error());
+        if (*size > remaining_elements / scalar_count)
           return failure(unsupported_local_declarator, at);
         scalar_count *= u32(*size);
         extents.push_back(u32(*size));
@@ -627,6 +633,18 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (storage == kw_typedef || storage == kw_extern) {
         if (!pointer && !admitted_integer_object(in, type)) return failure(unsupported_local_declarator, pos);
         const bool is_extern = storage == kw_extern;
+        // Scope begins after the entire declarator. Evaluate a bound
+        // with the previous binding, then publish before the next comma.
+        if (!is_extern && kind(pos + 1) == l_square) {
+          if (pointer || kind(pos + 2) == r_square) return failure(unsupported_local_declarator, pos + 1);
+          sema::Types types(in, target);
+          const auto layout = sema::scalar_placement(target, types.rec(type));
+          if (!layout) return failure(unsupported_local_declarator, pos + 1);
+          pos += 2;
+          const auto size = block_extent(pos, layout->size);
+          if (!size) return std::unexpected(size.error());
+          type = types.array(type, *size);
+        }
         if (is_extern) {
           // N3096 §§6.2.2/4, 6.2.7. Inherit the visible declaration's
           // entity, including internal linkage. First declarations in
@@ -640,11 +658,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           // N3096 §§6.7/3, 6.7.8. A repeated non-VM typedef must
           // designate the same qualified type.
           const auto* previous = std::get_if<ast::QualType>(&prior->value);
-          if (!previous || !in.same_type(*previous, type)) return failure(duplicate_local_name, pos);
+          if (!previous || !in.same_type(*previous, type)) return failure(duplicate_local_name, name_token);
         }
         if (!same_scope) {
           if (scope.nested) scope.previous.emplace_back(name, prior);
-          slots.insert_or_assign(name, is_extern ? Binding{pos, FileBinding{}} : Binding{pos, type});
+          slots.insert_or_assign(name, is_extern ? Binding{name_token, FileBinding{}} : Binding{name_token, type});
         }
         if (kind(++pos) == semi) {
           ++pos;

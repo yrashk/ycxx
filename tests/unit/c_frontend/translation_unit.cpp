@@ -1886,7 +1886,7 @@ void block_scalar_typedefs() {
   reject("void f(void) { typedef int *P; static P a[2]; }", "[", unsupported_local_declarator);
   reject("void f(int *q) { typedef const int *P; P p = q; p[0] = 1; }", "[", unmodifiable_indexed_target);
   reject("typedef int *P; void f(int *q) { const P p = q; p = q; }", "p", unsupported_while_assignment_target);
-  reject("void f(void) { typedef int A[2]; }", "[", unsupported_local_declarator);
+  reject("void f(void) { typedef int A[2][3]; }", "[3]", unsupported_local_declarator);
   reject("void f(void) { typedef int T = 2; }", "=", unsupported_local_declarator);
   reject("int value; int f(void) { typedef short value; return value; }", "value",
          c23::IntExpressionProblem::unsupported_identifier_operand);
@@ -3730,6 +3730,51 @@ void automatic_array_aliases() {
     }
   }
 
+  // N3096 §§6.2.1 and 6.7.8. Each alias becomes visible after its
+  // declarator. An inner array typedef shadows the entire prior shape.
+  constexpr std::string_view local =
+      "typedef long Row[2]; unsigned long f(void) { "
+      "typedef short Scalar, *P, Row[3], Copy[sizeof(Row) / sizeof(Scalar)]; "
+      "typedef short Row[1+2]; Row a = {7}; Copy b; P p = a; "
+      "{ typedef int Row[4]; Row inner; } Row after; return sizeof(Row); }";
+  const auto tokens = pp::preprocess(session, local, file);
+  const auto parsed = analyze(tokens.region);
+  check(tokens.diags.empty() && parsed && parsed->objects.empty() && parsed->array_aliases.size() == 1 &&
+        parsed->functions.size() == 1 && parsed->functions.front().definition, local);
+  if (parsed && parsed->functions.size() == 1 && parsed->functions.front().definition) {
+    const auto& fn = *parsed->functions.front().definition;
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    const auto locals = in.seqs.elements(fn.body.locals);
+    const auto element = ast::builtin(in, ast::Builtin::short_);
+    const auto row = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 3));
+    const auto inner = ast::array_of(in, target, ast::builtin(in, ast::Builtin::int_),
+                                     ast::int_value(in, target, target.size_type, 4));
+    check(stmts.size() == 8 && fn.static_locals.empty() && locals.size() == 5 &&
+          locals[0].type == row && locals[1].type == row && locals[2].type == ast::pointer_to(in, element) &&
+          locals[3].type == inner && locals[4].type == row, local);
+    for (unsigned i = 0; i < 2 && i < stmts.size(); ++i) {
+      const auto id = stmts[i].id;
+      check(in.ast.is<ast::DeclStmt>(id) && in.ast.children(in.ast.get<ast::DeclStmt>(id).decls).empty() &&
+            in.ast.width(id) == (i ? 9u : 25u) && tokens.region.site(fn.begin + stmts[i].at).offset ==
+                local.find(i ? "typedef short Row" : "typedef short Scalar"), local);
+    }
+    if (locals.size() == 5) {
+      const auto init = in.ast.get<ast::LocalVar>(locals[0].decl).init;
+      const auto list = in.ast.get<ast::InitList>(init.id);
+      const auto cells = in.ast.children(list.elems);
+      check(list.info.type == row && cells.size() == 3 &&
+            in.ast.get<ast::ImplicitConversion>(cells[0].id).info.type == element &&
+            in.ast.get<ast::ValueInit>(cells[2].id).info.type == element, local);
+    }
+    const auto result = returned_expression(in, fn);
+    check(in.ast.get<ast::Literal>(result).value == ast::int_value(in, target, target.size_type, 6),
+          "sizeof observes the restored block typedef");
+  }
+  constexpr std::string_view capacity =
+      "void f(void) { typedef int Huge[4097], Half[2048]; Half a, b; }";
+  const auto fits = pp::preprocess(session, capacity, file);
+  check(fits.diags.empty() && analyze(fits.region), "only objects consume the automatic element budget");
+
   constexpr std::string_view limit = "typedef int Half[2048]; void f(void) { int first[2048]; Half second; }";
   const auto full = pp::preprocess(session, limit, file);
   check(full.diags.empty() && analyze(full.region), limit);
@@ -3740,6 +3785,12 @@ void automatic_array_aliases() {
     check(bad.diags.empty() && error && has_return_problem(*error, expected) && result.error().at.item == item &&
           bad.region.site(result.error().at.offset).offset == source.rfind(marker), source);
   };
+  reject("void f(void) { typedef int Huge[4097]; Huge a; }", "a;", unsupported_local_declarator);
+  reject("void f(void) { typedef int A[2], B[3 - 3]; }", "3 -", unsupported_local_declarator);
+  reject("void f(int n) { typedef int A[n]; }", "n]", unsupported_local_declarator);
+  reject("void f(void) { typedef int A[2], A[3]; }", "A[3]", duplicate_local_name);
+  reject("void f(void) { typedef int A[2]; int A; }", "A;", duplicate_local_name);
+  reject("void f(int A) { typedef int A[2]; }", "A[2]", duplicate_local_name);
   reject("typedef int Huge[4097]; void f(void) { Huge a; }", "a;", unsupported_local_declarator);
   reject("typedef int Half[2048]; void f(void) { int a[1]; Half b, c = {}; }", "c =", unsupported_local_declarator);
   reject("typedef int Row[2]; void f(void) { Row a[3]; }", "[", unsupported_local_declarator);
@@ -3760,7 +3811,9 @@ void fixed_array_typedefs() {
       "typedef unsigned short Width;\n"
       "typedef unsigned char Check[sizeof(Width) == 2 ? 2 : -1];\n"
       "typedef unsigned char Check[2ULL]; typedef unsigned char Check[1 ? 2 : 1 / 0];\n"
-      "typedef Width Row[3]; typedef unsigned short Row[sizeof(Width) + 1];\n";
+      "typedef Width Row[3]; typedef unsigned short Row[sizeof(Width) + 1];\n"
+      "typedef int A[2], B; typedef int B, A[2];\n"
+      "typedef int *Ptr, Middle[sizeof(A) / sizeof(B) + 1], *Other, Last[sizeof(Middle) / sizeof(B)];\n";
   HeaderHost host;
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin, &ast::wasm32_unknown}) {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
@@ -3777,8 +3830,8 @@ void fixed_array_typedefs() {
       const auto input = pp::preprocess(session, source, file);
       const auto tu = analyze(input.region);
       check(input.diags.empty() && tu && tu->objects.empty() && tu->functions.empty() &&
-            tu->static_assertions.empty() && tu->array_aliases.size() == 2, source);
-      if (tu && tu->array_aliases.size() == 2) {
+            tu->static_assertions.empty() && tu->array_aliases.size() == 5, source);
+      if (tu && tu->array_aliases.size() == 5) {
         const sema::Types types(in, *target);
         const auto verify = [&](const auto& alias, std::string_view name, ast::Builtin element,
                                 ast::u32 count, ast::u64 bytes) {
@@ -3797,6 +3850,9 @@ void fixed_array_typedefs() {
         };
         verify(tu->array_aliases[0], "Check", ast::Builtin::unsigned_char, 2, 2);
         verify(tu->array_aliases[1], "Row", ast::Builtin::unsigned_short, 3, 6);
+        verify(tu->array_aliases[2], "A", ast::Builtin::int_, 2, 8);
+        verify(tu->array_aliases[3], "Middle", ast::Builtin::int_, 3, 12);
+        verify(tu->array_aliases[4], "Last", ast::Builtin::int_, 3, 12);
         check(tu->array_aliases[0].entity != tu->array_aliases[1].entity, "each array name owns its type synonym");
       }
 
@@ -6392,12 +6448,16 @@ int main() {
              std::tuple{"typedef int A[];", "[", 3u, expected_array_typedef_bound},
              std::tuple{"typedef float A[2];", "[", 3u, unsupported_array_typedef_element},
              std::tuple{"typedef int A[2][3];", "[", 6u, unsupported_typedef_declarator},
-             std::tuple{"typedef int A[2], B;", ",", 6u, unsupported_typedef_declarator},
-             std::tuple{"typedef int B, A[2];", "[", 5u, unsupported_typedef_declarator}}) {
+             std::tuple{"typedef int A[2], ;", ";", 7u, expected_typedef_name},
+             std::tuple{"typedef int B, A[0];", "0", 6u, nonpositive_array_typedef_bound},
+             std::tuple{"typedef int B, A[2][3];", "[", 8u, unsupported_typedef_declarator}}) {
       reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [problem](auto actual) {
         return actual == problem;
       }, index);
     }
+    reject.operator()<c23::TranslationUnitProblem>("typedef int A[2], B, A[3];", "A", 12, [](auto problem) {
+      return problem == conflicting_typedef_type;
+    }, 9);
     reject.operator()<c23::TranslationUnitProblem>(
         "typedef int A[2]; typedef int A[2u]; typedef int A[3];", "A", 12, [](auto problem) {
       return problem == conflicting_typedef_type;
