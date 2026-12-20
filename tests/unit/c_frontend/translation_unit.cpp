@@ -5882,8 +5882,11 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(volatile int) { return 1; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_parameter_type);
   }, 3);
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return (int)p; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_body_int_cast_type);
+  }, 12);
   for (const auto text : {"int f(int *p) { return 2 * p; }", "int f(int *p) { return p << 2; }",
-                          "int f(int *p) { return 2 >> p; }", "int f(int *p) { return (int)p; }"}) {
+                          "int f(int *p) { return 2 >> p; }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
       return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
     });
