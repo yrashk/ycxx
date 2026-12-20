@@ -76,6 +76,7 @@ std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
     bool subtract;
   };
   std::vector<Step> steps;
+  bool decayed = false;
   ast::Child cursor{expression.node, begin.offset};
   const auto descend = [&](ast::Child child) { cursor = {child.id, cursor.at + child.at}; };
   const auto ungroup = [&] {
@@ -92,7 +93,10 @@ std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
         return static_scalar_zero(in, target, expression.type);
       }
       descend(conversion.operand);
-      if (conversion.conversion == array_to_pointer) break;
+      if (conversion.conversion == array_to_pointer) {
+        decayed = true;
+        break;
+      }
       if (conversion.conversion != qualification && conversion.conversion != pointer) return unsupported;
     } else if (ast::kind_of(id) == ast::Nodes::index_of<ast::Unary>()) {
       const auto unary = builder.get<ast::Unary>(id);
@@ -137,21 +141,22 @@ std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
   // negating the signed minimum. Scalars act as arrays of one (§6.5.6/8).
   const auto type = type_of(cursor.id);
   const auto object = types.rec(type);
-  const bool array = object.kind == sema::TypeKind::array;
-  const auto element = array ? object.inner : type;
-  const auto layout = sema::scalar_placement(target, types.rec(element));
+  // N3096 §§6.3.2.1, 6.5.6. Only decay selects an element. &a
+  // steps over the entire array, without appending a subobject path.
+  const auto element = decayed ? object.inner : type;
+  const auto layout = types.fixed_scalar_placement(element);
   if (!layout) return unsupported;
   ast::u64 index = 0;
   for (const auto& step : std::views::reverse(steps)) {
-    if (ast::without_cv(in.canonical(element)) != ast::without_cv(in.canonical(step.element))) return unsupported;
+    if (types.object_unqualified(element) != types.object_unqualified(step.element)) return unsupported;
     auto value = checked_integer_operand(in, target, mode, builder, step.amount, {begin.item, step.at});
     if (!value) return error(value.error().where.offset, std::move(value.error().message));
     const auto by = ast::int_bits(in, *value);
-    if (array && object.bound_value == ast::ConstId::none && !ast::wide::is_zero(by))
+    if (decayed && object.bound_value == ast::ConstId::none && !ast::wide::is_zero(by))
       return error(step.at, "unsupported nonzero offset with unknown array bound");
     const auto next = step.subtract ? ast::wide::sub(ast::bits_of(index), by)
                                     : ast::wide::add(ast::bits_of(index), by);
-    if (next.hi || next.lo > (array ? object.bound : 1))
+    if (next.hi || next.lo > (decayed ? object.bound : 1))
       return error(step.at, "pointer moves outside the object and its one-past position");
     index = next.lo;
   }
@@ -160,7 +165,7 @@ std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
   if (placement.overflow) return error(steps.front().at, "address offset exceeds target limit");
   const ast::u32 path = static_cast<ast::u32>(index);
   return values.address(expression.type, base, static_cast<std::int64_t>(placement.size),
-                        std::span<const ast::u32>(&path, array ? 1 : 0));
+                        std::span<const ast::u32>(&path, decayed ? 1 : 0));
 }
 
 bool invalid_constant_operand(IntExpressionProblem problem) {

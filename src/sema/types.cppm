@@ -394,6 +394,19 @@ public:
   QualType add_cv(QualType q, Cv c) { return c == Cv::none ? q : ins_->qualified(q, c); }
   QualType canonical(QualType q) const { return ins_->canonical(q); }
 
+  // An object type's cv-qualifiers; an array's are its elements' ([basic.type.qualifier]/3, N3096 §6.7.3).
+  Cv object_cv(QualType t) {
+    TypeRec r = rec(t);
+    return r.kind == TypeKind::array ? object_cv(r.inner) : cv(canonical(t));
+  }
+  // The canonical object type without them.
+  QualType object_unqualified(QualType t) {
+    TypeRec r = rec(t);
+    if (r.kind == TypeKind::array && object_cv(r.inner) != Cv::none)
+      return canonical(array_dependent(object_unqualified(r.inner), r.bound_value));
+    return canonical(unqualified(canonical(t)));
+  }
+
   bool is(QualType q, Builtin b) const { return ast::builtin_of(*ins_, q) == b; }
   TypeKind kind(QualType q) const { return rec(q).kind; }
   std::optional<Builtin> builtin_of(QualType q) const { return ast::builtin_of(*ins_, q); }
@@ -426,6 +439,18 @@ public:
   QualType innermost_array_element(QualType q) const {
     while (is_array(q)) q = canonical(rec(q).inner);
     return q;
+  }
+  // Storage of a scalar or a fixed array of scalars. Use the same
+  // target limits for sizeof and address-constant strides.
+  std::optional<ast::Placed> fixed_scalar_placement(QualType type) const {
+    auto layout = scalar_placement(*target_, rec(innermost_array_element(type)));
+    if (!layout) return std::nullopt;
+    for (auto r = rec(type); r.kind == TypeKind::array; r = rec(r.inner)) {
+      if (!r.bound) return std::nullopt;
+      layout = ast::array_placed(*layout, r.bound, ast::ptrdiff_max_bytes(*target_));
+      if (layout->overflow) return std::nullopt;
+    }
+    return layout;
   }
   bool is_class(QualType q) const { return ins_->types.is<ast::TClass>(ins_->types.canon(q)); }
   bool is_reference(QualType q) const { return ast::is_reference(*ins_, q); }

@@ -329,8 +329,18 @@ private:
   // N3096 §§6.3.2.3, 6.5.9, 6.5.16.1. Only the immediate pointees
   // can differ in qualification or pair with void. In particular int **
   // converts to int *const *, but not to const int *const * or void **.
+  bool same_unqualified(ast::QualType a, ast::QualType b) const {
+    sema::Types types(in_, target_);
+    return types.object_unqualified(a) == types.object_unqualified(b);
+  }
+
+  bool preserves_cv(ast::QualType from, ast::QualType to) const {
+    sema::Types types(in_, target_);
+    return sema::Sema::cv_within(types.object_cv(from), types.object_cv(to));
+  }
+
   bool matching_pointees(ast::QualType a, ast::QualType b) const {
-    return ast::without_cv(a) == ast::without_cv(b) || ast::is_void(in_, a) || ast::is_void(in_, b);
+    return same_unqualified(a, b) || ast::is_void(in_, a) || ast::is_void(in_, b);
   }
 
   // Preserve pointer designators until the enclosing operator either
@@ -344,7 +354,7 @@ private:
 
   ast::NodeId convert_pointer(IntExpression from, ast::QualType to, u32 prefix = 0) {
     if (!prefix && from.type == to) return from.node;
-    const auto kind = ast::without_cv(ast::pointee_of(in_, from.type)) == ast::without_cv(ast::pointee_of(in_, to))
+    const auto kind = same_unqualified(ast::pointee_of(in_, from.type), ast::pointee_of(in_, to))
                           ? ast::ConversionKind::qualification : ast::ConversionKind::pointer;
     return scalar_conversion(builder_, from, to, kind, prefix);
   }
@@ -387,7 +397,7 @@ private:
     if (!ast::is_pointer(in_, value.type)) return failure_at(at, unsupported_pointer_assignment);
     const auto from = ast::pointee_of(in_, value.type);
     const auto to = ast::pointee_of(in_, type);
-    if (!matching_pointees(from, to) || !sema::Sema::cv_within(ast::cv_of(from), ast::cv_of(to)))
+    if (!matching_pointees(from, to) || !preserves_cv(from, to))
       return failure_at(at, unsupported_pointer_assignment);
     return IntExpression{convert_pointer(pointer_value(value), type), type};
   }
@@ -480,7 +490,7 @@ private:
           const auto from = ast::pointee_of(in_, argument.type);
           const auto to = ast::pointee_of(in_, param);
           if (!matching_pointees(from, to)) return fail(at, incompatible_address_argument);
-          if (!sema::Sema::cv_within(ast::cv_of(from), ast::cv_of(to)))
+          if (!preserves_cv(from, to))
             return fail(at, discarded_pointer_qualifiers);
           value = convert_pointer(argument, param);
         } else {
@@ -597,15 +607,26 @@ private:
 
     // Only this child reaches the committed AST. Preserve its category,
     // pre-decay type and null-constant provenance across the full span.
-    auto value = selected->value;
-    const ast::ExprInfo info{value.type, value.category, 0};
-    const ast::Paren group{info, {value.node, selected->at - begin}, ast::GroupingForm::generic_selection};
-    value.node = builder_.add(group, pos_ - begin);
-    return value;
+    return grouped(selected->value, begin, selected->at - begin, ast::GroupingForm::generic_selection);
   }
 
-  // N3096 §6.3.2.1. Preserve the source-point type for sizeof even
-  // when the pointer to the first element has a known, complete type.
+  // N3096 §§6.3.2.1, 6.5.1. Keep the array lvalue directly below
+  // its conversion even through grouping. Unary & needs that lvalue
+  // and sizeof needs its type. Neither evaluates a decayed pointer.
+  IntExpression before_decay(IntExpression value) {
+    if (!value.array_type) return value;
+    const auto decay = builder_.get<ast::ImplicitConversion>(value.node);
+    return {decay.operand.id, *value.array_type, ast::ValueCategory::lvalue};
+  }
+
+  IntExpression grouped(IntExpression value, u32 begin, u32 offset, ast::GroupingForm form) {
+    const bool array = value.array_type.has_value();
+    value = before_decay(value);
+    const ast::ExprInfo info{value.type, value.category, 0};
+    value.node = builder_.add(ast::Paren{info, {value.node, offset}, form}, pos_ - begin);
+    return array ? array_decay(value.node, value.type) : value;
+  }
+
   IntExpression array_decay(ast::NodeId object, ast::QualType type) {
     const auto value = ast::adjust_parameter(in_, type);
     const auto conversion = ast::builtin_conversion(object, ast::ConversionKind::array_to_pointer, value);
@@ -701,9 +722,7 @@ private:
         if (ast::is_void(in_, inner->type) && !discarded_operand(begin))
           return failure_at(begin, unsupported_token);
         // Parentheses preserve the operand's value category (N3096 §6.5.1/6, N3220 §6.5.2/6).
-        const ast::ExprInfo info{inner->type, inner->category, 0};
-        return IntExpression{builder_.add(ast::Paren{info, {inner->node, 1}}, pos_ - begin), inner->type,
-                             inner->category, inner->array_type, inner->constant_token};
+        return grouped(*inner, begin, 1, ast::GroupingForm::parenthesized);
       }
       case Tk::kw__Generic: return generic_selection(depth);
       case Tk::char_lit: return character_constant();
@@ -722,9 +741,7 @@ private:
         const auto element = ast::builtin(in_, ast::Builtin::char_);
         const auto [array, value] = sema::make_string_literal(types, values, element, literal.units);
         const auto object = builder_.add(ast::Literal{{array, ast::ValueCategory::lvalue, 0}, value}, pos_ - begin);
-        const auto pointer = ast::adjust_parameter(in_, array);
-        const auto decay = ast::builtin_conversion(object, ast::ConversionKind::array_to_pointer, pointer);
-        return IntExpression{builder_.add(decay, pos_ - begin), pointer, ast::ValueCategory::prvalue, array};
+        return array_decay(object, array);
       }
       // Predefined constants have type bool (N3096 §6.4.4.5/3, N3220 §6.4.4.6/3).
       case Tk::kw_true:
@@ -777,7 +794,8 @@ private:
     const auto a = ast::pointee_of(in_, left);
     const auto b = ast::pointee_of(in_, right);
     const auto element = ast::is_void(in_, a) ? a : b;
-    return ast::pointer_to(in_, ast::with_cv(ast::with_cv(element, ast::cv_of(a)), ast::cv_of(b)));
+    sema::Types types(in_, target_);
+    return types.pointer(types.add_cv(types.add_cv(element, types.object_cv(a)), types.object_cv(b)));
   }
 
   // N3096 §§6.5.6, 6.5.8–9. The caller has checked the operand pair.
@@ -876,15 +894,10 @@ private:
     using enum IntExpressionProblem;
     const sema::Types types(in_, target_);
     if (ast::is_void(in_, type)) return failure_at(operand_at, incomplete_sizeof_type);
-    auto layout = sema::scalar_placement(target_, types.rec(types.innermost_array_element(type)));
+    if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
+      return failure_at(operand_at, incomplete_sizeof_type);
+    auto layout = types.fixed_scalar_placement(type);
     if (!layout) return failure_at(operand_at, unsupported_sizeof_operand);
-    // Scalar arrays have no inter-element padding. Fold the checked
-    // extents, preserving the source-point bound of the outermost array.
-    for (auto object = types.rec(type); object.kind == sema::TypeKind::array; object = types.rec(object.inner)) {
-      if (object.bound_value == ast::ConstId::none) return failure_at(operand_at, incomplete_sizeof_type);
-      layout = ast::array_placed(*layout, object.bound, ast::ptrdiff_max_bytes(target_));
-      if (layout->overflow) return failure_at(operand_at, unsupported_sizeof_operand);
-    }
     // N3096 §§6.7.6.2, 6.7.7. Apply abstract declarator suffixes
     // inside out, starting with the entire element (possibly a typedef).
     const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
@@ -1051,8 +1064,12 @@ private:
         // N3096 §6.5.3.2/1,3. Keep the qualified lvalue under &. Shared
         // address lowering of *p returns p, so neither &*p nor &a[i]
         // accesses storage, even for null p or a one-past subscript.
-        if (operand->category != ast::ValueCategory::lvalue || !admitted_scalar_object(in_, operand->type) ||
-            pointer_depth(in_, operand->type) >= max_pointer_depth)
+        *operand = before_decay(*operand);
+        const auto object = sema::Types(in_, target_).rec(operand->type);
+        const bool fixed = object.kind == sema::TypeKind::array && object.bound_value != ast::ConstId::none;
+        if (operand->category != ast::ValueCategory::lvalue ||
+            (!fixed && (!admitted_scalar_object(in_, operand->type) ||
+                        pointer_depth(in_, operand->type) >= max_pointer_depth)))
           return failure_at(operand_at, IntExpressionProblem::unsupported_address_operand);
         const auto type = ast::pointer_to(in_, operand->type);
         const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
@@ -1367,7 +1384,7 @@ private:
         const auto token = region_.tokens[right_at - 1].kind;
         const auto element = ast::pointee_of(in_, lp ? left->type : right->type);
         const bool compatible = lp && rp &&
-            ast::without_cv(element) == ast::without_cv(ast::pointee_of(in_, right->type));
+            same_unqualified(element, ast::pointee_of(in_, right->type));
         if (op->precedence == BinaryPrecedence::relational) {
           if (!compatible) return failure_at(right_at - 1, IntExpressionProblem::invalid_pointer_order);
         } else {

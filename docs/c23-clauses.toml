@@ -836,6 +836,9 @@ tests = [
   "alias-objects/designated.run.c",
   "alias-objects/element.reject.c",
   "alias-objects/separate.run.c",
+  "array-address/decay.reject.c",
+  "array-address/generic.run.c",
+  "array-address/grouped.run.c",
   "array-range/const-pointer-parameter.reject.c",
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
@@ -940,6 +943,8 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "array-address/loss.reject.c",
+  "array-address/qualified.run.c",
   "file-nested/loss.reject.c",
   "file-nested/qualified.run.c",
   "file-pointers/opaque.run.c",
@@ -1229,6 +1234,7 @@ title = "Generic selection"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-address/generic.run.c",
   "atomic/atomic-types.accept.c",
   "declarations/scalar-specifiers/duplicate-qualifiers.accept.c",
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
@@ -1469,6 +1475,13 @@ tests = [
   "address-offsets/scalar.run.c",
   "address-offsets/strings.run.c",
   "address-offsets/subscript.run.c",
+  "array-address/conditional.run.c",
+  "array-address/decay.reject.c",
+  "array-address/effects.run.c",
+  "array-address/generic.run.c",
+  "array-address/grouped.run.c",
+  "array-address/qualified.run.c",
+  "array-address/rows.run.c",
   "block-address/imported.run.c",
   "block-address/persistent.run.c",
   "block-address/restored.run.c",
@@ -1539,6 +1552,10 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "array-address/effects.run.c",
+  "array-address/generic.run.c",
+  "array-address/grouped.run.c",
+  "array-address/rows.run.c",
   "array-alias/conditional.accept.c",
   "array-alias/later.reject.c",
   "array-alias/repeat.accept.c",
@@ -1703,6 +1720,8 @@ tests = [
   "address-offsets/scalar.run.c",
   "address-offsets/strings.run.c",
   "address-offsets/subscript.run.c",
+  "array-address/rows.run.c",
+  "array-address/width.reject.c",
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "bool-compound/addition.run.c",
@@ -1765,6 +1784,7 @@ title = "Relational operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-address/rows.run.c",
   "expressions/pointer-order/counted.run.c",
   "expressions/pointer-order/incompatible.reject.c",
   "expressions/pointer-order/mixed-void.reject.c",
@@ -1782,6 +1802,10 @@ title = "Equality operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-address/conditional.run.c",
+  "array-address/effects.run.c",
+  "array-address/qualified.run.c",
+  "array-address/rows.run.c",
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "expressions/pointer-order/qualified-void.run.c",
@@ -1881,6 +1905,8 @@ title = "Conditional operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "array-address/conditional.run.c",
+  "array-address/write.reject.c",
   "array-alias/conditional.accept.c",
   "array-alias/unselected.reject.c",
   "array-expressions/selection.run.c",
@@ -1943,6 +1969,7 @@ owner = 3421
 tests = [
   "alias-objects/element.reject.c",
   "alias-objects/qualified.reject.c",
+  "array-address/write.reject.c",
   "array-consumers/write.reject.c",
   "bracket-const/element.reject.c",
   "bracket-const/reassign.reject.c",
@@ -2489,6 +2516,10 @@ owner = 3423
 tags = ["implementation-defined", "conditional"]
 note = "The _Atomic qualifier depends on atomic type support. The const, volatile and restrict rules remain applicable."
 tests = [
+  "array-address/conditional.run.c",
+  "array-address/loss.reject.c",
+  "array-address/qualified.run.c",
+  "array-address/write.reject.c",
   "atomic/atomic-types.accept.c",
   "bracket-const/adjusted.run.c",
   "bracket-const/element.reject.c",

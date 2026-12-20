@@ -6023,18 +6023,8 @@ public:
   static int cv_bits(Cv c) { return std::popcount(unsigned(std::to_underlying(c))); }
   static bool cv_within(Cv a, Cv b) { return (std::to_underlying(a) & ~std::to_underlying(b)) == 0; }
   bool same_unqualified(QualType a, QualType b) { return object_unqualified(a) == object_unqualified(b); }
-  // An object type's cv-qualifiers; an array's are its elements' ([basic.type.qualifier]/3).
-  Cv object_cv(QualType t) {
-    TypeRec r = types().rec(t);
-    return r.kind == TypeKind::array ? object_cv(r.inner) : Types::cv(types().canonical(t));
-  }
-  // The canonical object type without them.
-  QualType object_unqualified(QualType t) {
-    TypeRec r = types().rec(t);
-    if (r.kind == TypeKind::array && object_cv(r.inner) != Cv::none)
-      return types().canonical(types().array_dependent(object_unqualified(r.inner), r.bound_value));
-    return types().canonical(Types::unqualified(types().canonical(t)));
-  }
+  Cv object_cv(QualType t) { return types().object_cv(t); }
+  QualType object_unqualified(QualType t) { return types().object_unqualified(t); }
 
   bool array_reference_compatible(QualType from, QualType to) {
     return types().is_array(from) && types().is_array(to) &&

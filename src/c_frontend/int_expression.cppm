@@ -108,7 +108,8 @@ struct IntExpression {
   ast::NodeId node;
   ast::QualType type;
   ast::ValueCategory category = ast::ValueCategory::prvalue;
-  // The type before array conversion for sizeof. Only parentheses carry it forward.
+  // Present only on a direct array conversion. Parentheses and _Generic
+  // group its lvalue operand, preserving it for sizeof and unary &.
   std::optional<ast::QualType> array_type = std::nullopt;
   // The written integer literal, nullptr or checked (void *) null cast.
   // Preserve through grouping, never through arithmetic or a store.
