@@ -231,6 +231,8 @@ owner = 3424
 tags = ["implementation-defined", "library-provider"]
 tests = [
   "bit-precise/advertised-limit.accept.c",
+  "library/limits/iso-integer-macros.accept.c",
+  "library/limits/repeated.run.c",
 ]
 
 [[clauses]]
