@@ -1304,6 +1304,19 @@ void pointer_header_objects() {
   check(identity(warm, tu, ast::Builtin::int_, true) == left_id &&
         identity(warm, right, ast::Builtin::int_, true) == right_id && before && warm.get<pl::Tu>({tu}).object == before,
         "repair restores the local pointer identities and original storage");
+
+  // N3096 §§6.2.2p4, 6.2.7 (#4278). A block declaration using the
+  // expanded pointer type must designate the same file object as the alias.
+  const auto read = [&](std::string_view declaration) {
+    edit(warm, initial + std::format("Ptr read_slot(void) {{ {} return slot; }}\n", declaration));
+    return warm.get<pl::Tu>({tu}).object;
+  };
+  const auto direct = read("");
+  check(direct && read("extern int *slot;") == direct,
+        "redeclaring a pointer through its underlying type preserves the direct load and storage");
+  check(!read("extern const int *slot;") && warm.get<pl::TuFront>(tu).has_errors(),
+        "changing the pointee qualifier is incompatible with the visible file pointer");
+  check(direct && read("extern Ptr slot;") == direct, "repair through the alias restores the same pointer load");
 }
 
 // N3096 §§6.2.2, 6.2.4 and 6.9.2. Both C inputs get the same
@@ -1319,9 +1332,13 @@ void internal_header_objects() {
     config.standard = ycxx::lex::SourceStandard::c23;
     config.target = &ast::x86_64_linux;
     for (const auto& [id, name] : std::array{std::pair{tu, "left"}, std::pair{right, "right"}}) {
+      // N3096 §6.2.2p4 (#4278). Only the left unit repeats the declaration
+      // in block scope. Both must follow the linkage determined in state.h.
+      const auto redeclare = id == tu ? "extern int counter; extern int counter; " : "";
       const auto text = std::format("#include \"state.h\"\n"
-                                    "int touch(int *); int {0}(void) {{ return touch(&counter); }}\n"
-                                    "extern int counter; int read_{0}(void) {{ return counter; }}\n", name);
+                                    "int touch(int *); int {0}(void) {{ {1}return touch(&counter); }}\n"
+                                    "extern int counter; int read_{0}(void) {{ {{ {1}(void)counter; }} return counter; }}\n",
+                                    name, redeclare);
       session.set_source(id, std::format("/c23-static/{}.c", name), text, std::format("{}.o", name), {}, config);
     }
     config.standard = ycxx::lex::SourceStandard::cxx26;
@@ -1350,6 +1367,8 @@ void internal_header_objects() {
       check(lowered.body && ir::verify(*lowered.body), "verify the address use and the later read");
       if (!lowered.body) continue;
       const auto& graph = *lowered.body;
+      check(std::ranges::none_of(graph.nodes, [](const auto& node) { return node.op == ir::Op::alloc; }),
+            "the block declarations allocate no automatic storage");
       const auto global = std::ranges::find(graph.nodes, ir::Op::global, &ir::Node::op);
       check(global != graph.nodes.end(), "the reference names a file-scope object");
       if (global == graph.nodes.end()) continue;
@@ -1722,6 +1741,27 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     const auto current = inspect(warm, name);
     check(current && current != initial && current == inspect(cold, name),
           std::format("retargeting the relocation to {} matches a cold build", name));
+  }
+  // N3096 §§6.2.2p4, 6.2.7, 6.7.1 (#4278). Each declarator
+  // inherits its own linkage. Only chosen introduces storage in the body.
+  if (block && !decay) {
+    const auto redeclare = [&](std::string_view name, std::string_view type) {
+      warm.db().set<pp::FileContent>(pp::path_id(header),
+          std::format("typedef int Number;\nconst int *peek(void) {{\n"
+                      "extern {} local, outside, remote;\nstatic const int *chosen = &{};\n"
+                      "return chosen;\n}}\n", type, name));
+    };
+    const auto external = warm.get<pl::Tu>({tu}).object;
+    redeclare("local", "Number");
+    check(initial && warm.get<pl::Tu>({tu}).object == initial,
+          "a static address through a block extern retains the original internal relocation");
+    redeclare("remote", "long");
+    const auto& bad = warm.get<pl::TuFront>(tu);
+    check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().where.ends_with("select.h:3:13") &&
+          !warm.get<pl::Tu>({tu}).object, "a conflicting block type invalidates the previous relocation");
+    redeclare("remote", "Number");
+    check(external && warm.get<pl::Tu>({tu}).object == external,
+          "repair restores the same unresolved external reference as the direct file declaration");
   }
   if (block && &target == &ast::x86_64_linux) {
     constexpr pl::TuId peer{1};

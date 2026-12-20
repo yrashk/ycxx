@@ -278,6 +278,9 @@ tests = [
   "block-address/restored.run.c",
   "block-address/self.reject.c",
   "block-address/typedef.reject.c",
+  "block-extern/conflict.reject.c",
+  "block-extern/for.run.c",
+  "block-extern/nested.run.c",
   "block-typedefs/array-bound.run.c",
   "block-typedefs/hidden-value.reject.c",
   "block-typedefs/object.run.c",
@@ -338,6 +341,11 @@ scope = "leaf"
 owner = 3420
 tests = [
   "block-address/imported.run.c",
+  "block-extern/for.run.c",
+  "block-extern/imported.run.c",
+  "block-extern/inherited.run.c",
+  "block-extern/nested.run.c",
+  "block-extern/pointers.run.c",
   "declarations/short-tables/direct.accept.c",
   "declarations/short-tables/incomplete.reject.c",
   "declarations/tentative-array/cpp-peer.run.c",
@@ -525,6 +533,8 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "block-extern/inherited.run.c",
+  "block-extern/pointers.run.c",
   "bracket-const/adjusted.run.c",
   "bracket-const/conflict.reject.c",
   "bracket-const/prototype.run.c",
@@ -2067,6 +2077,8 @@ tests = [
   "array-alias/changed-element.reject.c",
   "array-alias/repeat.accept.c",
   "auto-storage/trailing-comma.reject.c",
+  "block-extern/conflict.reject.c",
+  "block-extern/inherited.run.c",
   "block-typedefs/alias-first.reject.c",
   "block-typedefs/chain.run.c",
   "block-typedefs/changed.reject.c",
@@ -2140,6 +2152,11 @@ title = "Storage-class specifiers"
 scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
+tests = [
+  "block-extern/imported.run.c",
+  "block-extern/inherited.run.c",
+  "block-extern/storage.reject.c",
+]
 
 [[clauses]]
 id = "6.7.3.1"
@@ -2583,6 +2600,8 @@ tests = [
   "block-address/read.reject.c",
   "block-address/restored.run.c",
   "block-address/self.reject.c",
+  "block-extern/for.reject.c",
+  "block-extern/initializer.reject.c",
   "block-typedefs/array-bound.run.c",
   "block-typedefs/static-initializer.run.c",
   "byte-range/byte-conversion.run.c",
@@ -2995,6 +3014,7 @@ title = "General"
 scope = "leaf"
 owner = 3419
 tests = [
+  "block-extern/for.run.c",
   "expressions/pointer-return-guards/loops.run.c",
   "loop-jumps/do-missing-close.reject.c",
   "loop-jumps/do-missing-semicolon.reject.c",
@@ -3041,6 +3061,8 @@ tests = [
   "alias-objects/for-scope.run.c",
   "auto-storage/nested-first-store.run.c",
   "auto-storage/zero-trip.run.c",
+  "block-extern/for.reject.c",
+  "block-extern/for.run.c",
   "call-subscripts/for-step.run.c",
   "discard-scalar/for.run.c",
   "discard-scalar/step.reject.c",
@@ -3192,6 +3214,8 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "block-extern/inherited.run.c",
+  "block-extern/pointers.run.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
   "declarations/fixed-tentative-array/shared.run.c",

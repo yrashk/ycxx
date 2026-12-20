@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 866 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 423 rejection and 372 execution) and 95
+The [standalone runner][#3502] discovers 875 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 427 rejection and 377 execution) and 97
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 864 distinct fixtures to 98 clause entries. These include
-862 standalone C cases and two multi-source directories,
+The inventory maps 873 distinct fixtures to 99 clause entries. These include
+871 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -278,6 +278,20 @@ itself, along with pointer reads and qualifier loss. C++ controls check
 first-call initialization and qualifier loss (N3096 §§6.2.1–2, 6.2.4,
 6.3.2.1, 6.5.3.2, 6.5.16.1, 6.6 and 6.7.10, N3220 §§6.2.1–2, 6.2.4,
 6.3.2.1, 6.5.4.2, 6.5.17.2, 6.6 and 6.7.11, C++ [stmt.dcl] and [conv.qual]).
+
+The [block-scope extern fixtures](../tests/own/c23/block-extern) check
+that each declarator inherits linkage from its visible file declaration.
+They cover qualified pointers, repeated declarations, typedefs, nested
+shadowing and addresses in static initializers. A C++ provider checks
+external references and independent internal storage. C23 permits an
+`extern` declaration in a `for` loop, but block-scope objects with linkage
+cannot have initializers. Other rejections cover incompatible storage
+classes and a same-scope local declaration. YCXX does not yet support
+block-scope `extern` in C++. The C++ controls instead check a namespace-scope
+redeclaration of an internal object and reject assignment to a const
+object from a function (N3096 §§6.2.1–2, 6.2.7, 6.7, 6.7.1,
+6.7.10, 6.8.5 and 6.9.2, N3220 §§6.2.1–2, 6.2.7, 6.7.1–2, 6.7.11, 6.8.6.1,
+6.8.6.4 and 6.9.3, C++ [basic.link] and [expr.assign]).
 
 The [file-scope address fixtures](../tests/own/c23/file-address) initialize
 pointers from visible integer objects, including earlier declarators and

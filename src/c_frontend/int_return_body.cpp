@@ -116,9 +116,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // lookup index so reads and redeclarations need no scan of earlier declarations.
   // A block typedef occupies the same ordinary namespace without
   // consuming a runtime local. Compare source offsets for both kinds.
+  struct FileBinding {};
   struct Binding {
     u32 at;
-    std::variant<u32, ast::QualType> value;
+    std::variant<u32, ast::QualType, FileBinding> value;
   };
   std::unordered_map<ast::NameId, Binding> slots;
   slots.reserve(params.size());
@@ -153,13 +154,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (const auto* index = std::get_if<u32>(&current->value)) return *index;
     return std::nullopt;
   };
+  const auto hides_file_object = [&](ast::NameId name) {
+    const auto current = binding(name);
+    return current && !std::holds_alternative<FileBinding>(current->value);
+  };
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
       if (admitted_scalar_object(in, type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
-    if (slots.contains(operand) || lookup(operand))
+    if (hides_file_object(operand) || lookup(operand))
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     return std::unexpected(IntExpressionProblem::unresolved_identifier);
   };
@@ -180,10 +185,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto evaluate_static = [&](std::optional<ast::QualType> destination, u32 first, u32 end) {
     // N3096 §§6.2.1/7, 6.6. An address constant can designate a file
-    // object only while it is visible. Every block binding hides it,
-    // including the scalar whose initializer we are checking.
+    // object only while it is visible. A block extern redeclares it,
+    // whereas a new scalar hides it even in its own initializer.
     const auto visible_object = [&](ast::NameId name) -> std::optional<ast::DeclRef> {
-      if (slots.contains(name) || !lookup_object) return std::nullopt;
+      if (hides_file_object(name) || !lookup_object) return std::nullopt;
       return (*lookup_object)(name);
     };
     IntCallContext scope{.lookup_typedef = visible_typedef, .compatibility = statics->compatibility};
@@ -226,7 +231,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return alias;
   };
   const auto starts_declaration = [&](u32 at) {
-    return kind(at) == kw_typedef || (statics && kind(at) == kw_static) ||
+    return kind(at) == kw_typedef || kind(at) == kw_extern || (statics && kind(at) == kw_static) ||
            kind(at) == kw_int || kind(at) == kw_long ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
            kind(at) == kw_bool || kind(at) == kw_const || kind(at) == kw_void ||
@@ -546,19 +551,21 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
     BuiltinSpecifiers specs;
     u32 pos = at;
-    bool is_static = false, is_typedef = false;
-    while (kind(pos) == kw_static || kind(pos) == kw_typedef ||
-           specs.add(kind(pos), pos, LookupTypedef{object_alias})) {
-      if (kind(pos) == kw_typedef) {
-        if (for_init || is_static || is_typedef) return failure(unsupported_local_declarator, pos);
-        is_typedef = true;
-      } else if (kind(pos) == kw_static) {
-        // N3096 §6.8.5. A for initializer permits only automatic storage.
-        if (!statics || for_init || is_static || is_typedef) return failure(unsupported_local_declarator, pos);
-        is_static = true;
+    auto storage = eof;
+    while (true) {
+      const auto spec = kind(pos);
+      if (spec == kw_static || spec == kw_typedef || spec == kw_extern) {
+        // N3096 §6.8.5/2 allows extern here. Static and typedef in a
+        // for clause remain outside the supported subset.
+        if ((for_init && spec != kw_extern) || storage != eof || (spec == kw_static && !statics))
+          return failure(unsupported_local_declarator, pos);
+        storage = spec;
+      } else if (!specs.add(spec, pos, LookupTypedef{object_alias})) {
+        break;
       }
       ++pos;
     }
+    const bool is_static = storage == kw_static;
     const auto resolved = specs.resolve(in);
     if (!resolved) return failure(unsupported_local_declarator, resolved.error().token);
     if (!*resolved) return failure(unsupported_local_declarator, at);
@@ -579,16 +586,27 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto name = name_at(pos);
       const auto prior = binding(name);
       const bool same_scope = prior && prior->at >= scope.first;
-      if (is_typedef) {
-        // N3096 §§6.7/3, 6.7.8. Like a C++ block alias, a repeated
-        // non-VM typedef is allowed only for the same qualified type.
+      if (storage == kw_typedef || storage == kw_extern) {
         if (!pointer && !admitted_integer_object(in, type)) return failure(unsupported_local_declarator, pos);
-        if (same_scope) {
+        const bool is_extern = storage == kw_extern;
+        if (is_extern) {
+          // N3096 §§6.2.2/4, 6.2.7. Inherit the visible declaration's
+          // entity, including internal linkage. First declarations in
+          // a block require separate publication and are not handled here.
+          if (prior && !std::holds_alternative<FileBinding>(prior->value))
+            return failure(same_scope ? duplicate_local_name : unsupported_local_declarator, pos);
+          const auto object = lookup_object ? (*lookup_object)(name) : std::nullopt;
+          if (!object || !in.same_type(object->info.type, type))
+            return failure(unsupported_local_declarator, pos);
+        } else if (same_scope) {
+          // N3096 §§6.7/3, 6.7.8. A repeated non-VM typedef must
+          // designate the same qualified type.
           const auto* previous = std::get_if<ast::QualType>(&prior->value);
           if (!previous || !in.same_type(*previous, type)) return failure(duplicate_local_name, pos);
-        } else {
+        }
+        if (!same_scope) {
           if (scope.nested) scope.previous.emplace_back(name, prior);
-          slots.insert_or_assign(name, Binding{pos, type});
+          slots.insert_or_assign(name, is_extern ? Binding{pos, FileBinding{}} : Binding{pos, type});
         }
         if (kind(++pos) == semi) {
           ++pos;

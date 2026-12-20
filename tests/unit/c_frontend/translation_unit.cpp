@@ -1909,6 +1909,102 @@ void block_scalar_typedefs() {
          c23::DirectIntCallProblem::unsupported_designator);
 }
 
+// N3096 §§6.2.1–2 and 6.7. A block extern retains the visible
+// declaration's linkage and entity without allocating a local object.
+void block_extern_objects() {
+  constexpr auto file = "/c23-unit/block-extern.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "static int hidden; extern int shared, *link; int f(void) { "
+      "extern int hidden, shared, *link; extern int hidden; "
+      "{ extern int hidden; int shared = hidden; shared++; } return hidden + shared; } "
+      "int *g(void) { extern int *link; for (extern int shared; shared; ) break; return link; }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->objects.size() == 3 && unit->functions.size() == 2 &&
+        unit->functions[0].definition && unit->functions[1].definition, text);
+  if (unit && unit->objects.size() == 3 && unit->functions.size() == 2 &&
+      unit->functions[0].definition && unit->functions[1].definition) {
+    const auto& fn = *unit->functions[0].definition;
+    const auto& other = *unit->functions[1].definition;
+    const auto& hidden = unit->objects[0];
+    check(hidden.linkage == ast::Linkage::internal && hidden.first_tentative == hidden.first_token &&
+          unit->objects[1].linkage == ast::Linkage::external && !unit->objects[1].first_tentative &&
+          unit->objects[2].linkage == ast::Linkage::external && !unit->objects[2].first_tentative, text);
+    const auto check_read = [&](ast::NodeId id, unsigned index) {
+      const auto read = in.ast.get<ast::ImplicitConversion>(id);
+      const auto ref = in.ast.get<ast::DeclRef>(read.operand.id);
+      check(read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+            ref.entity == unit->objects[index].entity && ref.info.type == unit->objects[index].type, text);
+    };
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 1 && fn.static_locals.empty() && in.seqs.elements(other.body.locals).empty(), text);
+    if (slots.size() == 1) check_read(in.ast.get<ast::LocalVar>(slots.front().decl).init.id, 0);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    const auto declaration = [&](ast::Child stmt, ast::u32 parent, ast::u32 width, std::size_t offset) {
+      check(in.ast.is<ast::DeclStmt>(stmt.id) && in.ast.children(in.ast.get<ast::DeclStmt>(stmt.id).decls).empty() &&
+            in.ast.width(stmt.id) == width && input.region.site(parent + stmt.at).offset == offset, text);
+    };
+    check(stmts.size() == 4, text);
+    if (stmts.size() == 4) {
+      declaration(stmts[0], fn.begin, 9, text.find("extern int hidden,"));
+      declaration(stmts[1], fn.begin, 4, text.find("extern int hidden;"));
+      const auto inner = in.ast.children(in.ast.get<ast::Compound>(stmts[2].id).stmts);
+      check(inner.size() == 3, text);
+      if (inner.size() == 3) {
+        declaration(inner[0], fn.begin + stmts[2].at, 4, text.rfind("extern int hidden;"));
+        const auto discard = in.ast.get<ast::ImplicitConversion>(in.ast.get<ast::ExprStmt>(inner[2].id).expr.id);
+        const auto update = in.ast.get<ast::Unary>(discard.operand.id);
+        check(in.ast.get<ast::LocalRef>(update.operand.id).local == 0, "the nested automatic hides the extern");
+      }
+    }
+    const auto sum = in.ast.get<ast::Binary>(returned_expression(in, fn));
+    check_read(sum.lhs.id, 0);
+    check_read(sum.rhs.id, 1);
+    const auto body = in.ast.children(in.ast.get<ast::Compound>(other.body.tree).stmts);
+    check(body.size() == 3, text);
+    if (body.size() == 3) {
+      const auto loop = in.ast.get<ast::For>(body[1].id);
+      declaration(loop.init, other.begin + body[1].at, 4, text.find("extern int shared;"));
+      const auto test = in.ast.get<ast::ImplicitConversion>(loop.condition.id);
+      check(test.conversion == ast::ConversionKind::boolean, text);
+      check_read(test.operand.id, 1);
+    }
+    check_read(returned_expression(in, other), 2);
+  }
+
+  using enum c23::IntReturnBodyProblem;
+  const auto reject = [&](std::string_view code, std::string_view marker, c23::IntReturnBodyProblem reason) {
+    const auto tokens = pp::preprocess(code, file);
+    const auto result = analyze(tokens.region);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(tokens.diags.empty() && error && has_return_problem(*error, reason) && result.error().at.item == item &&
+          tokens.region.site(result.error().at.offset).offset == code.rfind(marker), code);
+  };
+  for (const auto code : {"int x; void f(int x) { extern int x; }",
+                          "int x; void f(void) { int x; extern int x; }",
+                          "int x; void f(void) { extern int x; int x; }",
+                          "int x; void f(void) { extern int x; typedef int x; }"})
+    reject(code, "x;", duplicate_local_name);
+  reject("int x; void f(void) { extern int x = 1; }", "=", unsupported_local_declarator);
+  reject("int x; void f(void) { for (extern int x = 0; ; ) break; }", "=", unsupported_local_declarator);
+  reject("int x; void f(void) { extern static int x; }", "static", unsupported_local_declarator);
+  reject("int x; void f(void) { static extern int x; }", "extern", unsupported_local_declarator);
+  // This subset requires an already visible, compatible file object.
+  for (const auto code : {"void f(void) { extern int x; }",
+                          "int x; void f(int x) { { extern int x; } }",
+                          "int x; void f(void) { int x; { extern int x; } }",
+                          "int x; void f(void) { extern long x; }",
+                          "int *x; void f(void) { extern const int *x; }"})
+    reject(code, "x;", unsupported_local_declarator);
+}
+
 // N3096 §§6.7.6.1, 6.7.6.3, 6.5.2.2 and 6.8.6.4. Written
 // aliases survive declaration processing. The call uses the canonical result.
 void pointer_results() {
@@ -4183,6 +4279,7 @@ int main() {
   sizeof_typedef_names();
   integer_typedef_casts();
   block_scalar_typedefs();
+  block_extern_objects();
   static_table_initializers();
   automatic_array_designators();
   computed_automatic_array_bounds();
