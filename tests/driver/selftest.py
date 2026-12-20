@@ -13,6 +13,9 @@ from unittest import mock
 
 from . import discover, incremental, kinds, main as driver, openmp_oracles, pp_tokens, state, toolchain
 from .transcript import Run, Transcript
+# Include the compiler-independent cross-target runner controls in the policy stage.
+from .test_c23_freestanding import FreestandingInputs
+from .test_c23_freestanding_result import FreestandingResult
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
