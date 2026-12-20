@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from tests.driver.discover import C23_ROOTS, kind_of  # noqa: E402
+from tests.driver.discover import C23_ROOTS, c23_peers, directives_of, kind_of  # noqa: E402
 
 REPO = 'yrashk/ycxx'
 HOSTS = {
@@ -35,13 +35,23 @@ def require(ok):
 
 
 def inventory(repo):
-    tests = repo / 'tests'
-    return {p.relative_to(tests).as_posix(): kind_of(p)
-            for root in C23_ROOTS for p in (tests / root).rglob('*.c')
-            if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(tests / root) and kind_of(p)}
+    tests = (repo / 'tests').resolve()
+    expected = {}
+    for root in C23_ROOTS:
+        for path in (tests / root).rglob('*.c'):
+            kind = kind_of(path)
+            if not kind or not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(tests / root):
+                continue
+            # Derive each peer command from the checkout using the driver's sibling checks.
+            directives = directives_of(path.read_text(encoding='utf-8', errors='replace'))
+            names = c23_peers(path, kind, directives)
+            compiler = directives.get('PEER-WITH', ['clang'])[0]
+            peers = tuple(f'{compiler} -c {name}' for name in names)
+            expected[path.relative_to(tests).as_posix()] = (kind, peers)
+    return expected
 
 
-def verify_steps(name, kind, code, steps):
+def verify_steps(host, name, kind, peers, code, steps):
     require(isinstance(steps, list) and all(isinstance(s, str) for s in steps))
     if code not in ('PASS', 'XPASS'):
         return
@@ -49,8 +59,12 @@ def verify_steps(name, kind, code, steps):
         require(any(s.startswith(f'ycxx -E {Path(name).name} exit 0 ') for s in steps))
     elif kind == 'run':
         # The driver's verdict checks the expected exit status (which can be nonzero).
-        require(len(steps) == 2 and steps[0].startswith('build exit 0 ') and
-                re.fullmatch(r'run exit [0-9]+ [0-9]+\.[0-9]+s', steps[1]))
+        require(len(steps) == len(peers) + 2)
+        for command, step in zip(peers, steps):
+            require(host.startswith('darwin-') or not command.startswith('apple-clang '))
+            require(re.fullmatch(re.escape(command) + r' exit 0 [0-9]+\.[0-9]{2}s', step))
+        require(re.fullmatch(r'build exit 0 [0-9]+\.[0-9]+s', steps[-2]) and
+                re.fullmatch(r'run exit [0-9]+ [0-9]+\.[0-9]+s', steps[-1]))
     else:
         status = 1 if kind == 'reject' else 0
         require(any(s.startswith(f'syntax exit {status} ') for s in steps))
@@ -59,7 +73,7 @@ def verify_steps(name, kind, code, steps):
 def collect(expected, revision, reports):
     """Reject partial or overlapping shards. Keep only checkout names and enumerated verdicts."""
     require(re.fullmatch('[0-9a-f]{40}', revision) and reports.keys() == HOSTS.keys() and expected)
-    for name, kind in expected.items():
+    for name, (kind, _) in expected.items():
         require(re.fullmatch(r'(?:own|wg14)/c23/(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.c', name)
                 and kind_of(Path(name)) == kind)
     results = {host: {} for host in HOSTS.values()}
@@ -77,9 +91,10 @@ def collect(expected, revision, reports):
             name = test['name']
             if test.get('standard') != 'c23' and not name.endswith('.c'):
                 continue
-            require(name in expected and name not in rows and test.get('standard') == 'c23'
-                    and test.get('kind') == expected[name] and test.get('code') in VERDICTS)
-            verify_steps(name, expected[name], test['code'], test.get('steps'))
+            require(name in expected and name not in rows and test.get('standard') == 'c23')
+            kind, peers = expected[name]
+            require(test.get('kind') == kind and test.get('code') in VERDICTS)
+            verify_steps(host, name, kind, peers, test['code'], test.get('steps'))
             rows[name] = test['code']
         require(len(rows) > before)
     require(all(rows.keys() == expected.keys() for rows in results.values()))
