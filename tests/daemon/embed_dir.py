@@ -113,7 +113,7 @@ def check_embed_directories(world):
                 syntax = [*args, *ordinary, '-fsyntax-only']
                 assert compare([*syntax, '../src/semantic.c']) == (0, b'', b''), profile
                 status, output, diagnostics = compare([*syntax, order])
-                expected = b'../src/resource-order.c:16:20: error: unsupported C declarator'
+                expected = b'../src/resource-order.c:17:27: error: unsupported C declarator'
                 assert status == 1 and not output and expected in diagnostics, (profile, status, output, diagnostics)
             world.same_daemon(f'embed directories in {standard}/{profile}', daemon_pid)
 
