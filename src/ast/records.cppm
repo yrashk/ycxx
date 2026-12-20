@@ -333,6 +333,9 @@ struct BodySema {
   // Its lambdas' closures, in the order their bodies end (docs/design/closures.md).
   SeqId<ClosureDef> closures{};
   SeqId<TemplateTypeSpelling> template_type_spellings{};
+  // N3096 §6.9.1p12. Reaching the end is valid if the caller discards
+  // the result. This is a property of the definition, independent of linkage.
+  u8 discardable_fallthrough = 0;
   constexpr bool operator==(const BodySema&) const = default;
 };
 

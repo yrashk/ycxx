@@ -767,7 +767,7 @@ class Gen {
     } else stmt({fn_.body.tree, fn_.body_offset});
     if (!gotos_.empty()) throw Unsupported{"a goto to a label that is not defined"};  // sema rejects it
     if (live_) {
-      // Flowing off the end ([stmt.return]): `main` returns 0 ([basic.start.main]); any other
+      // C++ fallthrough ([stmt.return]): `main` returns 0 ([basic.start.main]); any other
       // function that returns a value has undefined behaviour.
       ast::QualType ret = facts_.return_type(fty);
       if (fn_.returns_this && this_) {
@@ -777,6 +777,10 @@ class Gen {
       } else if (facts_.is_main(fn_.entity)) {
         ValueId zero = int_constant(ret, 0);
         ret_(zero);
+      } else if (fn_.body.discardable_fallthrough) {
+        // N3096 §6.9.1p12. Return to the caller with a typed ABI placeholder.
+        // Only using that missing result would have undefined behavior.
+        ret_(zero(ret));
       } else {
         emit(ir::Op::unreachable, {}, {});
         live_ = false;

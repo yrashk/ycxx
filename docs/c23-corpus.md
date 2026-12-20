@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1203 C23 cases under `tests/own/c23`
-(13 preprocessing, 64 acceptance, 582 rejection and 544 execution) and 162
+The [standalone runner][#3502] discovers 1213 C23 cases under `tests/own/c23`
+(13 preprocessing, 64 acceptance, 584 rejection and 552 execution) and 164
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1201 distinct fixtures to 102 clause entries. These include
-1199 standalone C cases and two multi-source directories,
+The inventory maps 1211 distinct fixtures to 102 clause entries. These include
+1209 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -216,6 +216,17 @@ typedefs and first-call initialization (N3096 §§6.2.1, 6.2.4, 6.7.1, 6.7.8,
 6.7.10, 6.8.5 ¶2, 6.8.5.3 and 6.8.6.2–3, N3220 §§6.2.1, 6.2.4, 6.7.2,
 6.7.9, 6.7.11, 6.8.6.1 ¶2, 6.8.6.4 and 6.8.7.3–4, C++ [stmt.for] and
 [stmt.dcl]).
+
+The [non-void fallthrough fixtures](../tests/own/c23/live-end) discard
+the result of every call that reaches the closing brace of a non-void C
+function. They observe writes from integer, boolean and pointer functions,
+including a call from a separate C++ consumer. They cover zero loop
+iterations, switch exits, a return inside an infinite loop and unreachable
+statements. Explicit returns still require a compatible operand. C++
+controls use C linkage and check explicit returns and a bare return
+(N3096 §§6.5.2.2, 6.8.3, 6.8.4.2, 6.8.5.1, 6.8.5.3, 6.8.6.3–4 and
+6.9.1 ¶12, N3220 §§6.5.3.3, 6.8.4, 6.8.5.3, 6.8.6.2, 6.8.6.4,
+6.8.7.4–5 and 6.9.2, C++ [stmt.return] and [dcl.link]).
 
 The [conditional return fixtures](../tests/own/c23/if-completion) exercise
 both arms of an `if`, including braced chains, nearest-`else` binding and
