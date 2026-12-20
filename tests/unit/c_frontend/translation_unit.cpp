@@ -2910,6 +2910,90 @@ void static_pointer_decay() {
         decl.value == address(string) && decl.init.id == ast::NodeId::none, text);
 }
 
+// N3096 §§6.5.2.1, 6.5.3.2, 6.5.6 and 6.6. Keep one base,
+// a final element index and a byte displacement for each relocation.
+void static_address_offsets() {
+  constexpr auto file = "/c23-unit/address-offsets.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  constexpr std::string_view text =
+      "int a[4]; int *p = a + 1, *q = &a[1], *end = &a[4], *back = (a + 4) - 3;\n"
+      "int *first = &*(a + 2 - 2);\n"
+      "int n; int *past = &n + 1, *scalar = &n + 1 - 1;\n"
+      "static const unsigned short words[4] = {1, 2};\n"
+      "const unsigned short *view = {(1 + 2) + words,};\n"
+      R"(const char *text = "A\0" "B" + 3; )"
+      "extern int unknown[]; int *direct = unknown, *zero = unknown + 0;\n"
+      "void f(void) { static const int *local = a + sizeof a / sizeof a[0] - 3; }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->objects.size() == 15 &&
+        unit->functions.size() == 1 && unit->functions.front().definition, text);
+  if (unit && unit->objects.size() == 15) {
+    const auto entity = [&](unsigned index) { return in.intern_value(ast::VEntity{unit->objects[index].entity}); };
+    const auto address = [&](ast::ConstId base, std::int64_t offset, std::optional<ast::u32> index = {}) {
+      const auto path = index ? std::span<const ast::u32>(&*index, 1) : std::span<const ast::u32>{};
+      return in.intern_value(ast::VLvalue{base, in.intern_seq(path), offset});
+    };
+    using B = ast::Builtin;
+    const auto integer = ast::builtin(in, B::int_);
+    const auto character = ast::builtin(in, B::char_);
+    const auto verify = [&](unsigned index, ast::QualType element, ast::ConstId expected, std::string_view marker) {
+      const auto& object = unit->objects[index];
+      check(object.type == ast::pointer_to(in, element) && object.initializer &&
+            object.initializer->value == expected &&
+            input.region.site(object.initializer->definition_token).offset == text.find(marker), marker);
+    };
+    const auto second = address(entity(0), 4, 1);
+    verify(1, integer, second, "p =");
+    verify(2, integer, second, "q =");
+    verify(3, integer, address(entity(0), 16, 4), "end =");
+    verify(4, integer, second, "back =");
+    verify(5, integer, address(entity(0), 0, 0), "first =");
+    verify(7, integer, address(entity(6), 4), "past =");
+    verify(8, integer, address(entity(6), 0), "scalar =");
+    verify(10, ast::builtin(in, B::unsigned_short, ast::Cv::const_), address(entity(9), 6, 3), "view =");
+    constexpr std::array<ast::u32, 4> units{'A', 0, 'B', 0};
+    const auto type = ast::array_of(in, target, character, ast::int_value(in, target, target.size_type, units.size()));
+    const auto literal = in.intern_value(ast::VString{type, in.intern_seq(std::span<const ast::u32>(units))});
+    verify(11, ast::with_cv(character, ast::Cv::const_), address(literal, 3, 3), "text =");
+    verify(13, integer, address(entity(12), 0), "direct =");
+    verify(14, integer, address(entity(12), 0, 0), "zero =");
+    if (unit->functions.size() == 1 && unit->functions.front().definition) {
+      const auto& fn = *unit->functions.front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      check(slots.size() == 1 && slots.front().type == ast::pointer_to(in, ast::with_cv(integer, ast::Cv::const_)) &&
+            in.ast.is<ast::StaticVar>(slots.front().decl), text);
+      if (slots.size() == 1 && in.ast.is<ast::StaticVar>(slots.front().decl)) {
+        const auto local = in.ast.get<ast::StaticVar>(slots.front().decl);
+        check(local.value == second && local.init.id == ast::NodeId::none,
+              "block and file initializers share the same constant address without a runtime load");
+      }
+    }
+  }
+
+  // Implementation guards. An invalid intermediate move cannot be
+  // repaired by folding the whole expression into one final displacement.
+  for (const auto& [source, marker, detail] : std::array{
+           std::tuple{"int a[4]; int *p = a + (2 + 3) - 1;", "(2", "outside the object"},
+           std::tuple{"int a[4]; int *p = a - 1 + 1;", "1 +", "outside the object"},
+           std::tuple{"int n; int *p = &n + 2;", "2;", "outside the object"},
+           std::tuple{"extern int a[]; int *p = a + 1; int a[4];", "1;", "unknown array bound"},
+           std::tuple{"int k, a[4]; int *p = &a[k];", "k]", "integer constant expression"},
+           std::tuple{"extern char a[4294967297ULL]; char *p = a + 4294967296ULL;", "4294967296", "path index"}}) {
+    const auto bad = pp::preprocess(source, file);
+    const auto result = analyze(bad.region);
+    const auto* error = result ? nullptr : std::get_if<c23::ObjectInitializerError>(&result.error().failure);
+    check(bad.diags.empty() && error && error->detail.contains(detail) &&
+          bad.region.site(result.error().at.offset).offset == std::string_view(source).find(marker), source);
+  }
+}
+
 // N3096 §§6.2.1, 6.2.4 and 6.6. Lookup in a block still observes
 // shadowing when the initializer must denote a file-scope address.
 void block_static_file_addresses() {
@@ -5252,6 +5336,7 @@ int main() {
   file_pointer_addresses();
   file_nested_pointers();
   static_pointer_decay();
+  static_address_offsets();
   block_static_file_addresses();
   static_local_arrays();
   file_scope_initializers();
@@ -7211,15 +7296,13 @@ int main() {
   for (const auto& [text, token, index] : std::array{
            std::tuple{"static const unsigned short a[2]; unsigned short *p = a;", "a", 14u},
            std::tuple{"int a[2]; short *p = a;", "a", 10u},
-           std::tuple{"int a[2]; int *p = a + 1;", "a", 10u},
            std::tuple{"int a[2], *p = a, *q = p;", "p", 14u},
            std::tuple{"int n; short *p = &n;", "&", 7u},
            std::tuple{"int *const p; int **q = &p;", "&", 10u},
            std::tuple{"int *p; const int **q = &p;", "&", 10u},
            std::tuple{"const int n = 3; int *p = &n;", "&", 10u},
            std::tuple{"int *p = &missing;", "missing", 5u},
-           std::tuple{"int *p = &later; int later;", "later", 5u},
-           std::tuple{"int n; int *p = &n + 1;", "&", 7u}}) {
+           std::tuple{"int *p = &later; int later;", "later", 5u}}) {
     reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
       return problem == c23::TranslationUnitProblem::unsupported_object_initializer;
     }, index);

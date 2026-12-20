@@ -359,6 +359,7 @@ title = "Linkages of identifiers"
 scope = "leaf"
 owner = 3420
 tests = [
+  "address-offsets/imported.run.c",
   "block-address/imported.run.c",
   "block-extern/for.run.c",
   "block-extern/imported.run.c",
@@ -456,6 +457,7 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "address-offsets/block.run.c",
   "auto-storage/nested-first-store.run.c",
   "auto-storage/pointer-and-array.run.c",
   "block-address/automatic.reject.c",
@@ -817,6 +819,10 @@ title = "Lvalues, arrays, and function designators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "address-offsets/array.run.c",
+  "address-offsets/imported.run.c",
+  "address-offsets/strings.run.c",
+  "address-offsets/subscript.run.c",
   "alias-objects/designated.run.c",
   "alias-objects/element.reject.c",
   "alias-objects/separate.run.c",
@@ -1100,6 +1106,7 @@ scope = "leaf"
 owner = 3418
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "address-offsets/strings.run.c",
   "byte-strings/bounds.run.c",
   "byte-strings/inferred.run.c",
   "byte-strings/wide.reject.c",
@@ -1238,6 +1245,10 @@ title = "Array subscripting"
 scope = "leaf"
 owner = 3421
 tests = [
+  "address-offsets/block.run.c",
+  "address-offsets/parameter.reject.c",
+  "address-offsets/strings.run.c",
+  "address-offsets/subscript.run.c",
   "byte-range/byte-conversion.run.c",
   "byte-range/literal-walk.run.c",
   "byte-range/partial-dynamic.run.c",
@@ -1433,6 +1444,11 @@ title = "Address and indirection operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "address-offsets/block.run.c",
+  "address-offsets/parameter.reject.c",
+  "address-offsets/scalar.run.c",
+  "address-offsets/strings.run.c",
+  "address-offsets/subscript.run.c",
   "block-address/imported.run.c",
   "block-address/persistent.run.c",
   "block-address/restored.run.c",
@@ -1656,6 +1672,11 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "address-offsets/array.run.c",
+  "address-offsets/imported.run.c",
+  "address-offsets/scalar.run.c",
+  "address-offsets/strings.run.c",
+  "address-offsets/subscript.run.c",
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "bool-compound/addition.run.c",
@@ -1956,6 +1977,7 @@ title = "Simple assignment"
 scope = "leaf"
 owner = 3421
 tests = [
+  "address-offsets/loss.reject.c",
   "array-expressions/pointer.reject.c",
   "atomic/core-operations.run.c",
   "block-address/loss.reject.c",
@@ -2106,6 +2128,15 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "address-offsets/array.run.c",
+  "address-offsets/block.run.c",
+  "address-offsets/imported.run.c",
+  "address-offsets/parameter.reject.c",
+  "address-offsets/pointer.reject.c",
+  "address-offsets/runtime.reject.c",
+  "address-offsets/scalar.run.c",
+  "address-offsets/strings.run.c",
+  "address-offsets/subscript.run.c",
   "array-alias/conditional.accept.c",
   "array-alias/repeat.accept.c",
   "array-expressions/index.reject.c",
@@ -2835,6 +2866,16 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "address-offsets/array.run.c",
+  "address-offsets/block.run.c",
+  "address-offsets/imported.run.c",
+  "address-offsets/loss.reject.c",
+  "address-offsets/parameter.reject.c",
+  "address-offsets/pointer.reject.c",
+  "address-offsets/runtime.reject.c",
+  "address-offsets/scalar.run.c",
+  "address-offsets/strings.run.c",
+  "address-offsets/subscript.run.c",
   "alias-objects/designated.run.c",
   "alias-objects/excess.reject.c",
   "alias-objects/separate.run.c",

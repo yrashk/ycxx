@@ -182,6 +182,11 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
     const pp::Region& region, ast::u32 begin, ast::u32 end, ResolveIntLocal resolve,
     const IntCallContext& calls, ExpressionUse use);
 
+// Check and evaluate a draft integer operand without consuming its enclosing expression.
+std::expected<ast::ConstId, sema::PredicateError> checked_integer_operand(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+    ast::Builder& builder, IntExpression value, ast::Loc begin);
+
 // Convert a checked integer constant expression to its destination before
 // evaluation. The location is the first token of the expression in its TU.
 std::expected<ast::ConstId, sema::PredicateError> integer_constant_value(

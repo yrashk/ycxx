@@ -50,44 +50,117 @@ std::string_view generic_diagnostic(IntExpressionProblem problem) {
   }
 }
 
-// N3096 §§6.3.2.3, 6.5.3.2, 6.6 and 6.7.10. The expression analyzer
-// checks pointer conversions and proves null constants. A direct & of a
-// file object identifies storage without reading its value. In particular,
-// never look through a pointer load, even from a const pointer object.
-std::optional<ast::ConstId> static_pointer_value(ast::Interners& in, const ast::Target& target,
-                                                 ast::Builder& builder, IntExpression expression) {
+// N3096 §§6.3.2.1, 6.5.3.2, 6.5.6, 6.6, 6.7.10. Keep the symbolic
+// object or literal for relocation. Do not fetch even a const pointer
+// object or manufacture interpreter storage for an external definition.
+std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+    ast::Builder& builder, IntExpression expression, ast::Loc begin) {
   using enum ast::ConversionKind;
-  const auto ungroup = [&](ast::NodeId id) {
-    while (ast::kind_of(id) == ast::Nodes::index_of<ast::Paren>())
-      id = builder.get<ast::Paren>(id).operand.id;
-    return id;
+  const auto unsupported = std::unexpected(IntReturnBodyError{
+      begin.offset, IntExpressionProblem::unsupported_pointer_assignment});
+  const auto error = [](ast::u32 token, std::string detail) {
+    return std::unexpected(IntReturnBodyError{token, IntReturnBodyProblem::nonconstant_address_initializer,
+                                              std::move(detail)});
   };
-  // N3096 §§6.3.2.1/3, 6.4.5, 6.6. Decay points to the first element
-  // of the original array. Keep an entity or literal base for relocation.
-  const auto address = [&](ast::NodeId operand) -> std::optional<ast::ConstId> {
-    const auto object = ungroup(operand);
-    sema::Types types(in, target);
-    sema::Values values(in, types);
-    if (ast::kind_of(object) == ast::Nodes::index_of<ast::DeclRef>())
-      return values.address(expression.type, values.entity(builder.get<ast::DeclRef>(object).entity), 0);
-    if (ast::kind_of(object) == ast::Nodes::index_of<ast::Literal>()) {
-      const auto literal = builder.get<ast::Literal>(object).value;
-      if (in.values.is<ast::VString>(literal)) return values.address(expression.type, literal, 0);
+  const auto type_of = [&](ast::NodeId id) {
+    return ast::dispatch<ast::Nodes>(ast::kind_of(id), [&]<class T>(std::type_identity<T>) -> ast::QualType {
+      if constexpr (requires(T node) { node.info.type; }) return builder.get<T>(id).info.type;
+      else return {};
+    });
+  };
+  struct Step {
+    IntExpression amount;
+    ast::u32 at;
+    ast::QualType element;
+    bool subtract;
+  };
+  std::vector<Step> steps;
+  ast::Child cursor{expression.node, begin.offset};
+  const auto descend = [&](ast::Child child) { cursor = {child.id, cursor.at + child.at}; };
+  const auto ungroup = [&] {
+    while (ast::kind_of(cursor.id) == ast::Nodes::index_of<ast::Paren>())
+      descend(builder.get<ast::Paren>(cursor.id).operand);
+  };
+  for (;;) {
+    ungroup();
+    const auto id = cursor.id;
+    if (ast::kind_of(id) == ast::Nodes::index_of<ast::ImplicitConversion>()) {
+      const auto conversion = builder.get<ast::ImplicitConversion>(id);
+      if (conversion.conversion == null_pointer) {
+        if (!steps.empty()) return error(steps.back().at, "arithmetic on a null pointer");
+        return static_scalar_zero(in, target, expression.type);
+      }
+      descend(conversion.operand);
+      if (conversion.conversion == array_to_pointer) break;
+      if (conversion.conversion != qualification && conversion.conversion != pointer) return unsupported;
+    } else if (ast::kind_of(id) == ast::Nodes::index_of<ast::Unary>()) {
+      const auto unary = builder.get<ast::Unary>(id);
+      if (unary.op != ast::UnaryOp::address_of) return unsupported;
+      descend(unary.operand);
+      ungroup();
+      // &*p cancels. In &a[i] the underlying addition still takes place.
+      if (ast::kind_of(cursor.id) != ast::Nodes::index_of<ast::Unary>()) break;
+      const auto operand = builder.get<ast::Unary>(cursor.id);
+      if (operand.op != ast::UnaryOp::deref) return unsupported;
+      descend(operand.operand);
+    } else if (ast::kind_of(id) == ast::Nodes::index_of<ast::Binary>()) {
+      const auto binary = builder.get<ast::Binary>(id);
+      const bool subtract = binary.op == ast::BinaryOp::sub;
+      if ((!subtract && binary.op != ast::BinaryOp::add) || !ast::is_pointer(in, binary.info.type))
+        return unsupported;
+      const bool left = ast::is_pointer(in, type_of(binary.lhs.id));
+      const auto amount = left ? binary.rhs : binary.lhs;
+      steps.push_back({{amount.id, type_of(amount.id)}, cursor.at + amount.at,
+                       ast::pointee_of(in, binary.info.type), subtract});
+      descend(left ? binary.lhs : binary.rhs);
+    } else {
+      return unsupported;
     }
-    return std::nullopt;
-  };
-  auto id = ungroup(expression.node);
-  while (ast::kind_of(id) == ast::Nodes::index_of<ast::ImplicitConversion>()) {
-    const auto conversion = builder.get<ast::ImplicitConversion>(id);
-    if (conversion.conversion == null_pointer) return static_scalar_zero(in, target, expression.type);
-    if (conversion.conversion == array_to_pointer) return address(conversion.operand.id);
-    if (conversion.conversion != qualification && conversion.conversion != pointer) return std::nullopt;
-    id = ungroup(conversion.operand.id);
   }
-  if (ast::kind_of(id) != ast::Nodes::index_of<ast::Unary>()) return std::nullopt;
-  const auto unary = builder.get<ast::Unary>(id);
-  if (unary.op != ast::UnaryOp::address_of) return std::nullopt;
-  return address(unary.operand.id);
+  ungroup();
+  sema::Types types(in, target);
+  sema::Values values(in, types);
+  ast::ConstId base;
+  if (ast::kind_of(cursor.id) == ast::Nodes::index_of<ast::DeclRef>()) {
+    base = values.entity(builder.get<ast::DeclRef>(cursor.id).entity);
+  } else if (ast::kind_of(cursor.id) == ast::Nodes::index_of<ast::Literal>()) {
+    base = builder.get<ast::Literal>(cursor.id).value;
+    if (!in.values.is<ast::VString>(base)) return unsupported;
+  } else {
+    return unsupported;
+  }
+  if (steps.empty()) return values.address(expression.type, base, 0);
+
+  // Check each move, including intermediate one-past positions. Ordinary
+  // promoted offsets fit the shared wide arithmetic without narrowing or
+  // negating the signed minimum. Scalars act as arrays of one (§6.5.6/8).
+  const auto type = type_of(cursor.id);
+  const auto object = types.rec(type);
+  const bool array = object.kind == sema::TypeKind::array;
+  const auto element = array ? object.inner : type;
+  const auto layout = sema::scalar_placement(target, types.rec(element));
+  if (!layout) return unsupported;
+  ast::u64 index = 0;
+  for (const auto& step : std::views::reverse(steps)) {
+    if (ast::without_cv(in.canonical(element)) != ast::without_cv(in.canonical(step.element))) return unsupported;
+    auto value = checked_integer_operand(in, target, mode, builder, step.amount, {begin.item, step.at});
+    if (!value) return error(value.error().where.offset, std::move(value.error().message));
+    const auto by = ast::int_bits(in, *value);
+    if (array && object.bound_value == ast::ConstId::none && !ast::wide::is_zero(by))
+      return error(step.at, "unsupported nonzero offset with unknown array bound");
+    const auto next = step.subtract ? ast::wide::sub(ast::bits_of(index), by)
+                                    : ast::wide::add(ast::bits_of(index), by);
+    if (next.hi || next.lo > (array ? object.bound : 1))
+      return error(step.at, "pointer moves outside the object and its one-past position");
+    index = next.lo;
+  }
+  if (!std::in_range<ast::u32>(index)) return error(steps.front().at, "unsupported array path index");
+  const auto placement = ast::array_placed(*layout, index, ast::ptrdiff_max_bytes(target));
+  if (placement.overflow) return error(steps.front().at, "address offset exceeds target limit");
+  const ast::u32 path = static_cast<ast::u32>(index);
+  return values.address(expression.type, base, static_cast<std::int64_t>(placement.size),
+                        std::span<const ast::u32>(&path, array ? 1 : 0));
 }
 
 bool invalid_constant_operand(IntExpressionProblem problem) {
@@ -231,10 +304,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                    std::nullopt, &scope, use);
     if (!expression)
       return std::unexpected(IntReturnBodyError{expression.error().token, expression.error().problem});
-    if (pointer) {
-      if (const auto value = static_pointer_value(in, target, builder, *expression)) return *value;
-      return std::unexpected(IntReturnBodyError{start, IntExpressionProblem::unsupported_pointer_assignment});
-    }
+    if (pointer) return static_pointer_value(in, target, compatibility, builder, *expression, {source_item, start});
     auto value = integer_constant_value(in, target, compatibility, builder, *expression,
                                         destination.value_or(expression->type), {source_item, start});
     if (!value)
@@ -284,7 +354,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (value) return *value;
     auto& error = value.error();
     const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
-    if (!problem) return failure(error.token, ObjectInitializerError{std::move(error.detail)});
+    if (!problem) {
+      const auto* body = std::get_if<IntReturnBodyProblem>(&error.problem);
+      return failure(error.token, ObjectInitializerError{std::move(error.detail),
+          body && *body == IntReturnBodyProblem::nonconstant_address_initializer});
+    }
     if (element) {
       using enum IntExpressionProblem;
       if (*problem == invalid_integer_constant) return failure(error.token, invalid_object_initializer_literal);
@@ -856,8 +930,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 }
 
 std::string describe(const TranslationUnitFailure& failure) {
-  if (const auto* initializer = std::get_if<ObjectInitializerError>(&failure))
+  if (const auto* initializer = std::get_if<ObjectInitializerError>(&failure)) {
+    if (initializer->address) return "C address initializer: " + initializer->detail;
     return "C file-scope initializer is not an integer constant expression: " + initializer->detail;
+  }
   if (const auto* assertion = std::get_if<StaticAssertionError>(&failure)) {
     using enum StaticAssertionError::Kind;
     switch (assertion->kind) {
@@ -988,6 +1064,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonconstant_static_array_initializer:
         return "C block static array requires integer constant initializer elements" +
                (body.detail.empty() ? std::string{} : ": " + body.detail);
+      case nonconstant_address_initializer: return "C block static address initializer: " + body.detail;
       case nonconstant_static_initializer:
         return "C block static initializer requires an integer constant expression" +
                (body.detail.empty() ? std::string{} : ": " + body.detail);

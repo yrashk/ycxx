@@ -132,6 +132,48 @@ ast::NodeId scalar_conversion(ast::Builder& builder, IntExpression from, ast::Qu
   return builder.add(node, prefix + width);
 }
 
+// N3096 §6.6/3. Check eligibility after type checking and selection
+// of generic associations. Commit the closed tree once, even for wide
+// expressions. Only the shared evaluator can prove an arm is skipped.
+// An explicit stack also keeps the walk off the recursive parse path.
+std::optional<u32> evaluated_comma(ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+                                   ast::NodeId root, u32 begin) {
+  std::vector<ast::Child> work{{root, begin}};
+  std::optional<u32> first;
+  while (!work.empty()) {
+    const auto [id, at] = work.back();
+    work.pop_back();
+    if (first && at >= *first) continue;
+    const ast::Red node(in.ast, id, at);
+    const auto visit = [&](ast::Child child) { work.push_back({child.id, at + child.at}); };
+    const auto truth = [&](ast::Child test) {
+      return sema::evaluate_closed_predicate(in, target, mode, test.id, {{}, at + test.at});
+    };
+    if (node.is<ast::Conditional>()) {
+      const auto branch = node.get<ast::Conditional>();
+      visit(branch.condition);
+      const auto taken = truth(branch.condition);
+      if (!taken || *taken) visit(branch.then_);
+      if (!taken || !*taken) visit(branch.else_);
+    } else if (node.is<ast::OrderedBinary>()) {
+      const auto op = node.get<ast::OrderedBinary>();
+      visit(op.lhs);
+      if (op.op == ast::OrderedOp::comma) {
+        const auto comma = at + op.rhs.at - 1;
+        if (!first || comma < *first) first = comma;
+      } else if (op.op == ast::OrderedOp::logical_and || op.op == ast::OrderedOp::logical_or) {
+        const auto left = truth(op.lhs);
+        if (!left || *left == (op.op == ast::OrderedOp::logical_and)) visit(op.rhs);
+      } else {
+        visit(op.rhs);
+      }
+    } else {
+      node.for_each_child([&](const ast::Red& child) { work.push_back({child.id(), child.offset()}); });
+    }
+  }
+  return first;
+}
+
 class Parser {
 public:
   Parser(ast::Interners& in, ast::Builder& builder, const ast::Target& target, const pp::Region& region,
@@ -181,7 +223,8 @@ public:
       return failure(IntExpressionProblem::unsupported_token);
     }
     if (has_constant_comma_) {
-      if (const auto at = evaluated_comma(builder_.commit(expr->node), begin))
+      const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
+      if (const auto at = evaluated_comma(in_, target_, mode, builder_.commit(expr->node), begin))
         return failure_at(*at, IntExpressionProblem::unsupported_infix_operator);
     }
     // The conditional parser consumes its own colons, including nested
@@ -301,58 +344,9 @@ private:
     return value.constant_token && region_.tokens[*value.constant_token].kind == Tk::kw_nullptr;
   }
 
-  // N3096 §6.6. Only a closed integer expression may enter the
-  // evaluator. In particular, neither a read nor an assignment becomes
-  // an integer constant expression just because the result is known.
-  // sizeof already produced an integer literal and _Generic retained
-  // only the selected expression. Keep this check independent of the
-  // caller's draft transaction (direct calls use Builder::try_append).
   bool integer_constant_zero(IntExpression value) {
-    if (!admitted_integer_value(in_, value.type)) return false;
-    ast::Builder constants(in_);
-    bool comma = false;
-    const auto check = [&](this auto&& visit, ast::NodeId id) -> ast::NodeId {
-      if (stack::deep()) return ast::NodeId::none;
-      return ast::dispatch<ast::Nodes>(ast::kind_of(id), [&]<class T>(std::type_identity<T>) -> ast::NodeId {
-        if constexpr (std::is_same_v<T, ast::Literal> || std::is_same_v<T, ast::Paren> ||
-                      std::is_same_v<T, ast::ImplicitConversion> || std::is_same_v<T, ast::Unary> ||
-                      std::is_same_v<T, ast::Binary> || std::is_same_v<T, ast::OrderedBinary> ||
-                      std::is_same_v<T, ast::Conditional>) {
-          auto node = builder_.get<T>(id);
-          if constexpr (std::is_same_v<T, ast::OrderedBinary>) {
-            if (node.op == ast::OrderedOp::comma) comma = true;
-          }
-          if constexpr (std::is_same_v<T, ast::Unary>) {
-            using enum ast::UnaryOp;
-            if (node.op != plus && node.op != minus && node.op != not_ && node.op != compl_)
-              return ast::NodeId::none;
-          }
-          if constexpr (std::is_same_v<T, ast::ImplicitConversion>) {
-            using enum ast::ConversionKind;
-            if (node.conversion != integral && node.conversion != boolean && node.conversion != to_void)
-              return ast::NodeId::none;
-          } else if (!admitted_integer_value(in_, node.info.type)) {
-            return ast::NodeId::none;
-          }
-          bool valid = true;
-          ast::for_each_ref(node, [&](auto& ref) {
-            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(ref)>, ast::NodeId>) {
-              if (valid) {
-                ref = visit(ref);
-                valid = ref != ast::NodeId::none;
-              }
-            }
-          });
-          if (valid) return constants.add(node, builder_.width(id));
-        }
-        return ast::NodeId::none;
-      });
-    };
-    value.node = check(value.node);
-    if (value.node == ast::NodeId::none) return false;
-    if (comma && evaluated_comma(constants.commit(value.node), 0)) return false;
     const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
-    const auto result = integer_constant_value(in_, target_, mode, constants, value, value.type, {});
+    const auto result = checked_integer_operand(in_, target_, mode, builder_, value, {});
     return result && ast::wide::is_zero(ast::int_bits(in_, *result));
   }
 
@@ -1200,48 +1194,6 @@ private:
     return left;
   }
 
-  // N3096 §6.6/3. Check eligibility after type checking and selection
-  // of generic associations. Commit the closed tree once, even for wide
-  // expressions. Only the shared evaluator can prove an arm is skipped.
-  // An explicit stack also keeps the walk off the recursive parse path.
-  std::optional<u32> evaluated_comma(ast::NodeId root, u32 begin) {
-    const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
-    std::vector<ast::Child> work{{root, begin}};
-    std::optional<u32> first;
-    while (!work.empty()) {
-      const auto [id, at] = work.back();
-      work.pop_back();
-      if (first && at >= *first) continue;
-      const ast::Red node(in_.ast, id, at);
-      const auto visit = [&](ast::Child child) { work.push_back({child.id, at + child.at}); };
-      const auto truth = [&](ast::Child test) {
-        return sema::evaluate_closed_predicate(in_, target_, mode, test.id, {{}, at + test.at});
-      };
-      if (node.is<ast::Conditional>()) {
-        const auto branch = node.get<ast::Conditional>();
-        visit(branch.condition);
-        const auto taken = truth(branch.condition);
-        if (!taken || *taken) visit(branch.then_);
-        if (!taken || !*taken) visit(branch.else_);
-      } else if (node.is<ast::OrderedBinary>()) {
-        const auto op = node.get<ast::OrderedBinary>();
-        visit(op.lhs);
-        if (op.op == ast::OrderedOp::comma) {
-          const auto comma = at + op.rhs.at - 1;
-          if (!first || comma < *first) first = comma;
-        } else if (op.op == ast::OrderedOp::logical_and || op.op == ast::OrderedOp::logical_or) {
-          const auto left = truth(op.lhs);
-          if (!left || *left == (op.op == ast::OrderedOp::logical_and)) visit(op.rhs);
-        } else {
-          visit(op.rhs);
-        }
-      } else {
-        node.for_each_child([&](const ast::Red& child) { work.push_back({child.id(), child.offset()}); });
-      }
-    }
-    return first;
-  }
-
   Expression expression(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
     // Bound descent even on threads without discoverable stack bounds. A
     // recursive edge enters an argument, parentheses, a subscript, a conditional arm or a right operand.
@@ -1418,6 +1370,65 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
   const auto value = parser.run(use, true);
   if (!value) return std::unexpected(value.error());
   return CommaOperand{*value, parser.next()};
+}
+
+// N3096 §6.6. Only a closed integer expression may enter the
+// evaluator. In particular, neither a read nor an assignment becomes
+// an integer constant expression just because the result is known.
+// sizeof already produced an integer literal and _Generic retained
+// only the selected expression. Keep this check independent of the
+// caller's draft transaction (direct calls use Builder::try_append).
+std::expected<ast::ConstId, sema::PredicateError> checked_integer_operand(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+    ast::Builder& builder, IntExpression value, ast::Loc begin) {
+  const auto invalid = std::unexpected(sema::PredicateError{begin, "expected an integer constant expression"});
+  if (!admitted_integer_value(in, value.type)) return invalid;
+  ast::Builder constants(in);
+  bool comma = false;
+  const auto check = [&](this auto&& visit, ast::NodeId id) -> ast::NodeId {
+    if (stack::deep()) return ast::NodeId::none;
+    return ast::dispatch<ast::Nodes>(ast::kind_of(id), [&]<class T>(std::type_identity<T>) -> ast::NodeId {
+      if constexpr (std::is_same_v<T, ast::Literal> || std::is_same_v<T, ast::Paren> ||
+                    std::is_same_v<T, ast::ImplicitConversion> || std::is_same_v<T, ast::Unary> ||
+                    std::is_same_v<T, ast::Binary> || std::is_same_v<T, ast::OrderedBinary> ||
+                    std::is_same_v<T, ast::Conditional>) {
+        auto node = builder.get<T>(id);
+        if constexpr (std::is_same_v<T, ast::OrderedBinary>) {
+          if (node.op == ast::OrderedOp::comma) comma = true;
+        }
+        if constexpr (std::is_same_v<T, ast::Unary>) {
+          using enum ast::UnaryOp;
+          if (node.op != plus && node.op != minus && node.op != not_ && node.op != compl_)
+            return ast::NodeId::none;
+        }
+        if constexpr (std::is_same_v<T, ast::ImplicitConversion>) {
+          using enum ast::ConversionKind;
+          if (node.conversion != integral && node.conversion != boolean && node.conversion != to_void)
+            return ast::NodeId::none;
+        } else if (!admitted_integer_value(in, node.info.type)) {
+          return ast::NodeId::none;
+        }
+        bool valid = true;
+        ast::for_each_ref(node, [&](auto& ref) {
+          if constexpr (std::is_same_v<std::remove_cvref_t<decltype(ref)>, ast::NodeId>) {
+            if (valid) {
+              ref = visit(ref);
+              valid = ref != ast::NodeId::none;
+            }
+          }
+        });
+        if (valid) return constants.add(node, builder.width(id));
+      }
+      return ast::NodeId::none;
+    });
+  };
+  value.node = check(value.node);
+  if (value.node == ast::NodeId::none) return invalid;
+  if (comma) {
+    if (const auto at = evaluated_comma(in, target, mode, constants.commit(value.node), begin.offset))
+      return std::unexpected(sema::PredicateError{{begin.item, *at}, "evaluated comma in integer constant expression"});
+  }
+  return integer_constant_value(in, target, mode, constants, value, value.type, begin);
 }
 
 std::expected<ast::ConstId, sema::PredicateError> integer_constant_value(

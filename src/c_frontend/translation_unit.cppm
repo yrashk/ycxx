@@ -66,6 +66,7 @@ enum class TranslationUnitProblem {
 
 struct ObjectInitializerError {
   std::string detail;
+  bool address = false;
 };
 
 struct StaticAssertionError {
