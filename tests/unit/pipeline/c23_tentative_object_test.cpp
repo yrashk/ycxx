@@ -3097,10 +3097,20 @@ void static_table_initializers(const ast::Target& target, ast::Compatibility mod
   install(warm, first, left, inferred);
   check(inspect(warm, first, inferred, Elements{17}).has_value(),
         "an initialized internal array infers its one-element bound and read-only storage");
-  check(array_failure("[1] = {1, [0] = 7};\n", "[0]",
-                      "C array initializer currently needs a nonempty braced list of positional "
-                      "integer constant expressions"),
-        "a later valid designator is explicitly deferred even after all positional elements");
+  // N3096 §§6.6 and 6.7.10 (#4310). Rewinding the cursor does not
+  // shrink an unknown bound. A designator may also revisit a full array.
+  const auto overridden = declarator + "[1] = {1, [0] = 7};\n";
+  install(warm, first, left, overridden);
+  check(inspect(warm, first, overridden, Elements{7}).has_value(),
+        "a later designator replaces the positional value even at the end of the array");
+  const auto sparse = declarator + "[] = {[2U + 2] = 9, [1] = 3, 5, [1] = 7};\n";
+  install(warm, first, left, sparse);
+  const auto designated = inspect(warm, first, sparse, Elements{0, 7, 5, 0, 9});
+  const auto dense = declarator + "[] = {0, 7, 5, 0, 9};\n";
+  pl::Session positional;
+  install(positional, first, left, dense);
+  check(designated && designated == inspect(positional, first, dense, Elements{0, 7, 5, 0, 9}),
+        "the highest designator sets the extent and the sparse list matches a cold positional aggregate");
   check(array_failure("[1] = {-18446744073709551615};\n", "184467",
                       "unsupported C integer literal in array initializer"),
         "an unsupported signed decimal magnitude cannot gain a candidate type from its minus sign");
@@ -3300,6 +3310,35 @@ void static_block_uint_arrays(const ast::Target& target, ast::Compatibility mode
   check(failed.has_errors() && !failed.messages.empty() && failed.messages.front().where.ends_with("left.c:4:29") &&
         !warm.get<pl::Tu>({left}).object, "removing the local array exposes the incomplete operand at sizeof");
   check(small && measure(warm, 5) == small, "restoring the local array recovers the original static bytes");
+
+  // N3096 §§6.6 and 6.7.10 (#4310). Edit only the included clauses.
+  constexpr auto indexed =
+      "unsigned int lookup(unsigned int i) {\n"
+      "  static const unsigned int table[5] = {\n"
+      "#include \"rows.h\"\n"
+      "  };\n"
+      "  return table[i];\n"
+      "}\n";
+  const auto clauses = [&](pl::Session& session, unsigned index, Words words) {
+    edit(session, std::format("[{}U] = -1, [0] = 8, 13, [0] = 21,\n", index));
+    check(inspect(session, left, indexed, "lookup", words).has_value(),
+          "block-static designators emit the final typed elements without an entry-time guard");
+    return session.get<pl::Tu>({left}).object;
+  };
+  install(warm, left, indexed);
+  pl::Session baseline;
+  install(baseline, left, indexed);
+  constexpr Words last{21, 13, 0, 0, 0xffffffffU};
+  constexpr Words middle{21, 13, 0xffffffffU, 0, 0};
+  const auto tail = clauses(warm, 4, last);
+  const auto moved = clauses(warm, 2, middle);
+  check(tail && moved && tail != moved && moved == clauses(baseline, 2, middle),
+        "an index-only header edit clears the previous slot and matches cold block-static data");
+  edit(warm, "[5U] = -1, [0] = 8, 13, [0] = 21,\n");
+  const auto& outside = warm.get<pl::TuFront>(left);
+  check(outside.has_errors() && !outside.messages.empty() && outside.messages.front().where.contains("rows.h:1:") &&
+        !warm.get<pl::Tu>({left}).object, "an out-of-range designator in the header invalidates the object");
+  check(tail && clauses(warm, 4, last) == tail, "repair restores the block-static aggregate and native bytes");
 }
 
 // N3096 §§6.2.2, 6.4.5 and 6.7.10 (#4237, #4301). The same terminator

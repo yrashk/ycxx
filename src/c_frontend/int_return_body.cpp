@@ -37,6 +37,7 @@ ast::ConstId complete_static_integer_array(ast::Interners& in, const ast::Target
   sema::Types types(in, target);
   const auto array = types.rec(type);
   const auto zero = ast::int_value(in, target, ast::without_cv(array.inner), 0);
+  std::ranges::replace(elements, ast::ConstId::none, zero);
   elements.resize(array.bound, zero);
   return sema::Values(in, types).aggregate(type, elements);
 }
@@ -52,6 +53,71 @@ ast::ConstId static_string_array(ast::Interners& in, const ast::Target& target, 
   bytes.reserve(types.rec(type).bound);
   for (auto unit : units) bytes.push_back(values.integer(element, unit));
   return complete_static_integer_array(in, target, type, bytes);
+}
+
+// N3096 §§6.6, 6.7.6.2, 6.7.10, 6.8.4.2. A case converts to the
+// promoted switch type. Bounds and designators retain the original
+// integer type until range checking. None adds runtime evaluation.
+static std::expected<ast::ConstId, IntReturnBodyError> integer_prefix(
+    ast::Interners& in, const ast::Target& target, const pp::Region& region, ast::ItemId item,
+    ast::u32& pos, ast::u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext& scope,
+    IntReturnBodyProblem problem, IntReturnBodyProblem missing_delimiter,
+    std::optional<ast::QualType> destination = std::nullopt) {
+  using enum lex::Tk;
+  const auto start = pos;
+  // Bound the draft even for an extremely wide file-scope expression.
+  end = start + std::min(end - start, ast::max_node_index / 8);
+  std::pmr::monotonic_buffer_resource scratch;
+  ast::Builder drafts(in, &scratch);
+  const auto expression = analyze_int_expression(in, drafts, target, region, start, end, resolve,
+                                                  &scope, ExpressionUse::constant_prefix);
+  if (!expression) {
+    const auto error = expression.error();
+    const auto token = error.token < end ? region.tokens[error.token].kind : eof;
+    if (error.problem == IntExpressionProblem::nested_too_deeply || token == int_lit || token == char_lit)
+      return std::unexpected(IntReturnBodyError{error.token, error.problem});
+    return std::unexpected(IntReturnBodyError{error.token, problem});
+  }
+  pos += drafts.width(expression->node);
+  if (pos >= end || region.tokens[pos].kind != (destination ? colon : r_square))
+    return std::unexpected(IntReturnBodyError{pos, missing_delimiter});
+  auto value = integer_constant_value(in, target, scope.compatibility, drafts, *expression,
+                                      destination.value_or(expression->type), {item, start});
+  if (!value)
+    return std::unexpected(IntReturnBodyError{value.error().where.offset, problem, std::move(value.error().message)});
+  return *value;
+}
+
+std::expected<ast::u32, IntReturnBodyError> array_designator(
+    ast::Interners& in, const ast::Target& target, const pp::Region& region, ast::ItemId item,
+    ast::u32& pos, ast::u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext& scope,
+    ast::u64 count, ast::u64 limit, IntReturnBodyProblem too_large) {
+  using enum IntReturnBodyProblem;
+  const auto at = ++pos;
+  const auto index = integer_prefix(in, target, region, item, pos, end, resolve, scope,
+                                    expected_array_designator_index, expected_array_designator_close);
+  if (!index) return std::unexpected(index.error());
+  const auto& integer = in.values.get<ast::VInt>(*index);
+  const auto bits = integer.bits;
+  if (ast::is_signed(target, *ast::builtin_of(in, integer.type)) && ast::is_negative(bits))
+    return std::unexpected(IntReturnBodyError{at, negative_array_designator});
+  if (count && (bits.hi || bits.lo >= count))
+    return std::unexpected(IntReturnBodyError{at, array_designator_out_of_bounds});
+  if (bits.hi || bits.lo >= limit || bits.lo >= std::numeric_limits<ast::u32>::max())
+    return std::unexpected(IntReturnBodyError{at, too_large});
+  if (++pos >= end || region.tokens[pos].kind != lex::Tk::equal)
+    return std::unexpected(IntReturnBodyError{pos, expected_array_designator_equal});
+  ++pos;
+  return ast::u32(bits.lo);
+}
+
+bool prepare_static_element(std::vector<ast::ConstId>& values, ast::u32 index, ast::u64 count,
+                            ast::u64& remaining, ast::u64 bytes) {
+  if (index < values.size()) return true;
+  const auto extent = ast::u64(index) + 1;
+  if (!count && !charge_dense_initializer(remaining, extent - values.size(), bytes)) return false;
+  values.resize(extent, ast::ConstId::none);
+  return true;
 }
 
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
@@ -235,35 +301,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     u32 at = 0;
     ast::ConstId constant = ast::ConstId::none;
   };
-  // N3096 §§6.6, 6.7.6.2, 6.7.10, 6.8.4.2. A case converts to the
-  // promoted switch type. Bounds and designators retain the original
-  // integer type until range checking. None adds runtime evaluation.
   const auto constant_prefix = [&](u32& pos, IntReturnBodyProblem problem, IntReturnBodyProblem missing_delimiter,
                                    std::optional<ast::QualType> destination = std::nullopt)
       -> std::expected<ast::ConstId, IntReturnBodyError> {
-    const auto start = begin + pos;
-    const auto scope = call_context();
-    std::pmr::monotonic_buffer_resource scratch;
-    ast::Builder drafts(in, &scratch);
-    const auto expression = analyze_int_expression(in, drafts, target, region, start, end, ResolveIntLocal{resolve},
-                                                    &scope, ExpressionUse::constant_prefix);
-    if (!expression) {
-      const auto error = expression.error();
-      const auto token = kind(error.token - begin);
-      if (error.problem == IntExpressionProblem::nested_too_deeply || token == int_lit || token == char_lit)
-        return std::unexpected(expression_error(error));
-      return failure(problem, error.token - begin);
-    }
-    pos += drafts.width(expression->node);
-    if (kind(pos) != (destination ? colon : r_square)) return failure(missing_delimiter, pos);
-    const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
+    auto absolute = begin + pos;
     const auto item = statics ? statics->source_item : ast::ItemId{};
-    auto value = integer_constant_value(in, target, mode, drafts, *expression,
-                                        destination.value_or(expression->type), {item, start});
-    if (!value)
-      return std::unexpected(IntReturnBodyError{value.error().where.offset, problem,
-                                                 std::move(value.error().message)});
-    return *value;
+    auto result = integer_prefix(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
+                                 call_context(), problem, missing_delimiter, destination);
+    pos = absolute - begin;
+    return result;
   };
   // N3096 §§6.7.6.2, 6.7.8. Fixed block typedefs and automatic
   // objects share extent checks. Only an object consumes storage.
@@ -322,10 +368,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto bound_at = alias_bound ? name_token : pos;
     auto fixed_extent = alias_bound;
     if (!fixed_extent && is_static && kind(pos) == r_square) {
-      // Only a string supplies an omitted static bound here. Leave other
-      // forms at the closing bracket until list inference is supported.
+      // A string or nonempty list completes the declaration at its end.
       const auto init = pos + 2;
-      if (kind(pos + 1) != equal || kind(init + (kind(init) == l_brace)) != string_lit)
+      const bool list = kind(init) == l_brace && kind(init + 1) != r_brace;
+      if (kind(pos + 1) != equal || (!list && kind(init) != string_lit))
         return failure(expected_static_array_bound, pos);
     } else if (!fixed_extent && is_static) {
       // Check the original constant before conversion to size_t. Static
@@ -422,7 +468,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool braced = kind(pos) == l_brace;
       const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
         if (is_static) {
-          ++pos;  // Closing brace of a checked positional list.
+          if (!count) local.type = types.array(element, constants.size());
+          ++pos;  // Closing brace of a checked list.
           return static_image();
         }
         if (!count) {
@@ -502,30 +549,32 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // in elements.size() for arrays of unknown bound (N3096 §6.7.10).
       u32 next = 0;
       while (kind(pos) != r_brace) {
-        if (!is_static && !nested && !rows && kind(pos) == l_square) {
-          const auto index_at = ++pos;
-          const auto index = constant_prefix(pos, expected_array_designator_index, expected_array_designator_close);
-          if (!index) return std::unexpected(index.error());
-          const auto bits = ast::int_bits(in, *index);
-          const auto type = in.values.get<ast::VInt>(*index).type;
-          if (ast::is_signed(target, *ast::builtin_of(in, type)) && ast::is_negative(bits))
-            return failure(negative_array_designator, index_at);
-          if (count && (bits.hi || bits.lo >= count)) return failure(array_designator_out_of_bounds, index_at);
-          if (bits.hi || bits.lo >= remaining_elements) return failure(unsupported_local_declarator, index_at);
-          next = u32(bits.lo);
-          if (kind(++pos) != equal) return failure(expected_array_designator_equal, pos);
-          ++pos;
+        const bool designated = !nested && !rows && kind(pos) == l_square;
+        const auto index_at = pos + unsigned(designated);
+        if (designated) {
+          auto absolute = begin + pos;
+          const auto item = statics ? statics->source_item : ast::ItemId{};
+          const auto limit = is_static ? ast::max_array_bytes(target, statics->compatibility) / bytes
+                                       : remaining_elements;
+          const auto selected = array_designator(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
+              call_context(), count, limit, is_static ? dense_static_array_initializer_too_large
+                                                       : unsupported_local_declarator);
+          if (!selected) return std::unexpected(selected.error());
+          pos = absolute - begin;
+          next = *selected;
         }
         const u32 start = pos;
         if (is_static) {
-          if (constants.size() == count) return failure(excess_static_array_initializer_elements, pos);
+          if (count && next == count) return failure(excess_static_array_initializer_elements, pos);
+          if (!prepare_static_element(constants, next, count, statics->remaining_table_bytes, bytes))
+            return failure(dense_static_array_initializer_too_large, index_at);
           pos = initializer_end(tokens, pos, r_square);
           if (start == pos) return failure(unsupported_local_initializer, pos);
           const auto value = evaluate_static(value_type, start, pos);
           if (!value)
             return std::unexpected(IntReturnBodyError{value.error().token, nonconstant_static_array_initializer,
                                                        value.error().detail});
-          constants.push_back(*value);
+          constants[next++] = *value;
         } else {
           if (count && next == count) return failure(unsupported_local_initializer, pos);
           if (!fits(next + 1)) return failure(unsupported_local_declarator, pos);

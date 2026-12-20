@@ -89,6 +89,18 @@ struct IntReturnBodyError {
 // accounted for by the declaration. Check before collecting the prefix.
 bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 image_bytes_per_element);
 
+// N3096 §§6.6 and 6.7.10. Consume [index] = in region coordinates.
+// Check the typed value before narrowing or growing an inferred extent.
+std::expected<ast::u32, IntReturnBodyError> array_designator(
+    ast::Interners& in, const ast::Target& target, const pp::Region& region, ast::ItemId item,
+    ast::u32& pos, ast::u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext& scope,
+    ast::u64 count, ast::u64 limit, IntReturnBodyProblem too_large);
+
+// Fixed lists have prepaid storage. An inferred list pays for each new
+// slot once, including gaps, even if a later clause moves backwards.
+bool prepare_static_element(std::vector<ast::ConstId>& values, ast::u32 index, ast::u64 count,
+                            ast::u64& remaining, ast::u64 bytes);
+
 // N3096 §6.7.10/11. Default and empty initialization of static scalars.
 ast::ConstId static_scalar_zero(ast::Interners& in, const ast::Target& target, ast::QualType type);
 

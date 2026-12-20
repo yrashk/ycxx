@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1034 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 502 rejection and 458 execution) and 130
+The [standalone runner][#3502] discovers 1047 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 509 rejection and 464 execution) and 132
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1032 distinct fixtures to 100 clause entries. These include
-1030 standalone C cases and two multi-source directories,
+The inventory maps 1045 distinct fixtures to 100 clause entries. These include
+1043 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -964,6 +964,16 @@ pointer-to-integer initialization. C++ controls check positional initialization
 and rejection of narrowing (N3096 §§6.2.1, 6.3.1.2–3, 6.5.13–15, 6.5.16.1,
 6.6 and 6.7.10, N3220 §§6.2.1, 6.3.1.2–3, 6.5.14–16, 6.5.17.2, 6.6 and
 6.7.11, C++ [dcl.init.aggr] and [dcl.init.list]).
+
+The [static array designators](../tests/own/c23/static-designators)
+check inferred bounds at file and block scope, positional continuation
+after a designator, replacement, element conversions and zero-filled gaps.
+A block-static array retains a change across calls. Rejections cover
+negative, excessive and nonconstant indices, an excess positional element,
+a missing equals sign and an undeclared name in an overridden initializer.
+C++ controls check positional initialization and reject an array designator
+(N3096 §§6.2.1, 6.2.4, 6.3.1.2–3, 6.6 and 6.7.10, N3220 §§6.2.1, 6.2.4,
+6.3.1.2–3, 6.6 and 6.7.11, C++ [dcl.init.aggr]).
 
 The [array index designators](../tests/own/c23/initialization/index-designators)
 check that a positional initializer follows the most recent designator.
