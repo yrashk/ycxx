@@ -485,9 +485,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto element = in.canonical(object_type);
         const auto base = ast::builtin_of(in, element);
         if (!base) return failure(pos, unsupported_declarator);
-        writable_character = ast::cv_of(element) == ast::Cv::none && sema::ordinary_string_element(*base);
-        writable_array = writable_character || object_type == ast::builtin(in, ast::Builtin::int_) ||
-                         object_type == ast::builtin(in, ast::Builtin::unsigned_int);
+        // N3096 §§6.2.5, 6.7.6.2. Apply the same unqualified integer
+        // rule as for scalar values, including through a typedef.
+        writable_array = admitted_integer_value(in, element);
+        writable_character = writable_array && sema::ordinary_string_element(*base);
         const auto* previous = find_object(name);
         const bool table = internal && (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
                            element == ast::builtin(in, *base, ast::Cv::const_);
@@ -512,7 +513,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
               return failure(pos + 3, empty_initializer_for_incomplete_array);
             return failure(pos, omitted_static_const_array_initializer_bound);
           }
-          object_type = types.array_unknown(object_type);
+          object_type = types.array_unknown(element);
           pos += 2;
         } else {
           const auto start = pos + 1;
@@ -822,7 +823,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incompatible_object_type: return "incompatible declarations of C object";
       case unsupported_object_array_bound: return "C object array bound requires a supported integer constant expression";
       case incomplete_internal_tentative_array:
-        return "C static const array tentative definition requires a complete type";
+        return "C static array tentative definition requires a complete type";
       case omitted_static_const_array_bound: return "C static const array currently requires a written bound";
       case omitted_static_const_array_initializer_bound:
         return "C static const array initializer currently needs a written bound";
