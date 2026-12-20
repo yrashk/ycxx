@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 905 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 441 rejection and 393 execution) and 103
+The [standalone runner][#3502] discovers 917 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 446 rejection and 400 execution) and 105
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 903 distinct fixtures to 99 clause entries. These include
-901 standalone C cases and two multi-source directories,
+The inventory maps 915 distinct fixtures to 99 clause entries. These include
+913 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -354,6 +354,16 @@ C++ controls check qualification and writes to the underlying integer
 (N3096 §§6.2.7, 6.3.2.3, 6.5.3.2, 6.6, 6.7.6.1, 6.7.6.3, 6.7.8, 6.7.10 and
 6.9.2, N3220 §§6.2.7, 6.3.2.3, 6.5.4.2, 6.6, 6.7.7.2, 6.7.7.4, 6.7.9,
 6.7.11 and 6.9.3, C++ [dcl.ptr] and [conv.qual]).
+
+The [automatic pointer array fixtures](../tests/own/c23/pointer-arrays)
+check positional and designated initializers, inferred bounds, empty and
+partial lists, string literals and runtime calls. A C++ provider changes
+a pointer in the array and writes through another. Rejections distinguish
+const pointers from pointers to const objects and cover excess elements,
+qualifier loss and incompatible types. C++ controls check source order and
+assignment to a const pointer (N3096 §§6.3.2.1, 6.5.2.1, 6.5.6, 6.5.16,
+6.7.6.2 and 6.7.10, N3220 §§6.3.2.1, 6.5.3.2, 6.5.7, 6.5.17.1, 6.7.7.3
+and 6.7.11, C++ [dcl.init.list] and [expr.assign]).
 
 The [nested pointer fixtures](../tests/own/c23/nested-pointer) check
 writes to a pointer and its target, typedefs, static storage, `sizeof`,

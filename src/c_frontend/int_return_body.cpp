@@ -311,7 +311,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.7.6.2, 6.7.10. Check the target and expansion budget
     // before materializing elements, including a large unwritten tail.
     if (!alias_bound) ++pos;
-    const auto bytes = target[*ast::builtin_of(in, element)].size;
+    sema::Types types(in, target);
+    const auto layout = sema::scalar_placement(target, types.rec(element));
+    if (!layout) return failure(unsupported_local_declarator, name_token);
+    const auto bytes = layout->size;
     const auto fits = [&](ast::u64 count) {
       return count && count <= remaining_elements &&
              ast::array_size_fits(bytes, count, ast::ptrdiff_max_bytes(target));
@@ -363,7 +366,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.1/7, 6.7.10. Within a designator sizeof sees
     // the newly declared array. An inferred bound remains incomplete
     // until the closing brace, even after an earlier designator.
-    sema::Types types(in, target);
     local.type = count ? types.array(element, count) : types.array_unknown(element);
     // N3096 §§6.2.4/3, 6.7.10/11. A static array without an
     // initializer has the same constant image as an empty list. The
@@ -415,7 +417,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{type, list, init};
     };
     if (braced) ++pos;
-    if (kind(pos) == string_lit) {
+    // In a pointer list the literal instead initializes a single slot
+    // by array-to-pointer conversion (N3096 §6.3.2.1/3).
+    if (kind(pos) == string_lit && !ast::is_pointer(in, element)) {
       // N3096 §6.7.10. Initialize independent elements from the decoded
       // run, including embedded zeros. An exact fit omits only the final
       // null, unlike C++ [dcl.init.string].
@@ -625,9 +629,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         type = shape.inner;
       }
       const bool array = alias_bound || kind(pos) == l_square;
-      // The same integer object types can stand alone or form an array
-      // (N3096 §6.2.5). Arrays of pointers need separate initialization.
-      if ((array || !pointer) && !admitted_integer_object(in, type))
+      // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level. Automatic
+      // arrays use scalar assignment conversion for each clause. The
+      // static image builder currently requires integer elements.
+      if (!admitted_scalar_object(in, type) ||
+          (array && ast::is_pointer(in, type) && (is_static || pointer_depth(in, type) >= max_pointer_depth)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
