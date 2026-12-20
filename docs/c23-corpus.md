@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 969 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 471 rejection and 424 execution) and 116
+The [standalone runner][#3502] discovers 977 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 474 rejection and 429 execution) and 118
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 967 distinct fixtures to 100 clause entries. These include
-965 standalone C cases and two multi-source directories,
+The inventory maps 975 distinct fixtures to 100 clause entries. These include
+973 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -205,6 +205,15 @@ typedefs and first-call initialization (N3096 §§6.2.1, 6.2.4, 6.7.1, 6.7.8,
 6.7.10, 6.8.5 ¶2, 6.8.5.3 and 6.8.6.2–3, N3220 §§6.2.1, 6.2.4, 6.7.2,
 6.7.9, 6.7.11, 6.8.6.1 ¶2, 6.8.6.4 and 6.8.7.3–4, C++ [stmt.for] and
 [stmt.dcl]).
+
+The [conditional return fixtures](../tests/own/c23/if-completion) exercise
+both arms of an `if`, including braced chains, nearest-`else` binding and
+branches inside a `switch`. A reachable `break` leads to a later return.
+Rejections cover invalid return operands and a void condition. Reaching
+the end of a non-void function alone does not require a diagnostic.
+C++ controls check chained returns and a missing return operand
+(N3096 §§6.8.4.1–2, 6.8.6.3–4 and 6.9.1 ¶12, N3220 §§6.8.5.2–3,
+6.8.7.4–5 and 6.9.2, C++ [stmt.if] and [stmt.return]).
 
 The [loop scope fixtures](../tests/own/c23/loop-scope) check shadowing,
 initialization on each iteration and visibility between declarators. The
