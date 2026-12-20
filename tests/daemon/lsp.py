@@ -28,7 +28,7 @@ from process import Env, fail, failures, slow_source, wait_until  # noqa: E402
 
 TIMEOUT = 120  # a debug build's first diagnosis builds the standard library's headers
 UNDECLARED = "use of undeclared identifier 'gg'"
-UNSUPPORTED_C_STATEMENT = 'unsupported C statement'
+NONCONSTANT_C_STATIC = 'C block static initializer requires an integer constant expression'
 
 
 class Editor:
@@ -239,18 +239,18 @@ def compile_commands(env):
                  {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 0}})],
                'the listed source reports the invocation diagnostic with its code')
     c_source = d / 'src' / 'm.c'
-    c_source_text = 'int class(void) { return 0; }\n'
+    c_source_text = 'int class(int input) { static int held = 0; return held; }\n'
     c_source.write_text(c_source_text)
     ed.open(header, header_text)
     expect(ed.diagnostics(header, 1, 'explicit.h listed'), [(0, header_text.index('gg'), 1, UNDECLARED)],
            'the listed c++-header language checks the header as C++')
     ed.open(c_source, c_source_text)
     expect(ed.diagnostics(c_source, 1, 'm.c listed'), [], 'the listed C source accepts the identifier class')
-    bad_c = 'int class(void) { static int held = 0; return held; }\n'
+    bad_c = c_source_text.replace('= 0;', '= input;')
     ed.change(c_source, bad_c, 2)
-    expect(ed.diagnostics(c_source, 2, 'm.c unsupported statement'),
-           [(0, bad_c.index('static'), 1, UNSUPPORTED_C_STATEMENT)],
-           'the listed C source diagnoses the unsupported statement in the unsaved buffer')
+    expect(ed.diagnostics(c_source, 2, 'm.c nonconstant static initializer'),
+           [(0, bad_c.rindex('input'), 1, NONCONSTANT_C_STATIC)],
+           'the listed C source diagnoses the nonconstant static initializer in the unsaved buffer')
     ed.change(c_source, c_source_text, 3)
     expect(ed.diagnostics(c_source, 3, 'm.c repaired'), [], 'repairing the listed C source clears its diagnostic')
     for path in (header, c_source):
@@ -362,8 +362,8 @@ def unlisted_language_aliases(env):
     d.mkdir()
     good = 'int answer() { return 7; }\n'
     bad = 'int answer() { return gg(); }\n'
-    c_good = 'int class(void) { return 7; }\n'
-    c_bad = 'int class(void) { static int held = 7; return held; }\n'
+    c_good = 'int class(int input) { static int held = 7; return held; }\n'
+    c_bad = c_good.replace('= 7;', '= input;')
     (d / 'target_cpp.C').write_text(good)
     (d / 'target_c.c').write_text(good)
     (d / 'target_header.cpp').write_text(bad)
@@ -377,9 +377,9 @@ def unlisted_language_aliases(env):
     expect(ed.diagnostics(c_name, 1, 'the written C alias'), [],
            'a C alias of a C++ root accepts the C identifier in the unsaved buffer')
     ed.change(c_name, c_bad, 2)
-    expect(ed.diagnostics(c_name, 2, 'the C alias unsupported statement'),
-           [(0, c_bad.index('static'), 1, UNSUPPORTED_C_STATEMENT)],
-           'the unsupported statement in the C buffer is diagnosed at its opened URI')
+    expect(ed.diagnostics(c_name, 2, 'the C alias nonconstant static initializer'),
+           [(0, c_bad.rindex('input'), 1, NONCONSTANT_C_STATIC)],
+           'the nonconstant static initializer in the C buffer is diagnosed at its opened URI')
     ed.change(c_name, c_good, 3)
     expect(ed.diagnostics(c_name, 3, 'repair the C alias'), [], 'editing the C alias repairs its diagnostic')
     ed.open(cpp_name, bad)
