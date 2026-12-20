@@ -975,8 +975,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "C += requires an arithmetic right operand for a bool destination";
     if (*problem == IntExpressionProblem::invalid_pointer_order)
       return "C relational comparison requires pointers to compatible object types";
-    if (*problem == IntExpressionProblem::nonzero_pointer_comparison)
-      return "nonzero C integer literal is not a null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_pointer_equality_operand)
+      return "C pointer equality requires a pointer or a null pointer constant";
     if (*problem == IntExpressionProblem::invalid_update_target)
       return "C increment or decrement requires a supported modifiable integer or object pointer";
     if (*problem == IntExpressionProblem::invalid_pointer_compound)
