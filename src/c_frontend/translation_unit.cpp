@@ -474,10 +474,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const u32 name_token = pos++;
       const auto name = name_at(name_token);
       const bool array = kind(pos) == l_square;
-      const bool writable_array = array && (object_type == ast::builtin(in, ast::Builtin::int_) ||
-                                            object_type == ast::builtin(in, ast::Builtin::unsigned_int));
-      const bool character_array = array && storage != ast::Storage::static_ &&
-                                   object_type == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
+      const bool const_string = array && storage != ast::Storage::static_ &&
+                                object_type == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
+      bool writable_character = false;
+      bool writable_array = false;
       if (array) {
         // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
         // magnitude before conversion to size_t or native data allocation.
@@ -485,10 +485,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto element = in.canonical(object_type);
         const auto base = ast::builtin_of(in, element);
         if (!base) return failure(pos, unsupported_declarator);
+        writable_character = ast::cv_of(element) == ast::Cv::none && sema::ordinary_string_element(*base);
+        writable_array = writable_character || object_type == ast::builtin(in, ast::Builtin::int_) ||
+                         object_type == ast::builtin(in, ast::Builtin::unsigned_int);
         const auto* previous = find_object(name);
         const bool table = internal && (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
                            element == ast::builtin(in, *base, ast::Cv::const_);
-        if (!table && !character_array && !writable_array) {
+        if (!table && !const_string && !writable_array) {
           // Diagnose conflicting internal declarations before constructing
           // an invalid type such as void[1].
           if (internal && previous && previous->linkage == ast::Linkage::internal &&
@@ -526,11 +529,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             remaining_table_bytes -= width * count;
           }
         }
-        if (character_array) {
+        if (const_string) {
           if (kind(pos) != equal && !(storage == ast::Storage::extern_ && declarator_end(pos)))
             return failure(pos, unsupported_declarator);
         } else if (!declarator_end(pos)) {
-          if (kind(pos) != equal || (!table && kind(pos + 1) != l_brace))
+          if (kind(pos) != equal || (!table && !writable_character && kind(pos + 1) != l_brace))
             return failure(pos, unsupported_declarator);
         }
       }
@@ -579,7 +582,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          ast::Loc{source_item, declared.initializer->definition_token});
         const u32 initializer = ++pos;
         const auto value_type = ast::without_cv(canonical);
-        if (character_array) {
+        const bool braced = kind(pos) == l_brace;
+        if (const_string || (writable_character && kind(pos + braced) == string_lit)) {
+          if (braced) ++pos;
           // N3096 §§6.4.5, 6.7.10/15. Only an array still incomplete
           // after composition takes its bound from the merged literal.
           if (!ordinary_string_literal(region, pos)) return failure(pos, unsupported_string_array_initializer);
@@ -594,6 +599,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!charge_dense_initializer(remaining_table_bytes, destination.bound, 1))
             return failure(pos, dense_array_initializer_too_large);
           do { ++pos; } while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued));
+          if (braced) {
+            if (kind(pos) == comma) ++pos;
+            if (kind(pos) != r_brace) return failure(pos, unsupported_string_array_initializer);
+            ++pos;
+          }
           if (!declarator_end(pos)) return failure(pos, unsupported_string_array_initializer);
           // Named storage is independent of the string object. The shared
           // aggregate completion supplies the terminator (if any) and padding.
