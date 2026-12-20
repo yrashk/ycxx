@@ -428,6 +428,9 @@ tests = [
   "static-locals/nested.run.c",
   "static-locals/persistent.run.c",
   "static-locals/typed.run.c",
+  "static-pointers/aliases.run.c",
+  "static-pointers/distinct.run.c",
+  "static-pointers/mixed.run.c",
   "static-strings/distinct.run.c",
   "static-strings/exact.run.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
@@ -1734,6 +1737,7 @@ tests = [
   "search/const-reversed-subscript.reject.c",
   "search/nested-assignment.run.c",
   "static-block-arrays/write.reject.c",
+  "static-pointers/const.reject.c",
   "static-strings/const.reject.c",
   "string-compare/const-byte-store.reject.c",
   "typedef-chain/const-parameter-store.reject.c",
@@ -1936,6 +1940,8 @@ tests = [
   "static-locals/call.reject.c",
   "static-locals/parameter.reject.c",
   "static-locals/typed.run.c",
+  "static-pointers/parameter.reject.c",
+  "static-pointers/read.reject.c",
   "switch-ice/arithmetic.run.c",
   "switch-ice/call.reject.c",
   "switch-ice/converted-duplicate.reject.c",
@@ -2128,6 +2134,8 @@ tests = [
   "static-alias/const.reject.c",
   "static-alias/qualified.run.c",
   "static-alias/string.run.c",
+  "static-pointers/aliases.run.c",
+  "static-pointers/const.reject.c",
 ]
 
 [[clauses]]
@@ -2401,6 +2409,7 @@ tests = [
   "static-alias/short.reject.c",
   "static-alias/string.run.c",
   "static-alias/zero.run.c",
+  "static-pointers/aliases.run.c",
   "typed-pointer-casts/alias.run.c",
   "typedef-casts/boolean.run.c",
   "typedef-casts/precedence.run.c",
@@ -2625,6 +2634,13 @@ tests = [
   "static-locals/parameter.reject.c",
   "static-locals/persistent.run.c",
   "static-locals/typed.run.c",
+  "static-pointers/aliases.run.c",
+  "static-pointers/distinct.run.c",
+  "static-pointers/duplicate.reject.c",
+  "static-pointers/file.run.c",
+  "static-pointers/mixed.run.c",
+  "static-pointers/parameter.reject.c",
+  "static-pointers/read.reject.c",
   "static-strings/distinct.run.c",
   "static-strings/exact.run.c",
   "static-strings/extra.reject.c",
@@ -3008,6 +3024,7 @@ tests = [
   "initialization/short-tables/duplicate.reject.c",
   "internal-arrays/duplicate.reject.c",
   "internal-objects/duplicate.reject.c",
+  "static-pointers/duplicate.reject.c",
 ]
 
 [[clauses]]
@@ -3094,6 +3111,7 @@ tests = [
   "object-reads/condition.run.c",
   "object-reads/initialized-return.run.c",
   "object-reads/prior-extern.run.c",
+  "static-pointers/file.run.c",
   "typed-objects/extern-only.accept.c",
   "typed-objects/shared-storage.run.c",
   "typed-objects/zero-reads.run.c",

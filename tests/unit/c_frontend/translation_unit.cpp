@@ -2132,6 +2132,75 @@ void static_local_objects() {
         in.ast.get<ast::LocalRef>(result.lhs.id).local == 0, "leaving the nested block restores the outer static");
 }
 
+// N3096 §§6.2.4 and 6.7.10. Null pointer values are shared by type,
+// but every static object has its own identity and no runtime initializer.
+void static_pointer_objects() {
+  constexpr auto file = "/c23-unit/static-pointers.c";
+  constexpr std::string_view text =
+      "typedef const void *Handle; extern int *root; int *root = {}, count = 1, *const fixed = {}; "
+      "static Handle context = {}; "
+      "int *exchange(int *next) { static int *saved, hits, *const backup = {}; static Handle local = {}; "
+      "int *old = saved; saved = next; { static int *saved = {}; } return old; }";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto input = pp::preprocess(text, file);
+  const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                  ast::ItemId{1}, input.region, &arena);
+  check(input.diags.empty() && unit && unit->objects.size() == 4 && unit->functions.size() == 1 &&
+        unit->functions.front().definition, text);
+  if (!unit || unit->objects.size() != 4 || unit->functions.size() != 1 || !unit->functions.front().definition) return;
+  sema::Types types(in, target);
+  sema::Values values(in, types);
+  const auto integer = ast::builtin(in, ast::Builtin::int_);
+  const auto pointer = ast::pointer_to(in, integer);
+  const auto frozen = ast::with_cv(pointer, ast::Cv::const_);
+  const auto handle = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, ast::Cv::const_));
+  const auto null = values.null_pointer(pointer);
+  const auto erased = values.null_pointer(handle);
+  check(in.values.is<ast::VNullptr>(null) && in.values.is<ast::VNullptr>(erased) && null != erased, text);
+  const std::array file_types{pointer, integer, frozen, handle};
+  const std::array file_values{null, ast::int_value(in, target, integer, 1), null, erased};
+  constexpr std::array definitions{"root =", "count =", "fixed =", "context ="};
+  std::set<ast::EntityId> entities;
+  for (unsigned i = 0; i < file_types.size(); ++i) {
+    const auto& object = unit->objects[i];
+    check(in.canonical(object.type) == file_types[i] && entities.insert(object.entity).second &&
+          object.linkage == (i == 3 ? ast::Linkage::internal : ast::Linkage::external) &&
+          !object.first_tentative && object.initializer && object.initializer->value == file_values[i] &&
+          input.region.site(object.initializer->definition_token).offset == text.find(definitions[i]), text);
+  }
+  const auto& fn = *unit->functions.front().definition;
+  const auto slots = in.seqs.elements(fn.body.locals);
+  constexpr std::array indices{1u, 2u, 3u, 4u, 6u};
+  constexpr std::array names{"saved,", "hits,", "backup =", "local =", "saved = {}"};
+  const std::array local_types{pointer, integer, frozen, handle, pointer};
+  const std::array local_values{null, ast::int_value(in, target, integer, 0), null, erased, null};
+  check(slots.size() == 7 && fn.static_locals.size() == indices.size(), text);
+  if (slots.size() != 7 || fn.static_locals.size() != indices.size()) return;
+  for (unsigned i = 0; i < indices.size(); ++i) {
+    const auto& slot = slots[indices[i]];
+    const auto [index, token] = fn.static_locals[i];
+    check(index == indices[i] && input.region.site(token).offset == text.find(names[i]) &&
+          in.canonical(slot.type) == local_types[i] && slot.entity != ast::EntityId::none &&
+          entities.insert(slot.entity).second && !(slot.flags & ast::local_flag::indeterminate) &&
+          in.ast.is<ast::StaticVar>(slot.decl), text);
+    if (!in.ast.is<ast::StaticVar>(slot.decl)) continue;
+    const auto decl = in.ast.get<ast::StaticVar>(slot.decl);
+    check(decl.local == index && decl.value == local_values[i] && decl.init.id == ast::NodeId::none, text);
+  }
+  const auto old = in.ast.get<ast::LocalVar>(slots[5].decl);
+  const auto read = in.ast.get<ast::ImplicitConversion>(old.init.id);
+  const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+  check(stmts.size() == 6, text);
+  if (stmts.size() != 6) return;
+  const auto discard = in.ast.get<ast::ImplicitConversion>(in.ast.get<ast::ExprStmt>(stmts[3].id).expr.id);
+  const auto store = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+  check(read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+        in.ast.get<ast::LocalRef>(read.operand.id).local == 1 && in.ast.get<ast::LocalRef>(store.lhs.id).local == 1,
+        "load the persistent pointer before updating the same slot");
+}
+
 // N3096 §§6.2.4, 6.7.10. Each declaration owns its static storage,
 // even when the complete constant value is shared with a shadowing array.
 void static_local_arrays() {
@@ -3859,6 +3928,7 @@ int main() {
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();
+  static_pointer_objects();
   static_local_arrays();
   file_scope_initializers();
   pointer_results();
@@ -5384,6 +5454,7 @@ int main() {
            std::tuple{"int *volatile object;", "volatile", 2u},
            std::tuple{"int scalar, *object = 0;", "=", 5u},
            std::tuple{"int *object = 0;", "=", 3u},
+           std::tuple{"int *object = {0};", "=", 3u},
            std::tuple{"int (*get)(void);", "(", 1u}}) {
     reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
       return problem == c23::TranslationUnitProblem::unsupported_declarator;
@@ -6110,13 +6181,18 @@ int main() {
       return has_return_problem(error, c23::IntReturnBodyProblem::nonconstant_static_initializer);
     });
   }
-  for (const auto& [text, token] : std::array{
-           std::pair{"void f(void) { static int *p; }", "*"},
-           std::pair{"void f(void) { for (static int n=0; n; --n) ; }", "static"}}) {
+  for (const auto& [text, token, index] : std::array{
+           std::tuple{"void f(void) { static int *p = 0; }", "0", 11u},
+           std::tuple{"void f(void) { static int *p = {0}; }", "{", 11u},
+           std::tuple{"typedef int *P; void f(void) { static P p = nullptr; }", "nullptr", 15u}}) {
     reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
-      return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_declarator);
-    });
+      return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_initializer);
+    }, index);
   }
+  reject.operator()<c23::IntReturnBodyError>(
+      "void f(void) { for (static int n=0; n; --n) ; }", "static", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_declarator);
+  });
   reject.operator()<c23::IntReturnBodyError>("void f(void) { int n; static int n; }", "n", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::duplicate_local_name);
   }, 11);

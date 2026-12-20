@@ -37,6 +37,13 @@ bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 imag
   return true;
 }
 
+ast::ConstId static_scalar_zero(ast::Interners& in, const ast::Target& target, ast::QualType type) {
+  type = ast::without_cv(type);
+  if (!ast::is_pointer(in, type)) return ast::int_value(in, target, type, 0);
+  sema::Types types(in, target);
+  return sema::Values(in, types).null_pointer(type);
+}
+
 ast::ConstId complete_static_integer_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
                                            std::vector<ast::ConstId>& elements) {
   // VAggregate contains every element. The array retains its qualifiers,
@@ -485,7 +492,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto scalar_initializer = [&](ast::NameId name, ast::QualType type, u32& pos, bool is_static)
       -> std::expected<Initializer, IntReturnBodyError> {
     const auto zero = [&] {
-      return Initializer{.type = type, .constant = ast::int_value(in, target, ast::without_cv(type), 0)};
+      return Initializer{.type = type, .constant = static_scalar_zero(in, target, type)};
     };
     if (kind(pos) == semi || kind(pos) == comma) return is_static ? zero() : Initializer{type};
     if (kind(pos) == eof || kind(pos) == r_brace) return failure(expected_semicolon, pos);
@@ -499,6 +506,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
       return Initializer{type, builder.add(ast::ValueInit{info}, 2), init};
     }
+    if (is_static && ast::is_pointer(in, type)) return failure(unsupported_local_initializer, init);
     const auto range = scalar_initializer_range(tokens, init);
     if (!range) return failure(unsupported_local_initializer, range.error());
     if (range->begin == range->end) return failure(missing_local_initializer, init);
@@ -548,7 +556,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const u32 first = vars.empty() ? at : pos;
       auto type = in.canonical(**resolved);
       if (kind(pos) == star) {
-        if (is_static) return failure(unsupported_local_declarator, pos);
         const auto star_at = pos++;
         type = pointer_after_star(in, type, tokens, pos);
         if (!admitted_call_pointer(in, type)) return failure(unsupported_local_declarator, star_at);
@@ -594,7 +601,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool array = alias_bound || kind(pos) == l_square;
       // The same integer object types can stand alone or form an array
       // (N3096 §6.2.5). Arrays of pointers need separate initialization.
-      if ((array || is_static || !pointer) && !admitted_integer_object(in, type))
+      if ((array || !pointer) && !admitted_integer_object(in, type))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
