@@ -815,12 +815,14 @@ void resident_initializers() {
   }
 }
 
-// N3096 §§6.2.1/7, 6.5.3.4, 6.6 and 6.7.10 (#4115). Editing only
+// N3096 §§6.2.1/7, 6.5.3.4, 6.6 and 6.7.10 (#4115, #4242). Editing only
 // the header changes the constant, with no native reference to the extern array.
-void initializer_scope(const ast::Target& target, ast::Compatibility mode) {
+void initializer_scope(const ast::Target& target, ast::Compatibility mode, bool array) {
   constexpr auto path = "/c23-file-init/count.c";
   constexpr auto header = "/c23-file-init/width.h";
-  constexpr auto text = "#include \"width.h\"\nint count = sizeof rows / sizeof rows[0];\n";
+  const auto text = array
+      ? "#include \"width.h\"\nint count[] = {2 + 3 * 4, sizeof rows / sizeof rows[0], 'A' + 1,};\n"
+      : "#include \"width.h\"\nint count = sizeof rows / sizeof rows[0];\n";
   constexpr auto original = "extern int rows[3];\n";
   constexpr auto changed = "extern int rows[261];\n";
   constexpr auto incomplete = "extern int rows[];\n";
@@ -834,18 +836,36 @@ void initializer_scope(const ast::Target& target, ast::Compatibility mode) {
   const auto inspect = [&](pl::Session& session, int count) {
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto object = session.get<pl::Tu>({tu}).object;
-    check(!unit.front_failed && unit.variables.size() == 1 &&
-          unit.variables.front().init == ast::int_value(session.interners(), target, ast::Builtin::int_, count),
-          "sizeof folds at file scope and converts the result to the declared int");
+    auto& in = session.interners();
+    const auto integer = [&](int n) { return ast::int_value(in, target, ast::Builtin::int_, n); };
+    const auto init = unit.variables.size() == 1 ? unit.variables.front().init : ast::ConstId::none;
+    if (array) {
+      const bool aggregate = init != ast::ConstId::none && in.values.is<ast::VAggregate>(init);
+      check(!unit.front_failed && aggregate, "the file array folds to a constant aggregate");
+      if (aggregate) {
+        const auto value = in.values.get<ast::VAggregate>(init);
+        check(in.seqs.size(value.elems) == 3 && in.seqs.at(value.elems, 0) == integer(14) &&
+              in.seqs.at(value.elems, 1) == integer(count) && in.seqs.at(value.elems, 2) == integer(66),
+              "each expression folds and converts to int without consuming the following element");
+      }
+    } else {
+      check(!unit.front_failed && init == integer(count),
+            "sizeof folds at file scope and converts the result to the declared int");
+    }
     // The three selected targets store 32-bit int in little-endian order.
-    const std::vector<std::uint8_t> bytes{static_cast<std::uint8_t>(count),
-                                          static_cast<std::uint8_t>(count >> 8), 0, 0};
+    std::vector<std::uint8_t> bytes{static_cast<std::uint8_t>(count),
+                                    static_cast<std::uint8_t>(count >> 8), 0, 0};
+    if (array) {
+      bytes.insert(bytes.begin(), {14, 0, 0, 0});
+      bytes.insert(bytes.end(), {66, 0, 0, 0});
+    }
     const auto name = target.object_format == ast::ObjectFormat::elf ? "count" : "_count";
     check(object && object->symbols.size() == 1 && object->symbols.front().name_view() == name &&
           object->symbols.front().section && object->symbols.front().offset == 0 &&
+          *object->symbols.front().section < object->sections.size() &&
           object->sections[*object->symbols.front().section].bytes == bytes &&
           object->sections[*object->symbols.front().section].relocs.empty(),
-          "only the scalar definition is emitted, with its exact converted bytes and no relocations");
+          "only the definition is emitted, with its exact converted bytes and no relocations");
     return object;
   };
   pl::Session warm;
@@ -858,7 +878,7 @@ void initializer_scope(const ast::Target& target, ast::Compatibility mode) {
   cold.set_source(tu, path, text, "count.o", {}, config);
   install(cold, changed);
   check(first && edited && first != edited && edited == inspect(cold, 261),
-        "a bound-only header edit reproduces the cold scalar object");
+        "a bound-only header edit reproduces the cold object");
   install(warm, incomplete);
   const auto& failed = warm.get<pl::TuFront>(tu);
   check(failed.has_errors() && failed.messages.size() == 1 &&
@@ -867,6 +887,7 @@ void initializer_scope(const ast::Target& target, ast::Compatibility mode) {
   install(warm, original);
   check(inspect(warm, 3) == first && first, "restoring the complete declaration restores the original bytes");
 
+  if (array) return;
   install(warm, "typedef unsigned short Width;\n");
   warm.set_source(tu, path, "#include \"width.h\"\nint count = sizeof(Width) + sizeof count;\n", "count.o", {}, config);
   inspect(warm, 6);
@@ -1860,7 +1881,8 @@ void static_table_initializers(const ast::Target& target, ast::Compatibility mod
   check(array_failure("[] = {17};\n", "[", "C static const array initializer currently needs a written bound"),
         "an initialized internal array still requires a written extent");
   check(array_failure("[1] = {1, [0] = 7};\n", "[0]",
-                      "C array initializer currently needs a nonempty braced list of ordinary integer literals"),
+                      "C array initializer currently needs a nonempty braced list of positional "
+                      "integer constant expressions"),
         "a later valid designator is explicitly deferred even after all positional elements");
   check(array_failure("[1] = {-18446744073709551615};\n", "184467",
                       "unsupported C integer literal in array initializer"),
@@ -2257,7 +2279,8 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       string_array_edits(*target, mode, true);
-      initializer_scope(*target, mode);
+      initializer_scope(*target, mode, false);
+      initializer_scope(*target, mode, true);
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
       empty_integer_array_initializer(*target, mode);

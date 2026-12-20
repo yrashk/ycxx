@@ -12,7 +12,6 @@ import ycxx.diagnostics;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
-import ycxx.sema.binary_operator;
 import ycxx.sema.closed_predicate;
 
 namespace ycxx::c23 {
@@ -203,66 +202,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   sema::Types types(in, target);
   const auto declarator_end = [&](u32 token) { return kind(token) == semi || kind(token) == comma; };
-  // N3096 §6.7.10/1,3,5,11–12,17–22 and N3220 §6.7.11. Admit
-  // positional integer literals with one optional sign. Distinguish
-  // other valid expressions and designators from malformed punctuation.
-  // N3096 §6.7.10. Only an array still incomplete after composition
-  // takes its bound from the initializer. Earlier uses keep their type.
-  const auto infer_extent = [&](FileScopeIntObject& object, u32 name_token, ast::u64 extent) {
-    if (object.first_bound) return;
-    object.type = types.array(types.rec(object.type).inner, extent);
-    object.first_bound = name_token;
-  };
-  const auto static_array_list = [&](FileScopeIntObject& object, u32 name_token, u32& next)
-      -> std::expected<ast::ConstId, TranslationUnitError> {
-    if (kind(next) != l_brace) return failure(next, unsupported_static_const_array_initializer);
-    if (kind(next + 1) == r_brace) return failure(next + 1, unsupported_static_const_array_initializer);
-    const auto open = next;
-    const auto array = types.rec(object.type);
-    // Read-only tables already paid for the image on first declaration.
-    // Writable arrays use compact zero fill until a list appears, even
-    // when extern inherits internal linkage from a prior declaration.
-    const auto bytes = ast::cv_of(array.inner) == ast::Cv::const_ ? 0 : target[*ast::builtin_of(in, array.inner)].size;
-    if (object.first_bound && !charge_dense_initializer(remaining_table_bytes, array.bound, bytes))
-      return failure(next, dense_array_initializer_too_large);
-    const auto element = ast::without_cv(array.inner);
-    std::vector<ast::ConstId> elements;
-    ++next;
-    do {
-      const auto first = next;
-      if (kind(next) == plus || kind(next) == minus) ++next;
-      if (kind(next) == comma || kind(next) == r_brace || kind(next) == semi || kind(next) == eof)
-        return failure(next, expected_array_initializer_element);
-      if (kind(next) != int_lit) return failure(next, unsupported_static_const_array_initializer);
-      const auto after = kind(++next);
-      if (after != comma && after != r_brace) {
-        if (sema::common_binary_operator(after) || sema::assignment_operator(after) || after == question ||
-            after == l_square || after == l_paren || after == period || after == arrow ||
-            after == plusplus || after == minusminus)
-          return failure(next, unsupported_static_const_array_initializer);
-        return failure(next, expected_array_initializer_separator);
-      }
-      if (object.first_bound) {
-        if (elements.size() == array.bound) return failure(first, excess_array_initializer_elements);
-      } else if (!charge_dense_initializer(remaining_table_bytes, 1, bytes)) {
-        // Without a declared size, charge before converting each element.
-        return failure(open, dense_array_initializer_too_large);
-      }
-      auto value = static_integer(element, first, next);
-      if (!value) {
-        auto& error = value.error();
-        if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
-          return failure(error.token, *problem == IntExpressionProblem::invalid_integer_constant
-              ? invalid_object_initializer_literal : unsupported_array_initializer_literal);
-        return failure(error.token, ObjectInitializerError{std::move(error.detail)});
-      }
-      elements.push_back(*value);
-      if (after == comma) ++next;
-    } while (kind(next) != r_brace);
-    if (!declarator_end(++next)) return failure(next, expected_array_initializer_end);
-    infer_extent(object, name_token, elements.size());
-    return complete_static_integer_array(in, target, object.type, elements);
-  };
   FileScopeFunctions functions(in, owner);
   std::unordered_map<ast::NameId, TypedefBinding> typedefs;
   const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
@@ -293,6 +232,76 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   const IntCallContext file_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
                                    .compatibility = compatibility};
+  // N3096 §§6.2.1/7, 6.5.3.4, 6.6, 6.7.10/12. Scalars and array
+  // elements see the completed declarator, including its type in sizeof.
+  // Only the list context needs element-specific syntax diagnostics.
+  const auto file_integer = [&](ast::QualType type, u32 first, u32 end, bool element)
+      -> std::expected<ast::ConstId, TranslationUnitError> {
+    if (end - first > ast::max_node_index / 8) return failure(first, unsupported_object_initializer);
+    auto value = evaluate_integer(type, first, end, file_scope);
+    if (value) return *value;
+    auto& error = value.error();
+    const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
+    if (!problem) return failure(error.token, ObjectInitializerError{std::move(error.detail)});
+    if (element) {
+      using enum IntExpressionProblem;
+      if (*problem == invalid_integer_constant) return failure(error.token, invalid_object_initializer_literal);
+      if (*problem == unsupported_integer_constant) return failure(error.token, unsupported_array_initializer_literal);
+      if (*problem == unsupported_literal_type) return failure(error.token, unsupported_static_const_array_initializer);
+      if (*problem == unsupported_token && error.token > first && kind(error.token) == int_lit)
+        return failure(error.token, expected_array_initializer_separator);
+    }
+    return failure(error.token, invalid_constant_operand(*problem) ? invalid_object_initializer
+                                                                 : unsupported_object_initializer);
+  };
+  // N3096 §6.7.10. Only an array still incomplete after composition
+  // takes its bound from the initializer. Earlier uses keep their type.
+  const auto infer_extent = [&](FileScopeIntObject& object, u32 name_token, ast::u64 extent) {
+    if (object.first_bound) return;
+    object.type = types.array(types.rec(object.type).inner, extent);
+    object.first_bound = name_token;
+  };
+  const auto static_array_list = [&](FileScopeIntObject& object, u32 name_token, u32& next)
+      -> std::expected<ast::ConstId, TranslationUnitError> {
+    if (kind(next) != l_brace) return failure(next, unsupported_static_const_array_initializer);
+    if (kind(next + 1) == r_brace) return failure(next + 1, unsupported_static_const_array_initializer);
+    const auto open = next;
+    const auto array = types.rec(object.type);
+    // Read-only tables already paid for the image on first declaration.
+    // Writable arrays use compact zero fill until a list appears, even
+    // when extern inherits internal linkage from a prior declaration.
+    const auto bytes = ast::cv_of(array.inner) == ast::Cv::const_ ? 0 : target[*ast::builtin_of(in, array.inner)].size;
+    if (object.first_bound && !charge_dense_initializer(remaining_table_bytes, array.bound, bytes))
+      return failure(next, dense_array_initializer_too_large);
+    const auto element = ast::without_cv(array.inner);
+    std::vector<ast::ConstId> elements;
+    ++next;
+    do {
+      const auto first = next;
+      // N3096 §6.7.10/17–22. Designators can replace earlier
+      // elements, so diagnose them before counting positional entries.
+      if (kind(first) == l_square || kind(first) == period || kind(first) == l_brace)
+        return failure(first, unsupported_static_const_array_initializer);
+      next = initializer_end(tokens, first, r_brace);
+      if (first == next || (first + 1 == next && (kind(first) == plus || kind(first) == minus)))
+        return failure(next, expected_array_initializer_element);
+      const auto after = kind(next);
+      if (after != comma && after != r_brace) return failure(next, expected_array_initializer_separator);
+      if (object.first_bound) {
+        if (elements.size() == array.bound) return failure(first, excess_array_initializer_elements);
+      } else if (!charge_dense_initializer(remaining_table_bytes, 1, bytes)) {
+        // Without a declared size, charge before converting each element.
+        return failure(open, dense_array_initializer_too_large);
+      }
+      const auto value = file_integer(element, first, next, true);
+      if (!value) return std::unexpected(value.error());
+      elements.push_back(*value);
+      if (after == comma) ++next;
+    } while (kind(next) != r_brace);
+    if (!declarator_end(++next)) return failure(next, expected_array_initializer_end);
+    infer_extent(object, name_token, elements.size());
+    return complete_static_integer_array(in, target, object.type, elements);
+  };
   const auto fixed_array = [&](ast::QualType element, u32& next, bool alias)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
@@ -620,18 +629,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!range) return failure(range.error(), unsupported_object_initializer);
           pos = range->next;
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
-          if (pos - initializer > ast::max_node_index / 8) return failure(initializer, unsupported_object_initializer);
-          // N3096 §§6.2.1/7, 6.5.3.4, 6.6. Unlike a bound, the
-          // initializer sees the completed declarator, including its own
-          // type in sizeof. Evaluated object reads still fail the ICE check.
-          auto value = evaluate_integer(canonical, range->begin, range->end, file_scope);
-          if (!value) {
-            auto& error = value.error();
-            if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
-              return failure(error.token, invalid_constant_operand(*problem) ? invalid_object_initializer
-                                                                           : unsupported_object_initializer);
-            return failure(error.token, ObjectInitializerError{std::move(error.detail)});
-          }
+          const auto value = file_integer(canonical, range->begin, range->end, false);
+          if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         }
       } else if (!declared.first_tentative && storage != ast::Storage::extern_) {
@@ -814,7 +813,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_string_array_initializer: return "expected an ordinary C string literal initializer";
       case string_array_too_short: return "C character array is too small for the string contents";
       case unsupported_static_const_array_initializer:
-        return "C array initializer currently needs a nonempty braced list of ordinary integer literals";
+        return "C array initializer currently needs a nonempty braced list of positional integer constant expressions";
       case expected_array_initializer_element: return "expected a C array initializer element";
       case expected_array_initializer_separator: return "expected ',' or '}' after C array initializer element";
       case expected_array_initializer_end: return "expected ',' or ';' after C array initializer";
