@@ -47,7 +47,7 @@ enum class IntExpressionProblem {
   unsupported_sizeof_operand,
   invalid_sizeof_type,
   incomplete_sizeof_type,
-  nonzero_pointer_comparison,
+  invalid_pointer_equality_operand,
   invalid_pointer_order,
   invalid_boolean_pointer_compound,
   invalid_pointer_conditional,
@@ -98,9 +98,14 @@ struct IntExpression {
   ast::ValueCategory category = ast::ValueCategory::prvalue;
   // The type before array conversion for sizeof. Only parentheses carry it forward.
   std::optional<ast::QualType> array_type = std::nullopt;
-  // Keep a written integer literal or nullptr through grouping and the
-  // explicit (void *) cast of zero, never through folding or a store.
-  std::optional<ast::u32> literal_token = std::nullopt;
+  // The written integer literal, nullptr or checked (void *) null cast.
+  // Preserve through grouping, never through arithmetic or a store.
+  std::optional<ast::u32> constant_token = std::nullopt;
+
+  bool direct_call() const {
+    return ast::kind_of(node) == ast::Nodes::index_of<ast::Call>() ||
+           ast::kind_of(node) == ast::Nodes::index_of<ast::UnsequencedCall>();
+  }
 };
 
 // Resolve a name to the body slot of a scoped scalar object.
@@ -138,10 +143,10 @@ bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
 bool admitted_integer_object(const ast::Interners& in, ast::QualType type);
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 
-// Only the outermost call in an expression statement can discard a void result.
+// A direct void call needs a discarded operation or a nonfinal comma operand.
 // A scalar condition requests a bool prvalue, including for an object pointer.
 enum class ExpressionUse {
-  integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_call, discarded_operation
+  integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_operation
 };
 
 // Analyze [begin, end) before region EOF. A constant prefix consumes just the
@@ -179,6 +184,9 @@ IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type
 
 // Convert an admitted integer expression to a prvalue of the given type, preserving its span.
 ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, ast::QualType to);
+
+// N3096 §§6.3.2.1–2. Apply lvalue conversion before discarding the value.
+ast::NodeId discard_expression(ast::Interners& in, ast::Builder& builder, IntExpression value);
 
 // Test a value in its own width before any conversion to the C result type.
 ast::NodeId scalar_truth_value(ast::Builder& builder, IntExpression from, ast::QualType bool_type);

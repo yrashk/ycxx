@@ -3559,6 +3559,20 @@ Row large[(1ULL << 31) - 1];
 evidence = ["tests/daemon/compatibility.py", "tests/own/decls/array-extent-overflow.reject.cpp", "tests/own/decls/array-extent-in-range.accept.cpp"]
 
 [[divergence]]
+id = "c23-fixed-array-typedef-byte-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "ISO/IEC 9899:2024, N3096 §§5.2.4.1, 6.7.6.2 and 6.7.8; N3220 §§5.2.5.2, 6.7.7.3 and 6.7.9; #3889"
+probe = "Compare `typedef unsigned char Row[(1ULL << 61) - 1];` with the same direct C typedef at `1ULL << 61`. Check element-size overflow separately."
+spec = "Use the target's ptrdiff_t maximum as the implementation limit and diagnose any larger total byte extent."
+gcc = "Use the same total byte limit as specification mode."
+clang = "Cap total array bytes at the lesser of the target's ptrdiff_t maximum and `2^61 - 1`."
+gcc_observed = "Pinned GCC 16.2.0 accepts the `2^61` unsigned char extent in strict C23 on Linux x86-64."
+clang_observed = "Pinned Clang 23.1.6 rejects the `2^61` unsigned char extent in strict C23 on Linux x86-64, Linux AArch64 and arm64 Darwin."
+limits = "Initial C scope is a single fixed direct file-scope ordinary integer array typedef."
+evidence = ["tests/unit/pipeline/c23_static_assertion_test.cpp", "https://github.com/yrashk/ycxx/issues/3889"]
+
+[[divergence]]
 id = "record-object-size-limit"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

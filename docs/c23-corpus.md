@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 562 C23 cases under `tests/own/c23`
-(13 preprocessing, 49 acceptance, 263 rejection and 237 execution) and 37
+The [standalone runner][#3502] discovers 684 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 326 rejection and 287 execution) and 54
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 560 distinct fixtures to 97 clause entries. These include
-558 standalone C cases and two multi-source directories,
+The inventory maps 682 distinct fixtures to 98 clause entries. These include
+680 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -105,6 +105,41 @@ compatibility mode remain pending in this inventory.
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
 
+The [fixed array typedef fixtures](../tests/own/c23/array-alias) check
+file-scope declarations with literal and conditional bounds. They verify
+which scalar typedefs are visible in `sizeof` and when two bounds denote
+the same extent. Rejections cover changed types, invalid bounds and arrays
+too large for the target (N3096 §§6.2.1, 6.5.3.4, 6.6, 6.7, 6.7.6.2 and 6.7.8,
+N3220 §§6.2.1, 6.5.4.4, 6.6, 6.7.1, 6.7.7.3 and 6.7.9).
+
+The [array parameter and size fixtures](../tests/own/c23/array-consumers)
+use the size of an array typedef in another bound. A parameter declared
+with the alias adjusts to a pointer and retains the element qualifiers.
+Other cases check name hiding, incompatible declarations and writes through
+a pointer to const (N3096 §§6.2.1, 6.5.3.4, 6.7.3, 6.7.6.3 and 6.7.8,
+N3220 §§6.2.1, 6.5.4.4, 6.7.4, 6.7.7.4 and 6.7.9).
+
+The [computed bound fixtures](../tests/own/c23/computed-extents) use
+`sizeof` on earlier declarators and shadowed names in automatic array bounds.
+They check wide arithmetic, skipped conditional arms, nonpositive or
+noninteger bounds, oversized arrays and excess initializers (N3096 §§6.2.1,
+6.5.3.4, 6.6, 6.7.6.2 and 6.7.10, N3220 §§6.2.1, 6.5.4.4, 6.6, 6.7.7.3
+and 6.7.11).
+
+The [automatic array fixtures](../tests/own/c23/alias-objects) use array
+typedefs in block and `for` declarations. They check separate storage for
+each declarator, shadowing, pointer conversion, designated and string
+initializers, zero-filled tails and rejection of writes to const elements
+(N3096 §§6.2.1, 6.3.2.1, 6.7.3, 6.7.8, 6.7.10 and 6.8.5.3,
+N3220 §§6.2.1, 6.3.2.1, 6.7.4, 6.7.9, 6.7.11 and 6.8.6.4).
+
+The [pointer typedef fixtures](../tests/own/c23/pointer-typedefs) mix
+pointer and integer declarators at file and block scope. They check where
+`const` applies, which pointers can be reassigned, and which objects can be
+modified through them. Other cases cover shadowing, repeated declarations
+and conflicting names (N3096 §§6.2.1, 6.2.3, 6.7, 6.7.6.1 and 6.7.8,
+N3220 §§6.2.1, 6.2.3, 6.7.1, 6.7.7.2 and 6.7.9).
+
 The [block typedef fixtures](../tests/own/c23/block-typedefs) check chains
 of integer aliases, repeated declarations of the same type and how leaving
 a block restores outer type, object and function names. A static initializer
@@ -120,10 +155,55 @@ rejection controls cover duplicate declarations in one block and a name used
 after its block ends (N3096 §§6.2.1, 6.2.4, 6.5.1, 6.7 and 6.8, N3220
 §§6.2.1, 6.2.4, 6.5.2, 6.7.1 and 6.8.1).
 
+The [unnamed parameter fixtures](../tests/own/c23/unnamed-params) check
+argument side effects and the scope of names in a prior prototype. A C++
+caller passes ten integers and pointers to a C definition that names only
+the even-numbered parameters. The rejection cases cover duplicate names,
+expired names, missing arguments and incompatible parameter types
+(N3096 §§6.2.1, 6.5.2.2, 6.7.6.3 and 6.9.1,
+N3220 §§6.2.1, 6.5.3.3, 6.7.7.4 and 6.9.2).
+
 The [fixed parameter fixtures](../tests/own/c23/fixed-parameters) check
 positive literal bounds, pointer adjustment, element qualifiers and rejection
 of zero bounds. Without `static`, a parameter bound imposes no minimum
 argument length (N3096 §§6.7.6.2–3, N3220 §§6.7.7.3–4).
+
+The [null condition fixtures](../tests/own/c23/nullptr-conditions) check
+that `nullptr` tests false in branches and loops. Side effects show which
+operands run. Generic selection checks that C logical operators yield `int`,
+and a C++ overload checks for `bool`. Rejections cover addition, bitwise
+complement and `switch` (N3096 §§6.2.5, 6.3.1.2, 6.5.3.3, 6.5.13–15,
+6.8.4–5, N3220 §§6.2.5, 6.3.1.2, 6.5.4.3, 6.5.14–16 and 6.8.5–6).
+
+The [discarded scalar fixtures](../tests/own/c23/discard-scalar) use counters
+to check short-circuiting, conditional choices and comma sequencing in
+expression statements and both discarded clauses of a `for` loop. A C++
+control checks the selected effects too. Invalid operands still require
+diagnostics in a discarded conditional and an unreachable loop step
+(N3096 §§6.5.13–15, 6.5.16.2, 6.5.17, 6.8.3 and 6.8.5.3, N3220
+§§6.5.14–16, 6.5.17.3, 6.5.18, 6.8.4 and 6.8.6.4).
+
+The [explicit discard fixtures](../tests/own/c23/expressions/discard-parameter)
+cast named parameters, increments and integer-returning calls to `void`.
+They check ordered side effects and reject a void expression where an
+argument, arithmetic operand or return must provide an integer (N3096
+§§6.3.2.2, 6.5.4, 6.5.17 and 6.8.3, N3220 §§6.3.2.2, 6.5.5, 6.5.18
+and 6.8.4).
+
+The [void call fixtures](../tests/own/c23/void-comma) check that a direct
+`void` call on the left of a comma completes before the right operand runs.
+A grouped comma expression can supply a single argument. When a comma separates
+arguments, each argument must supply its own value.
+Other cases check conditional evaluation, subscripts and suppression by
+`sizeof` (N3096 §§6.3.2.2, 6.5.2.2 and 6.5.17, N3220 §§6.3.2.2, 6.5.3.3
+and 6.5.18).
+
+The [call subscript fixtures](../tests/own/c23/call-subscripts) update
+elements through pointers returned by calls. Separate counters check that
+the call and the index each run once in either order. Comma expressions
+sequence updates in a statement and a `for` step. The rejection cases cover
+const elements and invalid subscript operands (N3096 §§6.5.2.1–2, 6.5.2.4,
+6.5.16–17 and 6.8.3, N3220 §§6.5.3.2–3, 6.5.3.5, 6.5.17–18 and 6.8.4).
 
 The [pointer conversion fixtures](../tests/own/c23/pointer-bool) check
 conversion of object pointers, void pointers and `nullptr` to `bool` in
@@ -139,6 +219,16 @@ GCC and Clang accept `b += p`, so that rejection is an expected failure
 on both peers. The [native peer test](../tests/daemon/c23_native_peers.py)
 checks this extension and single evaluation of the indexed left operand.
 
+The [null pointer constant fixtures](../tests/own/c23/ice-null) use
+zero-valued integer constant expressions in pointer initializers, assignments,
+arguments, returns, comparisons and conditional operands. They check unsigned
+wraparound, unevaluated operands and casts to `void *`. Rejections distinguish
+a runtime zero and a nonzero constant. C++ accepts a zero integer literal but
+rejects `4 - 4` as a pointer return value (N3096 §§6.3.2.3, 6.5.2.2, 6.5.3.4,
+6.5.4, 6.5.9, 6.5.15, 6.5.16.1, 6.6, 6.7.10 and 6.8.6.4, N3220 §§6.3.2.3,
+6.5.3.3, 6.5.4.4, 6.5.5, 6.5.10, 6.5.16, 6.5.17.2, 6.6, 6.7.11 and
+6.8.7.5, C++ [conv.ptr]).
+
 The [pointer conditional fixtures](../tests/own/c23/pointer-conditional)
 check which operand runs and how the result type accounts for null pointer
 constants, pointed-to qualifiers and void pointers. They reject incompatible
@@ -153,12 +243,33 @@ determines the type of the comma expression. A static assertion rejects an
 evaluated comma in C and a C++ control accepts it (N3096 §§6.5.13–15,
 6.5.17 and 6.6, N3220 §§6.5.14–16, 6.5.18 and 6.6).
 
+The [initializer scope fixtures](../tests/own/c23/initializer-scope) check
+which names a file-scope initializer can use in casts and `sizeof`.
+An object can supply its own size. An incomplete array can supply its
+element size before the bound is known. Rejections cover later names,
+incomplete types and reads of writable objects (N3096 §§6.2.1, 6.5.3.4,
+6.5.4, 6.6 and 6.7.10, N3220 §§6.2.1, 6.5.4.4, 6.5.5, 6.6 and 6.7.11).
+
+The [file-scope bound fixtures](../tests/own/c23/file-extents) use
+`sizeof` on earlier objects, including names introduced in the same
+declaration. They check composite bounds, internal tables, string
+initializers and rejection of variable, negative or oversized arrays
+(N3096 §§6.2.1, 6.2.7, 6.5.3.4, 6.6, 6.7.6.2 and 6.9.2,
+N3220 §§6.2.1, 6.2.7, 6.5.4.4, 6.6, 6.7.7.3 and 6.9.3).
+
 The [file-scope declarator fixtures](../tests/own/c23/file-declarators)
 mix scalars and arrays in one declaration. They check linkage, repeated
 names, separate definitions and commas inside conditional expressions and
 generic selections. Missing declarators are diagnosed at the next comma or
 semicolon (N3096 §§6.2.1–2, 6.2.7, 6.7, 6.7.6, 6.7.10 and 6.9.2,
 N3220 §§6.2.1–2, 6.2.7, 6.7.1, 6.7.7.1, 6.7.11 and 6.9.3).
+
+The [inferred array fixtures](../tests/own/c23/infer-arrays) check when
+a positional initializer completes a file-scope array. The next declarator
+can use the inferred size. An earlier bound still governs excess elements
+and zero filling. Other cases check tentative definitions, conflicting
+later declarations and writes after initialization (N3096 §§6.2.7,
+6.5.3.4, 6.7.10 and 6.9.2, N3220 §§6.2.7, 6.5.4.4, 6.7.11 and 6.9.3).
 
 The [writable array fixtures](../tests/own/c23/writable-arrays) check
 positional initializers for file-scope `int` and `unsigned int` arrays.
@@ -410,6 +521,16 @@ Numeric cases assume eight-bit bytes, 16-bit shorts and 32-bit `unsigned int`.
 Block-scope static integer tests cover persistence across calls, shadowing,
 constant initialization and independent storage in a C and C++ header pair.
 A C++ control exercises dynamic initialization.
+
+The [block-scope static arrays](../tests/own/c23/static-block-arrays)
+retain writes and addresses across calls. A nested declaration hides an
+outer array and has its own storage. The fixtures check omitted, empty and
+partial initializers, conversion to `bool` and narrowing to an eight-bit
+`unsigned char`. Rejections cover excess elements, a parameter initializer
+and a write to a const element. The C++ control initializes an array from
+the first call’s argument (N3096 §§6.2.1–2, 6.2.4, 6.3.1.2–3, 6.3.2.1,
+6.5.2.1, 6.5.16 and 6.7.10, N3220 §§6.2.1–2, 6.2.4, 6.3.1.2–3, 6.3.2.1,
+6.5.3.2, 6.5.17.1 and 6.7.11, C++ [stmt.dcl]).
 
 Block-scope constant unsigned tables exercise array decay, converted values,
 zero-filled tails, bounds, and separate storage across translation units.

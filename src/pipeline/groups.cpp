@@ -609,18 +609,26 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   }
   std::pmr::monotonic_buffer_resource arena;
   const bool hosted = !source.config.freestanding;
-  const auto bind_block_static = [&](sema::EntityRec record) {
+  const auto bind_entity = [&](sema::EntityRec record) {
     return world.entities.entity(std::move(record));
   };
   auto analyzed = c23::analyze_translation_unit(in, world.target, source.config.compatibility, owner,
       unit_item, region, &arena, c23::BindFileFunction(bind), hosted, c23::BindFileIntObject(bind_object),
-      c23::BindBlockStatic(bind_block_static));
+      c23::BindEntity(bind_entity));
   if (!analyzed) {
     const auto& problem = analyzed.error();
     error(problem.at.offset, c23::describe(problem.failure), problem.previous);
     return out;
   }
   out.static_assertions = std::move(analyzed->static_assertions);
+  for (const auto& alias : analyzed->array_aliases) {
+    const auto* item = item_at(alias.first_token);
+    if (!item) {
+      error(alias.first_token, "C array typedef could not be mapped to its source item");
+      return out;
+    }
+    out.declared.emplace_back(alias.entity, ast::Loc{item_id(*item), alias.first_token - item->begin});
+  }
   std::vector<std::pair<std::uint32_t, Variable>> object_definitions;
   const auto publish_int_object = [&](const c23::FileScopeIntObject& object) {
     const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {

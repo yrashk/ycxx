@@ -428,13 +428,53 @@ void empty_integer_array_initializer(const ast::Target& target, ast::Compatibili
         failed.messages.front().text == "an incomplete C array cannot have an empty initializer" &&
         failed.messages.front().source->first.column == definition.find('{') + 1 && !warm.get<pl::Tu>({tu}).object,
         "a later complete bound cannot repair the incomplete array at its initializer");
+  // N3096 §§6.5.3.4, 6.6 and 6.7.6.2 (#4198). A bound edit changes
+  // the canonical type and storage size without replacing the external name.
+  const auto computed = [&](const std::string& text, unsigned count) {
+    const auto inspect = [&](pl::Session& session) -> std::optional<ast::Fp128> {
+      install(session, text);
+      const auto& sema = session.get<pl::TuSema>(tu);
+      if (sema.has_errors() || sema.unit.variables.size() != 1) return std::nullopt;
+      auto& ins = session.interners();
+      const auto& array = sema.unit.variables.front();
+      const auto expected = ast::array_of(ins, target, ast::builtin(ins, ast::Builtin::unsigned_int),
+                                          ast::int_value(ins, target, target.size_type, count));
+      if (array.type != expected || ins.entities.fp(array.entity) != entity ||
+          array.init != ast::ConstId::none || !array.at ||
+          session.byte_offset(tu, *array.at) != text.rfind("berth")) return std::nullopt;
+      return ins.types.fp(array.type);
+    };
+    pl::Session fresh;
+    const auto resident = inspect(warm);
+    const auto baseline = inspect(fresh);
+    const auto emitted = warm.get<pl::Tu>({tu}).object;
+    const auto bytes = count * target[ast::Builtin::unsigned_int].size;
+    check(resident && resident == baseline && emitted && emitted == fresh.get<pl::Tu>({tu}).object &&
+          emitted->symbols.size() == 1 && emitted->symbols.front().section &&
+          emitted->sections[*emitted->symbols.front().section].zerofill_size == bytes,
+          text);
+    return emitted;
+  };
   const std::string computed_bound = "unsigned int berth[1 + 1] = {};\n";
-  install(warm, computed_bound);
-  const auto& unsupported = warm.get<pl::TuFront>(tu);
-  check(unsupported.has_errors() && unsupported.messages.size() == 1 && unsupported.messages.front().source &&
-        unsupported.messages.front().source->first.column == computed_bound.find('+') + 1 &&
-        unsupported.messages.front().text == "C object arrays currently require one integer literal bound",
-        "identify the unsupported bound expression without describing a different declarator");
+  const auto pair = computed(computed_bound, 2);
+  const auto edited = computed("unsigned int berth[1 + 3] = {};\n", 4);
+  check(pair && pair != object && edited == object,
+        "a computed bound crossing the AMD64 alignment threshold matches the literal definition");
+  check(computed("extern unsigned int width, berth[sizeof width];\n" + definition, 4) == object,
+        "sizeof sees an earlier comma declarator and supplies the bound for a later empty definition");
+  const auto reject = [&](std::string_view bound, std::string_view diagnostic) {
+    const auto text = std::format("unsigned int berth[{}] = {{}};\n", bound);
+    install(warm, text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().source &&
+          front.messages.front().source->first.column == text.find('[') + 2 &&
+          front.messages.front().text == diagnostic && !warm.get<pl::Tu>({tu}).object, text);
+  };
+  reject("2 - 2", "a C array bound must be positive");
+  reject("1 - 2", "a C array bound must be positive");
+  reject("1.5", "C object array bound requires a supported integer constant expression");
+  check(computed(computed_bound, 2) == pair && pair, "repair restores the computed extent and emitted object");
+
   const auto oversized = "extern unsigned int berth[67108865];\n" + definition;
   install(warm, oversized);
   const auto& limited = warm.get<pl::Tu>({tu});
@@ -444,6 +484,79 @@ void empty_integer_array_initializer(const ast::Target& target, ast::Compatibili
         "the explicit definition inherits the oversized bound and the static object limit");
   install(warm, full);
   check(warm.get<pl::Tu>({tu}).object == object, "restoring the prior complete bound restores the original object");
+}
+
+// N3096 §§6.2.7, 6.7.10 and 6.9.2 (#4200). Complete an unknown
+// bound at the initializer, before composing any later declaration.
+void inferred_array_initializer(const ast::Target& target, ast::Compatibility mode, ast::Builtin kind) {
+  const std::string type = kind == ast::Builtin::int_ ? "int" : "unsigned int";
+  const auto declaration = "extern " + type + " samples[];\n";
+  const auto small = declaration + type + " samples[] = {-1, +17, 0,};\n";
+  const auto large = declaration + type + " samples[] = {-1, +17, 0, 0x12345678};\n";
+  const auto install = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "samples.c", text, "samples.o", {}, config);
+  };
+  struct Snapshot {
+    ast::Fp128 entity, type, value;
+    ycxx::obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text, unsigned count)
+      -> std::optional<Snapshot> {
+    install(session, text);
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (sema.has_errors() || sema.unit.variables.size() != 1 || sema.unit.entities.size() != 1 ||
+        !native.errors.empty() || !native.object || native.object->symbols.size() != 1) return std::nullopt;
+    auto& in = session.interners();
+    const auto& variable = sema.unit.variables.front();
+    const auto& entity = sema.unit.entities.front();
+    const auto expected = ast::array_of(in, target, ast::builtin(in, kind),
+                                        ast::int_value(in, target, target.size_type, count));
+    if (entity.type != expected || variable.type != expected || entity.id != variable.entity ||
+        !variable.at || session.byte_offset(tu, *variable.at) != text.find("samples", text.find('\n')) ||
+        variable.init == ast::ConstId::none || !in.values.is<ast::VAggregate>(variable.init))
+      return std::nullopt;
+    const auto aggregate = in.values.get<ast::VAggregate>(variable.init);
+    if (aggregate.type != expected || in.seqs.size(aggregate.elems) != count) return std::nullopt;
+    const auto& symbol = native.object->symbols.front();
+    const bool elf = target.object_format == ast::ObjectFormat::elf;
+    if (symbol.name_view() != (elf ? "samples" : "_samples") || symbol.bind != ycxx::obj::binding::global ||
+        !symbol.section || *symbol.section >= native.object->sections.size() || symbol.offset != 0 ||
+        (elf && symbol.object_size != 4 * count)) return std::nullopt;
+    const auto& data = native.object->sections[*symbol.section];
+    // All three native targets use little-endian 32-bit int and unsigned int.
+    std::vector<std::uint8_t> bytes{255, 255, 255, 255, 17, 0, 0, 0, 0, 0, 0, 0};
+    if (count == 4) bytes.insert(bytes.end(), {0x78, 0x56, 0x34, 0x12});
+    if (data.segment != "__DATA" || data.name != "__data" || data.bytes != bytes || data.is_zerofill())
+      return std::nullopt;
+    return Snapshot{in.entities.fp(variable.entity), in.types.fp(expected), in.values.fp(variable.init), *native.object};
+  };
+
+  pl::Session warm;
+  const auto first = inspect(warm, small, 3);
+  check(first.has_value(), "a trailing comma contributes no extra element to the inferred extent");
+  const auto edited = inspect(warm, large, 4);
+  pl::Session cold;
+  check(first && edited && first->entity == edited->entity && first->type != edited->type &&
+        first->value != edited->value && edited == inspect(cold, large, 4),
+        "growing the list preserves identity and matches the cold type, aggregate and object");
+  const auto padded = "extern " + type + " samples[3];\n" + type + " samples[] = {-1, +17};\n";
+  check(inspect(warm, padded, 3) == first && first, "a prior complete bound takes precedence and supplies a zero tail");
+
+  const auto conflict = large + "extern " + type + " samples[3];\n";
+  install(warm, conflict);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset == conflict.rfind("samples") &&
+        bad.messages.front().text == "incompatible declarations of C object" &&
+        bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+        bad.messages.front().notes.front().source->first.line == 2 && !warm.get<pl::Tu>({tu}).object,
+        "the later conflict points to the definition that supplied the first complete bound");
+  check(inspect(warm, small, 3) == first && first, "repair restores the original inferred bound and native bytes");
 }
 
 void initialized_definition() {
@@ -655,6 +768,65 @@ void resident_initializers() {
     check(first && probe(warm, mode, repaired, true) == first && probe(cold, mode, repaired, true) == first,
           "an invalid edit clears output and repair restores the initial bytes");
   }
+}
+
+// N3096 §§6.2.1/7, 6.5.3.4, 6.6 and 6.7.10 (#4115). Editing only
+// the header changes the constant, with no native reference to the extern array.
+void initializer_scope(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto path = "/c23-file-init/count.c";
+  constexpr auto header = "/c23-file-init/width.h";
+  constexpr auto text = "#include \"width.h\"\nint count = sizeof rows / sizeof rows[0];\n";
+  constexpr auto original = "extern int rows[3];\n";
+  constexpr auto changed = "extern int rows[261];\n";
+  constexpr auto incomplete = "extern int rows[];\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto install = [&](pl::Session& session, std::string contents) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(contents));
+  };
+  const auto inspect = [&](pl::Session& session, int count) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto object = session.get<pl::Tu>({tu}).object;
+    check(!unit.front_failed && unit.variables.size() == 1 &&
+          unit.variables.front().init == ast::int_value(session.interners(), target, ast::Builtin::int_, count),
+          "sizeof folds at file scope and converts the result to the declared int");
+    // The three selected targets store 32-bit int in little-endian order.
+    const std::vector<std::uint8_t> bytes{static_cast<std::uint8_t>(count),
+                                          static_cast<std::uint8_t>(count >> 8), 0, 0};
+    const auto name = target.object_format == ast::ObjectFormat::elf ? "count" : "_count";
+    check(object && object->symbols.size() == 1 && object->symbols.front().name_view() == name &&
+          object->symbols.front().section && object->symbols.front().offset == 0 &&
+          object->sections[*object->symbols.front().section].bytes == bytes &&
+          object->sections[*object->symbols.front().section].relocs.empty(),
+          "only the scalar definition is emitted, with its exact converted bytes and no relocations");
+    return object;
+  };
+  pl::Session warm;
+  warm.set_source(tu, path, text, "count.o", {}, config);
+  install(warm, original);
+  const auto first = inspect(warm, 3);
+  install(warm, changed);
+  const auto edited = inspect(warm, 261);
+  pl::Session cold;
+  cold.set_source(tu, path, text, "count.o", {}, config);
+  install(cold, changed);
+  check(first && edited && first != edited && edited == inspect(cold, 261),
+        "a bound-only header edit reproduces the cold scalar object");
+  install(warm, incomplete);
+  const auto& failed = warm.get<pl::TuFront>(tu);
+  check(failed.has_errors() && failed.messages.size() == 1 &&
+        failed.messages.front().offset == std::string_view(text).find("rows") &&
+        !warm.get<pl::Tu>({tu}).object, "an incomplete array at sizeof invalidates the previous native result");
+  install(warm, original);
+  check(inspect(warm, 3) == first && first, "restoring the complete declaration restores the original bytes");
+
+  install(warm, "typedef unsigned short Width;\n");
+  warm.set_source(tu, path, "#include \"width.h\"\nint count = sizeof(Width) + sizeof count;\n", "count.o", {}, config);
+  inspect(warm, 6);
+  install(warm, "typedef unsigned char Width;\n");
+  inspect(warm, 5);
 }
 
 // N3096 §§6.2.3 and 6.7.8. The alias contributes no new object or
@@ -2021,9 +2193,12 @@ int main() {
   cpp_static_local_controls();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      initializer_scope(*target, mode);
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
       empty_integer_array_initializer(*target, mode);
+      inferred_array_initializer(*target, mode, ast::Builtin::int_);
+      inferred_array_initializer(*target, mode, ast::Builtin::unsigned_int);
       static_short_array_tentatives(*target, mode);
       static_table_initializers(*target, mode, ast::Builtin::unsigned_short);
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);

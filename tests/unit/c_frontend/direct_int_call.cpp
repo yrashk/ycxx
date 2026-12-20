@@ -404,9 +404,12 @@ int main() {
   reject("callee(4,0uwb)", with_pointer, unsupported_argument, 4);
   reject("callee(4,0z)", with_pointer, invalid_integer_constant, 4);
   reject("callee(4,nullptr+1)", with_pointer, unsupported_argument, 5);
-  // More general integer constant expressions are deferred.
-  reject("callee(4,5-5)", with_pointer, pointer_argument_requires_address, 4);
-  reject("callee(4,false)", with_pointer, pointer_argument_requires_address, 4);
+  for (const auto expression : {"callee(4,5-5)", "callee(4,false)"}) {
+    const auto input = pp::preprocess(session, std::format("return {};", expression), "zero-call.c");
+    check(input.diags.empty() && analyze(input.region, with_pointer), expression);
+  }
+  reject("callee(4,5-5,6)", with_pointer, wrong_argument_count, 8);
+  reject("callee(4,5-4)", with_pointer, pointer_argument_requires_address, 4);
   for (const auto expression : {"callee(4,&(saved))", "callee(4,&saved+1)", "callee(4,&saved != 0)"}) {
     const auto input = pp::preprocess(session, std::format("return {};", expression), "address.c");
     const auto& function = std::string_view(expression).contains("!=") ? decl : with_pointer;

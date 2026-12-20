@@ -294,6 +294,57 @@ void direct_call_statements() {
           "a matching nested result passes unchanged before the final conversion to int");
   }
 
+  // N3096 §§6.3.2.1–2, 6.5.4, 6.5.17. A written cast discards
+  // the value after lvalue conversion and accounts for its three tokens.
+  {
+    constexpr std::string_view text =
+        "int tick(void); int f(void *const p, const unsigned short s, int n) { "
+        "(void)p, (void)s; (void)n++; tick(); (void)tick(); return (void)++n, n; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (tu && tu->size() == 2 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto integer = ast::builtin(in, B::int_);
+      const auto discarded = [&](ast::NodeId id) {
+        const auto cast = in.ast.get<ast::ImplicitConversion>(id);
+        check(cast.conversion == K::to_void && ast::is_void(in, cast.info.type) && cast.operand.at == 3 &&
+              in.ast.width(id) == 3 + in.ast.width(cast.operand.id), text);
+        return cast.operand.id;
+      };
+      check(stmts.size() == 5, text);
+      if (stmts.size() == 5) {
+        const auto expression = [&](unsigned i) { return in.ast.get<ast::ExprStmt>(stmts[i].id).expr.id; };
+        const auto chain = in.ast.get<ast::OrderedBinary>(expression(0));
+        check(chain.op == ast::OrderedOp::comma && ast::is_void(in, chain.info.type) &&
+              chain.lhs.at == 0 && chain.rhs.at == 5 && in.ast.width(stmts[0].id) == 10, text);
+        const auto parameter = [&](ast::Child child, unsigned slot, ast::QualType type) {
+          const auto read = in.ast.get<ast::ImplicitConversion>(discarded(child.id));
+          const auto ref = in.ast.get<ast::LocalRef>(read.operand.id);
+          check(read.conversion == K::lvalue_to_rvalue && read.info.type == type && read.operand.at == 0 &&
+                ref.local == slot && ref.info.type == ast::with_cv(type, ast::Cv::const_) &&
+                ref.info.category == ast::ValueCategory::lvalue && in.ast.width(child.id) == 4, text);
+        };
+        parameter(chain.lhs, 0, ast::pointer_to(in, ast::builtin(in, B::void_)));
+        parameter(chain.rhs, 1, ast::builtin(in, B::unsigned_short));
+        for (const auto id : {expression(2), discarded(expression(3))}) {
+          const auto call = in.ast.get<ast::Call>(id);
+          check(call.function == tu->front().declaration.entity && call.info.type == integer &&
+                in.ast.width(id) == 3, "the call retains its ABI result under an explicit discard");
+        }
+        const auto result = in.ast.get<ast::OrderedBinary>(returned_expression(in, fn));
+        check(result.op == ast::OrderedOp::comma && result.info.type == integer && result.rhs.at == 6, text);
+        for (const auto& [id, op] : std::array{std::pair{expression(1), ast::UnaryOp::post_inc},
+                                              std::pair{result.lhs.id, ast::UnaryOp::pre_inc}}) {
+          const auto step = in.ast.get<ast::Unary>(discarded(id));
+          check(step.op == op && step.info.type == integer && in.ast.width(id) == 5 &&
+                in.ast.get<ast::LocalRef>(step.operand.id).local == 2, text);
+        }
+      }
+    }
+  }
+
   // N3096 §§6.5.2.2, 6.5.17. A comma between arguments belongs
   // to the call. Only the comma after the call sequences two effects.
   {
@@ -332,6 +383,68 @@ void direct_call_statements() {
       check_pair(in.ast.get<ast::ScalarAssign>(store.operand.id).rhs.id);
       check(init.rhs.at == 7 && step.rhs.at == 3 && body.rhs.at == 5,
             "locate the next effect after the complete preceding expression");
+    }
+  }
+
+  // N3096 §§6.5.2.1–4, 6.5.16–17. Each update owns one lvalue.
+  // Its two calls are unsequenced operands of pointer addition.
+  {
+    constexpr std::string_view text =
+        "int *base(void); int index(void); void tick(void); void f(int n) { "
+        "base(); base()[index()] = 7; base()[index()] += 3; base()[index()]++; "
+        "for (; n; tick(), base()[index()]--) --n; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 4 && tu->back().definition, text);
+    if (tu && tu->size() == 4 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto integer = ast::builtin(in, B::int_);
+      const auto pointer = ast::pointer_to(in, integer);
+      const auto call_is = [&](ast::NodeId id, unsigned callee, ast::QualType type) {
+        if (!in.ast.is<ast::Call>(id)) return false;
+        const auto call = in.ast.get<ast::Call>(id);
+        return call.function == (*tu)[callee].declaration.entity && call.info.type == type &&
+               in.ast.children(call.args).empty() && in.ast.width(id) == 3;
+      };
+      const auto check_target = [&](ast::Child object) {
+        const auto deref = in.ast.get<ast::Unary>(object.id);
+        check(object.at == 0 && in.ast.width(object.id) == 8 && deref.op == ast::UnaryOp::deref &&
+              deref.info.type == integer && deref.info.category == ast::ValueCategory::lvalue &&
+              in.ast.is<ast::Binary>(deref.operand.id), text);
+        if (!in.ast.is<ast::Binary>(deref.operand.id)) return;
+        const auto address = in.ast.get<ast::Binary>(deref.operand.id);
+        check(address.op == ast::BinaryOp::add && address.info.type == pointer &&
+              address.lhs.at == 0 && address.rhs.at == 4 && call_is(address.lhs.id, 0, pointer) &&
+              call_is(address.rhs.id, 1, integer), "one base call and one index call form the target address");
+      };
+      const auto discarded = [&](ast::NodeId id) {
+        const auto cast = in.ast.get<ast::ImplicitConversion>(id);
+        check(cast.conversion == K::to_void && cast.operand.at == 0, text);
+        return cast.operand.id;
+      };
+      check(stmts.size() == 5, text);
+      if (stmts.size() == 5) {
+        const auto expression = [&](unsigned i) { return in.ast.get<ast::ExprStmt>(stmts[i].id).expr.id; };
+        check(call_is(expression(0), 0, pointer), "the standalone pointer call retains its ABI result");
+        for (unsigned i : {1u, 2u}) {
+          const auto store = in.ast.get<ast::ScalarAssign>(discarded(expression(i)));
+          check(store.op == (i == 1 ? ast::AssignOp::assign : ast::AssignOp::add) &&
+                store.info.type == integer && store.computation == integer && store.rhs.at == 9 &&
+                in.ast.is<ast::Literal>(store.rhs.id), "the compound store has no second target read on its RHS");
+          check_target(store.lhs);
+        }
+        const auto loop = in.ast.get<ast::For>(stmts[4].id);
+        const auto comma = in.ast.get<ast::OrderedBinary>(loop.increment.id);
+        check(comma.op == ast::OrderedOp::comma && comma.rhs.at == 4 &&
+              call_is(comma.lhs.id, 2, ast::builtin(in, B::void_)), text);
+        for (const auto& [id, op] : std::array{std::pair{expression(3), ast::UnaryOp::post_inc},
+                                              std::pair{comma.rhs.id, ast::UnaryOp::post_dec}}) {
+          const auto step = in.ast.get<ast::Unary>(discarded(id));
+          check(step.op == op && step.info.type == integer && step.info.category == ast::ValueCategory::prvalue, text);
+          check_target(step.operand);
+        }
+      }
     }
   }
 
@@ -462,6 +575,25 @@ void direct_call_statements() {
           input.region.locs[parsed.error().at.offset].offset == offset, text);
   };
   {
+    std::string chain = "int f(int n) { (void)n";
+    for (unsigned i = 1; i < 128; ++i) chain += ", (void)n";
+    const auto full = chain + "; return n; }";
+    const auto input = pp::preprocess(session, full, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition,
+          "128 explicit discards fit the statement comma budget");
+    reject(chain + ", (void)n; return n; }", c23::IntReturnBodyProblem::too_many_comma_operands, chain.size());
+    constexpr std::string_view qualified = "void f(volatile int n) { (void)n; }";
+    reject(qualified, c23::IntReturnBodyProblem::unsupported_parameter_type, qualified.find("volatile"));
+    for (const std::string_view text : {"int f(int n) { return (void)n; }",
+                                        "int f(int n) { return 1 + (void)n; }",
+                                        "int f(int n) { return n, (void)n; }",
+                                        "int f(int n) { if ((void)n) return 1; return 0; }"})
+      reject(text, c23::IntExpressionProblem::unsupported_body_int_cast_type, text.find("void"));
+    constexpr std::string_view argument = "int take(int,int); int f(int n) { return take((void)n, n); }";
+    reject(argument, unsupported_argument, argument.find("void"));
+  }
+  {
     // N3096 §6.5.1.1/2. A call must preserve the nested association diagnostic.
     constexpr std::string_view duplicate =
         "int take(int); int f(void) { return take(_Generic(1, int: 2, signed int: 3)); }";
@@ -469,6 +601,8 @@ void direct_call_statements() {
     constexpr std::string_view discarded =
         "int take(int); void f(void) { take(_Generic(1, int: 2, signed int: 3)); }";
     reject(discarded, c23::IntExpressionProblem::duplicate_generic_type, discarded.find("signed"));
+    constexpr std::string_view arms = "void check(int *p) {\n    1 ? p : 1;\n}";
+    reject(arms, c23::IntExpressionProblem::invalid_pointer_conditional, arms.find('?'));
     constexpr std::string_view frozen = "int f(const unsigned short n) { return n=1; }";
     reject(frozen, c23::IntExpressionProblem::invalid_assignment_target, frozen.find('='));
     constexpr std::string_view arity = "bool check(bool); int f(void) { return check(); }";
@@ -586,7 +720,8 @@ void direct_call_statements() {
     for (const auto& [other, width, conversion] : std::array{
              Arm{"p", 1, K::lvalue_to_rvalue}, Arm{"q", 1, K::qualification},
              Arm{"v", 1, K::qualification}, Arm{"(0UL)", 3, K::null_pointer},
-             Arm{"nullptr", 1, K::null_pointer}, Arm{"(void *)0", 5, K::null_pointer}}) {
+             Arm{"nullptr", 1, K::null_pointer}, Arm{"(void *)0", 5, K::null_pointer},
+             Arm{"5UL - 5UL", 3, K::null_pointer}, Arm{"(void *)(5UL - 5UL)", 9, K::null_pointer}}) {
       for (const bool reverse : {false, true}) {
         const bool erased = other == "v";
         const auto text = std::format(
@@ -683,6 +818,81 @@ void direct_call_statements() {
   sema::Values values(in, types);
   const auto nullptr_type = ast::builtin(in, B::nullptr_t);
   const auto nullptr_value = values.null_pointer(nullptr_type);
+
+  // N3096 §§6.3.1.2, 6.5.3.3, 6.5.13–15, 6.8.4–5. Preserve
+  // nullptr_t until the truth conversion. Logical results have C type int.
+  {
+    const auto boolean = ast::builtin(in, B::bool_);
+    const auto integer = ast::builtin(in, B::int_);
+    const auto null_test = [&](ast::NodeId id) {
+      if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+      const auto test = in.ast.get<ast::ImplicitConversion>(id);
+      return test.conversion == K::boolean && test.info.type == boolean &&
+             test.info.category == ast::ValueCategory::prvalue && test.operand.at == 0 && in.ast.width(id) == 1 &&
+             in.ast.is<ast::Literal>(test.operand.id) && in.ast.get<ast::Literal>(test.operand.id).value == nullptr_value &&
+             in.ast.get<ast::Literal>(test.operand.id).info.type == nullptr_type;
+    };
+    constexpr std::string_view control =
+        "int f(void) { if (nullptr) return 1; while (nullptr) break; "
+        "do {} while (nullptr); for (; nullptr; ) break; return nullptr ? 2 : 3; }";
+    const auto input = pp::preprocess(session, control, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, control);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto& fn = *tu->front().definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      check(stmts.size() == 5, control);
+      if (stmts.size() == 5) {
+        const std::array tests{in.ast.get<ast::If>(stmts[0].id).condition,
+                               in.ast.get<ast::While>(stmts[1].id).condition,
+                               in.ast.get<ast::Do>(stmts[2].id).condition,
+                               in.ast.get<ast::For>(stmts[3].id).condition};
+        for (std::size_t i = 0; i < tests.size(); ++i) {
+          const auto site = fn.begin + stmts[i].at + tests[i].at;
+          check(null_test(tests[i].id) && input.region.spelling(input.region.tokens[site]) == "nullptr",
+                "each statement tests the original null literal at its own source position");
+        }
+        const auto branch = in.ast.get<ast::Conditional>(returned_expression(in, fn));
+        check(branch.info.type == integer && branch.condition.at == 0 && null_test(branch.condition.id) &&
+              branch.then_.at == 2 && branch.else_.at == 4, "convert only the controlling operand to bool");
+      }
+    }
+
+    for (const std::string_view expr : {"!nullptr", "nullptr && tick()", "tick() && nullptr",
+                                        "nullptr || tick()", "tick() || nullptr"}) {
+      const auto text = std::format("int tick(void); int f(void) {{ return {}; }}", expr);
+      const auto source = pp::preprocess(session, text, file);
+      const auto result = analyze(source.region);
+      check(source.diags.empty() && result && result->size() == 2 && result->back().definition, text);
+      if (!result || result->size() != 2 || !result->back().definition) continue;
+      const auto id = returned_expression(in, *result->back().definition);
+      check(in.ast.is<ast::ImplicitConversion>(id), text);
+      if (!in.ast.is<ast::ImplicitConversion>(id)) continue;
+      const auto predicate = in.ast.get<ast::ImplicitConversion>(id);
+      check(predicate.conversion == K::integral && predicate.info.type == integer &&
+            predicate.info.category == ast::ValueCategory::prvalue && predicate.operand.at == 0, text);
+      if (expr.front() == '!') {
+        const auto negated = in.ast.get<ast::Unary>(predicate.operand.id);
+        check(negated.op == ast::UnaryOp::not_ && negated.info.type == boolean &&
+              negated.operand.at == 1 && null_test(negated.operand.id), text);
+      } else {
+        const auto op = in.ast.get<ast::OrderedBinary>(predicate.operand.id);
+        const bool first = expr.starts_with("nullptr");
+        const auto call = in.ast.get<ast::ImplicitConversion>((first ? op.rhs : op.lhs).id);
+        check(op.op == (expr.contains("&&") ? ast::OrderedOp::logical_and : ast::OrderedOp::logical_or) &&
+              op.info.type == boolean && op.lhs.at == 0 && op.rhs.at == (first ? 2u : 4u) &&
+              null_test((first ? op.lhs : op.rhs).id) && call.conversion == K::boolean &&
+              in.ast.is<ast::Call>(call.operand.id) &&
+              in.ast.get<ast::Call>(call.operand.id).function == result->front().declaration.entity, text);
+      }
+    }
+  }
+  for (const std::string_view text : {"void f(void) { switch (nullptr) {} }",
+                                      "int f(void) { return +nullptr; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_literal_type, text.find("nullptr"));
+  for (const std::string_view text : {"int f(void) { return nullptr + 1; }",
+                                      "int f(void) { return 1 * nullptr; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_infix_operator, text.find_first_of("+*"));
 
   // N3096 §§6.3.1.2, 6.5.2.2, 6.5.4, 6.5.16.1, 6.7.10 and 6.8.6.4.
   // Each context must test the original pointer at its full width.
@@ -857,6 +1067,69 @@ void direct_call_statements() {
       }
     }
   }
+  // N3096 §§6.3.2.3/3, 6.6. Proving zero must preserve the written
+  // integer computation beneath each null pointer conversion.
+  {
+    constexpr std::string_view text =
+        "int inspect(const int *); int f(void) { const int *p = 5UL - 5UL; "
+        "p = 5UL - 5UL; inspect(5UL - 5UL); inspect((void *)(5UL - 5UL)); return 5UL - 5UL == p; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (tu && tu->size() == 2 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto pointer = ast::pointer_to(in, ast::builtin(in, B::int_, ast::Cv::const_));
+      const auto argument = [&](unsigned i) {
+        const auto call = in.ast.get<ast::Call>(in.ast.get<ast::ExprStmt>(stmts[i].id).expr.id);
+        const auto args = in.ast.children(call.args);
+        check(call.function == tu->front().declaration.entity && args.size() == 1 && args[0].at == 2, text);
+        return args.empty() ? ast::NodeId::none : args[0].id;
+      };
+      check(slots.size() == 1 && stmts.size() == 5, text);
+      if (slots.size() == 1 && stmts.size() == 5) {
+        const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init.id;
+        const auto discard = in.ast.get<ast::ImplicitConversion>(in.ast.get<ast::ExprStmt>(stmts[1].id).expr.id);
+        const auto store = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+        const auto pred = in.ast.get<ast::ImplicitConversion>(returned_expression(in, fn));
+        const auto cmp = in.ast.get<ast::Binary>(pred.operand.id);
+        const auto null = in.ast.get<ast::ImplicitConversion>(init);
+        const auto diff = in.ast.get<ast::Binary>(null.operand.id);
+        check(null.conversion == K::null_pointer && null.info.type == pointer && null.operand.at == 0 &&
+              in.ast.width(init) == 3 && diff.op == ast::BinaryOp::sub && diff.rhs.at == 2 &&
+              diff.info.type == ast::builtin(in, B::unsigned_long) && cmp.op == ast::BinaryOp::eq &&
+              cmp.rhs.at == 4 && init == store.rhs.id && init == argument(2) && init == cmp.lhs.id, text);
+        const auto outer = in.ast.get<ast::ImplicitConversion>(argument(3));
+        const auto cast = in.ast.get<ast::ImplicitConversion>(outer.operand.id);
+        check(outer.conversion == K::null_pointer && outer.info.type == pointer && outer.operand.at == 0 &&
+              in.ast.width(outer.operand.id) == 9 && cast.conversion == K::null_pointer &&
+              cast.info.type == ast::pointer_to(in, ast::builtin(in, B::void_)) && cast.operand.at == 4 &&
+              in.ast.get<ast::Paren>(cast.operand.id).operand.id == null.operand.id, text);
+      }
+    }
+  }
+  for (const auto zero : {"false", "'\\0'", "-0", "(unsigned char)256", "sizeof(int) - sizeof(int)",
+                          "0 && (1 / 0)", "1 ? 0 : (1 / 0)", "0 ? 1, 2 : 0"}) {
+    const auto text = std::format("int *f(void) {{ return {}; }}", zero);
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto result = in.ast.get<ast::ImplicitConversion>(returned_expression(in, *tu->front().definition));
+    check(result.conversion == K::null_pointer && result.info.type == ast::pointer_to(in, ast::builtin(in, B::int_)),
+          text);
+  }
+  for (const auto expr : {"n - n", "0 * n", "(1, 0)", "(n = 0)", "1 + 1", "1 / 0"}) {
+    const auto text = std::format("int *f(int n) {{ return {}; }}", expr);
+    reject(text, c23::IntExpressionProblem::unsupported_pointer_assignment, text.find(expr));
+  }
+  {
+    constexpr std::string_view text = "int inspect(int *); int f(int n) { return inspect(n - n); }";
+    reject(text, pointer_argument_requires_address, text.find("n - n"));
+    constexpr std::string_view choice = "int *choose(int pick, int *p, int n) {\n    return pick ? p : n - n;\n}";
+    reject(choice, c23::IntExpressionProblem::invalid_pointer_conditional, choice.find('?'));
+  }
   // N3096 §§6.3.2.3, 6.5.4, 6.5.9, 6.5.16.1 and 6.7.10.
   // An explicit void-pointer cast is part of the written null constant.
   // Retain both conversions and the grouping at every use site.
@@ -950,13 +1223,17 @@ void direct_call_statements() {
     reject(text, unsupported_prototype, text.rfind("inspect"));
   for (const std::string_view text : {"int f(int *p) { return p == (1U); }",
                                       "int f(int *p) { return 1 != p; }"})
-    reject(text, c23::IntExpressionProblem::nonzero_pointer_comparison, text.find('1'));
+    reject(text, c23::IntExpressionProblem::invalid_pointer_equality_operand, text.find('1'));
+  {
+    constexpr std::string_view computed = "int check(int *p) {\n    return p == 2 * 3 - 5;\n}";
+    reject(computed, c23::IntExpressionProblem::invalid_pointer_equality_operand, computed.find('2'));
+  }
   for (const std::string_view text : {"int f(int *p, int n) { return p == n; }",
                                       "int f(int *p, int n) { return n != p; }"})
-    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.rfind('n'));
+    reject(text, c23::IntExpressionProblem::invalid_pointer_equality_operand, text.rfind('n'));
   for (const std::string_view text : {"int f(int *p, int n) { return p == 0+n; }",
                                       "int f(int *p, int n) { return 0+n != p; }"})
-    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.find('0'));
+    reject(text, c23::IntExpressionProblem::invalid_pointer_equality_operand, text.find('0'));
   {
     constexpr std::string_view text = "int f(void) { return nullptr; }";
     reject(text, c23::IntExpressionProblem::unsupported_literal_type, text.find("nullptr"));
@@ -992,13 +1269,84 @@ void direct_call_statements() {
   reject(bad_call, wrong_argument_count, bad_call.rfind(')'));
   constexpr std::string_view bad_step = "int run(int i) { for (; i; --i, absent(i)) ; return i; }";
   reject(bad_step, unresolved_function, bad_step.find("absent"));
+  {
+    constexpr std::string_view no_value = "void tick(void); void f(void) { tick()[0]++; }";
+    reject(no_value, unexpected_token_after_call, no_value.find('['));
+    using enum c23::IntExpressionProblem;
+    constexpr std::string_view frozen = "const int *base(void); void f(void) { base()[0] = 1; }";
+    reject(frozen, invalid_assignment_target, frozen.find('='));
+    constexpr std::string_view step = "const int *base(void); void f(void) { base()[0]++; }";
+    reject(step, invalid_update_target, step.find("++"));
+    for (const std::string_view text : {"int value(void); void f(void) { value()[0] = 1; }",
+                                        "void *value(void); void f(void) { value()[0]++; }"})
+      reject(text, unsupported_identifier_operand, text.find('['));
+  }
   constexpr std::string_view suffix = "int step(int); int run(void) { step(4) + 1; return 0; }";
-  reject(suffix, unexpected_token_after_call, suffix.find('+'));
+  const auto input = pp::preprocess(session, suffix, file);
+  const auto parsed = analyze(input.region);
+  check(parsed && parsed->size() == 2 && parsed->back().definition, "discard the sum after a non-void call");
+  constexpr std::string_view bad_suffix = "void step(int); int run(void) { step(4) + 1; return 0; }";
+  reject(bad_suffix, unexpected_token_after_call, bad_suffix.find('+'));
   constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
   reject(value, unsupported_prototype, value.rfind("step"));
 
-  constexpr std::string_view comma_void = "void step(void); int run(void) { return step(), 1; }";
-  reject(comma_void, unsupported_prototype, comma_void.rfind("step"));
+  // N3096 §§6.5.2.2 and 6.5.17. A void call already has the
+  // discarded type. Retain its effect and its position in the comma chain.
+  {
+    constexpr std::string_view text =
+        "void step(void); void tick(void); int take(int); int pair(int,int); "
+        "int direct(void) { return step(), 1; } "
+        "int grouped(void) { return take((step(), tick(), 2)); } "
+        "int sibling(void) { return pair((step(), 2), 3); }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 7 && (*tu)[4].definition &&
+          (*tu)[5].definition && (*tu)[6].definition, text);
+    if (tu && tu->size() == 7 && (*tu)[4].definition && (*tu)[5].definition && (*tu)[6].definition) {
+      const auto integer = ast::builtin(in, B::int_);
+      const auto nothing = ast::builtin(in, B::void_);
+      const auto raw_call = [&](ast::NodeId id, unsigned callee) {
+        return in.ast.is<ast::Call>(id) && in.ast.get<ast::Call>(id).info.type == nothing &&
+               in.ast.get<ast::Call>(id).function == (*tu)[callee].declaration.entity && in.ast.width(id) == 3;
+      };
+      const auto sequence = [&](ast::NodeId id, int value, ast::u32 offset) {
+        const auto comma = in.ast.get<ast::OrderedBinary>(id);
+        check(comma.op == ast::OrderedOp::comma && comma.info.type == integer &&
+              comma.info.category == ast::ValueCategory::prvalue && comma.lhs.at == 0 &&
+              comma.rhs.at == offset && in.ast.width(id) == offset + 1 &&
+              in.ast.get<ast::Literal>(comma.rhs.id).value == ast::int_value(in, target, integer, value), text);
+        return comma.lhs.id;
+      };
+      const auto direct = returned_expression(in, *(*tu)[4].definition);
+      check(raw_call(sequence(direct, 1, 4), 0), "a direct void call precedes the returned integer");
+
+      const auto grouped = in.ast.get<ast::Call>(returned_expression(in, *(*tu)[5].definition));
+      const auto args = in.ast.children(grouped.args);
+      check(grouped.function == (*tu)[2].declaration.entity && args.size() == 1 && args[0].at == 2, text);
+      if (args.size() == 1) {
+        const auto inner = sequence(in.ast.get<ast::Paren>(args[0].id).operand.id, 2, 8);
+        const auto pair = in.ast.get<ast::OrderedBinary>(inner);
+        check(pair.op == ast::OrderedOp::comma && pair.info.type == nothing && in.ast.width(inner) == 7 &&
+              pair.lhs.at == 0 && pair.rhs.at == 4 && raw_call(pair.lhs.id, 0) && raw_call(pair.rhs.id, 1),
+              "the intermediate void sequence retains each call once in source order");
+      }
+      const auto sibling = returned_expression(in, *(*tu)[6].definition);
+      check(in.ast.is<ast::UnsequencedCall>(sibling), "the inner call still contributes an argument effect");
+      if (in.ast.is<ast::UnsequencedCall>(sibling)) {
+        const auto outer = in.ast.get<ast::UnsequencedCall>(sibling);
+        const auto operands = in.ast.children(outer.args);
+        check(outer.function == (*tu)[3].declaration.entity && operands.size() == 2 &&
+              operands[0].at == 2 && operands[1].at == 10 &&
+              raw_call(sequence(in.ast.get<ast::Paren>(operands[0].id).operand.id, 2, 4), 0), text);
+      }
+    }
+  }
+  for (const std::string_view text : {
+           "void step(void); int run(void) { return 1, step(); }",
+           "void step(void); int take(int); int run(void) { return take((1, step())); }",
+           "void step(void); int pair(int,int); int run(void) { return pair(step(), 2); }",
+           "void step(void); int run(void) { return 1 + step(), 2; }"})
+    reject(text, unsupported_prototype, text.rfind("step"));
   constexpr std::string_view comma_arity = "int pair(int,int); int run(void) { return pair((1, 2)); }";
   reject(comma_arity, wrong_argument_count, comma_arity.rfind(')'));
   constexpr std::string_view operand = "void step(int); int run(void) { return 1 + step(4); }";
@@ -1175,6 +1523,9 @@ void sizeof_typedef_names() {
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
   reject("typedef int *P; int probe(void) { return sizeof(P *); }", "*", unsupported_sizeof_operand);
+  reject("typedef int Row[3]; int probe(void) { return sizeof(Row *); }", "*", unsupported_sizeof_operand);
+  reject("typedef int Row[3]; int probe(void) { return sizeof(Row[2]); }", "[", unsupported_sizeof_operand);
+  reject("int probe(void) { return sizeof(Row); } typedef int Row[3];", "Row", unresolved_identifier);
   reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "[", unsupported_sizeof_operand);
 }
 
@@ -1270,7 +1621,7 @@ void integer_typedef_casts() {
 
 // N3096 §§6.2.1, 6.2.3, 6.7 and 6.7.8. Typedef names participate
 // in ordinary lookup but never occupy a parameter or automatic slot.
-void block_integer_typedefs() {
+void block_scalar_typedefs() {
   constexpr auto file = "/c23-unit/block-typedefs.c";
   constexpr ast::ItemId item{1};
   const auto& target = ast::x86_64_linux;
@@ -1336,6 +1687,41 @@ void block_integer_typedefs() {
           "sizeof sees the restored block alias and then the file-scope alias in the next definition");
   }
 
+  // N3096 §§6.7.6.1 and 6.7.8. Each star qualifies just its declarator.
+  constexpr std::string_view mixed =
+      "typedef int *const Fixed, Value, *Link; typedef Value *Link;\n"
+      "int read(void) {\n"
+      "  typedef Value *const Locked, Number, *P; typedef Link P;\n"
+      "  typedef const Number *View; Number n = 1; P p = &n, q = p;\n"
+      "  Locked lock = q; View view = lock;\n"
+      "  { typedef short P; P inner = 2; }\n"
+      "  P after = q; Fixed last = after; last[0] = 3; return view[0];\n"
+      "}";
+  const auto pointers = pp::preprocess(session, mixed, file);
+  const auto aliases = analyze(pointers.region);
+  check(pointers.diags.empty() && aliases && aliases->functions.size() == 1 &&
+        aliases->functions.front().definition, mixed);
+  if (aliases && aliases->functions.size() == 1 && aliases->functions.front().definition) {
+    const auto& body = aliases->functions.front().definition->body;
+    const auto slots = in.seqs.elements(body.locals);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, integer);
+    const auto fixed = ast::with_cv(pointer, ast::Cv::const_);
+    const auto view = ast::pointer_to(in, ast::with_cv(integer, ast::Cv::const_));
+    check(slots.size() == 8 && slots[0].type == integer && slots[1].type == pointer &&
+          slots[2].type == pointer && slots[3].type == fixed && slots[4].type == view &&
+          slots[5].type == ast::builtin(in, ast::Builtin::short_) &&
+          slots[6].type == pointer && slots[7].type == fixed,
+          "mixed typedefs add no slots and restore the pointer alias after a nested scalar declaration");
+    if (slots.size() == 8) {
+      const auto init = in.ast.get<ast::LocalVar>(slots[4].decl).init.id;
+      check(in.ast.is<ast::ImplicitConversion>(init) &&
+            in.ast.get<ast::ImplicitConversion>(init).conversion == ast::ConversionKind::qualification &&
+            in.ast.get<ast::ImplicitConversion>(init).info.type == view,
+            "initializing a pointer to const through aliases adds qualification to the pointee");
+    }
+  }
+
   const auto reject = [&](std::string_view source, std::string_view token, auto reason) {
     const auto bad = pp::preprocess(session, source, file);
     const auto rejected = analyze(bad.region);
@@ -1348,9 +1734,18 @@ void block_integer_typedefs() {
                             "void f(void) { typedef int T; int T; }", "void f(void) { typedef int T; T T; }",
                             "void f(void) { typedef int T; typedef unsigned T; }",
                             "void f(void) { typedef int T; typedef const int T; }",
+                            "void f(void) { typedef int *T, T; }",
+                            "void f(void) { typedef int *T; typedef int *const T; }",
+                            "void f(void) { typedef int *T; typedef const int *T; }",
+                            "void f(void) { int T; typedef int U, *T; }",
                             "void f(void) { int T; typedef int U, T; }"})
     reject(source, "T", duplicate_local_name);
-  reject("void f(void) { typedef int *P; }", "*", unsupported_local_declarator);
+  reject("void f(void) { typedef int **P; }", "*", unsupported_local_declarator);
+  reject("void f(void) { typedef int *P; P *q; }", "*", unsupported_local_declarator);
+  reject("void f(void) { typedef int *P; P a[2]; }", "[", unsupported_local_declarator);
+  reject("void f(void) { typedef int *P; static P p; }", "static", unsupported_local_declarator);
+  reject("void f(int *q) { typedef const int *P; P p = q; p[0] = 1; }", "[", unmodifiable_indexed_target);
+  reject("typedef int *P; void f(int *q) { const P p = q; p = q; }", "p", unsupported_while_assignment_target);
   reject("void f(void) { typedef int A[2]; }", "[", unsupported_local_declarator);
   reject("void f(void) { typedef int T = 2; }", "=", unsupported_local_declarator);
   reject("int value; int f(void) { typedef short value; return value; }", "value",
@@ -1475,6 +1870,38 @@ void file_scope_initializers() {
     check(local.linkage == ast::Linkage::internal && local.type == ast::builtin(in, kind) &&
           !local.first_tentative && local.initializer && local.initializer->value == value, text);
   }
+  // N3096 §§6.2.1, 6.5.3.4, 6.6 and 6.7.10. Each initializer
+  // sees its own completed declarator and all preceding declarations.
+  for (const auto& [text, expected] : std::array{
+           std::pair{"int a[3]; int count = sizeof a / sizeof a[0];", 3},
+           std::pair{"extern int a[5]; int a[], count = sizeof(a) / sizeof(int);", 5},
+           std::pair{"int a[7], bytes = sizeof a, width = sizeof bytes + sizeof a;", 32},
+           std::pair{"static int own = sizeof(own);", 4},
+           std::pair{"extern int a[]; int width = sizeof a[0];", 4},
+           std::pair{"typedef unsigned char Byte; int narrowed = (Byte)258;", 2},
+           std::pair{"typedef short Row[3]; static int bytes = sizeof(Row);", 6},
+           std::pair{"typedef unsigned short Word; Word first; int width = sizeof(Word) + sizeof first;", 4}}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && !unit->objects.empty() && unit->objects.back().initializer &&
+          unit->objects.back().initializer->value == ast::int_value(in, target, B::int_, expected), text);
+  }
+  // Later declarations cannot complete an earlier operand. Even a
+  // visible object can supply only its type here, never a runtime read.
+  for (const auto& [text, anchor] : std::array{
+           std::pair{"extern int a[]; int n = sizeof a; int a[3];", "a;"},
+           std::pair{"int a[]; int n = sizeof(a);", "(a)"},
+           std::pair{"int n = sizeof later, later = 1;", "later"},
+           std::pair{"int n = sizeof(Later); typedef int Later;", "Later"},
+           std::pair{"int a[3]; int n = a[0];", "a[0]"},
+           std::pair{"int x = 1, n = x;", "x;"},
+           std::pair{"int n = n;", "n;"}}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    const auto* problem = unit ? nullptr : std::get_if<c23::TranslationUnitProblem>(&unit.error().failure);
+    check(input.diags.empty() && problem && *problem == c23::TranslationUnitProblem::invalid_object_initializer &&
+          input.region.site(unit.error().at.offset).offset == std::string_view(text).find(anchor), text);
+  }
   constexpr std::string_view list = "static int left = 0 ? 1, 2 : 13, right = 1 ? 17 : (1, 3);";
   const auto declarations = pp::preprocess(session, list, file);
   const auto values = analyze(declarations.region);
@@ -1573,6 +2000,92 @@ void static_local_objects() {
         in.ast.get<ast::LocalRef>(result.lhs.id).local == 0, "leaving the nested block restores the outer static");
 }
 
+// N3096 §§6.2.4, 6.7.10. Each declaration owns its static storage,
+// even when the complete constant value is shared with a shadowing array.
+void static_local_arrays() {
+  using B = ast::Builtin;
+  constexpr auto file = "/c23-unit/static-local-arrays.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  for (const auto& [spelling, kind] : std::array{
+           std::pair{"bool", B::bool_}, std::pair{"char", B::char_},
+           std::pair{"signed char", B::signed_char}, std::pair{"unsigned char", B::unsigned_char},
+           std::pair{"short", B::short_}, std::pair{"unsigned short", B::unsigned_short},
+           std::pair{"int", B::int_}, std::pair{"unsigned", B::unsigned_int}, std::pair{"long", B::long_},
+           std::pair{"unsigned long", B::unsigned_long}, std::pair{"long long", B::long_long},
+           std::pair{"unsigned long long", B::unsigned_long_long}}) {
+    for (const bool frozen : {false, true}) {
+      const auto text = std::format(
+          "typedef {0} Word; int f(void) {{ static {1}Word a[1+2] = {{-1, 0 ? 1/0 : 256+2,}}, b[3] = {{}}; "
+          "{{ static {1}Word a[3]; }} {2} return a[0]; }}", spelling, frozen ? "const " : "", frozen ? "" : "a[0]++;");
+      const auto input = pp::preprocess(text, file);
+      const auto unit = analyze(input.region);
+      check(input.diags.empty() && unit && unit->objects.empty() && unit->functions.size() == 1 &&
+            unit->functions.front().definition, text);
+      if (!unit || unit->functions.size() != 1 || !unit->functions.front().definition) continue;
+      const auto& fn = *unit->functions.front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto element = ast::builtin(in, kind, frozen ? ast::Cv::const_ : ast::Cv::none);
+      const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 3));
+      const std::array sites{text.find("a[1+2]"), text.find("b[3]"), text.find("a[3]")};
+      check(slots.size() == sites.size() && fn.static_locals.size() == sites.size(), text);
+      if (slots.size() != sites.size() || fn.static_locals.size() != sites.size()) continue;
+      std::set<ast::EntityId> entities;
+      for (unsigned i = 0; i < slots.size(); ++i) {
+        const auto& slot = slots[i];
+        const auto [index, token] = fn.static_locals[i];
+        check(index == i && input.region.site(token).offset == sites[i] && slot.type == type &&
+              slot.entity != ast::EntityId::none && entities.insert(slot.entity).second &&
+              !(slot.flags & ast::local_flag::indeterminate) && in.ast.is<ast::StaticVar>(slot.decl), text);
+        if (!in.ast.is<ast::StaticVar>(slot.decl)) continue;
+        const auto decl = in.ast.get<ast::StaticVar>(slot.decl);
+        const bool aggregate = decl.value != ast::ConstId::none && in.values.is<ast::VAggregate>(decl.value);
+        check(decl.local == i && decl.init.id == ast::NodeId::none && decl.destructor == ast::EntityId::none &&
+              aggregate, text);
+        if (!aggregate) continue;
+        const auto value = in.values.get<ast::VAggregate>(decl.value);
+        const auto elements = in.seqs.elements(value.elems);
+        const auto zero = ast::int_value(in, target, kind, 0);
+        check(value.type == type && elements.size() == 3 &&
+              elements[0] == (i ? zero : ast::int_value(in, target, kind, -1)) &&
+              elements[1] == (i ? zero : ast::int_value(in, target, kind, 258)) && elements[2] == zero, text);
+      }
+    }
+  }
+  using enum c23::IntReturnBodyProblem;
+  const auto reject = [&](std::string_view text, std::string_view marker, c23::IntReturnBodyProblem reason) {
+    const auto input = pp::preprocess(text, file);
+    const auto unit = analyze(input.region);
+    const auto* error = unit ? nullptr : std::get_if<c23::IntReturnBodyError>(&unit.error().failure);
+    check(input.diags.empty() && error && has_return_problem(*error, reason) &&
+          input.region.site(unit.error().at.offset).offset == text.find(marker), text);
+  };
+  reject("void f(void) { static int a[] = {1}; }", "]", expected_static_array_bound);
+  reject("void f(void) { static short a[-1]; }", "-", nonpositive_static_array_bound);
+  reject("void f(int n) { static int a[n]; }", "n]", expected_static_array_bound);
+  reject("void f(int n) { static bool a[2] = {1, n}; }", "n}", nonconstant_static_array_initializer);
+  reject("void f(void) { static long a[1] = {3, 4}; }", "4", excess_static_array_initializer_elements);
+  reject("void f(void) { static int a[2] = {[1]=7}; }", "[1]", nonconstant_static_array_initializer);
+  reject(R"(void f(void) { static char a[2] = "x"; })", "\"x\"", expected_static_array_initializer);
+  reject(R"(void f(void) { static char a[2] = {"x"}; })", "\"x\"", expected_static_array_initializer);
+  reject("void f(void) { static const int a[2]; a[0] = 1; }", "[0]", unmodifiable_indexed_target);
+  reject("typedef int Row[2]; void f(void) { static Row a; }", "a;", unsupported_local_declarator);
+
+  // Reserve almost the full TU budget without expanding a large initializer.
+  const auto available = (ast::u64{1} << 28) - 3 * (target[B::long_long].size + 2 * sizeof(ast::ConstId));
+  const auto near_limit = [](ast::u64 bytes) {
+    return std::format("static const unsigned char space[{}]; void f(void) {{ static long long a[3]; }}", bytes);
+  };
+  const auto exact = pp::preprocess(near_limit(available), file);
+  check(exact.diags.empty() && analyze(exact.region), "charge the image and both dense sequences for implicit zeros");
+  reject(near_limit(available + 1), "3]; }", dense_static_array_initializer_too_large);
+}
+
 // N3096 §6.9.2/2,5 and N3220 §6.9.3/2,5. A tentative bound is completed only at the end of the TU.
 // N3096 §§6.3.1.3, 6.5.3.3 and 6.7.10. Reduction to unsigned short
 // can hide a wrong operand type. Check the typed operation separately.
@@ -1613,16 +2126,19 @@ void static_table_initializers() {
           ast::int_bits(in, in.ast.get<ast::Literal>(unary.operand.id).value) == ast::Bits128{magnitude, 0}, text);
   }
 
-  // N3096 §§6.2.7, 6.7.10 and 6.9.2. The composite bound determines
-  // the full writable aggregate, including the unmentioned tail.
+  // N3096 §§6.2.7, 6.7.10 and 6.9.2. Infer the count from the list
+  // only if neither declaration supplies a bound.
+  struct Bounds { std::string_view prior, written; unsigned count; };
   for (const auto& [spelling, kind] : std::array{
            std::pair{"int", B::int_}, std::pair{"unsigned int", B::unsigned_int}}) {
     const auto element = ast::builtin(in, kind);
-    const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 5));
-    for (const bool prior : {false, true}) {
+    for (const auto& [prior, written, count] : std::array{
+             Bounds{"5", "", 5}, Bounds{"", "5", 5}, Bounds{"", "", 3}}) {
+      const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
       const auto text = std::format(
           "extern {0} items[{1}]; {0} items[]; {0} items[{2}] = {{-1, +2, -0xfffffffdU,}}, next = 9; "
-          "extern {0} items[];", spelling, prior ? "5" : "", prior ? "" : "5");
+          "extern {0} items[];", spelling, prior, written);
+      const auto definition = text.rfind("items", text.find('='));
       const auto input = pp::preprocess(session, text, file);
       const auto unit = analyze(input.region);
       check(input.diags.empty() && unit && unit->objects.size() == 2, text);
@@ -1630,11 +2146,11 @@ void static_table_initializers() {
       const auto& items = unit->objects.front();
       const auto& next = unit->objects.back();
       check(items.linkage == ast::Linkage::external && items.type == type && items.first_bound &&
-            input.region.site(*items.first_bound).offset == text.find("items[5]") &&
+            input.region.site(*items.first_bound).offset == (prior.empty() ? definition : text.find("items")) &&
             items.first_tentative &&
             input.region.site(*items.first_tentative).offset == text.find("items", text.find(';')) &&
-            items.initializer && input.region.site(items.initializer->definition_token).offset ==
-                text.rfind("items", text.find('=')) && next.type == element && next.initializer &&
+            items.initializer && input.region.site(items.initializer->definition_token).offset == definition &&
+            next.type == element && next.initializer &&
             next.initializer->value == ast::int_value(in, target, element, 9), text);
       if (!items.initializer) continue;
       const auto init = items.initializer->value;
@@ -1644,8 +2160,8 @@ void static_table_initializers() {
       const auto value = in.values.get<ast::VAggregate>(init);
       const auto elems = in.seqs.elements(value.elems);
       constexpr std::array expected{-1, 2, 3, 0, 0};
-      check(value.type == type && elems.size() == expected.size(), text);
-      if (elems.size() != expected.size()) continue;
+      check(value.type == type && elems.size() == count, text);
+      if (elems.size() != count) continue;
       for (std::size_t i = 0; i < elems.size(); ++i)
         check(elems[i] == ast::int_value(in, target, element, expected[i]), text);
     }
@@ -1683,25 +2199,30 @@ void static_table_initializers() {
   // Only the initialized writable array needs a dense representation.
   // Reserve two elements and both copies of their constant IDs.
   const auto available = (ast::u64{1} << 28) - 2 * (target[B::unsigned_int].size + 2 * sizeof(ast::ConstId));
-  const auto writable = [](ast::u64 count) {
-    return std::format("static const unsigned char space[{}]; extern unsigned int items[2]; "
-                       "unsigned int items[] = {{1}};", count);
-  };
-  const auto exact = pp::preprocess(session, writable(available), file);
-  const auto fits = analyze(exact.region);
-  check(exact.diags.empty() && fits && fits->objects.size() == 2, "charge the writable array image exactly once");
-  reject(writable(available + 1), "{", Problem::dense_array_initializer_too_large);
+  for (const auto declaration : {"extern unsigned int items[2]; unsigned int items[] = {1};",
+                                 "extern unsigned int items[]; unsigned int items[] = {1,-2,};"}) {
+    const auto writable = [&](ast::u64 count) {
+      return std::format("static const unsigned char space[{}]; {}", count, declaration);
+    };
+    const auto exact = pp::preprocess(session, writable(available), file);
+    const auto fits = analyze(exact.region);
+    check(exact.diags.empty() && fits && fits->objects.size() == 2, declaration);
+    reject(writable(available + 1), "{", Problem::dense_array_initializer_too_large);
+  }
   reject("int items[67108864] = {1};", "{", Problem::dense_array_initializer_too_large);
   reject("extern int items[1]; int items[] = {2, -3};", "-3", Problem::excess_array_initializer_elements);
   reject("unsigned int items[2] = {1, -};", "}", Problem::expected_array_initializer_element);
   reject("int items[2] = {1 7};", "7", Problem::expected_array_initializer_separator);
   reject("int items[1] = {1} int tail;", "int tail", Problem::expected_array_initializer_end);
-  reject("extern unsigned int items[]; unsigned int items[] = {1};", "=", Problem::unsupported_declarator);
+  reject("extern unsigned int items[]; unsigned int items[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
+  reject("int items[] = {1, -};", "}", Problem::expected_array_initializer_element);
   reject("static const unsigned short a[] = {1};", "[", Problem::omitted_static_const_array_initializer_bound);
   reject("static const unsigned short a[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
   reject("static const unsigned short a[1] = {,1};", ",", Problem::expected_array_initializer_element);
   reject("static const unsigned short a[1] = {1} int b;", "int b", Problem::expected_array_initializer_end);
   constexpr auto deferred = Problem::unsupported_static_const_array_initializer;
+  reject("int items[] = {1+2};", "+", deferred);
+  reject("unsigned int items[] = {[1] = 7};", "[1]", deferred);
   reject("int items[1] = {1+2};", "+", deferred);
   reject("unsigned int items[2] = {[1] = 7};", "[1]", deferred);
   reject("static const unsigned short a[1] = {};", "}", deferred);
@@ -1808,6 +2329,258 @@ void automatic_array_designators() {
   reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
 }
 
+// N3096 §§6.2.1, 6.5.3.4, 6.6 and 6.7.6.2. The bound sees the
+// outer typedef. The initializer and following declarators see the array.
+void computed_automatic_array_bounds() {
+  constexpr auto file = "/c23-unit/computed-bounds.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view text =
+      "typedef unsigned short Width; int f(void) {\n"
+      "  const int Width[sizeof(Width) + 1] = { [sizeof(Width) / sizeof(int) - 1] = 17 },\n"
+      "            copy[sizeof Width / sizeof Width[0]] = {[2] = 17};\n"
+      "  const int chosen[0 ? 9 / 0 : 3ULL] = {[2] = 17};\n"
+      "  const int direct[3] = {[2] = 17}; return direct[2];\n"
+      "}";
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::wasm32_unknown}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = target;
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, *target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->functions.size() == 1 && tu->functions.front().definition, text);
+    if (tu && tu->functions.size() == 1 && tu->functions.front().definition) {
+      const auto slots = in.seqs.elements(tu->functions.front().definition->body.locals);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto bound = ast::int_value(in, *target, target->size_type, 3);
+      const auto expected = ast::array_of(in, *target, ast::with_cv(integer, ast::Cv::const_), bound);
+      check(slots.size() == 4 && slots.back().type == expected, text);
+      for (const auto& slot : slots) {
+        check(slot.type == slots.back().type && slot.type == expected, "all four bounds yield one canonical array type");
+        const auto init = in.ast.get<ast::LocalVar>(slot.decl).init;
+        check(in.ast.is<ast::InitList>(init.id), text);
+        if (!in.ast.is<ast::InitList>(init.id)) continue;
+        const auto list = in.ast.get<ast::InitList>(init.id);
+        const auto elems = in.ast.children(list.elems);
+        check(list.info.type == expected && elems.size() == 3 && in.ast.is<ast::ValueInit>(elems[0].id) &&
+              in.ast.is<ast::ValueInit>(elems[1].id) && in.ast.is<ast::Literal>(elems[2].id) &&
+              in.ast.get<ast::Literal>(elems[2].id).value == ast::int_value(in, *target, integer, 17),
+              "computed and literal bounds preserve the same designated value and zero-filled prefix");
+      }
+    }
+
+    constexpr std::string_view limit = "void f(void) { int a[1 << 11], b[sizeof a / sizeof(int)]; }";
+    const auto full = pp::preprocess(session, limit, file);
+    check(full.diags.empty() && analyze(full.region), limit);
+    const auto reject = [&](std::string_view decl, std::string_view marker, std::string_view detail = {}) {
+      const auto source = std::format("void f(int n) {{ {} }}", decl);
+      const auto bad = pp::preprocess(session, source, file);
+      const auto unit = analyze(bad.region);
+      const auto* error = unit ? nullptr : std::get_if<c23::IntReturnBodyError>(&unit.error().failure);
+      check(bad.diags.empty() && error &&
+            has_return_problem(*error, c23::IntReturnBodyProblem::unsupported_local_declarator) &&
+            error->detail.contains(detail) && unit.error().at.item == item && error->token == unit.error().at.offset &&
+            bad.region.site(error->token).offset == source.rfind(marker), source);
+    };
+    reject("int a[3 - 3];", "3 -");
+    reject("int a[1 - 2];", "1 -");
+    reject("int a[4294967296ULL + 3];", "4294967296ULL");
+    reject("int a[4096 / 2], b[2048 + 1];", "2048");
+    reject("int a[1 ? 3 : n];", "n]");
+    reject("int a[1 + (9 / 0)];", "9", "division by zero");
+    reject("int a[0 ? 4 : 2147483647 + 1];", "2147483647", "signed integer overflow");
+    reject("int a[1U << 32];", "1U", "shift count");
+  }
+}
+
+// N3096 §§6.2.1, 6.3.2.1, 6.7.3, 6.7.8 and 6.7.10. A fixed alias
+// supplies the whole array shape to each automatic declarator.
+void automatic_array_aliases() {
+  using enum c23::IntReturnBodyProblem;
+  constexpr auto file = "/c23-unit/automatic-array-alias.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef int Row[4]; int use(const int *); int f(void) {\n"
+      "  Row scratch, data = { [1] = 17, 23 }; const Row table = {9};\n"
+      "  { int Row = 0; Row++; } for (Row cursor = {1}; cursor[0]; ) break;\n"
+      "  int direct[4] = {}; scratch[0] = data[1]; return use(table);\n"
+      "}";
+  const auto input = pp::preprocess(session, text, file);
+  const auto tu = analyze(input.region);
+  check(input.diags.empty() && tu && tu->array_aliases.size() == 1 && tu->objects.empty() &&
+        tu->functions.size() == 2 && tu->functions.back().definition, text);
+  if (tu && tu->array_aliases.size() == 1 && tu->functions.size() == 2 && tu->functions.back().definition) {
+    const auto& fn = *tu->functions.back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto element = ast::with_cv(integer, ast::Cv::const_);
+    const auto row = in.canonical(tu->array_aliases.front().type);
+    const auto table = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 4));
+    check(slots.size() == 6 && slots[0].type == row && slots[1].type == row && slots[2].type == table &&
+          slots[3].type == integer && slots[4].type == row && slots[5].type == row,
+          "the restored alias in the for initializer has the same canonical type as the direct array");
+    if (slots.size() == 6) {
+      check((slots[0].flags & ast::local_flag::indeterminate) &&
+            in.ast.get<ast::LocalVar>(slots[0].decl).init.id == ast::NodeId::none,
+            "an uninitialized array receives storage without an implicit zero list");
+      const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+      const auto list = in.ast.get<ast::InitList>(init.id);
+      const auto values = in.ast.children(list.elems);
+      check(list.info.type == row && values.size() == 4 && in.ast.is<ast::ValueInit>(values[0].id) &&
+            in.ast.is<ast::Literal>(values[1].id) && in.ast.is<ast::Literal>(values[2].id) &&
+            in.ast.get<ast::Literal>(values[1].id).value == ast::int_value(in, target, integer, 17) &&
+            in.ast.get<ast::Literal>(values[2].id).value == ast::int_value(in, target, integer, 23) &&
+            in.ast.is<ast::ValueInit>(values[3].id), "fill both the designated hole and the omitted tail");
+      const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
+      const auto args = in.ast.children(call.args);
+      check(args.size() == 1 && in.ast.is<ast::ImplicitConversion>(args[0].id), text);
+      if (args.size() == 1 && in.ast.is<ast::ImplicitConversion>(args[0].id)) {
+        const auto decay = in.ast.get<ast::ImplicitConversion>(args[0].id);
+        check(decay.conversion == ast::ConversionKind::array_to_pointer &&
+              decay.info.type == ast::pointer_to(in, element) && in.ast.is<ast::LocalRef>(decay.operand.id) &&
+              in.ast.get<ast::LocalRef>(decay.operand.id).local == 2, "decay preserves element qualification");
+      }
+    }
+  }
+
+  constexpr std::string_view limit = "typedef int Half[2048]; void f(void) { int first[2048]; Half second; }";
+  const auto full = pp::preprocess(session, limit, file);
+  check(full.diags.empty() && analyze(full.region), limit);
+  const auto reject = [&](std::string_view source, std::string_view marker, c23::IntReturnBodyProblem expected) {
+    const auto bad = pp::preprocess(session, source, file);
+    const auto result = analyze(bad.region);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(bad.diags.empty() && error && has_return_problem(*error, expected) && result.error().at.item == item &&
+          bad.region.site(result.error().at.offset).offset == source.rfind(marker), source);
+  };
+  reject("typedef int Huge[4097]; void f(void) { Huge a; }", "a;", unsupported_local_declarator);
+  reject("typedef int Half[2048]; void f(void) { int a[1]; Half b, c = {}; }", "c =", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { Row a[3]; }", "[", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { Row *p; }", "*", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { static Row a; }", "a;", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { Row a = {1,2,3}; }", "3", unsupported_local_initializer);
+  reject("typedef int Row[2]; void f(void) { Row a = {[2]=3}; }", "2]", array_designator_out_of_bounds);
+  reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
+}
+
+// N3096 §§6.6, 6.7.6.2 and 6.7.8. The extent belongs to the canonical
+// array type. A repeated spelling introduces neither a new alias nor storage.
+void fixed_array_typedefs() {
+  using Problem = c23::TranslationUnitProblem;
+  constexpr auto file = "/c23-unit/array-typedefs.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "typedef unsigned short Width;\n"
+      "typedef unsigned char Check[sizeof(Width) == 2 ? 2 : -1];\n"
+      "typedef unsigned char Check[2ULL]; typedef unsigned char Check[1 ? 2 : 1 / 0];\n"
+      "typedef Width Row[3]; typedef unsigned short Row[sizeof(Width) + 1];\n";
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin, &ast::wasm32_unknown}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pp::Session session(host, config);
+      ast::Interners in;
+      std::pmr::monotonic_buffer_resource arena;
+      const auto analyze = [&](const pp::Region& region) {
+        return c23::analyze_translation_unit(in, *target, mode, ast::seed(file), item, region, &arena);
+      };
+      const auto input = pp::preprocess(session, source, file);
+      const auto tu = analyze(input.region);
+      check(input.diags.empty() && tu && tu->objects.empty() && tu->functions.empty() &&
+            tu->static_assertions.empty() && tu->array_aliases.size() == 2, source);
+      if (tu && tu->array_aliases.size() == 2) {
+        const sema::Types types(in, *target);
+        const auto verify = [&](const auto& alias, std::string_view name, ast::Builtin element,
+                                ast::u32 count, ast::u64 bytes) {
+          const auto elem = ast::builtin(in, element);
+          const auto bound = ast::int_value(in, *target, target->size_type, count);
+          const auto canonical = in.canonical(alias.type);
+          check(in.names.spelling(alias.name) == name && input.region.site(alias.first_token).offset == source.find(name) &&
+                in.types.is<ast::STypedef>(alias.type) && in.types.get<ast::STypedef>(alias.type).alias == alias.entity &&
+                canonical == ast::array_of(in, *target, elem, bound), name);
+          const auto array = types.rec(canonical);
+          check(array.kind == sema::TypeKind::array && array.inner == elem && array.bound_value == bound &&
+                array.bound == count, name);
+          if (array.kind != sema::TypeKind::array) return;
+          const auto layout = sema::scalar_placement(*target, types.rec(array.inner));
+          check(layout && ast::array_placed(*layout, array.bound, ast::ptrdiff_max_bytes(*target)).size == bytes, name);
+        };
+        verify(tu->array_aliases[0], "Check", ast::Builtin::unsigned_char, 2, 2);
+        verify(tu->array_aliases[1], "Row", ast::Builtin::unsigned_short, 3, 6);
+        check(tu->array_aliases[0].entity != tu->array_aliases[1].entity, "each array name owns its type synonym");
+      }
+
+      const auto layout_text = std::format(
+          "typedef long Row[3]; static_assert(sizeof(const Row) == {}); "
+          "int bytes(Row values) {{ return sizeof(values); }}", 3 * (*target)[ast::Builtin::long_].size);
+      const auto layout_input = pp::preprocess(session, layout_text, file);
+      const auto layout = analyze(layout_input.region);
+      check(layout_input.diags.empty() && layout && layout->static_assertions.size() == 1 &&
+            layout->functions.size() == 1 && layout->functions.front().definition, layout_text);
+      if (layout && layout->functions.size() == 1 && layout->functions.front().definition) {
+        const auto result = returned_expression(in, *layout->functions.front().definition);
+        const auto size = ast::int_value(in, *target, target->size_type, target->pointer_size);
+        const auto literal = in.ast.is<ast::ImplicitConversion>(result)
+            ? in.ast.get<ast::ImplicitConversion>(result).operand.id : result;
+        check(in.ast.is<ast::Literal>(literal) && in.ast.get<ast::Literal>(literal).value == size,
+              "sizeof on the adjusted parameter uses the target pointer size");
+      }
+
+      // The last representable extent depends on the actual element size.
+      const auto bits = target == &ast::wasm32_unknown ? 31 : mode == ast::Compatibility::clang ? 61 : 63;
+      const auto last_int = ((ast::u64{1} << bits) - 1) / 4;
+      for (const auto count : {last_int, last_int + 1, (ast::u64{1} << 62) + 3}) {
+        const auto text = std::format("extern int wide[{}ULL + 1];", count - 1);
+        const auto wide = pp::preprocess(session, text, file);
+        const auto result = analyze(wide.region);
+        if (count == last_int) {
+          const auto size = ast::int_value(in, *target, ast::builtin(in, target->size_type), ast::Bits128{count, 0});
+          check(wide.diags.empty() && result && result->objects.size() == 1 &&
+                result->objects.front().type == ast::array_of(in, *target, ast::builtin(in, ast::Builtin::int_), size),
+                text);
+        } else {
+          const auto* problem = result ? nullptr : std::get_if<Problem>(&result.error().failure);
+          check(wide.diags.empty() && problem && *problem == Problem::object_array_bound_too_large &&
+                wide.region.site(result.error().at.offset).offset == text.find('[') + 1, text);
+        }
+      }
+      const auto last = ((ast::u64{1} << bits) - 1) / 2;
+      for (const auto count : {last, last + 1, ast::u64{1} << 63}) {
+        const auto text = std::format("typedef unsigned short Large[{}ULL];", count);
+        const auto limit = pp::preprocess(session, text, file);
+        const auto result = analyze(limit.region);
+        if (count == last) {
+          check(limit.diags.empty() && result && result->array_aliases.size() == 1, text);
+        } else {
+          const auto* problem = result ? nullptr : std::get_if<Problem>(&result.error().failure);
+          check(limit.diags.empty() && problem && *problem == Problem::array_typedef_bound_too_large &&
+                limit.region.site(result.error().at.offset).offset == text.find('[') + 1, text);
+        }
+      }
+    }
+  }
+}
+
 // N3096 §§6.7.6.2, 6.7.6.3. Check the written element size before
 // adjustment. The largest permitted array needs no storage in the callee.
 void fixed_parameter_array_limits() {
@@ -1877,6 +2650,7 @@ void file_scope_string_arrays() {
   for (const auto& [source, bytes] : std::array{
            Case{"#define VERSION \"C23\"\nextern const char route[];\n"
                 "const char route[] = VERSION \" native\"; extern const char route[];", "C23 native\0"sv},
+           Case{R"(const char route[1 + sizeof(int)] = "abc";)", "abc\0\0"sv},
            Case{R"(const char route[] = "";)", "\0"sv},
            Case{R"(const char route[] = "A\0" "\n\377";)", "A\0\n\377\0"sv},
            Case{R"(extern const char route[]; const char route[3] = "abc"; extern const char route[];)", "abc"sv},
@@ -1936,6 +2710,37 @@ void file_scope_string_arrays() {
   reject(duplicate, "route", duplicate_initialized_object, duplicate.find("route[3]"));
 }
 
+// Replay a single literal token so the scanner sees a wide bound without
+// preprocessing a large file. At the limit, parsing stops at the second
+// adjacent literal. One token over, the draft budget rejects the first.
+void file_array_bound_token_budget() {
+  using Problem = c23::TranslationUnitProblem;
+  constexpr auto file = "/c23-unit/file-array-budget.c";
+  constexpr ast::ItemId item{1};
+  constexpr ast::u32 start = 4;
+  constexpr ast::u32 limit = ast::max_node_index / 8;
+  auto input = pp::preprocess("extern int a[1];", file);
+  auto& tokens = input.region.tokens;
+  const auto literal = tokens[start];
+  tokens.insert(tokens.begin() + start + 1, limit, literal);
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto verify = [&](ast::u32 at) {
+    for (const bool alias : {false, true}) {
+      tokens.front().kind = alias ? lex::Tk::kw_typedef : lex::Tk::kw_extern;
+      const auto result = c23::analyze_translation_unit(in, ast::x86_64_linux, ast::Compatibility::spec,
+                                                         ast::seed(file), item, input.region, &arena);
+      const auto* problem = result ? nullptr : std::get_if<Problem>(&result.error().failure);
+      const auto expected = alias ? Problem::unsupported_array_typedef_bound : Problem::unsupported_object_array_bound;
+      check(problem && *problem == expected && result.error().at == ast::Loc{item, at} && !result.error().previous,
+            alias ? "array typedef bound token budget" : "file object bound token budget");
+    }
+  };
+  verify(start);
+  tokens.erase(tokens.begin() + start + limit);
+  verify(start + 1);
+}
+
 void file_scope_tentative_int_arrays() {
   using Problem = c23::TranslationUnitProblem;
   const auto& target = ast::x86_64_linux;
@@ -1988,6 +2793,37 @@ void file_scope_tentative_int_arrays() {
           "complete a bare tentative definition without any preceding extern");
     const auto three = ast::int_value(in, target, ast::builtin(in, target.size_type), 3);
     const auto fixed = ast::array_of(in, target, int_type, three);
+    // N3096 §§6.2.1, 6.2.7 and 6.7.6.2. The next declarator sees
+    // the just-completed type. A later typedef uses the same bound path.
+    constexpr std::string_view computed =
+        "typedef unsigned short Width; extern int first[]; "
+        "int first[1 + sizeof(Width)], next[sizeof first / sizeof first[0]] = {4, 6}; "
+        "typedef int Copy[sizeof(next) / sizeof(int)]; extern int first[3ULL];";
+    const auto scoped = pp::preprocess(session, computed, file);
+    const auto shapes = analyze(scoped.region);
+    check(scoped.diags.empty() && shapes && shapes->objects.size() == 2 && shapes->array_aliases.size() == 1, computed);
+    if (shapes && shapes->objects.size() == 2 && shapes->array_aliases.size() == 1) {
+      const auto& first = shapes->objects[0];
+      const auto& next = shapes->objects[1];
+      check(first.type == fixed && next.type == fixed && in.canonical(shapes->array_aliases[0].type) == fixed &&
+            first.first_bound && first.first_tentative == first.first_bound &&
+            scoped.region.site(first.first_token).offset == computed.find("first[]") &&
+            scoped.region.site(*first.first_bound).offset == computed.find("first[1") &&
+            next.first_bound == next.first_token && next.initializer &&
+            scoped.region.site(next.initializer->definition_token).offset == computed.find("next["),
+            "retain the first explicit extent and normalize object and alias bounds to the same size_t");
+      if (next.initializer && next.initializer->value != ast::ConstId::none &&
+          in.values.is<ast::VAggregate>(next.initializer->value)) {
+        const auto value = in.values.get<ast::VAggregate>(next.initializer->value);
+        const auto elements = in.seqs.elements(value.elems);
+        check(value.type == fixed && elements.size() == 3 && elements[0] == ast::int_value(in, target, int_type, 4) &&
+              elements[1] == ast::int_value(in, target, int_type, 6) &&
+              elements[2] == ast::int_value(in, target, int_type, 0),
+              "the computed array bound includes a zero-filled tail");
+      } else {
+        check(false, "retain the initialized array payload");
+      }
+    }
     // N3096 §§6.2.2, 6.7 and 6.9.2. Each declarator starts from the
     // common specifiers and inherits linkage and prior bounds by name.
     constexpr std::string_view mixed =
@@ -2039,6 +2875,8 @@ void file_scope_tentative_int_arrays() {
     struct FixedCase { std::string_view text; Tentative tentative; };
     for (const auto& [text, tentative] : std::array{
              FixedCase{"int rows[3];", Tentative::first},
+             FixedCase{"int rows[1+2];", Tentative::first},
+             FixedCase{"int rows[]; extern int rows[1 ? 3U : 1 / 0]; int rows[3];", Tentative::first},
              FixedCase{"int rows[3U]; int rows[0x3ULL];", Tentative::first},
              FixedCase{"int rows[]; extern int rows[3];", Tentative::first},
              FixedCase{"extern int rows[3]; int rows[];", Tentative::last},
@@ -2069,6 +2907,13 @@ void file_scope_tentative_int_arrays() {
             object.first_bound && unit.region.site(*object.first_bound).offset == bound_site &&
             definition.value_or(std::string_view::npos) == tentative_site, text);
     }
+    constexpr std::string_view single = "int rows[] = {1};";
+    const auto one_item = pp::preprocess(session, single, file);
+    const auto initialized = analyze(one_item.region);
+    check(one_item.diags.empty() && initialized && initialized->objects.size() == 1 &&
+          initialized->objects.front().type == complete && initialized->objects.front().initializer &&
+          initialized->objects.front().first_bound == initialized->objects.front().first_token, single);
+
     // N3096 §§6.7.10 and 6.9.2. An explicit empty definition
     // records its own site even though no constant payload is needed.
     for (const std::string_view text : {"int rows[3] = {};",
@@ -2084,6 +2929,8 @@ void file_scope_tentative_int_arrays() {
             unit.region.site(object.initializer->definition_token).offset == text.rfind("rows", text.find('=')), text);
     }
     for (const auto& [text, expected] : std::array{
+             std::pair{std::string_view{"extern int rows[]; int rows[] = {1, 2}; extern int rows[3];"},
+                       Problem::incompatible_object_type},
              std::pair{std::string_view{"extern int rows[]; int rows[3] = {}; int rows[] = {};"},
                        Problem::duplicate_initialized_object},
              std::pair{std::string_view{"extern int rows[]; extern int rows[3]; int rows[4] = {};"},
@@ -2102,6 +2949,7 @@ void file_scope_tentative_int_arrays() {
     const auto table = ast::array_of(in, target, word, three);
     for (const std::string_view text : {
              "static const unsigned short rows[3];",
+             "static const unsigned short rows[1+2];",
              "typedef unsigned short int Word; typedef Word Slot; static const Slot rows[0x3U]; "
              "static const unsigned short rows[03];",
              "typedef const unsigned short Word; static Word rows[3ULL]; static const Word rows[3];"}) {
@@ -2124,7 +2972,7 @@ void file_scope_tentative_int_arrays() {
 
     // Frontend only. Two declarations share the same 256 MiB of dense
     // storage. The first additional element exceeds the TU budget.
-    constexpr std::string_view full = "static const unsigned short a[134217728];\n"
+    constexpr std::string_view full = "static const unsigned short a[1ULL << 27];\n"
                                       "static const unsigned short a[134217728];\n";
     const auto at_limit = pp::preprocess(session, full, file);
     const auto fits = analyze(at_limit.region);
@@ -2138,7 +2986,7 @@ void file_scope_tentative_int_arrays() {
           over_limit.region.site(exhausted.error().at.offset).offset == excess.rfind('1'),
           "diagnose the first bound exceeding the cumulative dense storage budget");
 
-    constexpr std::string_view conflict = "extern int rows[]; extern int rows[2]; int rows[2U]; int rows[3];";
+    constexpr std::string_view conflict = "extern int rows[]; extern int rows[1+1]; int rows[2U]; int rows[1+2];";
     const auto conflict_source = pp::preprocess(session, conflict, file);
     const auto bad_bounds = analyze(conflict_source.region);
     const auto* bound_error = bad_bounds ? nullptr : std::get_if<Problem>(&bad_bounds.error().failure);
@@ -2148,13 +2996,19 @@ void file_scope_tentative_int_arrays() {
               conflict.find("rows", conflict.find(';')), "cite the first declaration that supplied a bound");
 
     for (const auto& [text, token, expected] : std::array{
-             std::tuple{std::string_view{"static const unsigned short rows[1+2];"}, std::string_view{"+"},
-                        Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"static const unsigned short rows[1-2];"}, std::string_view{"1-2"},
+                        Problem::invalid_object_array_bound},
              std::tuple{std::string_view{"static const unsigned short rows[18446744073709551615ULL];"},
                         std::string_view{"1844"}, Problem::object_array_bound_too_large},
              std::tuple{std::string_view{"int rows[0];"}, std::string_view{"0"}, Problem::invalid_object_array_bound},
-             std::tuple{std::string_view{"int rows[-1];"}, std::string_view{"-"}, Problem::unsupported_object_array_bound},
-             std::tuple{std::string_view{"int rows[1+2];"}, std::string_view{"+"}, Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"int rows[-1];"}, std::string_view{"-"}, Problem::invalid_object_array_bound},
+             std::tuple{std::string_view{"int rows[2 - 2];"}, std::string_view{"2 -"}, Problem::invalid_object_array_bound},
+             std::tuple{std::string_view{"int n, rows[n];"}, std::string_view{"n]"},
+                        Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"int rows[sizeof later]; int later;"}, std::string_view{"later]"},
+                        Problem::unsupported_object_array_bound},
+             std::tuple{std::string_view{"extern int data[]; int rows[sizeof data]; int data[3];"},
+                        std::string_view{"data]"}, Problem::unsupported_object_array_bound},
              std::tuple{std::string_view{"int rows[18446744073709551615ULL];"}, std::string_view{"1844"},
                         Problem::object_array_bound_too_large},
          }) {
@@ -2168,6 +3022,7 @@ void file_scope_tentative_int_arrays() {
     // N3096 §6.2.7/4. The visible composite type changes at the
     // completing declaration, even when another omitted bound follows.
     for (const std::string_view text : {
+             "int rows[] = {1, 2, 3}; extern int rows[]; unsigned long bytes(void) { return sizeof rows; }",
              "int rows[]; extern int rows[3]; unsigned long bytes(void) { return sizeof rows; }",
              "extern int rows[3]; int rows[]; unsigned long bytes(void) { return sizeof(rows); }",
              "extern int rows[]; extern int rows[3]; unsigned long bytes(void) { return sizeof rows; }",
@@ -2181,14 +3036,15 @@ void file_scope_tentative_int_arrays() {
       check(in.ast.is<ast::Literal>(expr) &&
             in.ast.get<ast::Literal>(expr).value == ast::int_value(in, target, target.size_type, 12), text);
     }
-    constexpr std::string_view early =
-        "int rows[]; unsigned long bytes(void) { return sizeof rows; } extern int rows[3];";
-    const auto prior_use = pp::preprocess(session, early, file);
-    const auto premature = analyze(prior_use.region);
-    const auto* error = premature ? nullptr : std::get_if<c23::IntReturnBodyError>(&premature.error().failure);
-    check(error && has_return_problem(*error, c23::IntExpressionProblem::incomplete_sizeof_type) &&
-          prior_use.region.site(premature.error().at.offset).offset == early.find("rows;"),
-          "a later fixed declaration cannot retroactively complete a sizeof operand");
+    for (const std::string_view early : {
+             "int rows[]; unsigned long bytes(void) { return sizeof rows; } extern int rows[3];",
+             "int rows[]; unsigned long bytes(void) { return sizeof rows; } int rows[] = {1};"}) {
+      const auto prior_use = pp::preprocess(session, early, file);
+      const auto premature = analyze(prior_use.region);
+      const auto* error = premature ? nullptr : std::get_if<c23::IntReturnBodyError>(&premature.error().failure);
+      check(error && has_return_problem(*error, c23::IntExpressionProblem::incomplete_sizeof_type) &&
+            prior_use.region.site(premature.error().at.offset).offset == early.find("rows;"), early);
+    }
 
     for (const auto& [text, expected] : std::array{
              std::pair{std::string_view{"static const unsigned char rows[1]; static void rows[1];"},
@@ -2211,7 +3067,7 @@ void file_scope_tentative_int_arrays() {
     }
     for (const auto& [text, token] : std::array{
              std::pair{"static int rows[3];", "["},
-             std::pair{"int rows[] = {1};", "="}, std::pair{"static int rows[];", "["},
+             std::pair{"static int rows[];", "["},
              std::pair{"static unsigned short rows[3];", "["},
              std::pair{"const unsigned short rows[3];", "["},
              std::pair{"static const signed char rows[3];", "["},
@@ -2333,14 +3189,19 @@ int main() {
   direct_call_statements();
   sizeof_typedef_names();
   integer_typedef_casts();
-  block_integer_typedefs();
+  block_scalar_typedefs();
   static_table_initializers();
   automatic_array_designators();
+  computed_automatic_array_bounds();
+  automatic_array_aliases();
+  fixed_array_typedefs();
   fixed_parameter_array_limits();
   file_scope_string_arrays();
+  file_array_bound_token_budget();
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();
+  static_local_arrays();
   file_scope_initializers();
   pointer_results();
   ast::Interners in;
@@ -2870,6 +3731,11 @@ int main() {
              SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T volatile); }", 2, 5},
              SizeCase{"typedef short T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
              SizeCase{"typedef void T; unsigned long f(void) { return sizeof(T *); }", 8, 5},
+             SizeCase{"typedef short Row[3]; unsigned long f(void) { return sizeof(Row); }", 6, 4},
+             SizeCase{"typedef short Row[3]; unsigned long f(void) { return sizeof(const Row); }", 6, 5},
+             SizeCase{"typedef short Row[3]; unsigned long f(Row Row) { return sizeof(Row); }", 8, 4},
+             SizeCase{"typedef short Row[3]; unsigned long f(char Row) { return sizeof(Row); }", 1, 4},
+             SizeCase{"typedef short Row[3]; unsigned long f(void) { { int Row; } return sizeof(Row); }", 6, 4},
              SizeCase{"typedef const int *P; unsigned long f(void) { return sizeof(P); }", 8, 4},
              SizeCase{"unsigned long f(void) { unsigned char b=0; return sizeof(b=511); }", 1, 6},
              SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof (1, a); }", 8, 6},
@@ -3050,6 +3916,30 @@ int main() {
           address.conversion == ast::ConversionKind::lvalue_to_rvalue && address.info.type == pointer &&
           in.ast.get<ast::LocalRef>(address.operand.id).local == 0,
           "indirection reads an adjusted pointer parameter without a second array decay");
+  }
+
+  // N3096 §§6.7.3 and 6.7.6.3. Qualification of an array typedef
+  // belongs to the element. Adjustment discards the extent alone.
+  for (const auto cv : {ast::Cv::none, ast::Cv::const_}) {
+    const auto text = std::format(
+        "typedef int Row[3]; typedef {0}int Other[5]; "
+        "int read({0}Row); int read(Other); int read({0}int *); "
+        "int read({0}Row values) {{ values++; return values[0]; }}",
+        cv == ast::Cv::none ? "" : "const ");
+    const auto input = pp::preprocess(session, text, "/c23-unit/array-alias-param.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 4 && tu->back().definition, text);
+    if (!tu || tu->size() != 4 || !tu->back().definition) continue;
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, cv));
+    for (const auto& fn : *tu) {
+      const auto params = in.seqs.elements(fn.declaration.params);
+      check(fn.group.identity == tu->front().group.identity &&
+            fn.declaration.type == tu->front().declaration.type &&
+            params.size() == 1 && in.canonical(params[0].type) == pointer, text);
+    }
+    const auto slots = in.seqs.elements(tu->back().definition->body.locals);
+    check(slots.size() == 1 && slots[0].type == pointer && in.names.spelling(slots[0].name) == "values" &&
+          slots[0].flags == sema::local_flag::parameter, "array alias adjusts to a modifiable pointer object");
   }
 
   // N3096 §§6.3.1.3, 6.5.2.2 and 6.8.6.4. Read each parameter in its own
@@ -3478,8 +4368,8 @@ int main() {
   // but an exact fit stores only the three explicitly written bytes.
   for (const auto& [declaration, size] : std::array{
            std::pair{R"(char a[] = "A\0" "B";)", 4u}, std::pair{R"(char a[3] = "A\0" "B";)", 3u},
-           std::pair{R"(char a[6] = {"A\0" "B",};)", 6u}}) {
-    const auto text = std::format("int f(void) {{ {} a[1] = 'x'; return a[1]; }}", declaration);
+           std::pair{R"(char a[6] = {"A\0" "B",};)", 6u}, std::pair{R"(Text a = "A\0" "B";)", 6u}}) {
+    const auto text = std::format("typedef char Text[6]; int f(void) {{ {} a[1] = 'x'; return a[1]; }}", declaration);
     const auto input = pp::preprocess(session, text, "/c23-unit/string-array.c");
     const auto tu = analyze(input.region, owner);
     check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
@@ -3624,10 +4514,10 @@ int main() {
       check(false, "keep the written parameters in the prototype and definition");
     }
   }
-  const auto typedef_only = pp::preprocess("typedef int Alias;", "typedef-only.c");
+  const auto typedef_only = pp::preprocess("typedef int Alias, Other;", "typedef-only.c");
   const auto empty_alias_unit = analyze(typedef_only.region, owner);
   check(typedef_only.diags.empty() && empty_alias_unit && empty_alias_unit->empty(),
-        "a translation-unit root containing only a supported typedef is valid");
+        "a translation-unit root containing only a typedef list is valid");
   const auto qualifiers = pp::preprocess(
       "typedef const int Alias; int q(Alias const x); int q(int); typedef void Empty; int zero(Empty); int zero(void);",
       "typedef-cv.c");
@@ -3848,8 +4738,53 @@ int main() {
   reject.operator()<c23::TranslationUnitProblem>("typedef int *Base; typedef Base *Alias;", "*", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
   }, 7);
+  {
+    using enum c23::TranslationUnitProblem;
+    for (const auto& [text, token, index, problem] : std::array{
+             std::tuple{"typedef int A[0];", "0", 4u, nonpositive_array_typedef_bound},
+             std::tuple{"typedef int A[-1];", "-", 4u, nonpositive_array_typedef_bound},
+             std::tuple{"typedef int A[1 ? -1 : 2];", "1", 4u, nonpositive_array_typedef_bound},
+             std::tuple{"typedef int A[1.5];", "1.5", 4u, unsupported_array_typedef_bound},
+             std::tuple{"typedef int A[sizeof(Later)]; typedef int Later;", "Later", 6u,
+                        undeclared_array_typedef_bound_name},
+             std::tuple{"typedef int A[1 ? 4 : sizeof(Later)]; typedef int Later;", "Later", 10u,
+                        undeclared_array_typedef_bound_name},
+             std::tuple{"typedef int A[];", "[", 3u, expected_array_typedef_bound},
+             std::tuple{"typedef float A[2];", "[", 3u, unsupported_array_typedef_element},
+             std::tuple{"typedef int A[2][3];", "[", 6u, unsupported_typedef_declarator},
+             std::tuple{"typedef int A[2], B;", ",", 6u, unsupported_typedef_declarator},
+             std::tuple{"typedef int B, A[2];", "[", 5u, unsupported_typedef_declarator}}) {
+      reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [problem](auto actual) {
+        return actual == problem;
+      }, index);
+    }
+    reject.operator()<c23::TranslationUnitProblem>(
+        "typedef int A[2]; typedef int A[2u]; typedef int A[3];", "A", 12, [](auto problem) {
+      return problem == conflicting_typedef_type;
+    }, 16);
+  }
+  reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(Row *p);", "*", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
+  }, 11);
+  reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(Row a[2]);", "[", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
+  }, 12);
+  reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(int Row, Row other);", "Row", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+  }, 13);
+  reject.operator()<c23::FunctionDeclarationError>(
+      "typedef int Row[3]; int f(const Row); int f(int *);", "f", 24, [](auto error) {
+    return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
+  }, 15);
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef int Row[3]; int f(const Row a) { a[0] = 4; return 0; }", "[", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
+  }, 16);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int Row[3]; Row object;", "object", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_declarator;
+  }, 8);
   reject.operator()<c23::TranslationUnitProblem>("typedef int *Alias[2];", "[", {}, [](auto problem) {
-    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+    return problem == c23::TranslationUnitProblem::unsupported_array_typedef_element;
   }, 4);
   reject.operator()<c23::TranslationUnitProblem>("typedef int (*Alias)(int);", "(", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
@@ -3875,9 +4810,15 @@ int main() {
       "typedef const int *P; int f(P p) { p[0]=2; return 0; }", "[", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
   }, 14);
-  reject.operator()<c23::TranslationUnitProblem>("typedef int Alias, Other;", ",", {}, [](auto problem) {
-    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
-  }, 3);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int Alias, ;", ";", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::expected_typedef_name;
+  }, 4);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *P, *P, P;", "P", 13, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+  }, 8);
+  reject.operator()<c23::TranslationUnitProblem>("int Clash; typedef int T, *Clash;", "Clash", 4, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::object_name_conflict;
+  }, 8);
   reject.operator()<c23::PrototypeError>(
       "typedef int Alias; int f(int Alias, Alias other);", "Alias", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
@@ -4211,9 +5152,50 @@ int main() {
       "typedef const int Alias; int f(volatile Alias x) { return x; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_parameter_type);
   }, 8);
-  reject.operator()<c23::IntReturnBodyError>("int f(int) { return 1; }", ")", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
-  });
+  // N3096 §6.9.1. An unnamed parameter occupies its argument slot
+  // without introducing an identifier into the function body.
+  for (const auto& [text, type] : std::array{
+           std::pair{"int f(int) { return 1; }", int_type},
+           std::pair{"int f(int *) { return 0; }", ast::pointer_to(in, int_type)}}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/unnamed.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto slots = in.seqs.elements(tu->front().definition->body.locals);
+    const auto params = in.seqs.elements(tu->front().declaration.params);
+    check(slots.size() == 1 && params.size() == 1 && slots[0].type == type && params[0].type == type &&
+          slots[0].flags == sema::local_flag::parameter && slots[0].name == params[0].name &&
+          in.names.spelling(slots[0].name).empty(), text);
+  }
+  {
+    constexpr auto text = "int f(int prior, int *base, int arg); "
+                          "int f(const int, int [], int selected) { int prior = 2; return selected + prior; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/unnamed-slots.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (tu && tu->size() == 2 && tu->back().definition) {
+      const auto& definition = *tu->back().definition;
+      const auto slots = in.seqs.elements(definition.body.locals);
+      check(tu->front().declaration.type == tu->back().declaration.type && slots.size() == 4 &&
+            slots[0].type == ast::with_cv(int_type, ast::Cv::const_) && slots[1].type == ast::pointer_to(in, int_type) &&
+            slots[0].flags == sema::local_flag::parameter && slots[1].flags == sema::local_flag::parameter &&
+            slots[2].flags == sema::local_flag::parameter && in.names.spelling(slots[0].name).empty() &&
+            in.names.spelling(slots[1].name).empty() && in.names.spelling(slots[2].name) == "selected" &&
+            in.names.spelling(slots[3].name) == "prior", text);
+      const auto add = in.ast.get<ast::Binary>(returned_expression(in, definition));
+      const auto lhs = in.ast.get<ast::ImplicitConversion>(add.lhs.id);
+      const auto rhs = in.ast.get<ast::ImplicitConversion>(add.rhs.id);
+      check(in.ast.get<ast::LocalRef>(lhs.operand.id).local == 2 &&
+            in.ast.get<ast::LocalRef>(rhs.operand.id).local == 3, text);
+    }
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int prior); int f(int) { return prior; }", "prior", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
+  }, 14);
+  reject.operator()<c23::IntReturnBodyError>("int f(volatile int) { return 1; }", "volatile", {}, [](auto error) {
+    return has_return_problem(error, unsupported_parameter_type);
+  }, 3);
   for (const auto text : {"int f(int *p) { return 2 * p; }", "int f(int *p) { return p << 2; }",
                           "int f(int *p) { return 2 >> p; }", "int f(int *p) { return (int)p; }"}) {
     reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
@@ -4249,9 +5231,9 @@ int main() {
                                      "or a pointer and a null pointer constant";
     });
   }
-  reject.operator()<c23::IntReturnBodyError>("int f(int *) { return 0; }", ")", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
-  });
+  reject.operator()<c23::IntReturnBodyError>("int f(volatile int *) { return 0; }", "volatile", {}, [](auto error) {
+    return has_return_problem(error, unsupported_pointer_parameter);
+  }, 3);
   reject.operator()<c23::IntReturnBodyError>("int f(int n) { return *n; }", "*", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::indirection_requires_pointer) &&
            c23::describe(error) == "C indirection requires a pointer operand";
@@ -4364,9 +5346,6 @@ int main() {
       return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_declarator);
     });
   }
-  reject.operator()<c23::IntReturnBodyError>("void f(void) { static int a[2]; }", "int", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_static_array_type);
-  });
   reject.operator()<c23::IntReturnBodyError>("void f(void) { int n; static int n; }", "n", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::duplicate_local_name);
   }, 11);

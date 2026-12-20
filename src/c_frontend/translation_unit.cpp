@@ -182,7 +182,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
     std::optional<BindFileFunction> bind, bool hosted, std::optional<BindFileIntObject> bind_object,
-    std::optional<BindBlockStatic> bind_block_static) {
+    std::optional<BindEntity> bind_entity) {
   using ast::u32;
   using enum lex::Tk;
   using enum TranslationUnitProblem;
@@ -197,15 +197,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // Both file and block statics require constant initialization. Check
   // the whole closed subset before evaluating only selected operands
   // (§6.6). Convert once as for assignment (§6.7.10/12).
-  const auto static_integer = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
-                                  std::optional<LookupTypedef> aliases = std::nullopt)
+  const auto evaluate_integer = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
+                                    const IntCallContext& scope)
       -> std::expected<ast::ConstId, IntReturnBodyError> {
     // Reclaim each element's drafts immediately, even for a long table.
     std::pmr::monotonic_buffer_resource scratch;
     ast::Builder builder(in, &scratch);
-    // Use the declaration's visible type names without admitting evaluated
-    // object reads or calls into the closed constant expression.
-    const IntCallContext scope{.lookup_typedef = aliases, .compatibility = compatibility};
     const auto expression = analyze_int_expression(in, builder, target, region, start, end,
                                                    std::nullopt, &scope, ExpressionUse::integer_constant);
     if (!expression)
@@ -217,20 +214,33 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           IntReturnBodyProblem::nonconstant_static_initializer, std::move(value.error().message)});
     return *value;
   };
+  const auto static_integer = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
+                                  std::optional<LookupTypedef> aliases = std::nullopt) {
+    const IntCallContext scope{.lookup_typedef = aliases, .compatibility = compatibility};
+    return evaluate_integer(destination, start, end, scope);
+  };
   sema::Types types(in, target);
   const auto declarator_end = [&](u32 token) { return kind(token) == semi || kind(token) == comma; };
   // N3096 §6.7.10/1,3,5,11–12,17–22 and N3220 §6.7.11. Admit
   // positional integer literals with one optional sign. Distinguish
   // other valid expressions and designators from malformed punctuation.
-  const auto static_array_list = [&](ast::QualType type, ast::Linkage linkage, u32& next)
+  // N3096 §6.7.10. Only an array still incomplete after composition
+  // takes its bound from the initializer. Earlier uses keep their type.
+  const auto infer_extent = [&](FileScopeIntObject& object, u32 name_token, ast::u64 extent) {
+    if (object.first_bound) return;
+    object.type = types.array(types.rec(object.type).inner, extent);
+    object.first_bound = name_token;
+  };
+  const auto static_array_list = [&](FileScopeIntObject& object, u32 name_token, u32& next)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     if (kind(next) != l_brace) return failure(next, unsupported_static_const_array_initializer);
     if (kind(next + 1) == r_brace) return failure(next + 1, unsupported_static_const_array_initializer);
-    const auto array = types.rec(type);
+    const auto open = next;
+    const auto array = types.rec(object.type);
     // Internal tables already paid for the image on first declaration.
     // External tentative arrays use compact zero fill until a list appears.
-    const auto bytes = linkage == ast::Linkage::internal ? 0 : target[*ast::builtin_of(in, array.inner)].size;
-    if (!charge_dense_initializer(remaining_table_bytes, array.bound, bytes))
+    const auto bytes = object.linkage == ast::Linkage::internal ? 0 : target[*ast::builtin_of(in, array.inner)].size;
+    if (object.first_bound && !charge_dense_initializer(remaining_table_bytes, array.bound, bytes))
       return failure(next, dense_array_initializer_too_large);
     const auto element = ast::without_cv(array.inner);
     std::vector<ast::ConstId> elements;
@@ -249,7 +259,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(next, unsupported_static_const_array_initializer);
         return failure(next, expected_array_initializer_separator);
       }
-      if (elements.size() == array.bound) return failure(first, excess_array_initializer_elements);
+      if (object.first_bound) {
+        if (elements.size() == array.bound) return failure(first, excess_array_initializer_elements);
+      } else if (!charge_dense_initializer(remaining_table_bytes, 1, bytes)) {
+        // Without a declared size, charge before converting each element.
+        return failure(open, dense_array_initializer_too_large);
+      }
       auto value = static_integer(element, first, next);
       if (!value) {
         auto& error = value.error();
@@ -262,7 +277,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (after == comma) ++next;
     } while (kind(next) != r_brace);
     if (!declarator_end(++next)) return failure(next, expected_array_initializer_end);
-    return complete_static_integer_array(in, target, type, elements);
+    infer_extent(object, name_token, elements.size());
+    return complete_static_integer_array(in, target, object.type, elements);
   };
   FileScopeFunctions functions(in, owner);
   std::unordered_map<ast::NameId, TypedefBinding> typedefs;
@@ -279,6 +295,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto object = object_names.find(name);
     return object == object_names.end() ? nullptr : &result.objects[object->second];
   };
+  const auto register_entity = [&](sema::EntityRec record) {
+    if (bind_entity) return (*bind_entity)(std::move(record));
+    return sema::Entities(in, types).identity(record);
+  };
   const auto object_location = [&](ast::NameId name) -> std::optional<ast::Loc> {
     if (const auto* object = find_object(name)) return ast::Loc{source_item, object->first_token};
     return std::nullopt;
@@ -288,8 +308,46 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!object) return std::nullopt;
     return ast::DeclRef{{in.canonical(object->type), ast::ValueCategory::lvalue, 0}, object->entity};
   };
-  const IntCallContext assertion_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
-                                        .compatibility = compatibility};
+  const IntCallContext file_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
+                                   .compatibility = compatibility};
+  const auto fixed_array = [&](ast::QualType element, u32& next, bool alias)
+      -> std::expected<ast::QualType, TranslationUnitError> {
+    // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
+    // binding. Check the original signed value before forming the
+    // shared size_t extent. Only objects incur a storage charge.
+    const u32 open = next++;
+    if (kind(next) == r_square) return failure(open, expected_array_typedef_bound);
+    const u32 start = next;
+    for (u32 depth = 0;; ++next) {
+      const auto token = kind(next);
+      if (token == r_square && !depth) break;
+      if (token == eof || token == semi || token == l_brace || token == r_brace)
+        return failure(next, alias ? expected_array_typedef_close_bracket : unsupported_object_array_bound);
+      if (token == l_square) ++depth;
+      if (token == r_square) --depth;
+    }
+    // Limit draft nodes as for static assertions. The nesting limit
+    // alone does not bound a wide, balanced expression.
+    if (next - start > ast::max_node_index / 8)
+      return failure(start, alias ? unsupported_array_typedef_bound : unsupported_object_array_bound);
+    const auto bound = evaluate_integer(std::nullopt, start, next, file_scope);
+    if (!bound) {
+      const auto at = bound.error().token;
+      if (!alias) return failure(at, unsupported_object_array_bound);
+      if (kind(at) == identifier && !typedefs.contains(name_at(at)) && !find_object(name_at(at)) &&
+          !functions.lookup(name_at(at)))
+        return failure(at, undeclared_array_typedef_bound_name);
+      return failure(at, unsupported_array_typedef_bound);
+    }
+    const auto count = fixed_array_count(in, target, compatibility, *bound, target[*ast::builtin_of(in, element)].size);
+    if (!count) {
+      if (count.error() == ArrayBoundProblem::nonpositive)
+        return failure(start, alias ? nonpositive_array_typedef_bound : invalid_object_array_bound);
+      return failure(start, alias ? array_typedef_bound_too_large : object_array_bound_too_large);
+    }
+    ++next;
+    return ast::array_of(in, target, element, *bound);
+  };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
     if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
@@ -303,7 +361,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const u32 begin = pos;
     if (kind(pos) == kw_static_assert) {
       const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
-                                                      assertion_scope);
+                                                      file_scope);
       if (!assertion) return std::unexpected(assertion.error());
       result.static_assertions.emplace_back(begin, assertion->first);
       pos = assertion->second;
@@ -332,36 +390,69 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     auto type = specifiers.resolve(in);
     if (!type) return failure(type.error().token, type.error());
     if (!*type) return failure(pos, missing_type_specifier);
+    // An array synonym is visible in type names and parameters. Storage
+    // and further declarator derivations need separate handling.
+    if (ast::is_array(in, **type))
+      return failure(pos, is_typedef ? unsupported_typedef_declarator : unsupported_declarator);
     if (is_typedef) {
       // A typedef introduces a synonym in the ordinary identifier namespace
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
-      if (kind(pos) == star) {
-        if (!ast::builtin_of(in, **type)) return failure(pos, unsupported_typedef_declarator);
-        ++pos;
-        *type = pointer_after_star(in, **type, tokens, pos);
+      // Each comma starts another declarator over the original
+      // specifiers. A star and its qualifiers belong to that alias alone.
+      const auto first_alias = pos;
+      for (;;) {
+        const bool first = pos == first_alias;
+        auto alias_type = **type;
+        if (kind(pos) == star) {
+          if (!ast::builtin_of(in, alias_type)) return failure(pos, unsupported_typedef_declarator);
+          ++pos;
+          alias_type = pointer_after_star(in, alias_type, tokens, pos);
+        }
+        if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
+          return failure(pos, unsupported_typedef_declarator);
+        if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
+        const u32 name_token = pos++;
+        const auto name = name_at(name_token);
+        const bool array = kind(pos) == l_square;
+        if (array) {
+          if (!first)
+            return failure(pos, unsupported_typedef_declarator);
+          if (!admitted_integer_value(in, ast::without_cv(in.canonical(alias_type))))
+            return failure(pos, unsupported_array_typedef_element);
+          const auto fixed = fixed_array(alias_type, pos, true);
+          if (!fixed) return std::unexpected(fixed.error());
+          alias_type = *fixed;
+          if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
+        }
+        if (!declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
+        if (const auto function = functions.lookup(name))
+          return failure(name_token, ordinary_name_conflict, function->first.at);
+        if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
+        if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
+          // Same-type redefinitions keep the original binding and location
+          // (N3096 §6.7/3, N3220 §6.7.1/4).
+          if (!in.same_type(prior->second.type, alias_type))
+            return failure(name_token, conflicting_typedef_type, prior->second.at);
+        } else {
+          const auto owner_key = ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner);
+          ast::EntityId entity;
+          if (array) {
+            // A resident world keeps immutable alias targets. Scope identity
+            // includes the canonical type so a bound edit cannot reuse it.
+            const auto canonical = in.canonical(alias_type);
+            const auto scope = register_entity({.kind = sema::EntityKind::namespace_, .lang = ast::LangLinkage::c,
+                .linkage = ast::Linkage::none, .head = ast::mix(owner_key, in.types.fp(canonical))});
+            entity = register_entity({.kind = sema::EntityKind::type_alias, .name = name,
+                .type = canonical, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = scope});
+          } else {
+            entity = in.entities.add<ast::EntityId>(ast::mix(owner_key, in.names.fp(name)));
+          }
+          const auto alias = in.intern_type(ast::STypedef{alias_type, entity});
+          typedefs.emplace(name, TypedefBinding{alias, {source_item, name_token}});
+          if (array) result.array_aliases.push_back({name, alias, entity, name_token});
+        }
+        if (kind(pos++) == semi) break;
       }
-      if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
-        return failure(pos, unsupported_typedef_declarator);
-      if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
-      const u32 name_token = pos++;
-      const auto name = name_at(name_token);
-      if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
-      if (const auto function = functions.lookup(name))
-        return failure(name_token, ordinary_name_conflict, function->first.at);
-      if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
-      if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
-        // Same-type redefinitions keep the original binding and location
-        // (N3096 §6.7/3, N3220 §6.7.1/4).
-        if (!in.same_type(prior->second.type, **type))
-          return failure(name_token, conflicting_typedef_type, prior->second.at);
-      } else {
-        const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner),
-                                       in.names.fp(name));
-        const auto entity = in.entities.add<ast::EntityId>(identity);
-        typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{**type, entity}),
-                                             {source_item, name_token}});
-      }
-      ++pos;
       continue;
     }
     if (kind(pos) == star && ast::builtin_of(in, **type)) {
@@ -417,38 +508,29 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                    object_type != ast::builtin(in, ast::Builtin::unsigned_int)) {
           return failure(pos, unsupported_declarator);
         }
-        ++pos;
-        if (kind(pos) == r_square) {
+        if (kind(pos + 1) == r_square) {
           object_type = types.array_unknown(object_type);
+          pos += 2;
         } else {
-          const auto bound = array_bound_literal(target, region, pos);
-          if (!bound) return failure(pos, unsupported_object_array_bound);
-          if (kind(pos + 1) != r_square) return failure(pos + 1, unsupported_object_array_bound);
-          if (!*bound) return failure(pos, invalid_object_array_bound);
-          const auto width = target[*base].size;
-          if (!ast::array_size_fits(width, *bound, ast::max_array_bytes(target, compatibility)))
-            return failure(pos, object_array_bound_too_large);
+          const auto start = pos + 1;
+          const auto fixed = fixed_array(element, pos, false);
+          if (!fixed) return std::unexpected(fixed.error());
+          object_type = *fixed;
           // Read-only data needs real bytes. Charge each definition once,
           // sharing the TU storage budget with initialized block statics.
           if (internal && !previous) {
-            if (!ast::array_size_fits(width, *bound, remaining_table_bytes))
-              return failure(pos, static_array_budget_exceeded);
-            remaining_table_bytes -= width * *bound;
+            const auto width = target[*base].size;
+            const auto count = types.rec(object_type).bound;
+            if (!ast::array_size_fits(width, count, remaining_table_bytes))
+              return failure(start, static_array_budget_exceeded);
+            remaining_table_bytes -= width * count;
           }
-          object_type = types.array(element, *bound);
-          ++pos;
         }
-        ++pos;
         if (character_array) {
           if (kind(pos) != equal && !(storage == ast::Storage::extern_ && declarator_end(pos)))
             return failure(pos, unsupported_declarator);
         } else if (!declarator_end(pos)) {
-          // N3096 §§6.2.7, 6.7.10. A previous declaration may supply
-          // the bound. Keep the dedicated incomplete {} diagnostic below.
-          const bool complete = types.rec(object_type).bound_value != ast::ConstId::none ||
-                                (previous && previous->first_bound);
-          if (kind(pos) != equal || (!internal && !(kind(pos + 1) == l_brace &&
-                                                   (complete || kind(pos + 2) == r_brace))))
+          if (kind(pos) != equal || (!internal && kind(pos + 1) != l_brace))
             return failure(pos, unsupported_declarator);
         }
       }
@@ -503,12 +585,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!ordinary_string_literal(region, pos)) return failure(pos, unsupported_string_array_initializer);
           const auto& units = region.literal(tokens[pos]).units;
           const auto extent = units.size() + 1;
-          if (!declared.first_bound) {
-            if (extent > ast::max_array_bytes(target, compatibility))
-              return failure(pos, object_array_bound_too_large);
-            declared.type = types.array(types.rec(canonical).inner, extent);
-            declared.first_bound = name_token;
-          }
+          if (!declared.first_bound && extent > ast::max_array_bytes(target, compatibility))
+            return failure(pos, object_array_bound_too_large);
+          infer_extent(declared, name_token, extent);
           const auto destination = types.rec(declared.type);
           const auto copied = sema::string_initializer_count(extent, destination.bound, sema::StringTerminator::if_room);
           if (!copied) return failure(pos, string_array_too_short);
@@ -536,7 +615,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // zero-fill storage as a tentative array of the composite type.
           declared.initializer = FileScopeIntInitializer{name_token, ast::ConstId::none};
         } else if (array) {
-          const auto value = static_array_list(in.canonical(declared.type), declared.linkage, pos);
+          const auto value = static_array_list(declared, name_token, pos);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         } else if (kind(pos) == l_brace) {
@@ -549,7 +628,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           pos = constant_expression_end(region, initializer);
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
           if (pos - initializer > ast::max_node_index / 8) return failure(initializer, unsupported_object_initializer);
-          auto value = static_integer(canonical, initializer, pos);
+          // N3096 §§6.2.1/7, 6.5.3.4, 6.6. Unlike a bound, the
+          // initializer sees the completed declarator, including its own
+          // type in sizeof. Evaluated object reads still fail the ICE check.
+          auto value = evaluate_integer(canonical, initializer, pos, file_scope);
           if (!value) {
             auto& error = value.error();
             if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
@@ -655,8 +737,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         static_locals.emplace_back(index, token);
         const auto origin = ast::mix(owner, in.types.fp(type));
         auto record = sema::static_local_record(local, type, entity, ordinals[local]++, ast::LangLinkage::c, origin);
-        if (bind_block_static) return (*bind_block_static)(std::move(record));
-        return sema::Entities(in, types).identity(record);
+        return register_entity(std::move(record));
       };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
@@ -713,6 +794,13 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_declarator: return "unsupported C declarator";
       case expected_typedef_name: return "expected a C typedef name";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
+      case unsupported_array_typedef_element: return "C array typedef currently requires an ordinary integer element type";
+      case expected_array_typedef_bound: return "C array typedef currently requires a written fixed bound";
+      case expected_array_typedef_close_bracket: return "expected ']' after C array typedef bound";
+      case unsupported_array_typedef_bound: return "C array typedef bound needs a supported integer constant expression";
+      case undeclared_array_typedef_bound_name: return "use of an undeclared name in a C array typedef bound";
+      case nonpositive_array_typedef_bound: return "C array typedef bound must be positive";
+      case array_typedef_bound_too_large: return "C array typedef bound exceeds the target object-size limit";
       case conflicting_typedef_type: return "conflicting types for C typedef";
       case ordinary_name_conflict: return "C typedef and function use the same name";
       case expected_object_declarator: return "expected a C object declarator after comma";
@@ -723,7 +811,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_mixed_object_linkage:
         return "mixed internal and external linkage for a C object is unsupported";
       case incompatible_object_type: return "incompatible declarations of C object";
-      case unsupported_object_array_bound: return "C object arrays currently require one integer literal bound";
+      case unsupported_object_array_bound: return "C object array bound requires a supported integer constant expression";
       case incomplete_internal_tentative_array:
         return "C static const array tentative definition requires a complete type";
       case omitted_static_const_array_bound: return "C static const array currently requires a written bound";
@@ -801,7 +889,6 @@ std::string describe(const TranslationUnitFailure& failure) {
       case self_initializer: return "reading a C object in its own initializer is unsupported";
       case value_in_void_return: return "a void C function cannot return a value";
       case missing_local_initializer: return "expected an initializer for this C local";
-      case unsupported_static_array_type: return "C block static array currently requires const unsigned int elements";
       case expected_static_array_bound:
         return "C block static array requires an explicit integer constant bound" +
                (body.detail.empty() ? std::string{} : ": " + body.detail);
@@ -809,7 +896,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonpositive_static_array_bound: return "C block static array bound must be positive";
       case static_array_bound_too_large: return "C block static array bound exceeds the target object size limit";
       case dense_static_array_initializer_too_large: return "C block static array initializer exceeds the dense storage limit";
-      case expected_static_array_initializer: return "C block static array currently requires a braced initializer";
+      case expected_static_array_initializer: return "C block static array initializer currently requires a braced list of integer constants";
       case excess_static_array_initializer_elements: return "excess elements in C block static array initializer";
       case nonconstant_static_array_initializer:
         return "C block static array requires integer constant initializer elements" +
@@ -878,8 +965,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "C += requires an arithmetic right operand for a bool destination";
     if (*problem == IntExpressionProblem::invalid_pointer_order)
       return "C relational comparison requires pointers to compatible object types";
-    if (*problem == IntExpressionProblem::nonzero_pointer_comparison)
-      return "nonzero C integer literal is not a null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_pointer_equality_operand)
+      return "C pointer equality requires a pointer or a null pointer constant";
     if (*problem == IntExpressionProblem::invalid_update_target)
       return "C increment or decrement requires a supported modifiable integer or object pointer";
     if (*problem == IntExpressionProblem::invalid_pointer_compound)
@@ -897,7 +984,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)
       return "C sizeof currently supports integers, object pointers and fixed array expressions";
     if (*problem == IntExpressionProblem::unsupported_body_int_cast_type)
-      return "C casts currently support integers and zero cast to void *";
+      return "C casts currently support integers, discarded values and zero cast to void *";
     if (*problem == IntExpressionProblem::expected_conditional_colon)
       return "expected ':' after the middle operand of C '?:'";
     if (*problem == IntExpressionProblem::nested_too_deeply) return "C expression nested too deeply";

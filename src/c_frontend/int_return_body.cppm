@@ -16,7 +16,6 @@ enum class IntReturnBodyProblem {
   body_too_large,
   unsupported_function_type,
   unsupported_parameter_type,
-  unnamed_parameter,
   unsupported_local_declarator,
   duplicate_local_name,
   missing_local_initializer,
@@ -27,7 +26,6 @@ enum class IntReturnBodyProblem {
   negative_array_designator,
   array_designator_out_of_bounds,
   nonconstant_static_initializer,
-  unsupported_static_array_type,
   expected_static_array_bound,
   expected_static_array_bound_close,
   nonpositive_static_array_bound,
@@ -89,6 +87,12 @@ struct IntReturnBodyError {
 // Charge two dense handle sequences and any target bytes not already
 // accounted for by the declaration. Check before collecting the prefix.
 bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 image_bytes_per_element);
+
+// Check a typed integer constant before conversion to size_t.
+enum class ArrayBoundProblem { nonpositive, too_large };
+std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
+    const ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+    ast::ConstId bound, ast::u64 element_bytes);
 
 // Complete a checked positional prefix with typed zeros after list validation.
 ast::ConstId complete_static_integer_array(ast::Interners& in, const ast::Target& target, ast::QualType type,

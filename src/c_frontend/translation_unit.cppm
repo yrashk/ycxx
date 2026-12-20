@@ -48,6 +48,13 @@ enum class TranslationUnitProblem {
   missing_internal_function_definition,
   expected_typedef_name,
   unsupported_typedef_declarator,
+  unsupported_array_typedef_element,
+  expected_array_typedef_bound,
+  expected_array_typedef_close_bracket,
+  unsupported_array_typedef_bound,
+  undeclared_array_typedef_bound_name,
+  nonpositive_array_typedef_bound,
+  array_typedef_bound_too_large,
   conflicting_typedef_type,
   ordinary_name_conflict,
   expected_assertion_open_paren,
@@ -110,11 +117,19 @@ struct FileScopeIntObject {
   ast::u32 first_token;
   std::optional<ast::u32> first_tentative;
   std::optional<FileScopeIntInitializer> initializer;
-  // Identifier of the first declaration that supplied a written bound.
+  // Identifier of the first declaration that supplied an explicit or inferred bound.
   std::optional<ast::u32> first_bound = std::nullopt;
 };
 
+struct FileScopeArrayAlias {
+  ast::NameId name;
+  ast::QualType type;
+  ast::EntityId entity;
+  ast::u32 first_token;
+};
+
 struct FileScopeDeclarations {
+  std::vector<FileScopeArrayAlias> array_aliases;
   std::vector<FileScopeFunction> functions;
   std::vector<FileScopeIntObject> objects;
   // TU token and semantic node for each checked assertion declaration.
@@ -128,7 +143,7 @@ using BindFileFunction = std::function_ref<ast::EntityId(ast::NameId, const Func
 // Bind the object with its canonical type and resolved linkage before body analysis.
 using BindFileIntObject = std::function_ref<ast::EntityId(ast::NameId, ast::QualType, ast::Linkage)>;
 
-using BindBlockStatic = std::function_ref<ast::EntityId(sema::EntityRec)>;
+using BindEntity = std::function_ref<ast::EntityId(sema::EntityRec)>;
 
 // The supported entry signature is common to hosted and native startup.
 bool supported_main_signature(ast::Interners& in, const ast::TFunction& function);
@@ -141,7 +156,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
     std::optional<BindFileFunction> bind = std::nullopt, bool hosted = false,
     std::optional<BindFileIntObject> bind_object = std::nullopt,
-    std::optional<BindBlockStatic> bind_block_static = std::nullopt);
+    std::optional<BindEntity> bind_entity = std::nullopt);
 
 std::string describe(const TranslationUnitFailure& failure);
 
