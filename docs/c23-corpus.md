@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 927 C23 cases under `tests/own/c23`
-(13 preprocessing, 60 acceptance, 452 rejection and 402 execution) and 107
+The [standalone runner][#3502] discovers 939 C23 cases under `tests/own/c23`
+(13 preprocessing, 60 acceptance, 458 rejection and 408 execution) and 109
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 925 distinct fixtures to 99 clause entries. These include
-923 standalone C cases and two multi-source directories,
+The inventory maps 937 distinct fixtures to 99 clause entries. These include
+935 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -364,6 +364,16 @@ with function and typedef names. C++ controls check size and qualification
 (N3096 §§6.2.2–3, 6.2.7, 6.3.2.1, 6.5.3.4, 6.7, 6.7.6.1–2 and 6.9.2,
 N3220 §§6.2.2–3, 6.2.7, 6.3.2.1, 6.5.4.4, 6.7.1, 6.7.7.2–3 and 6.9.3,
 C++ [expr.sizeof] and [basic.link]).
+
+The [multidimensional array fixtures](../tests/own/c23/matrix) check
+row stride, reversed subscripts, writes through a row passed to a function
+and unevaluated indices in `sizeof`. Nested lists check empty and partial
+rows, three-dimensional layout and calls in either order. Rejections cover
+zero dimensions, excess initializers, row assignment, subtraction of
+incompatible row pointers and passing a whole matrix as an integer pointer.
+C++ controls check stride and array conversion (N3096 §§6.3.2.1, 6.5.2.1,
+6.5.3.4, 6.5.6, 6.5.16, 6.7.6.2 and 6.7.10, N3220 §§6.3.2.1, 6.5.3.2,
+6.5.4.4, 6.5.7, 6.5.17.1, 6.7.7.3 and 6.7.11, C++ [expr.add] and [conv.array]).
 
 The [automatic pointer array fixtures](../tests/own/c23/pointer-arrays)
 check positional and designated initializers, inferred bounds, empty and

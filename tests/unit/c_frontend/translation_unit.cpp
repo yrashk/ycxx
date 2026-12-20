@@ -3473,6 +3473,132 @@ void automatic_array_designators() {
   reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
 }
 
+// N3096 §§6.3.2.1, 6.5.2.1, 6.5.3.4, 6.7.6.2 and 6.7.10.
+// Each subscript decays just its own array and designates one element.
+void automatic_matrix_objects() {
+  constexpr auto file = "/c23-unit/matrix.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "int f(int i, int j) { int m[4][1+2] = {{11, 12}, {}, {31}, }; return m[i++][j++]; }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+  if (unit && unit->functions.size() == 1 && unit->functions.front().definition) {
+    const auto& fn = *unit->functions.front().definition;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto row = ast::array_of(in, target, integer, ast::int_value(in, target, target.size_type, 3));
+    const auto matrix = ast::array_of(in, target, row, ast::int_value(in, target, target.size_type, 4));
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 3 && slots[2].type == matrix, text);
+    if (slots.size() == 3) {
+      const auto init = in.ast.get<ast::LocalVar>(slots[2].decl).init;
+      const auto list = in.ast.get<ast::InitList>(init.id);
+      const auto rows = in.ast.children(list.elems);
+      const auto base = fn.begin + 1 + init.at;
+      check(list.info.type == matrix && rows.size() == 4 && input.region.site(base).offset == text.find("{{"), text);
+      if (rows.size() == 4) {
+        constexpr std::array markers{"{11", "{}", "{31"};
+        constexpr std::array expected{11, 12, 0, 0, 0, 0, 31, 0, 0};
+        for (unsigned i = 0; i < markers.size(); ++i) {
+          const auto at = base + rows[i].at;
+          const auto start = text.find(markers[i]);
+          check(in.ast.is<ast::InitList>(rows[i].id), text);
+          if (!in.ast.is<ast::InitList>(rows[i].id)) continue;
+          const auto nested = in.ast.get<ast::InitList>(rows[i].id);
+          const auto cells = in.ast.children(nested.elems);
+          check(nested.info.type == row && cells.size() == 3 && input.region.site(at).offset == start, text);
+          if (cells.size() != 3) continue;
+          for (unsigned j = 0; j < cells.size(); ++j) {
+            const auto value = expected[3 * i + j];
+            const auto offset = input.region.site(at + cells[j].at).offset;
+            if (value) {
+              check(in.ast.get<ast::Literal>(cells[j].id).value == ast::int_value(in, target, integer, value) &&
+                    offset == text.find(std::to_string(value), start), text);
+            } else {
+              check(in.ast.get<ast::ValueInit>(cells[j].id).info.type == integer &&
+                    offset == text.find('}', start), "fill each row at its own closing brace");
+            }
+          }
+        }
+        check(in.ast.is<ast::ValueInit>(rows[3].id) && in.ast.get<ast::ValueInit>(rows[3].id).info.type == row &&
+              input.region.site(base + rows[3].at).offset == text.find("};"), "the outer brace fills the last row");
+      }
+    }
+
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, fn));
+    check(read.info.type == integer && read.conversion == ast::ConversionKind::lvalue_to_rvalue, text);
+    const auto begin = fn.begin + stmts.back().at + 1;
+    const auto subscript = [&](ast::NodeId id, ast::QualType element, unsigned slot, std::string_view marker) {
+      const auto deref = in.ast.get<ast::Unary>(id);
+      const auto add = in.ast.get<ast::Binary>(deref.operand.id);
+      const auto decay = in.ast.get<ast::ImplicitConversion>(add.lhs.id);
+      const auto step = in.ast.get<ast::Unary>(add.rhs.id);
+      check(deref.op == ast::UnaryOp::deref && deref.info.type == element &&
+            deref.info.category == ast::ValueCategory::lvalue && add.op == ast::BinaryOp::add &&
+            add.info.type == ast::pointer_to(in, element) && decay.info.type == add.info.type &&
+            decay.conversion == ast::ConversionKind::array_to_pointer && add.lhs.at == 0, text);
+      check(step.op == ast::UnaryOp::post_inc && in.ast.get<ast::LocalRef>(step.operand.id).local == slot &&
+            input.region.site(begin + deref.operand.at + add.rhs.at).offset == text.find(marker),
+            "each index update is one operand of its own unsequenced pointer addition");
+      return decay.operand.id;
+    };
+    const auto selected = subscript(read.operand.id, integer, 1, "j++");
+    const auto object = subscript(selected, row, 0, "i++");
+    check(in.ast.get<ast::LocalRef>(object).local == 2 && in.ast.width(selected) == 5, text);
+  }
+
+  for (const auto& [expression, bytes] : std::array{
+           std::pair{"sizeof m", 12}, std::pair{"sizeof m[1]", 6},
+           std::pair{"sizeof *m", 6}, std::pair{"sizeof m[0][1]", 2}}) {
+    const auto code = std::format("unsigned long f(void) {{ short m[2][3]; return {}; }}", expression);
+    const auto tokens = pp::preprocess(code, file);
+    const auto result = analyze(tokens.region);
+    check(tokens.diags.empty() && result && result->functions.size() == 1 &&
+          result->functions.front().definition, code);
+    if (!result || result->functions.size() != 1 || !result->functions.front().definition) continue;
+    const auto& fn = *result->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto value = returned_expression(in, fn);
+    check(slots.size() == 1 && (slots.front().flags & ast::local_flag::indeterminate) &&
+          in.ast.get<ast::LocalVar>(slots.front().decl).init.id == ast::NodeId::none &&
+          in.ast.get<ast::Literal>(value).value == ast::int_value(in, target, target.size_type, bytes), code);
+  }
+
+  using enum c23::IntReturnBodyProblem;
+  const auto reject = [&](std::string_view decl, std::string_view marker, c23::IntReturnBodyProblem reason) {
+    const auto code = std::format("void f(void) {{ {} }}", decl);
+    const auto tokens = pp::preprocess(code, file);
+    const auto result = analyze(tokens.region);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(tokens.diags.empty() && error && has_return_problem(*error, reason) && result.error().at.item == item &&
+          tokens.region.site(result.error().at.offset).offset == code.rfind(marker), code);
+  };
+  std::string dimensions;
+  for (unsigned i = 0; i < 32; ++i) dimensions += "[1]";
+  for (const auto& decl : {std::string{"int m[64][64];"}, "int m" + dimensions + ";",
+                           std::string{"int m[2][2][2] = {{{1, 2}, {}}, {{3}}}; m[1][1][0] = 4;"},
+                           std::string{"int m[2][3] = {}; int *row = m[1]; *row = 4;"}}) {
+    const auto tokens = pp::preprocess("void f(void) { " + decl + " }", file);
+    check(tokens.diags.empty() && analyze(tokens.region), decl);
+  }
+  reject("int m" + dimensions + "[1];", "[1]", unsupported_local_declarator);
+  reject("int m[65][64];", "64", unsupported_local_declarator);
+  reject("int a[1], m[64][64];", "64", unsupported_local_declarator);
+  reject("int m[][2] = {{1,2}};", "[2]", unsupported_local_declarator);
+  reject("const int m[2][3];", "[3]", unsupported_local_declarator);
+  reject("int m[2][3] = {1, 2};", "1,", unsupported_local_initializer);
+  reject("int m[2][1] = {{1, 2}};", "2}", unsupported_local_initializer);
+  reject("int m[1][2] = {{1}, {2}};", "{2}", unsupported_local_initializer);
+  reject("int m[2][3]; int *p = m;", "m;", unsupported_local_initializer);
+}
+
 // N3096 §§6.2.1, 6.5.3.4, 6.6 and 6.7.6.2. The bound sees the
 // outer typedef. The initializer and following declarators see the array.
 void computed_automatic_array_bounds() {
@@ -4647,6 +4773,7 @@ int main() {
   for_storage_declarations();
   static_table_initializers();
   automatic_array_designators();
+  automatic_matrix_objects();
   computed_automatic_array_bounds();
   automatic_array_aliases();
   fixed_array_typedefs();

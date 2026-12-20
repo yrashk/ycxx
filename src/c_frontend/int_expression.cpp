@@ -602,12 +602,25 @@ private:
 
   // N3096 §6.3.2.1. Preserve the source-point type for sizeof even
   // when the pointer to the first element has a known, complete type.
-  Expression array_identifier(ast::NodeId object, ast::QualType type) {
+  IntExpression array_decay(ast::NodeId object, ast::QualType type) {
     const auto value = ast::adjust_parameter(in_, type);
-    if (!admitted_call_pointer(in_, value)) return failure(IntExpressionProblem::unsupported_identifier_operand);
+    const auto conversion = ast::builtin_conversion(object, ast::ConversionKind::array_to_pointer, value);
+    return {builder_.add(conversion, builder_.width(object)), value, ast::ValueCategory::prvalue, type};
+  }
+
+  Expression array_identifier(ast::NodeId object, ast::QualType type) {
+    // A fixed matrix decays to a pointer to its first row. Array cv
+    // resides on the leaf, so only admit unqualified integer matrices.
+    const sema::Types types(in_, target_);
+    const auto element = types.rec(type).inner;
+    if (ast::is_array(in_, element)) {
+      if (!admitted_integer_value(in_, types.innermost_array_element(element)))
+        return failure(IntExpressionProblem::unsupported_identifier_operand);
+    } else if (!admitted_scalar_object(in_, element)) {
+      return failure(IntExpressionProblem::unsupported_identifier_operand);
+    }
     ++pos_;
-    const auto node = builder_.add(ast::builtin_conversion(object, ast::ConversionKind::array_to_pointer, value), 1);
-    return IntExpression{node, value, ast::ValueCategory::prvalue, type};
+    return array_decay(object, type);
   }
 
   Expression primary(u32& depth) {
@@ -789,6 +802,8 @@ private:
     const auto element = ast::pointee_of(in_, address.type);
     const ast::ExprInfo info{element, ast::ValueCategory::lvalue, 0};
     const auto node = builder_.add(ast::Unary{info, ast::UnaryOp::deref, {address.node, offset}}, pos_ - begin);
+    // N3096 §6.5.2.1/3. Each subscript removes one dimension.
+    if (ast::is_array(in_, element)) return array_decay(node, element);
     return {node, element, ast::ValueCategory::lvalue};
   }
 
@@ -848,13 +863,13 @@ private:
   Expression sizeof_value(ast::QualType type, u32 begin, u32 operand_at) {
     using enum IntExpressionProblem;
     const sema::Types types(in_, target_);
-    const auto object = types.rec(type);
-    const bool array = object.kind == sema::TypeKind::array;
-    if (ast::is_void(in_, type) || (array && object.bound_value == ast::ConstId::none))
-      return failure_at(operand_at, incomplete_sizeof_type);
-    auto layout = sema::scalar_placement(target_, array ? types.rec(object.inner) : object);
+    if (ast::is_void(in_, type)) return failure_at(operand_at, incomplete_sizeof_type);
+    auto layout = sema::scalar_placement(target_, types.rec(types.innermost_array_element(type)));
     if (!layout) return failure_at(operand_at, unsupported_sizeof_operand);
-    if (array) {
+    // Scalar arrays have no inter-element padding. Fold the checked
+    // extents, preserving the source-point bound of the outermost array.
+    for (auto object = types.rec(type); object.kind == sema::TypeKind::array; object = types.rec(object.inner)) {
+      if (object.bound_value == ast::ConstId::none) return failure_at(operand_at, incomplete_sizeof_type);
       layout = ast::array_placed(*layout, object.bound, ast::ptrdiff_max_bytes(target_));
       if (layout->overflow) return failure_at(operand_at, unsupported_sizeof_operand);
     }
