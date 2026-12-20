@@ -919,20 +919,19 @@ private:
         if (!type) return failure_at(type.error().token, unsupported_body_int_cast_type);
         if (!*type) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
         auto destination = in_.canonical(**type);
-        if (ast::is_void(in_, destination) && next < end_ && region_.tokens[next].kind == Tk::star) {
+        if (next < end_ && region_.tokens[next].kind == Tk::star) {
+          if (ast::is_pointer(in_, destination) || ast::is_array(in_, destination))
+            return failure_at(next, unsupported_body_int_cast_type);
           ++next;
           destination = pointer_after_star(in_, destination, std::span(region_.tokens).first(end_), next);
-          if (!admitted_call_pointer(in_, destination))
-            return failure_at(pos_ + 1, unsupported_body_int_cast_type);
-          destination = ast::without_cv(destination);
-        } else {
-          const auto base = ast::builtin_of(in_, destination);
-          if (!base || (!ast::is_integral(*base) && *base != ast::Builtin::void_))
-            return failure_at(pos_ + 1, unsupported_body_int_cast_type);
-          // The cast does not produce a qualified lvalue
-          // (N3096 §§6.3.2.1, 6.5.4). Keep the written extent below.
-          destination = ast::without_cv(destination);
         }
+        const auto base = ast::builtin_of(in_, destination);
+        if (!(base && (ast::is_integral(*base) || *base == ast::Builtin::void_)) &&
+            !admitted_call_pointer(in_, destination))
+          return failure_at(pos_ + 1, unsupported_body_int_cast_type);
+        // The cast does not produce a qualified lvalue (N3096 §§6.3.2.1,
+        // 6.5.4). Preserve pointee qualifiers and the written extent.
+        destination = ast::without_cv(destination);
         if (next == end_ || region_.tokens[next].kind != Tk::r_paren) {
           if (next < end_ && (region_.tokens[next].kind == Tk::star || region_.tokens[next].kind == Tk::l_square))
             return failure_at(next, unsupported_body_int_cast_type);
@@ -1002,9 +1001,12 @@ private:
         // qualifiers. Only integer constant zero cast to unqualified void *
         // remains a null pointer constant for a subsequent conversion.
         if (ast::is_pointer(in_, operand->type)) {
+          if (!matching_pointees(ast::pointee_of(in_, operand->type), ast::pointee_of(in_, type)))
+            return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
           operand = IntExpression{convert_pointer(*operand, type, operand_at - at), type};
         } else if (auto converted = null_pointer(*operand, type, operand_at - at)) {
-          if (admitted_integer_value(in_, operand->type) && ast::cv_of(ast::pointee_of(in_, type)) == ast::Cv::none)
+          if (admitted_integer_value(in_, operand->type) &&
+              ast::pointee_of(in_, type) == ast::builtin(in_, ast::Builtin::void_))
             converted->constant_token = at;
           operand = *converted;
         } else if (operand->constant_token) {
@@ -1030,7 +1032,8 @@ private:
         continue;
       }
       if (pointer && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
-        return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
+        return failure_at(operand_at, cast ? IntExpressionProblem::unsupported_body_int_cast_type
+                                           : IntExpressionProblem::unsupported_identifier_operand);
       if (cast) {
         const auto type = casts.back().type;
         casts.pop_back();

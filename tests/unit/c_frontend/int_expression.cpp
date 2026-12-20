@@ -537,7 +537,7 @@ int main() {
   expect_failure("sizeof(int[3])", IntExpressionProblem::unsupported_sizeof_operand, 3);
   expect_failure("(int)", IntExpressionProblem::expected_expression, 3);
   expect_failure("(unsigned short 7", IntExpressionProblem::expected_close_paren, 3);
-  expect_failure("(int *) 7", IntExpressionProblem::unsupported_body_int_cast_type, 2);
+  expect_failure("(int *) 7", IntExpressionProblem::nonzero_null_pointer_cast, 4);
   expect_failure("(unsigned signed) 7", IntExpressionProblem::unsupported_body_int_cast_type, 2);
   expect_failure("(double) 7", IntExpressionProblem::unsupported_body_int_cast_type, 1);
   expect_failure("2+", IntExpressionProblem::expected_expression, 2);

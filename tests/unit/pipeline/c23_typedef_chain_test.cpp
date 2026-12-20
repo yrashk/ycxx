@@ -145,11 +145,42 @@ void edit_cast_header() {
   header(warm, "typedef int *Total;\n");
   const auto& invalid = warm.get<pl::TuFront>(consumer);
   check(invalid.has_errors() && invalid.messages.size() == 1 &&
-        invalid.messages.front().where.ends_with("cast.c:2:30") &&
-        invalid.messages.front().text == "C casts currently support integers, discarded values and zero cast to void *" &&
-        !object_bytes(warm), "a pointer alias diagnoses the use in the body and invalidates the old object");
+        invalid.messages.front().where.ends_with("cast.c:2:36") &&
+        invalid.messages.front().text == "unsupported C cast between these types" &&
+        !object_bytes(warm), "a nonconstant integer cannot yet be cast to the pointer alias");
   header(warm, byte);
   check(initial && object_bytes(warm) == initial, "repairing the typedef restores the initial conversion");
+}
+
+// N3096 §§6.3.2.3, 6.5.4 and 6.7.7 (#4259). A header edit changes
+// only the cast destination. The dereference must use the new load width.
+void edit_pointer_cast_header() {
+  constexpr auto path = "/c23-alias/load.c";
+  constexpr auto root = "#include \"number.h\"\nint load(void *opaque) { return *(Total)opaque; }\n";
+  constexpr auto word = "typedef int *Total;\n";
+  constexpr auto byte = "typedef const unsigned char *Total;\n";
+  pl::Session warm;
+  source(warm, consumer, path, root);
+  header(warm, word);
+  const auto original = object_bytes(warm);
+  check(original && return_type(warm) == ast::Builtin::int_, "dereference an int pointer cast from void *");
+  header(warm, byte);
+  const auto narrow = object_bytes(warm);
+  pl::Session cold;
+  source(cold, consumer, path, root);
+  header(cold, byte);
+  check(original && narrow && original != narrow && object_bytes(cold) == narrow &&
+        return_type(warm) == ast::Builtin::int_,
+        "changing the pointed-to type changes the native load and reproduces the cold object");
+
+  header(warm, "typedef int Total;\n");
+  const auto& invalid = warm.get<pl::TuFront>(consumer);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().offset == std::string_view(root).rfind("opaque") &&
+        invalid.messages.front().text == "unsupported C cast between these types" && !object_bytes(warm),
+        "changing the alias to an integer diagnoses the unsupported pointer conversion at its operand");
+  header(warm, word);
+  check(original && object_bytes(warm) == original, "restoring the pointer typedef recovers the original load");
 }
 
 // N3096 §6.5.4 and [expr.cast]. Compare within each language so the
@@ -258,6 +289,7 @@ int main() {
   edit_header();
   edit_sizeof_header();
   edit_cast_header();
+  edit_pointer_cast_header();
   equivalent_casts();
   edit_pointer_header();
   edit_narrow_prototype();

@@ -963,7 +963,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::invalid_assignment_target)
       return "C assignment requires a supported modifiable integer or pointer lvalue";
     if (*problem == IntExpressionProblem::nonzero_null_pointer_cast)
-      return "C void pointer casts currently require a zero integer literal";
+      return "unsupported C cast from a nonzero integer to a pointer";
     if (*problem == IntExpressionProblem::nonzero_pointer_assignment)
       return "nonzero C integer literal does not convert implicitly to a pointer";
     if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
@@ -973,7 +973,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)
       return "C sizeof currently supports integers, object pointers and fixed array expressions";
     if (*problem == IntExpressionProblem::unsupported_body_int_cast_type)
-      return "C casts currently support integers, discarded values and zero cast to void *";
+      return "unsupported C cast between these types";
     if (*problem == IntExpressionProblem::expected_conditional_colon)
       return "expected ':' after the middle operand of C '?:'";
     if (*problem == IntExpressionProblem::nested_too_deeply) return "C expression nested too deeply";
