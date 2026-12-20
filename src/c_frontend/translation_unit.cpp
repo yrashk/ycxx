@@ -597,14 +597,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             ++pos;
           }
           if (!declarator_end(pos)) return failure(pos, unsupported_string_array_initializer);
-          // Named storage is independent of the string object. The shared
-          // aggregate completion supplies the terminator (if any) and padding.
-          sema::Values values(in, types);
-          const auto element = ast::without_cv(destination.inner);
-          std::vector<ast::ConstId> bytes;
-          bytes.reserve(destination.bound);
-          for (auto unit : units) bytes.push_back(values.integer(element, unit));
-          const auto value = complete_static_integer_array(in, target, declared.type, bytes);
+          const auto value = static_string_array(in, target, declared.type, units);
           declared.initializer = FileScopeIntInitializer{name_token, value};
         } else if (writable_array && kind(pos) == l_brace && kind(pos + 1) == r_brace) {
           // N3096 §6.7.10/4,11 and N3220 §6.7.11. The composite type
@@ -888,7 +881,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonpositive_static_array_bound: return "C block static array bound must be positive";
       case static_array_bound_too_large: return "C block static array bound exceeds the target object size limit";
       case dense_static_array_initializer_too_large: return "C block static array initializer exceeds the dense storage limit";
-      case expected_static_array_initializer: return "C block static array initializer currently requires a braced list of integer constants";
+      case expected_static_array_initializer: return "expected a braced integer list or compatible ordinary string for C block static array";
       case excess_static_array_initializer_elements: return "excess elements in C block static array initializer";
       case nonconstant_static_array_initializer:
         return "C block static array requires integer constant initializer elements" +

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 753 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 367 rejection and 315 execution) and 70
+The [standalone runner][#3502] discovers 761 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 371 rejection and 319 execution) and 72
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 751 distinct fixtures to 98 clause entries. These include
-749 standalone C cases and two multi-source directories,
+The inventory maps 759 distinct fixtures to 98 clause entries. These include
+757 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -333,6 +333,14 @@ empty and positional lists, tentative definitions, excess values, short
 bounds and incompatible strings. C++ controls check writes and the required
 terminator (N3096 §§6.2.2, 6.2.5, 6.2.7, 6.4.5, 6.7.10 and 6.9.2, N3220
 §§6.2.2, 6.2.5, 6.2.7, 6.4.5, 6.7.11 and 6.9.3, C++ [dcl.init.string]).
+
+The [block-scope static string fixtures](../tests/own/c23/static-strings)
+check distinct writable arrays across calls, optional braces, inferred sizes,
+concatenation, embedded zeros, exact fits and padding. High byte checks
+assume eight-bit bytes. Rejections cover short bounds, extra initializers,
+wide strings and writes to const elements. C++ controls check persistence
+and the required terminator (N3096 §§6.2.4, 6.4.5, 6.5.16 and 6.7.10,
+N3220 §§6.2.4, 6.4.5, 6.5.17.1 and 6.7.11, C++ [dcl.init.string]).
 
 The [byte string fixtures](../tests/own/c23/byte-strings) initialize
 automatic `signed char` and `unsigned char` arrays from ordinary strings.

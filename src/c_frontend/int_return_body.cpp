@@ -48,6 +48,19 @@ ast::ConstId complete_static_integer_array(ast::Interners& in, const ast::Target
   return sema::Values(in, types).aggregate(type, elements);
 }
 
+ast::ConstId static_string_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
+                                 std::span<const ast::u32> units) {
+  // N3096 §§6.4.5, 6.7.10. Named storage is independent of the string
+  // object. Completion supplies the terminator (if any) and padding.
+  sema::Types types(in, target);
+  sema::Values values(in, types);
+  const auto element = ast::without_cv(types.rec(type).inner);
+  std::vector<ast::ConstId> bytes;
+  bytes.reserve(types.rec(type).bound);
+  for (auto unit : units) bytes.push_back(values.integer(element, unit));
+  return complete_static_integer_array(in, target, type, bytes);
+}
+
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
@@ -281,6 +294,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (alias_bound) {
       if (!fits(*alias_bound)) return failure(unsupported_local_declarator, name_token);
       count = u32(*alias_bound);
+    } else if (is_static && kind(pos) == r_square) {
+      // Only a string supplies an omitted static bound here. Leave other
+      // forms at the closing bracket until list inference is supported.
+      const auto init = pos + 2;
+      if (kind(pos + 1) != equal || kind(init + (kind(init) == l_brace)) != string_lit)
+        return failure(expected_static_array_bound, pos);
     } else if (is_static) {
       // Check the original constant before conversion to size_t. Static
       // tables store constant handles without per-element InitList edges.
@@ -338,10 +357,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto value_type = ast::without_cv(element);
     std::vector<ast::Child> elements;
     const bool braced = kind(pos) == l_brace;
-    // Static images consume constant elements, never the automatic
-    // string initializer's expression list.
-    if (is_static && (!braced || kind(pos + 1) == string_lit))
-      return failure(expected_static_array_initializer, pos + braced);
     const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
       if (is_static) {
         ++pos;  // Closing brace of a checked positional list.
@@ -377,14 +392,31 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return failure(unsupported_local_initializer, pos);
       const auto& units = region.literal(tokens[pos]).units;
       const auto length = units.size();
-      if (!count && !fits(length + 1)) return failure(unsupported_local_declarator, pos);
+      if (!count && is_static) {
+        const auto extent = length + 1;
+        if (extent > ast::max_array_bytes(target, statics->compatibility))
+          return failure(static_array_bound_too_large, pos);
+        if (!charge_dense_initializer(statics->remaining_table_bytes, extent, 1))
+          return failure(dense_static_array_initializer_too_large, pos);
+        local.type = types.array(element, extent);
+      } else if (!count && !fits(length + 1)) {
+        return failure(unsupported_local_declarator, pos);
+      }
       const auto copied = sema::string_initializer_count(length + 1, count ? count : length + 1,
                                                          sema::StringTerminator::if_room);
       if (!copied) return failure(unsupported_local_initializer, pos);
-      if (*copied > remaining_string_nodes) return failure(body_too_large, pos);
-      remaining_string_nodes -= *copied;
       ++pos;
       while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued)) ++pos;
+      if (is_static) {
+        if (braced) {
+          if (kind(pos) == comma) ++pos;
+          if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
+          ++pos;
+        }
+        return Initializer{.type = local.type, .constant = static_string_array(in, target, local.type, units)};
+      }
+      if (*copied > remaining_string_nodes) return failure(body_too_large, start);
+      remaining_string_nodes -= *copied;
       const auto append = [&](u32 unit) {
         const auto byte = sema::integer_literal_node(in, target, *destination, unit);
         elements.push_back({builder.add(byte, pos - start), start - init});
@@ -394,7 +426,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (braced && kind(pos) == comma) ++pos;
       return finish(start - init);
     }
-    if (!braced) return failure(unsupported_local_initializer, pos);
+    if (!braced) return failure(is_static ? expected_static_array_initializer : unsupported_local_initializer, pos);
     // The next positional clause follows the most recent designator,
     // even when it moves backwards. Keep the high-water mark separately
     // in elements.size() for arrays of unknown bound (N3096 §6.7.10).

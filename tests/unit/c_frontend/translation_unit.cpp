@@ -2091,6 +2091,48 @@ void static_local_arrays() {
       }
     }
   }
+  // N3096 §§6.2.4, 6.4.5 and 6.7.10. The decoded bytes belong to the
+  // static image. Only an exact fit omits the terminating zero.
+  for (const auto& [spelling, kind] : std::array{
+           std::pair{"char", B::char_}, std::pair{"signed char", B::signed_char},
+           std::pair{"unsigned char", B::unsigned_char}}) {
+    for (const bool frozen : {false, true}) {
+      const auto text = std::format(
+          R"(int f(void) {{ static {}{} a[] = "\200\0" "\377", b[3] = {{"\200\0\377"}}, )"
+          R"(c[6] = {{"\200" "\0\377",}}, d[] = {{""}}; {} return sizeof a; }})",
+          frozen ? "const " : "", spelling, frozen ? "" : "a[1] = 2;");
+      const auto input = pp::preprocess(text, file);
+      const auto unit = analyze(input.region);
+      check(input.diags.empty() && unit && unit->objects.empty() && unit->functions.size() == 1 &&
+            unit->functions.front().definition, text);
+      if (!unit || unit->functions.size() != 1 || !unit->functions.front().definition) continue;
+      const auto& fn = *unit->functions.front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      constexpr std::array sizes{4u, 3u, 6u, 1u};
+      constexpr std::array names{"a[]", "b[3]", "c[6]", "d[]"};
+      constexpr std::array bytes{128, 0, 255, 0, 0, 0};
+      const auto element = ast::builtin(in, kind, frozen ? ast::Cv::const_ : ast::Cv::none);
+      check(slots.size() == sizes.size() && fn.static_locals.size() == sizes.size(), text);
+      if (slots.size() != sizes.size() || fn.static_locals.size() != sizes.size()) continue;
+      for (unsigned i = 0; i < sizes.size(); ++i) {
+        const auto [index, token] = fn.static_locals[i];
+        const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, sizes[i]));
+        check(index == i && input.region.site(token).offset == text.find(names[i]) && slots[i].type == type &&
+              slots[i].entity != ast::EntityId::none && in.ast.is<ast::StaticVar>(slots[i].decl), text);
+        if (!in.ast.is<ast::StaticVar>(slots[i].decl)) continue;
+        const auto decl = in.ast.get<ast::StaticVar>(slots[i].decl);
+        const bool aggregate = decl.value != ast::ConstId::none && in.values.is<ast::VAggregate>(decl.value);
+        check(decl.local == i && decl.init.id == ast::NodeId::none && aggregate, text);
+        if (!aggregate) continue;
+        const auto value = in.values.get<ast::VAggregate>(decl.value);
+        const auto elems = in.seqs.elements(value.elems);
+        check(value.type == type && elems.size() == sizes[i], text);
+        if (elems.size() != sizes[i]) continue;
+        for (unsigned j = 0; j < sizes[i]; ++j)
+          check(elems[j] == ast::int_value(in, target, kind, sizes[i] == 1 ? 0 : bytes[j]), text);
+      }
+    }
+  }
   using enum c23::IntReturnBodyProblem;
   const auto reject = [&](std::string_view text, std::string_view marker, c23::IntReturnBodyProblem reason) {
     const auto input = pp::preprocess(text, file);
@@ -2105,8 +2147,12 @@ void static_local_arrays() {
   reject("void f(int n) { static bool a[2] = {1, n}; }", "n}", nonconstant_static_array_initializer);
   reject("void f(void) { static long a[1] = {3, 4}; }", "4", excess_static_array_initializer_elements);
   reject("void f(void) { static int a[2] = {[1]=7}; }", "[1]", nonconstant_static_array_initializer);
-  reject(R"(void f(void) { static char a[2] = "x"; })", "\"x\"", expected_static_array_initializer);
-  reject(R"(void f(void) { static char a[2] = {"x"}; })", "\"x\"", expected_static_array_initializer);
+  reject("void f(void) { static char a[] = {1}; }", "]", expected_static_array_bound);
+  reject("void f(void) { static unsigned char a[]; }", "]", expected_static_array_bound);
+  reject(R"(void f(void) { static char a[2] = {"x\0y"}; })", "\"x", unsupported_local_initializer);
+  reject(R"(void f(void) { static short a[2] = "x"; })", "\"x\"", unsupported_local_initializer);
+  reject(R"(void f(void) { static signed char a[] = L"x"; })", "L\"", unsupported_local_initializer);
+  reject(R"(void f(void) { static const char a[] = "x"; a[0] = 1; })", "[0]", unmodifiable_indexed_target);
   reject("void f(void) { static const int a[2]; a[0] = 1; }", "[0]", unmodifiable_indexed_target);
   reject("typedef int Row[2]; void f(void) { static Row a; }", "a;", unsupported_local_declarator);
 
@@ -2118,6 +2164,15 @@ void static_local_arrays() {
   const auto exact = pp::preprocess(near_limit(available), file);
   check(exact.diags.empty() && analyze(exact.region), "charge the image and both dense sequences for implicit zeros");
   reject(near_limit(available + 1), "3]; }", dense_static_array_initializer_too_large);
+
+  const auto remaining = (ast::u64{1} << 28) - 3 * (target[B::unsigned_char].size + 2 * sizeof(ast::ConstId));
+  const auto inferred = [](ast::u64 bytes) {
+    return std::format(R"(static const unsigned char space[{}]; void f(void) {{ static unsigned char a[] = "ab"; }})",
+                       bytes);
+  };
+  const auto fits = pp::preprocess(inferred(remaining), file);
+  check(fits.diags.empty() && analyze(fits.region), "an inferred string image includes its terminator");
+  reject(inferred(remaining + 1), "\"ab\"", dense_static_array_initializer_too_large);
 }
 
 // N3096 §6.9.2/2,5 and N3220 §6.9.3/2,5. A tentative bound is completed only at the end of the TU.
@@ -5274,7 +5329,7 @@ int main() {
            BadArray{R"(unsigned char a[2] = {"a\0b"};)", R"("a\0b")", unsupported_local_initializer},
            BadArray{R"(unsigned short a[] = "ab";)", R"("ab")", unsupported_local_initializer},
            BadArray{R"(signed char a[] = L"ab";)", R"(L"ab")", unsupported_local_initializer},
-           BadArray{R"(static unsigned char a[3] = "ab";)", R"("ab")", expected_static_array_initializer},
+           BadArray{R"(static unsigned char a[1] = "ab";)", R"("ab")", unsupported_local_initializer},
            BadArray{"char *a = a;", "a", self_initializer},
            BadArray{"char *a = ;", ";", missing_local_initializer},
            BadArray{"int a[0] = {};", "0", unsupported_local_declarator},
