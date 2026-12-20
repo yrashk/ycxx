@@ -2304,6 +2304,67 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
   check(three && inspect(warm, positional, 3) == three, "repair restores the automatic pointer array and call");
 }
 
+// N3096 §§6.3.2.1p3, 6.4.5, 6.5.2.1 and 6.7.10 (#4304).
+// The tokens after the adjacent strings determine whether the initializer
+// supplies the whole array or just one element.
+void string_element_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto header = "/c23-string-element/bytes.h";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-string-element/read.c",
+        "int read_byte(unsigned i) {\n#include \"bytes.h\"\nreturn bytes[0] + sizeof bytes;\n}\n",
+        "read.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text, unsigned extent, bool whole)
+      -> std::optional<ycxx::obj::object> {
+    edit(session, text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || !unit.variables.empty()) return std::nullopt;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto array = ast::array_of(in, target, ast::builtin(in, ast::Builtin::char_),
+                                     ast::int_value(in, target, target.size_type, extent));
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 2 || slots[1].type != array || !in.ast.is<ast::LocalVar>(slots[1].decl))
+      return std::nullopt;
+    const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+    if (!in.ast.is<ast::InitList>(init.id)) return std::nullopt;
+    const auto list = in.ast.get<ast::InitList>(init.id);
+    const auto elems = in.ast.children(list.elems);
+    if (list.info.type != array || elems.size() != extent || in.ast.is<ast::Literal>(elems.front().id) != whole)
+      return std::nullopt;
+    const auto& ir = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!ir.body || !ycxx::ir::verify(*ir.body)) return std::nullopt;
+    return session.get<pl::Tu>({tu}).object;
+  };
+  const std::string whole = "char bytes[] = {\"a\" \"b\",};\n";
+  const std::string indexed = "char bytes[] = {\"a\" \"b\"[i],};\n";
+  const std::string mixed = "char bytes[] = {\"a\" \"b\"[i], 'b', 0};\n";
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto first = inspect(warm, whole, 3, true);
+  const auto same_size = inspect(warm, mixed, 3, false);
+  check(first && same_size && first != same_size,
+        "an unchanged bound cannot hide the new runtime subscript in the first element");
+  const auto one = inspect(warm, indexed, 1, false);
+  check(one && one != same_size && one == inspect(cold, indexed, 1, false),
+        "a single subscript supplies one byte without a terminator in both cold and resident output");
+  const std::string broken = "char bytes[] = {\"a\" \"b\"[missing],};\n";
+  edit(warm, broken);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() &&
+        bad.messages.front().where.ends_with(std::format("bytes.h:1:{}", broken.find("missing") + 1)) &&
+        !warm.get<pl::Tu>({tu}).object, "an undeclared index diagnoses the header token and drops old output");
+  check(first && inspect(warm, whole, 3, true) == first, "repair restores whole-string initialization");
+}
+
 // N3096 §§6.3.2.1, 6.5.2.1, 6.5.3.4, 6.7.6.2 and 6.7.10
 // (#4287). Both the row stride and sizeof depend on the included declaration.
 void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -3480,6 +3541,7 @@ int main() {
       parameter_bound_edits(*target, mode);
       nested_pointer_edits(*target, mode);
       matrix_edits(*target, mode);
+      string_element_edits(*target, mode);
       if_completion_edits(*target, mode);
       array_alias_list_edits(*target, mode);
       nested_file_addresses(*target, mode);

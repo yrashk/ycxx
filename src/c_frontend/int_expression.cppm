@@ -146,7 +146,8 @@ struct IntCallContext {
 };
 
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
-bool ordinary_string_literal(const pp::Region& region, ast::u32 at);
+// One past the full phase-5 run, including continued source tokens.
+std::optional<ast::u32> ordinary_string_end(const pp::Region& region, ast::u32 at);
 // Unqualified integer values shared by parameters, results and scalar locals.
 bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
 // Ordinary integer storage can also carry const, but no volatile accesses.

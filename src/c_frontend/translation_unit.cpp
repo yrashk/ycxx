@@ -136,10 +136,10 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
   const lex::Literal* message = nullptr;
   if (kind(pos) == comma) {
     ++pos;
-    if (!ordinary_string_literal(region, pos)) return fail(pos, unsupported_assertion_message);
+    const auto end = ordinary_string_end(region, pos);
+    if (!end) return fail(pos, unsupported_assertion_message);
     message = &region.literal(region.tokens[pos]);
-    ++pos;
-    while (kind(pos) == string_lit && (region.tokens[pos].flags & lex::tok_flag::continued)) ++pos;
+    pos = *end;
   }
   if (kind(pos) != r_paren) return fail(pos, expected_assertion_close_paren);
   if (kind(++pos) != semi) return fail(pos, expected_assertion_end);
@@ -637,7 +637,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (braced) ++pos;
           // N3096 §§6.4.5, 6.7.10/15. Only an array still incomplete
           // after composition takes its bound from the merged literal.
-          if (!ordinary_string_literal(region, pos)) return failure(pos, unsupported_string_array_initializer);
+          const auto end = ordinary_string_end(region, pos);
+          if (!end) return failure(pos, unsupported_string_array_initializer);
           const auto& units = region.literal(tokens[pos]).units;
           const auto extent = units.size() + 1;
           if (!declared.first_bound && extent > ast::max_array_bytes(target, compatibility))
@@ -649,7 +650,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!copied) return failure(pos, string_array_too_short);
           if (!charge_dense_initializer(remaining_table_bytes, destination.bound, bytes))
             return failure(pos, dense_array_initializer_too_large);
-          do { ++pos; } while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued));
+          pos = *end;
           if (braced) {
             if (kind(pos) == comma) ++pos;
             if (kind(pos) != r_brace) return failure(pos, unsupported_string_array_initializer);
