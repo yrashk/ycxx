@@ -601,6 +601,8 @@ void direct_call_statements() {
     constexpr std::string_view discarded =
         "int take(int); void f(void) { take(_Generic(1, int: 2, signed int: 3)); }";
     reject(discarded, c23::IntExpressionProblem::duplicate_generic_type, discarded.find("signed"));
+    constexpr std::string_view arms = "void check(int *p) {\n    1 ? p : 1;\n}";
+    reject(arms, c23::IntExpressionProblem::invalid_pointer_conditional, arms.find('?'));
     constexpr std::string_view frozen = "int f(const unsigned short n) { return n=1; }";
     reject(frozen, c23::IntExpressionProblem::invalid_assignment_target, frozen.find('='));
     constexpr std::string_view arity = "bool check(bool); int f(void) { return check(); }";
@@ -1125,6 +1127,8 @@ void direct_call_statements() {
   {
     constexpr std::string_view text = "int inspect(int *); int f(int n) { return inspect(n - n); }";
     reject(text, pointer_argument_requires_address, text.find("n - n"));
+    constexpr std::string_view choice = "int *choose(int pick, int *p, int n) {\n    return pick ? p : n - n;\n}";
+    reject(choice, c23::IntExpressionProblem::invalid_pointer_conditional, choice.find('?'));
   }
   // N3096 §§6.3.2.3, 6.5.4, 6.5.9, 6.5.16.1 and 6.7.10.
   // An explicit void-pointer cast is part of the written null constant.
@@ -1219,13 +1223,17 @@ void direct_call_statements() {
     reject(text, unsupported_prototype, text.rfind("inspect"));
   for (const std::string_view text : {"int f(int *p) { return p == (1U); }",
                                       "int f(int *p) { return 1 != p; }"})
-    reject(text, c23::IntExpressionProblem::nonzero_pointer_comparison, text.find('1'));
+    reject(text, c23::IntExpressionProblem::invalid_pointer_equality_operand, text.find('1'));
+  {
+    constexpr std::string_view computed = "int check(int *p) {\n    return p == 2 * 3 - 5;\n}";
+    reject(computed, c23::IntExpressionProblem::invalid_pointer_equality_operand, computed.find('2'));
+  }
   for (const std::string_view text : {"int f(int *p, int n) { return p == n; }",
                                       "int f(int *p, int n) { return n != p; }"})
-    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.rfind('n'));
+    reject(text, c23::IntExpressionProblem::invalid_pointer_equality_operand, text.rfind('n'));
   for (const std::string_view text : {"int f(int *p, int n) { return p == 0+n; }",
                                       "int f(int *p, int n) { return 0+n != p; }"})
-    reject(text, c23::IntExpressionProblem::unsupported_identifier_operand, text.find('0'));
+    reject(text, c23::IntExpressionProblem::invalid_pointer_equality_operand, text.find('0'));
   {
     constexpr std::string_view text = "int f(void) { return nullptr; }";
     reject(text, c23::IntExpressionProblem::unsupported_literal_type, text.find("nullptr"));
@@ -1495,18 +1503,22 @@ void sizeof_typedef_names() {
   }
 
   using enum c23::IntExpressionProblem;
-  const auto reject = [&](std::string_view source, std::string_view token, c23::IntExpressionProblem expected) {
+  const auto reject = [&](std::string_view source, std::string_view token, c23::IntExpressionProblem expected,
+                          std::string_view anchor = "sizeof") {
     const auto invalid = pp::preprocess(session, source, file);
     const auto rejected = analyze(invalid.region);
     const auto* problem = rejected ? nullptr : std::get_if<c23::IntReturnBodyError>(&rejected.error().failure);
     check(invalid.diags.empty() && problem && has_return_problem(*problem, expected) &&
           rejected.error().at.offset < invalid.region.tokens.size() &&
           invalid.region.spelling(invalid.region.tokens[rejected.error().at.offset]) == token &&
-          invalid.region.locs[rejected.error().at.offset].offset == source.find(token, source.find("sizeof")), source);
+          invalid.region.locs[rejected.error().at.offset].offset == source.find(token, source.find(anchor) + anchor.size()), source);
   };
   reject("int probe(void) { return sizeof(Later); } typedef long Later;", "Later", unresolved_identifier);
   reject("typedef long Capacity; int probe(void) { return sizeof Capacity; }", "Capacity", unresolved_identifier);
-  reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", "Capacity", unresolved_identifier);
+  // N3096 §6.5.4. (Capacity) starts a cast. The outer closing
+  // parenthesis is where its required operand is missing.
+  reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", ")", expected_expression,
+         "sizeof((Capacity)");
   reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
@@ -4575,6 +4587,9 @@ int main() {
       }
     }
   }
+  auto pointer_config = config;
+  pointer_config.standard = lex::SourceStandard::c23;
+  pp::Session pointer_session(host, pointer_config);
   for (const auto text : {
            "int f(int *p) { if (p) return 1; return 0; }",
            "int f(const void *p, int *q) { return _Generic(p && q, int: 1) + _Generic(q || p, int: 2); }",
@@ -4597,7 +4612,7 @@ int main() {
            "int f(int n) { for (n |= 1; n; n /= 2) n &= 15; return n; }",
            "void use(void *); void f(unsigned int *p) { use(p); }",
            "void use(unsigned int *); void f(void *p) { use(p); }"}) {
-    const auto input = pp::preprocess(session, text, "/c23-unit/unsigned-pointer.c");
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/unsigned-pointer.c");
     const auto tu = analyze(input.region, owner);
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
@@ -5776,8 +5791,14 @@ int main() {
       "int f(void) { if (1) { int x = 1; } else { return x; } return 0; }", "x", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(void) { { return 1; } }", "}", {}, [](auto error) {
-    return error.token == 11 && has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
-  });
+  {
+    constexpr std::string_view text = "int f(void) { { return 1; } }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/nested-return.c");
+    const auto functions = analyze(input.region, owner);
+    check(input.diags.empty() && functions && functions->size() == 1 && functions->front().definition, text);
+  }
+  reject.operator()<c23::IntReturnBodyError>("int f(int n) { { if (n) return 1; } }", "}", {}, [](auto error) {
+    return error.token == 16 && has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
+  }, 16);
   return unit::result("c23.translation_unit");
 }
