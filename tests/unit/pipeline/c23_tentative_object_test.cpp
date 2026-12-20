@@ -2934,6 +2934,66 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
         wrong.messages.front().where.ends_with(std::format("rows.h:1:{}", mismatch.rfind('m') + 1)) &&
         !warm.get<pl::Tu>({tu}).object, "a pointer to a shorter row rejects the matrix at its initializer");
   check(narrow && through_pointer(warm, 3) == narrow, "restoring both bounds recovers the original pointer access");
+
+  // N3096 §§6.2.4, 6.7.3 and 6.7.10 (#4328). Byte elements make
+  // each zero-filled row tail observable independently of endianness.
+  namespace obj = ycxx::obj;
+  using S = obj::standard_section;
+  struct Storage {
+    ast::Fp128 entity;
+    obj::object object;
+    bool operator==(const Storage&) const = default;
+  };
+  const auto stored = [&](pl::Session& session, const std::string& text, S kind, std::vector<std::uint8_t> bytes)
+      -> std::optional<Storage> {
+    edit(session, text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& native = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || !native || unit.functions.size() != 1 || unit.variables.size() != 1 ||
+        !unit.functions.front().guards.empty()) return std::nullopt;
+    const auto& variable = unit.variables.front();
+    const auto entity = std::ranges::find(unit.entities, variable.entity, &pl::Entity::id);
+    if (variable.dynamic || variable.guarded || entity == unit.entities.end() || entity->name != "matrix" ||
+        entity->local_function != unit.functions.front().entity) return std::nullopt;
+    const auto expected = obj::section::standard(kind);
+    const auto matches = std::ranges::count_if(native->symbols, [&](const auto& symbol) {
+      if (!symbol.section || *symbol.section >= native->sections.size() || symbol.offset != 0 ||
+          symbol.bind != obj::binding::local || symbol.weak ||
+          (target.object_format == ast::ObjectFormat::elf && symbol.object_size != bytes.size())) return false;
+      const auto& section = native->sections[*symbol.section];
+      return section.segment == expected.segment && section.name == expected.name && section.relocs.empty() &&
+          section.size() == bytes.size() && (kind == S::bss ? section.is_zerofill() : section.bytes == bytes);
+    });
+    if (matches != 1) return std::nullopt;
+    return Storage{session.interners().entities.fp(variable.entity), *native};
+  };
+  setup(warm, mutable_rows);
+  setup(cpp, mutable_rows, true);
+  const std::string table = "static unsigned char matrix[2][3]";
+  const auto partial = table + " = {{11}, {22, 30 + 3}};\n";
+  const auto shorter = table + " = {{11, 12}};\n";
+  const auto before = stored(warm, partial, S::data, {11, 0, 0, 22, 33, 0});
+  check(before && stored(cpp, partial, S::data, {11, 0, 0, 22, 33, 0}),
+        "C and C++ store the same two partially initialized rows without a dynamic guard");
+  const auto after = stored(warm, shorter, S::data, {11, 12, 0, 0, 0, 0});
+  pl::Session clean;
+  setup(clean, mutable_rows);
+  check(before && after && before->entity == after->entity && before->object != after->object &&
+        after == stored(clean, shorter, S::data, {11, 12, 0, 0, 0, 0}),
+        "omitting a row clears its old bytes while preserving local identity and matching cold storage");
+  const auto zero = stored(warm, table + ";\n", S::bss, std::vector<std::uint8_t>(6));
+  check(zero && zero == stored(warm, table + " = {};\n", S::bss, std::vector<std::uint8_t>(6)),
+        "both default and empty initialization reserve six bytes of local zero storage");
+  check(stored(warm, "static const unsigned char matrix[2][3] = {{11}, {22, 33}};\n",
+               S::rodata, {11, 0, 0, 22, 33, 0}).has_value(), "const leaves select read-only matrix storage");
+  const auto overflow = table + " = {{11}, {22, 33, 44, 55}};\n";
+  edit(warm, overflow);
+  const auto& invalid = warm.get<pl::TuFront>(tu);
+  check(invalid.has_errors() && !invalid.messages.empty() &&
+        invalid.messages.front().where.ends_with(std::format("rows.h:1:{}", overflow.find("55") + 1)) &&
+        !warm.get<pl::Tu>({tu}).object, "the first excess element in the second static row invalidates the object");
+  check(before && stored(warm, partial, S::data, {11, 0, 0, 22, 33, 0}) == before,
+        "repair restores the original local matrix and its native bytes");
 }
 
 // N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1p12 (#4295). YCXX currently

@@ -472,7 +472,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     } while (kind(next) != r_brace);
     if (!declarator_end(++next)) return failure(next, expected_array_initializer_end);
     infer_extent(object, name_token, elements.size());
-    return complete_static_scalar_array(in, target, object.type, elements);
+    return complete_static_array(in, target, object.type, elements);
   };
   const auto fixed_array = [&](ast::QualType element, u32& next, bool alias)
       -> std::expected<ast::QualType, TranslationUnitError> {

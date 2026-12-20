@@ -3547,6 +3547,60 @@ void static_local_arrays() {
       }
     }
   }
+  // N3096 §§6.2.4 and 6.7.10. Missing rows and missing scalar
+  // elements are initialized recursively, each with its own array type.
+  {
+    constexpr std::string_view text =
+        "unsigned long f(void) { static const int m[2][3]; static const int blank[2][3] = {}; "
+        "static const int partial[2][1 + 2] = {{3 * 7}, {}}; "
+        "static unsigned char cube[2][2][3] = {{{258, -1,}, {}},}; "
+        "cube[1][0][1] = 4; return sizeof cube; }";
+    const auto input = pp::preprocess(text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->objects.empty() && unit->functions.size() == 1 &&
+          unit->functions.front().definition, text);
+    if (unit && unit->functions.size() == 1 && unit->functions.front().definition) {
+      const auto& fn = *unit->functions.front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto array = [&](ast::QualType element, unsigned count) {
+        return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
+      };
+      const auto aggregate = [&](ast::QualType type, std::initializer_list<ast::ConstId> elems) {
+        return in.intern_value(ast::VAggregate{type, in.intern_seq(std::span<const ast::ConstId>(elems))});
+      };
+      const auto row = array(ast::builtin(in, B::int_, ast::Cv::const_), 3);
+      const auto matrix = array(row, 2);
+      const auto zero = ast::int_value(in, target, B::int_, 0);
+      const auto empty = aggregate(row, {zero, zero, zero});
+      const auto blank = aggregate(matrix, {empty, empty});
+      const auto head = aggregate(row, {ast::int_value(in, target, B::int_, 21), zero, zero});
+      const auto bytes = array(ast::builtin(in, B::unsigned_char), 3);
+      const auto plane = array(bytes, 2);
+      const auto cube = array(plane, 2);
+      const auto byte = [&](unsigned n) { return ast::int_value(in, target, B::unsigned_char, n); };
+      const auto tail = aggregate(bytes, {byte(0), byte(0), byte(0)});
+      const auto first = aggregate(bytes, {byte(2), byte(255), byte(0)});
+      const auto image = aggregate(cube, {aggregate(plane, {first, tail}), aggregate(plane, {tail, tail})});
+      constexpr std::array names{"m[", "blank[", "partial[", "cube["};
+      const std::array expected{blank, blank, aggregate(matrix, {head, empty}), image};
+      check(slots.size() == expected.size() && fn.static_locals.size() == expected.size(), text);
+      if (slots.size() == expected.size() && fn.static_locals.size() == expected.size()) {
+        std::set<ast::EntityId> entities;
+        for (unsigned i = 0; i < expected.size(); ++i) {
+          const auto [index, token] = fn.static_locals[i];
+          check(index == i && input.region.site(token).offset == text.find(names[i]) &&
+                slots[i].type == (i == 3 ? cube : matrix) && slots[i].entity != ast::EntityId::none &&
+                entities.insert(slots[i].entity).second && in.ast.is<ast::StaticVar>(slots[i].decl), text);
+          if (!in.ast.is<ast::StaticVar>(slots[i].decl)) continue;
+          const auto decl = in.ast.get<ast::StaticVar>(slots[i].decl);
+          check(decl.local == i && decl.init.id == ast::NodeId::none && decl.value == expected[i], text);
+        }
+      }
+      check(in.ast.get<ast::Literal>(returned_expression(in, fn)).value ==
+            ast::int_value(in, target, target.size_type, 12), text);
+    }
+  }
+
   // N3096 §§6.2.4, 6.4.5 and 6.7.10. The decoded bytes belong to the
   // static image. Only an exact fit omits the terminating zero.
   for (const auto& [spelling, kind] : std::array{
@@ -3604,7 +3658,7 @@ void static_local_arrays() {
           "the alias shares the direct array's typed string image while retaining separate storage");
   }
   using enum c23::IntReturnBodyProblem;
-  const auto reject = [&](std::string_view text, std::string_view marker, c23::IntReturnBodyProblem reason) {
+  const auto reject = [&](std::string_view text, std::string_view marker, auto reason) {
     const auto input = pp::preprocess(text, file);
     const auto unit = analyze(input.region);
     const auto* error = unit ? nullptr : std::get_if<c23::IntReturnBodyError>(&unit.error().failure);
@@ -3627,6 +3681,24 @@ void static_local_arrays() {
   reject("typedef int Row[2]; void f(void) { static Row a = {1,2,3}; }", "3", excess_static_array_initializer_elements);
   reject("typedef int Row[2]; void f(int n) { static Row a = {n}; }", "n}", nonconstant_static_array_initializer);
   reject("typedef int Row[2]; void f(void) { static const Row a; a[0] = 1; }", "[0]", unmodifiable_indexed_target);
+
+  reject("void f(void) { static int a[2][1] = {{1, 4}}; }", "4}", excess_static_array_initializer_elements);
+  reject("void f(void) { static int a[1][2] = {{1}, {4}}; }", "{4}", excess_static_array_initializer_elements);
+  reject("void f(int n) { static int a[2][2] = {{1}, {n}}; }", "n}", nonconstant_static_array_initializer);
+  reject("void f(void) { static int a[16384][16384]; }", "16384", dense_static_array_initializer_too_large);
+  reject("void f(void) { static int a[][2] = {{1}}; }", "][2]", expected_static_array_bound);
+  reject("void f(void) { static int a[2][]; }", "];", unsupported_local_declarator);
+  reject("void f(void) { static int a[2][2] = {1, 2}; }", "1,", unsupported_local_initializer);
+  reject("void f(void) { static int a[2][2] = {[1] = {2}}; }", "[1]", unsupported_local_initializer);
+  reject("void f(void) { static int a[2][2] = {{[0] = 1}}; }", "[0]", unsupported_local_initializer);
+  reject("void f(void) { static const int a[2][2]; int *p = a[1]; }", "a[1]", unsupported_local_initializer);
+  reject("int f(void) { static const int a[2][2]; return a[1][0] = 4; }", "=",
+         c23::IntExpressionProblem::invalid_assignment_target);
+  std::string rank = "void f(void) { static int a";
+  for (unsigned i = 0; i < 32; ++i) rank += "[1]";
+  const auto deepest = pp::preprocess(rank + "; }", file);
+  check(deepest.diags.empty() && analyze(deepest.region), "32 dimensions fit a fixed block static array");
+  reject(rank + "[2]; }", "[2]", unsupported_local_declarator);
 
   // Reserve almost the full TU budget without expanding a large initializer.
   const auto available = (ast::u64{1} << 28) - 3 * (target[B::long_long].size + 2 * sizeof(ast::ConstId));
@@ -4741,7 +4813,6 @@ void automatic_matrix_objects() {
   reject("int m[65][64];", "64", unsupported_local_declarator);
   reject("int a[1], m[64][64];", "64", unsupported_local_declarator);
   reject("int m[][2] = {{1,2}};", "[2]", unsupported_local_declarator);
-  reject("static const int m[2][3];", "[3]", unsupported_local_declarator);
   reject("const int m" + dimensions + "[1];", "[1]", unsupported_local_declarator);
   reject("const int m[65][64];", "64", unsupported_local_declarator);
   reject("const int m[2][3] = {}; int *row = m[1];", "m[1]", unsupported_local_initializer);
