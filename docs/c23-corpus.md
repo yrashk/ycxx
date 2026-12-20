@@ -66,18 +66,24 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 939 C23 cases under `tests/own/c23`
-(13 preprocessing, 60 acceptance, 458 rejection and 408 execution) and 109
+The [standalone runner][#3502] discovers 941 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 458 rejection and 409 execution) and 110
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 937 distinct fixtures to 99 clause entries. These include
-935 standalone C cases and two multi-source directories,
+The inventory maps 939 distinct fixtures to 99 clause entries. These include
+937 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
 [#3425](https://github.com/yrashk/ycxx/issues/3425) for plain `char` tentative
 definitions, nested `#embed` limits and number/character token boundaries.
+
+The [integer limit fixtures](../tests/own/c23/library/limits/README.md)
+check `<limits.h>` macro values in preprocessing conditions and ordinary
+expressions after repeated inclusion on Linux LP64. A C++ control checks
+the common integer ranges on all native targets (N3096 §5.2.4.2.1,
+N3220 §5.2.5.3.2, both drafts §§7.1.2 and 7.10, C++ [climits.syn]).
 
 The [preprocessing cases](../tests/own/c23/preprocess/README.md),
 [line-splicing cases](../tests/own/c23/preprocess/phase2/README.md),
