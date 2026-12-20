@@ -1922,7 +1922,6 @@ void block_scalar_typedefs() {
                             "void f(void) { int T; typedef int U, *T; }",
                             "void f(void) { int T; typedef int U, T; }"})
     reject(source, "T", duplicate_local_name);
-  reject("void f(void) { typedef int *P; static P a[2]; }", "[", unsupported_local_declarator);
   reject("void f(int *q) { typedef const int *P; P p = q; p[0] = 1; }", "[", unmodifiable_indexed_target);
   reject("typedef int *P; void f(int *q) { const P p = q; p = q; }", "p", unsupported_while_assignment_target);
   reject("void f(void) { typedef int A[2][3]; }", "[3]", unsupported_local_declarator);
@@ -3045,6 +3044,123 @@ void static_address_offsets() {
   }
 }
 
+// N3096 §§6.3.2.1, 6.6, 6.7.10 and 6.9.2. A table holds static
+// addresses and null values with independent slot and pointee qualifiers.
+void static_pointer_tables() {
+  using B = ast::Builtin;
+  constexpr auto file = "/c23-unit/static-pointer-tables.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  const auto pointer = ast::pointer_to(in, ast::builtin(in, B::int_));
+  const auto character = ast::builtin(in, B::char_);
+  const auto chars = ast::pointer_to(in, character);
+  const auto string = ast::pointer_to(in, ast::with_cv(character, ast::Cv::const_));
+  const auto array = [&](ast::QualType element, unsigned count) {
+    return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
+  };
+  sema::Types types(in, target);
+  sema::Values values(in, types);
+  const auto null = values.null_pointer(pointer);
+  const auto image = [&](ast::ConstId id, ast::QualType type, std::initializer_list<ast::ConstId> expected) {
+    check(id != ast::ConstId::none && in.values.is<ast::VAggregate>(id), "retain the complete static pointer image");
+    if (id == ast::ConstId::none || !in.values.is<ast::VAggregate>(id)) return;
+    const auto value = in.values.get<ast::VAggregate>(id);
+    check(in.canonical(value.type) == type && std::ranges::equal(in.seqs.elements(value.elems), expected),
+          "each pointer slot retains its base, path and displacement or the shared null pointer value");
+  };
+
+  constexpr std::string_view text =
+      "int value, data[3]; extern int *entries[5]; "
+      "int *entries[] = {[2] = &value, [2] = data + 2, &value, [0] = nullptr}; "
+      R"(static const char *const labels[] = {"A\0" "B" + 2, [2] = 0}; )"
+      "int f(void) { typedef int *P; static P a[2]; static long *b[1] = {}; "
+      "static P local[] = {[2] = &data[2], &value, [4] = 1 - 1}; "
+      R"(static const char *names[] = {"A\0B" + 2, nullptr}; )"
+      "entries[1] = &value; return names[0][0] + *local[3]; }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->objects.size() == 4 && unit->functions.size() == 1 &&
+        unit->functions.front().definition, text);
+  if (unit && unit->objects.size() == 4 && unit->functions.size() == 1 && unit->functions.front().definition) {
+    const auto& entries = unit->objects[2];
+    const auto& labels = unit->objects[3];
+    const auto empty = in.intern_seq(std::span<const ast::u32>{});
+    constexpr std::array<ast::u32, 1> index{2};
+    const auto path = in.intern_seq(std::span<const ast::u32>(index));
+    const auto entity = [&](unsigned i) { return in.intern_value(ast::VEntity{unit->objects[i].entity}); };
+    const auto scalar = in.intern_value(ast::VLvalue{entity(0), empty, 0});
+    const auto last = in.intern_value(ast::VLvalue{entity(1), path, 8});
+    constexpr std::array<ast::u32, 4> bytes{'A', 0, 'B', 0};
+    const auto literal = in.intern_value(ast::VString{array(character, 4), in.intern_seq(std::span<const ast::u32>(bytes))});
+    const auto suffix = in.intern_value(ast::VLvalue{literal, path, 2});
+    check(entries.linkage == ast::Linkage::external && entries.type == array(pointer, 5) &&
+          entries.first_bound == entries.first_token && entries.initializer &&
+          input.region.site(entries.initializer->definition_token).offset == text.find("entries[]"), text);
+    check(labels.linkage == ast::Linkage::internal && labels.type == array(ast::with_cv(string, ast::Cv::const_), 3) &&
+          labels.first_bound == labels.first_token && labels.initializer, text);
+    if (entries.initializer) image(entries.initializer->value, entries.type, {null, null, last, scalar, null});
+    if (labels.initializer) image(labels.initializer->value, labels.type, {suffix, null, null});
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const std::array expected{array(pointer, 2), array(ast::pointer_to(in, ast::builtin(in, B::long_)), 1),
+                              array(pointer, 5), array(string, 2)};
+    check(slots.size() == expected.size() && fn.static_locals.size() == expected.size(), text);
+    if (slots.size() == expected.size()) {
+      for (unsigned i = 0; i < expected.size(); ++i) {
+        check(in.canonical(slots[i].type) == expected[i] && in.ast.is<ast::StaticVar>(slots[i].decl), text);
+        if (!in.ast.is<ast::StaticVar>(slots[i].decl)) continue;
+        const auto decl = in.ast.get<ast::StaticVar>(slots[i].decl);
+        check(decl.local == i && decl.init.id == ast::NodeId::none, text);
+        if (i == 0) image(decl.value, expected[i], {null, null});
+        if (i == 1) image(decl.value, expected[i], {null});
+        if (i == 2) image(decl.value, expected[i], {null, null, last, scalar, null});
+        if (i == 3) image(decl.value, expected[i], {suffix, null});
+      }
+    }
+  }
+
+  constexpr std::string_view storage =
+      "extern char *unknown[]; extern char *zero[2] = {}; extern char *const frozen[2] = {0}; "
+      "int *plain[2]; static int *private_slots[2]; extern int *private_slots[]; int *one[];";
+  const auto tokens = pp::preprocess(storage, file);
+  const auto tables = analyze(tokens.region);
+  check(tokens.diags.empty() && tables && tables->objects.size() == 6, storage);
+  if (tables && tables->objects.size() == 6) {
+    const auto& objects = tables->objects;
+    check(!objects[0].first_bound && !objects[0].initializer && !objects[0].first_tentative &&
+          objects[0].type == ast::array_of(in, target, chars), storage);
+    check(objects[1].type == array(chars, 2) && objects[1].initializer &&
+          objects[1].initializer->value == ast::ConstId::none, storage);
+    check(objects[2].type == array(ast::with_cv(chars, ast::Cv::const_), 2) && objects[2].initializer, storage);
+    if (objects[2].initializer) image(objects[2].initializer->value, objects[2].type, {null, null});
+    for (unsigned i : {3u, 4u, 5u}) {
+      check(objects[i].type == array(pointer, i == 5 ? 1 : 2) && !objects[i].initializer &&
+            objects[i].first_tentative == objects[i].first_token &&
+            objects[i].linkage == (i == 4 ? ast::Linkage::internal : ast::Linkage::external), storage);
+    }
+  }
+
+  using File = c23::TranslationUnitProblem;
+  for (const auto& [source, marker, reason] : std::array{
+           std::tuple{"static int *a[];", "[", File::incomplete_internal_tentative_array},
+           std::tuple{"int *a[] = {};", "{", File::empty_initializer_for_incomplete_array},
+           std::tuple{"int *a[1] = {nullptr, 0};", "0", File::excess_array_initializer_elements},
+           std::tuple{"const int n = 1; int *a[] = {&n};", "&", File::unsupported_object_initializer},
+           std::tuple{"int *a[] = {1};", "1", File::unsupported_object_initializer},
+           std::tuple{"int *p; int *a[] = {[0] = p, [0] = 0};", "p,", File::unsupported_object_initializer}}) {
+    const auto bad = pp::preprocess(source, file);
+    const auto result = analyze(bad.region);
+    const auto* error = result ? nullptr : std::get_if<File>(&result.error().failure);
+    check(bad.diags.empty() && error && *error == reason &&
+          bad.region.site(result.error().at.offset).offset == std::string_view(source).find(marker), source);
+  }
+}
+
 // N3096 §§6.2.1, 6.2.4 and 6.6. Lookup in a block still observes
 // shadowing when the initializer must denote a file-scope address.
 void block_static_file_addresses() {
@@ -3517,6 +3633,13 @@ void static_table_initializers() {
   check(full.diags.empty() && image && image->objects.size() == 1 && image->objects[0].initializer &&
         image->objects[0].initializer->value == ast::ConstId::none, compact_const);
   reject(std::string(compact_const) + " static const char b[1];", "1]", Problem::static_array_budget_exceeded);
+  // A layout-only declaration needs no image, even when the storage
+  // budget is exhausted. Each compact read-only definition pays once.
+  const auto external = std::string(compact_const) + " extern int *const slots[1];";
+  const auto declaration = pp::preprocess(session, external, file);
+  check(declaration.diags.empty() && analyze(declaration.region), external);
+  reject(external + " int *const slots[];", "slots", Problem::static_array_budget_exceeded);
+  reject(external + " int *const slots[] = {};", "slots", Problem::static_array_budget_exceeded);
   // Each zero array alone exceeds the dense budget. Neither needs an element list.
   constexpr std::string_view compact =
       "static int a[67108865], b[67108865] = {}; extern int a[], b[];";
@@ -3958,6 +4081,9 @@ void automatic_array_designators() {
   reject(R"(static int a[1] = {"ab"[0]};)", "\"ab\"", unsupported_local_initializer);
   reject("int *a[] = {1};", "1", c23::IntExpressionProblem::nonzero_pointer_assignment);
   reject("int *a[] = {nullptr, 0, [1] = 7};", "7", c23::IntExpressionProblem::nonzero_pointer_assignment);
+  reject("static int *a[] = {&n};", "n}", c23::IntExpressionProblem::unsupported_address_operand);
+  reject("static int *a[] = {7};", "7", c23::IntExpressionProblem::nonzero_pointer_assignment);
+  reject("static int *const a[1] = {}; a[0] = 0;", "[0]", unmodifiable_indexed_target);
   reject("short *a[] = {&n};", "&n", unsupported_local_initializer);
   reject("const int *p = &n; int *a[] = {p};", "p}", unsupported_local_initializer);
   reject("int *const a[1] = {}; a[0] = 0;", "[0]", unmodifiable_indexed_target);
@@ -5124,12 +5250,6 @@ void file_scope_tentative_int_arrays() {
              std::pair{"const unsigned short rows[3];", "["},
              std::pair{"const unsigned char rows[3];", "["},
              std::pair{"const int rows[];", "["},
-             std::pair{"extern char *rows[2] = {};", "="},
-             std::pair{"extern char *const rows[2] = {0};", "="},
-             std::pair{"extern char *rows[];", "["},
-             std::pair{"int *rows[2];", "["},
-             std::pair{"static int *rows[2];", "["},
-             std::pair{"int *rows[];", "["},
              std::pair{"typedef const int Int; Int rows[];", "["}}) {
       const auto outside = pp::preprocess(session, text, file);
       const auto rejected = analyze(outside.region);
@@ -5486,6 +5606,7 @@ int main() {
   file_nested_pointers();
   static_pointer_decay();
   static_address_offsets();
+  static_pointer_tables();
   block_static_file_addresses();
   static_local_arrays();
   file_scope_initializers();
@@ -7312,7 +7433,6 @@ int main() {
            BadArray{"int a[4095], b[2];", "2", unsupported_local_declarator},
            BadArray{"volatile short a[1] = {1};", "volatile", unsupported_statement},
            BadArray{"short volatile a[1] = {1};", "[", unsupported_local_declarator},
-           BadArray{"static long *a[1] = {};", "[", unsupported_local_declarator},
            BadArray{"int n = 2; long a[n];", "n", unsupported_local_declarator},
            BadArray{"int a[] = {};", "}", unsupported_local_initializer},
            BadArray{"int a[1] = {1, 2};", "2", unsupported_local_initializer},

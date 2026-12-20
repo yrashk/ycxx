@@ -380,11 +380,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // Fixed internal read-only arrays pay for their image at the first
   // complete declaration, even without an initializer. Other dense arrays
   // pay for image bytes and element handles together as the extent emerges.
+  const auto element_bytes = [&](ast::QualType element) {
+    return sema::scalar_placement(target, types.rec(element))->size;
+  };
   const auto initializer_bytes = [&](const FileScopeIntObject& object) -> ast::u64 {
     const auto element = types.rec(object.type).inner;
     if (object.first_bound && object.linkage == ast::Linkage::internal && ast::cv_of(element) == ast::Cv::const_)
       return 0;
-    return target[*ast::builtin_of(in, element)].size;
+    return element_bytes(element);
   };
   const auto static_array_list = [&](FileScopeIntObject& object, u32 name_token, u32& next)
       -> std::expected<ast::ConstId, TranslationUnitError> {
@@ -400,7 +403,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §6.7.10/17–24. A designator can select an earlier
     // element even when the preceding position was the last one.
     const auto count = object.first_bound ? array.bound : 0;
-    const auto limit = ast::max_array_bytes(target, compatibility) / target[*ast::builtin_of(in, element)].size;
+    const auto limit = ast::max_array_bytes(target, compatibility) / element_bytes(element);
     u32 cursor = 0;
     ++next;
     do {
@@ -445,7 +448,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     } while (kind(next) != r_brace);
     if (!declarator_end(++next)) return failure(next, expected_array_initializer_end);
     infer_extent(object, name_token, elements.size());
-    return complete_static_integer_array(in, target, object.type, elements);
+    return complete_static_scalar_array(in, target, object.type, elements);
   };
   const auto fixed_array = [&](ast::QualType element, u32& next, bool alias)
       -> std::expected<ast::QualType, TranslationUnitError> {
@@ -637,14 +640,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
         // layout, not a load. Preserve cv on the element separately
         // from cv on its pointee. Decay adds one pointer level.
-        const bool pointer_array = extern_array && ast::is_pointer(in, element) &&
-                                   pointer_depth(in, element) < max_pointer_depth && kind(pos + 1) != r_square;
+        const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth;
+        const bool layout_only = pointer_array && !admitted_call_pointer(in, element);
         // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
         // element types as block statics, preserving element qualification.
         const bool integer_array = internal ? admitted_integer_object(in, element) : admitted_integer_value(in, element);
         character_array = integer_array && base && sema::ordinary_string_element(*base);
         const bool table = integer_array && ast::cv_of(element) == ast::Cv::const_;
-        if (!external_string && !integer_array && !pointer_array) {
+        if ((!external_string && !integer_array && !pointer_array) ||
+            (layout_only && (!extern_array || kind(pos + 1) == r_square))) {
           // Diagnose conflicting elements (including qualification)
           // before constructing an invalid type such as void[1].
           if (prior && in.types.is<ast::TArray>(prior->type) &&
@@ -670,8 +674,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
           // Read-only data needs real bytes. Charge each definition once,
           // sharing the TU storage budget with initialized block statics.
-          if (table && !prior) {
-            const auto width = target[*base].size;
+          if (internal && ast::cv_of(element) == ast::Cv::const_ && !prior) {
+            const auto width = element_bytes(element);
             const auto count = types.rec(object_type).bound;
             if (!ast::array_size_fits(width, count, remaining_table_bytes))
               return failure(start, static_array_budget_exceeded);
@@ -679,7 +683,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
         }
         // An initializer would turn even an extern declaration into a definition.
-        if (pointer_array && !declarator_end(pos)) return failure(pos, unsupported_declarator);
+        if (layout_only && !declarator_end(pos)) return failure(pos, unsupported_declarator);
         if (external_string) {
           if (kind(pos) != equal && !(storage == ast::Storage::extern_ && declarator_end(pos)))
             return failure(pos, unsupported_declarator);
@@ -945,9 +949,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // Only an unresolved tentative definition acquires the one-element
   // bound at the end of the TU (N3096 §6.9.2/2,5, N3220 §6.9.3/2,5).
   for (auto& object : result.objects) {
-    if (!object.first_tentative || object.initializer || !in.types.is<ast::TArray>(object.type)) continue;
-    const auto array = in.types.get<ast::TArray>(object.type);
-    if (array.bound == ast::ConstId::none) object.type = types.array(array.elem, 1);
+    if (!in.types.is<ast::TArray>(object.type)) continue;
+    const auto array = types.rec(object.type);
+    if (object.first_tentative && !object.initializer && array.bound_value == ast::ConstId::none)
+      object.type = types.array(array.inner, 1);
+    // A read-only external table with compact zero initialization needs
+    // real bytes too. Charge only the final definition, after composing
+    // bounds, never a declaration-only extern or an already paid list.
+    if (object.linkage == ast::Linkage::external && ast::cv_of(array.inner) == ast::Cv::const_ &&
+        ast::is_pointer(in, array.inner) && (object.first_tentative || object.initializer) &&
+        (!object.initializer || object.initializer->value == ast::ConstId::none)) {
+      const auto width = element_bytes(array.inner);
+      const auto count = types.rec(object.type).bound;
+      if (!ast::array_size_fits(width, count, remaining_table_bytes))
+        return failure(object.first_bound.value_or(object.first_token), static_array_budget_exceeded);
+      remaining_table_bytes -= width * count;
+    }
   }
   return result;
 }
@@ -1087,7 +1104,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonpositive_static_array_bound: return "C block static array bound must be positive";
       case static_array_bound_too_large: return "C block static array bound exceeds the target object size limit";
       case dense_static_array_initializer_too_large: return "C block static array initializer exceeds the dense storage limit";
-      case expected_static_array_initializer: return "expected a braced integer list or compatible ordinary string for C block static array";
+      case expected_static_array_initializer: return "expected a braced scalar list or compatible ordinary string for C block static array";
       case excess_static_array_initializer_elements: return "excess elements in C block static array initializer";
       case nonconstant_static_array_initializer:
         return "C block static array requires integer constant initializer elements" +

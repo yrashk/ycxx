@@ -105,7 +105,7 @@ bool prepare_static_element(std::vector<ast::ConstId>& values, ast::u32 index, a
 ast::ConstId static_scalar_zero(ast::Interners& in, const ast::Target& target, ast::QualType type);
 
 // Complete a checked positional prefix with typed zeros after list validation.
-ast::ConstId complete_static_integer_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
+ast::ConstId complete_static_scalar_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
                                            std::vector<ast::ConstId>& elements);
 
 // The caller checks the string extent and charges dense storage first.

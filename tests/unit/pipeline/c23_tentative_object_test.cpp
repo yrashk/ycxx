@@ -1874,6 +1874,14 @@ void static_pointer_initializers(const ast::Target& target, ast::Compatibility m
 }
 
 // All supported native targets use an eight-byte absolute data relocation here.
+std::optional<std::size_t> data_referent(const ycxx::obj::object& object, const ycxx::obj::section& data,
+                                         std::uint64_t offset, std::int64_t addend) {
+  const auto reloc = std::ranges::find_if(data.relocs, [&](const auto& r) { return r.offset == offset; });
+  if (reloc == data.relocs.end() || reloc->kind != ycxx::obj::reloc_kind::abs64 || reloc->addend != addend ||
+      reloc->symbol >= object.symbols.size()) return std::nullopt;
+  return reloc->symbol;
+}
+
 std::optional<std::size_t> pointer_referent(const ycxx::obj::object& object, bool elf, std::string_view name,
                                             ycxx::obj::binding binding, std::int64_t addend = 0) {
   namespace obj = ycxx::obj;
@@ -1886,10 +1894,7 @@ std::optional<std::size_t> pointer_referent(const ycxx::obj::object& object, boo
   const auto& data = object.sections[*pointer->section];
   if (data.segment != "__DATA" || data.name != "__data" || data.align_log2 != 3 ||
       data.bytes != std::vector<std::uint8_t>(8) || data.relocs.size() != 1) return std::nullopt;
-  const auto& reloc = data.relocs.front();
-  if (reloc.kind != obj::reloc_kind::abs64 || reloc.offset != pointer->offset || reloc.addend != addend ||
-      reloc.symbol >= object.symbols.size()) return std::nullopt;
-  return reloc.symbol;
+  return data_referent(object, data, pointer->offset, addend);
 }
 
 // N3096 §§6.3.2.1, 6.3.2.3, 6.5.3.2, 6.6 and 6.7.10 (#4269, #4271, #4273).
@@ -2084,6 +2089,100 @@ void string_address_initializers(const ast::Target& target, ast::Compatibility m
   check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
         "a nonzero integer in place of a string drops the old relocation");
   check(first && inspect(warm, 'b') == first, "repair restores the literal storage and pointer");
+}
+
+// N3096 §§6.3.2.1, 6.6, 6.7.10 and 6.9.2 (#4312). Only the
+// cross-unit address changes when editing the included initializer.
+void static_pointer_tables(const ast::Target& target, ast::Compatibility mode, bool block) {
+  namespace obj = ycxx::obj;
+  constexpr auto header = "/c23-tables/entries.h";
+  const bool elf = target.object_format == ast::ObjectFormat::elf;
+  const std::string prefix = elf ? "" : "_";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    const std::string roots = "static char local;\nextern char remote[4];\n";
+    const std::string lookup = "const char *peek(unsigned int i) {\n";
+    const std::string list = " = {\n#include \"entries.h\"\n};\n";
+    const auto table = block ? lookup + "static const char *names[5]" + list
+                             : "const char *const names[]" + list + "extern const char *const names[5];\n" + lookup;
+    session.set_source(tu, "/c23-tables/table.c", roots + table + "return names[i];\n}\n", "table.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, unsigned index) {
+    session.db().set<pp::FileContent>(pp::path_id(header),
+        std::format("[4] = &local, [0] = \"abc\" + 1, nullptr, remote + {},\n", index));
+  };
+  const auto inspect = [&](pl::Session& session, unsigned index) -> std::optional<obj::object> {
+    edit(session, index);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || !object || unit.functions.size() != 1 || !unit.functions.front().guards.empty())
+      return std::nullopt;
+    const auto table = std::ranges::find(unit.entities, std::string_view("names"), &pl::Entity::name);
+    if (table == unit.entities.end()) return std::nullopt;
+    const auto variable = std::ranges::find(unit.variables, table->id, &pl::Variable::entity);
+    auto& in = session.interners();
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_),
+                                         block ? ast::Cv::none : ast::Cv::const_);
+    const auto type = ast::array_of(in, target, pointer, ast::int_value(in, target, target.size_type, 5));
+    if (variable == unit.variables.end() || variable->guarded || variable->dynamic || variable->type != type ||
+        variable->init == ast::ConstId::none || !in.values.is<ast::VAggregate>(variable->init)) return std::nullopt;
+    const auto elems = in.values.get<ast::VAggregate>(variable->init).elems;
+    if (in.seqs.size(elems) != 5) return std::nullopt;
+    const auto null = in.seqs.at(elems, 1);
+    if (null == ast::ConstId::none || !in.values.is<ast::VNullptr>(null) || null != in.seqs.at(elems, 3))
+      return std::nullopt;
+
+    const auto name = prefix + (block ? "peek.names" : "names");
+    const auto symbol = std::ranges::find_if(object->symbols, [&](const auto& s) { return s.name_view() == name; });
+    if (symbol == object->symbols.end() || !symbol->section || *symbol->section >= object->sections.size() ||
+        symbol->bind != (block ? obj::binding::local : obj::binding::global) || (elf && symbol->object_size != 40))
+      return std::nullopt;
+    const auto& data = object->sections[*symbol->section];
+    if (data.name != (block ? "__data" : "__const") || symbol->offset > data.bytes.size() ||
+        data.bytes.size() - symbol->offset < 40 || data.relocs.size() != 3) return std::nullopt;
+    const auto bytes = std::span(data.bytes).subspan(symbol->offset, 40);
+    if (!std::ranges::all_of(bytes, [](auto byte) { return byte == 0; })) return std::nullopt;
+    const auto literal = data_referent(*object, data, symbol->offset, 1);
+    const auto remote = data_referent(*object, data, symbol->offset + 16, index);
+    const auto local = data_referent(*object, data, symbol->offset + 32, 0);
+    if (!literal || !remote || !local || object->symbols[*remote].name_view() != prefix + "remote" ||
+        object->symbols[*remote].defined() || object->symbols[*local].name_view() != prefix + "local" ||
+        !object->symbols[*local].defined() || object->symbols[*local].bind != obj::binding::local) return std::nullopt;
+    const auto& text = object->symbols[*literal];
+    if (!text.section || *text.section >= object->sections.size()) return std::nullopt;
+    const auto& storage = object->sections[*text.section].bytes;
+    constexpr std::array<std::uint8_t, 4> expected{'a', 'b', 'c', 0};
+    if (text.offset > storage.size() || storage.size() - text.offset < expected.size() ||
+        !std::ranges::equal(std::span(storage).subspan(text.offset, expected.size()), expected)) return std::nullopt;
+    return object;
+  };
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto first = inspect(warm, 1);
+  const auto moved = inspect(warm, 2);
+  check(first && moved && first != moved && moved == inspect(cold, 2),
+        "editing one pointer slot changes its relocation and preserves the literal, local and two nulls");
+  edit(warm, 5);
+  check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
+        "an invalid static address in the header drops the whole pointer table");
+  check(first && inspect(warm, 1) == first, "repair restores all three relocations and the table layout");
+  if (&target == &ast::x86_64_linux) {
+    constexpr pl::TuId peer{1};
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::cxx26;
+    config.target = &target;
+    config.compatibility = mode;
+    warm.set_source(peer, "/c23-tables/main.cpp",
+                    "extern \"C\" { char remote[4] = \"xyz\"; const char *peek(unsigned int); }\n"
+                    "int main() { return *peek(2) != 'y'; }\n", "main.o", {}, config);
+    const auto& cpp = warm.get<pl::Tu>({peer}).object;
+    check(first && cpp && pl::link_executable(std::array{*first, *cpp}, "pointer-table").has_value(),
+          "the table's external slot resolves against a C++ array with C linkage");
+  }
 }
 
 // N3096 §§6.2.7, 6.3.2.3, 6.6, 6.7.6.1, 6.7.6.3, 6.7.8 and
@@ -3615,6 +3714,7 @@ int main() {
         file_address_initializers(*target, mode, false, block);
         file_address_initializers(*target, mode, true, block);
         string_address_initializers(*target, mode, block);
+        static_pointer_tables(*target, mode, block);
       }
     }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
