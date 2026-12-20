@@ -51,24 +51,6 @@ std::string_view generic_diagnostic(IntExpressionProblem problem) {
   }
 }
 
-// Both a static assertion and an initializer end before an outer comma.
-// The middle operand of a conditional may itself contain a comma.
-ast::u32 constant_expression_end(const pp::Region& region, ast::u32 begin) {
-  using enum lex::Tk;
-  const auto kind = [&](ast::u32 token) { return token < region.tokens.size() ? region.tokens[token].kind : eof; };
-  ast::u32 pos = begin;
-  ast::u32 depth = 0, questions = 0;
-  for (; kind(pos) != eof && kind(pos) != semi; ++pos) {
-    const auto token = kind(pos);
-    if (!depth && (token == r_paren || (token == comma && !questions))) break;
-    if (!depth && token == question) ++questions;
-    if (!depth && questions && token == colon) --questions;
-    if (token == l_paren || token == l_square) ++depth;
-    if (depth && (token == r_paren || token == r_square)) --depth;
-  }
-  return pos;
-}
-
 bool invalid_constant_operand(IntExpressionProblem problem) {
   using enum IntExpressionProblem;
   switch (problem) {
@@ -110,7 +92,7 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
   if (kind(begin + 1) != l_paren) return fail(begin + 1, expected_assertion_open_paren);
 
   const u32 condition_begin = begin + 2;
-  u32 pos = constant_expression_end(region, condition_begin);
+  u32 pos = initializer_end(region.tokens, condition_begin, r_paren);
   const u32 condition_end = pos;
   const lex::Literal* message = nullptr;
   if (kind(pos) == comma) {
@@ -628,20 +610,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto value = static_array_list(declared, name_token, pos);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
-        } else if (kind(pos) == l_brace) {
+        } else if (braced && kind(pos + 1) == r_brace) {
           // Empty initialization supplies arithmetic zero (§6.7.10).
-          if (kind(pos + 1) != r_brace) return failure(pos, unsupported_object_initializer);
           pos += 2;
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
           declared.initializer = FileScopeIntInitializer{name_token, ast::int_value(in, target, value_type, 0)};
         } else {
-          pos = constant_expression_end(region, initializer);
+          const auto range = scalar_initializer_range(tokens, initializer);
+          if (!range) return failure(range.error(), unsupported_object_initializer);
+          pos = range->next;
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
           if (pos - initializer > ast::max_node_index / 8) return failure(initializer, unsupported_object_initializer);
           // N3096 §§6.2.1/7, 6.5.3.4, 6.6. Unlike a bound, the
           // initializer sees the completed declarator, including its own
           // type in sizeof. Evaluated object reads still fail the ICE check.
-          auto value = evaluate_integer(canonical, initializer, pos, file_scope);
+          auto value = evaluate_integer(canonical, range->begin, range->end, file_scope);
           if (!value) {
             auto& error = value.error();
             if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))

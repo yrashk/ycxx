@@ -4,10 +4,22 @@ export module ycxx.c23.int_expression;
 import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
+import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema.closed_predicate;
 
 export namespace ycxx::c23 {
+
+// Token offsets are relative to the supplied file or body span.
+ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk closing);
+
+struct ScalarInitializerRange {
+  ast::u32 begin, end, next;
+};
+
+// Callers handle empty initialization separately. An error locates the offending token.
+std::expected<ScalarInitializerRange, ast::u32> scalar_initializer_range(
+    std::span<const lex::Tok> tokens, ast::u32 pos);
 
 enum class IntExpressionProblem {
   invalid_range,

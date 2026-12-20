@@ -1829,6 +1829,8 @@ void file_scope_initializers() {
       Case{"unsigned char", B::unsigned_char, "0x102U", 2},
       Case{"signed char", B::signed_char, "255U", -1},
       Case{"short", B::short_, "{}", 0},
+      Case{"int", B::int_, "{3}", 3},
+      Case{"unsigned char", B::unsigned_char, "{0 ? 3, 4 : 258,}", 2},
       Case{"unsigned short", B::unsigned_short, "-2", 65534},
       Case{"int", B::int_, "0 ? 2147483647 + 1 : -17", -17},
       Case{"unsigned", B::unsigned_int, "0xffffffffU + 2U", 1},
@@ -1869,6 +1871,50 @@ void file_scope_initializers() {
           visible.initializer->value == value, text);
     check(local.linkage == ast::Linkage::internal && local.type == ast::builtin(in, kind) &&
           !local.first_tentative && local.initializer && local.initializer->value == value, text);
+  }
+  // N3096 §6.7.10, N3220 §6.7.11. Braces delimit one assignment
+  // expression. The converted expression still owns its original location.
+  for (const auto& [type, expression] : std::array{
+           std::pair{"unsigned char", "n + 2"}, std::pair{"int", "n = 4"},
+           std::pair{"int", "n ? 1, 2 : 3"}, std::pair{"int *", "&n"}, std::pair{"int *", "0"}}) {
+    const auto text = std::format(
+        "int f(int n) {{ {0} a = {1}; {0} b = {{{1}}}; {0} c = {{{1},}}; return n; }}", type, expression);
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+    if (!unit || unit->functions.size() != 1 || !unit->functions.front().definition) continue;
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    check(slots.size() == 4 && stmts.size() == 4, text);
+    if (slots.size() != 4 || stmts.size() != 4) continue;
+    const auto plain = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+    for (unsigned i = 1; i <= 2; ++i) {
+      const auto init = in.ast.get<ast::LocalVar>(slots[i + 1].decl).init;
+      const auto decls = in.ast.children(in.ast.get<ast::DeclStmt>(stmts[i].id).decls);
+      check(decls.size() == 1 && init.id == plain.id && slots[i + 1].type == slots[1].type &&
+            input.region.site(fn.begin + stmts[i].at + decls.front().at + init.at).offset ==
+                text.find(expression, text.find(i == 1 ? "b =" : "c =")), text);
+    }
+  }
+  constexpr std::string_view braced =
+      "int first = {1}, second = {sizeof first,}; "
+      "int f(void) { static unsigned char x = {257,}, y = {2}; return x + y; }";
+  const auto source = pp::preprocess(session, braced, file);
+  const auto constants = analyze(source.region);
+  check(source.diags.empty() && constants && constants->objects.size() == 2 &&
+        constants->objects[0].initializer && constants->objects[1].initializer &&
+        constants->objects[0].initializer->value == ast::int_value(in, target, B::int_, 1) &&
+        constants->objects[1].initializer->value == ast::int_value(in, target, B::int_, 4) &&
+        constants->functions.size() == 1 && constants->functions.front().definition, braced);
+  if (constants && constants->functions.size() == 1 && constants->functions.front().definition) {
+    const auto slots = in.seqs.elements(constants->functions.front().definition->body.locals);
+    check(slots.size() == 2, braced);
+    for (unsigned i = 0; i < slots.size(); ++i) {
+      const auto decl = in.ast.get<ast::StaticVar>(slots[i].decl);
+      check(decl.init.id == ast::NodeId::none && decl.value == ast::int_value(in, target, B::unsigned_char, i + 1),
+            braced);
+    }
   }
   // N3096 §§6.2.1, 6.5.3.4, 6.6 and 6.7.10. Each initializer
   // sees its own completed declarator and all preceding declarations.
@@ -5324,7 +5370,7 @@ int main() {
     return problem == c23::TranslationUnitProblem::duplicate_initialized_object;
   });
   for (const auto& [text, token] : std::array{
-           std::pair{"int value = {3};", "{"},
+           std::pair{"int value = {3, 42};", "42"},
            std::pair{"int value = 3.5;", "3.5"},
            std::pair{"int get(void); int value = get();", "get"},
            std::pair{"int value = 2, other = 3.5;", "3.5"}}) {
@@ -5631,9 +5677,17 @@ int main() {
       "int pick(void); int f(int pick) { return pick(); }", "pick", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_designator);
   });
+  for (const auto text : {"int f(void) { int x = {1, 42}; return 0; }",
+                          "int f(void) { int *p = {0, 42}; return 0; }",
+                          "int f(void) { static int x = {1, 42}; return 0; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "42", {}, [](auto error) {
+      return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_initializer);
+    });
+  }
   for (const auto& [text, token] : std::array{
            std::pair{"int next(void); int f(void) { static int n=next(); return n; }", "next"},
            std::pair{"int f(int seed) { static int n=seed; return n; }", "seed"},
+           std::pair{"int f(int seed) { static int n={seed,}; return n; }", "seed"},
            std::pair{"int f(void) { static int n=0 ? 1 : 7/0; return n; }", "7"}}) {
     reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
       return has_return_problem(error, c23::IntReturnBodyProblem::nonconstant_static_initializer);
