@@ -397,11 +397,37 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(next, dense_array_initializer_too_large);
     const auto element = ast::without_cv(array.inner);
     std::vector<ast::ConstId> elements;
+    // N3096 §6.7.10/17–24. A designator can select an earlier
+    // element even when the preceding position was the last one.
+    const auto count = object.first_bound ? array.bound : 0;
+    const auto limit = ast::max_array_bytes(target, compatibility) / target[*ast::builtin_of(in, element)].size;
+    u32 cursor = 0;
     ++next;
     do {
+      const bool designated = kind(next) == l_square;
+      const auto index_at = designated ? next + 1 : open;
+      if (designated) {
+        const auto selected = array_designator(in, target, region, source_item, next, u32(tokens.size() - 1),
+            std::nullopt, file_scope, count, limit, IntReturnBodyProblem::dense_static_array_initializer_too_large);
+        if (!selected) {
+          const auto& error = selected.error();
+          const auto* problem = std::get_if<IntReturnBodyProblem>(&error.problem);
+          if (problem) {
+            using P = IntReturnBodyProblem;
+            switch (*problem) {
+              case P::expected_array_designator_close: return failure(error.token, expected_array_designator_close);
+              case P::expected_array_designator_equal: return failure(error.token, expected_array_designator_equal);
+              case P::negative_array_designator: return failure(error.token, negative_array_designator);
+              case P::array_designator_out_of_bounds: return failure(error.token, array_designator_out_of_bounds);
+              case P::dense_static_array_initializer_too_large: return failure(error.token, dense_array_initializer_too_large);
+              default: break;
+            }
+          }
+          return failure(error.token, expected_array_designator_index);
+        }
+        cursor = *selected;
+      }
       const auto first = next;
-      // N3096 §6.7.10/17–22. Designators can replace earlier
-      // elements, so diagnose them before counting positional entries.
       if (kind(first) == l_square || kind(first) == period || kind(first) == l_brace)
         return failure(first, unsupported_static_const_array_initializer);
       next = initializer_end(tokens, first, r_brace);
@@ -409,15 +435,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(next, expected_array_initializer_element);
       const auto after = kind(next);
       if (after != comma && after != r_brace) return failure(next, expected_array_initializer_separator);
-      if (object.first_bound) {
-        if (elements.size() == array.bound) return failure(first, excess_array_initializer_elements);
-      } else if (!charge_dense_initializer(remaining_table_bytes, 1, bytes)) {
-        // Without a declared size, charge before converting each element.
-        return failure(open, dense_array_initializer_too_large);
-      }
+      if (count && cursor == count) return failure(first, excess_array_initializer_elements);
+      if (!prepare_static_element(elements, cursor, count, remaining_table_bytes, bytes))
+        return failure(index_at, dense_array_initializer_too_large);
       const auto value = file_scalar(element, first, next, true);
       if (!value) return std::unexpected(value.error());
-      elements.push_back(*value);
+      elements[cursor++] = *value;
       if (after == comma) ++next;
     } while (kind(next) != r_brace);
     if (!declarator_end(++next)) return failure(next, expected_array_initializer_end);
@@ -984,7 +1007,12 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_string_array_initializer: return "expected an ordinary C string literal initializer";
       case string_array_too_short: return "C character array is too small for the string contents";
       case unsupported_static_const_array_initializer:
-        return "C array initializer currently needs a nonempty braced list of positional integer constant expressions";
+        return "C array initializer currently needs a nonempty braced list of integer constant expressions";
+      case expected_array_designator_index: return "expected an integer constant expression in a C array designator";
+      case expected_array_designator_close: return "expected ']' after C array designator index";
+      case expected_array_designator_equal: return "expected '=' after C array designator";
+      case negative_array_designator: return "C array designator index must be nonnegative";
+      case array_designator_out_of_bounds: return "C array designator index exceeds the last array index";
       case expected_array_initializer_element: return "expected a C array initializer element";
       case expected_array_initializer_separator: return "expected ',' or '}' after C array initializer element";
       case expected_array_initializer_end: return "expected ',' or ';' after C array initializer";

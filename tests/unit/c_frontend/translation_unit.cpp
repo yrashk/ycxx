@@ -3239,13 +3239,12 @@ void static_local_arrays() {
     check(input.diags.empty() && error && has_return_problem(*error, reason) &&
           input.region.site(unit.error().at.offset).offset == text.find(marker), text);
   };
-  reject("void f(void) { static int a[] = {1}; }", "]", expected_static_array_bound);
+  reject("void f(void) { static int a[] = {}; }", "]", expected_static_array_bound);
   reject("void f(void) { static short a[-1]; }", "-", nonpositive_static_array_bound);
   reject("void f(int n) { static int a[n]; }", "n]", expected_static_array_bound);
   reject("void f(int n) { static bool a[2] = {1, n}; }", "n}", nonconstant_static_array_initializer);
   reject("void f(void) { static long a[1] = {3, 4}; }", "4", excess_static_array_initializer_elements);
-  reject("void f(void) { static int a[2] = {[1]=7}; }", "[1]", nonconstant_static_array_initializer);
-  reject("void f(void) { static char a[] = {1}; }", "]", expected_static_array_bound);
+  reject("void f(int n) { static int a[2] = {[1]=n, [1]=7}; }", "n,", nonconstant_static_array_initializer);
   reject("void f(void) { static unsigned char a[]; }", "]", expected_static_array_bound);
   reject(R"(void f(void) { static char a[2] = {"x\0y"}; })", "\"x", unsupported_local_initializer);
   reject(R"(void f(void) { static short a[2] = "x"; })", "\"x\"", unsupported_local_initializer);
@@ -3397,6 +3396,12 @@ void static_table_initializers() {
     for (const auto number : expected)
       check(elems[index++] == ast::int_value(in, target, kind, number), text);
   };
+  verify("static int items[] = {[1] = 7};", B::int_, {0, 7});
+  verify("unsigned int items[] = {[1] = 7};", B::unsigned_int, {0, 7});
+  verify("unsigned int items[2] = {[1] = 7};", B::unsigned_int, {0, 7});
+  verify("static const int a[] = {[2] = 4};", B::int_, {0, 0, 4}, true);
+  verify("static const unsigned short a[1] = {[0] = 65537};", B::unsigned_short, {1}, true);
+  verify("extern int a[4]; int a[] = {[sizeof a / sizeof a[0] - 2] = 5};", B::int_, {0, 0, 5, 0});
   verify("int a[] = {2 * 3, 1 + 2};", B::int_, {6, 3});
   verify("int a[1] = {1 + 2};", B::int_, {3});
   verify("static const unsigned short a[] = {1};", B::unsigned_short, {1}, true);
@@ -3421,6 +3426,7 @@ void static_table_initializers() {
   verify("int a[] = {_Generic(1U, unsigned: 9, default: 9 / 0), 1 ? 3 : (4, 5)};", B::int_, {9, 3});
 
   for (const auto& [text, marker] : std::array{
+           std::pair{"int n; int a[] = {[1] = n, [1] = 7};", "n,"},
            std::pair{"int n; int a[] = {2, n};", "n}"},
            std::pair{"int a[] = {sizeof later}; int later;", "later}"},
            std::pair{"int a[] = {sizeof a};", "a}"},
@@ -3527,7 +3533,6 @@ void static_table_initializers() {
   reject("static int items[67108864] = {1};", "{", Problem::dense_array_initializer_too_large);
   reject("static int items[1]; extern int items[] = {2, -3};", "-3", Problem::excess_array_initializer_elements);
   reject("static unsigned int items[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
-  reject("static int items[] = {[1] = 7};", "[1]", Problem::unsupported_static_const_array_initializer);
   reject("int items[67108864] = {1};", "{", Problem::dense_array_initializer_too_large);
   reject("extern int items[1]; int items[] = {2, -3};", "-3", Problem::excess_array_initializer_elements);
   reject("unsigned int items[2] = {1, -};", "}", Problem::expected_array_initializer_element);
@@ -3542,13 +3547,105 @@ void static_table_initializers() {
   reject("static const unsigned short a[1] = {1} int b;", "int b", Problem::expected_array_initializer_end);
   constexpr auto deferred = Problem::unsupported_static_const_array_initializer;
   reject("int items[1] = {2 * 3, 4 + 5};", "4 +", Problem::excess_array_initializer_elements);
-  reject("unsigned int items[] = {[1] = 7};", "[1]", deferred);
   reject("int items[1] = {{1 + 2}};", "{1", deferred);
-  reject("unsigned int items[2] = {[1] = 7};", "[1]", deferred);
-  reject("static const int a[] = {[2] = 4};", "[2]", deferred);
   reject("static const unsigned short a[1] = {{1}};", "{1", deferred);
   reject("static const unsigned short a[1] = {1+2, (4)};", "(4", Problem::excess_array_initializer_elements);
   reject("static const unsigned short a[1] = {1.0};", "1.0", deferred);
+}
+
+// N3096 §§6.6, 6.7.10/17–22. File and block static arrays share
+// a typed image. Backward designators reset the cursor but preserve extent.
+void static_array_designators() {
+  using B = ast::Builtin;
+  using File = c23::TranslationUnitProblem;
+  using Block = c23::IntReturnBodyProblem;
+  const auto& target = ast::x86_64_linux;
+  constexpr auto file = "/c23-unit/static-designators.c";
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  const auto compare = [&](std::string_view declaration, B kind, std::initializer_list<int> expected) {
+    const auto text = std::format("{0} void f(void) {{ {0} }}", declaration);
+    const auto input = pp::preprocess(text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->objects.size() == 1 && unit->functions.size() == 1 &&
+          unit->functions.front().definition, text);
+    if (!unit || unit->objects.size() != 1 || unit->functions.size() != 1 || !unit->functions.front().definition) return;
+    const auto& object = unit->objects.front();
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto cv = declaration.starts_with("static const") ? ast::Cv::const_ : ast::Cv::none;
+    const auto count = ast::int_value(in, target, target.size_type, expected.size());
+    const auto type = ast::array_of(in, target, ast::builtin(in, kind, cv), count);
+    check(object.type == type && object.first_bound == object.first_token && object.initializer &&
+          slots.size() == 1 && slots[0].type == type && slots[0].entity != object.entity &&
+          in.ast.is<ast::StaticVar>(slots[0].decl), text);
+    if (!object.initializer || slots.size() != 1 || !in.ast.is<ast::StaticVar>(slots[0].decl)) return;
+    const auto local = in.ast.get<ast::StaticVar>(slots[0].decl);
+    check(local.init.id == ast::NodeId::none && local.value == object.initializer->value &&
+          in.values.is<ast::VAggregate>(local.value), text);
+    if (!in.values.is<ast::VAggregate>(local.value)) return;
+    const auto value = in.values.get<ast::VAggregate>(local.value);
+    const auto cells = in.seqs.elements(value.elems);
+    check(value.type == type && cells.size() == expected.size(), text);
+    if (cells.size() != expected.size()) return;
+    unsigned index = 0;
+    for (int number : expected)
+      check(cells[index++] == ast::int_value(in, target, kind, number), text);
+  };
+  compare("static int a[] = {1};", B::int_, {1});
+  compare("static char a[] = {1};", B::char_, {1});
+  compare("static int a[2] = {[1]=7};", B::int_, {0, 7});
+  compare("static const unsigned char a[] = {[sizeof(int)]=258, -1, [0]=9, [0]=257, 3,};",
+          B::unsigned_char, {1, 3, 0, 0, 2, 255});
+  compare("static bool a[5] = {1, [1 ? 2 : 9/0]=3, 4, [0]=0};", B::bool_, {0, 0, 1, 1, 0});
+
+  const auto reject = [&](std::string_view decl, std::string_view marker, File global, Block local,
+                          std::string_view prefix = {}) {
+    for (const bool block : {false, true}) {
+      const auto text = block ? std::format("{} void f(void) {{ {} }}", prefix, decl) : std::format("{} {}", prefix, decl);
+      const auto input = pp::preprocess(text, file);
+      const auto unit = analyze(input.region);
+      const auto* body = unit ? nullptr : std::get_if<c23::IntReturnBodyError>(&unit.error().failure);
+      const auto* problem = unit ? nullptr : std::get_if<File>(&unit.error().failure);
+      check(input.diags.empty() && (block ? body && has_return_problem(*body, local) : problem && *problem == global) &&
+            input.region.site(unit.error().at.offset).offset == text.find(marker), text);
+    }
+  };
+  reject("static int a[] = {[] = 7};", "] = 7", File::expected_array_designator_index,
+         Block::expected_array_designator_index);
+  reject("static int a[] = {[n] = 7};", "n]", File::expected_array_designator_index,
+         Block::expected_array_designator_index, "int n;");
+  reject("static int a[] = {[9 / 0] = 7};", "9 /", File::expected_array_designator_index,
+         Block::expected_array_designator_index);
+  reject("static int a[] = {[2 = 7};", "= 7", File::expected_array_designator_close,
+         Block::expected_array_designator_close);
+  reject("static int a[] = {[2] 7};", "7", File::expected_array_designator_equal,
+         Block::expected_array_designator_equal);
+  reject("static int a[] = {[1 - 2] = 7};", "1 -", File::negative_array_designator, Block::negative_array_designator);
+  reject("static int a[2] = {[1 + 1] = 7};", "1 +", File::array_designator_out_of_bounds,
+         Block::array_designator_out_of_bounds);
+  reject("static int a[2] = {[1] = 7, 89};", "89", File::excess_array_initializer_elements,
+         Block::excess_static_array_initializer_elements);
+  reject("static int a[2] = {[18446744073709551615ULL] = 7};", "1844", File::array_designator_out_of_bounds,
+         Block::array_designator_out_of_bounds);
+  reject("static int a[] = {[18446744073709551615ULL] = 7};", "1844", File::dense_array_initializer_too_large,
+         Block::dense_static_array_initializer_too_large);
+
+  // A sparse list charges the final extent, including holes, once.
+  constexpr std::string_view list = "static int a[] = {[2] = 1, [0] = 2, [2] = 3};";
+  const auto space = (ast::u64{1} << 28) - 3 * (target[B::int_].size + 2 * sizeof(ast::ConstId));
+  const auto reserve = [](ast::u64 count) { return std::format("static const unsigned char pad[{}];", count); };
+  for (const auto& text : {std::format("{} {}", reserve(space), list),
+                          std::format("{} void f(void) {{ {} }}", reserve(space), list)}) {
+    const auto input = pp::preprocess(text, file);
+    check(input.diags.empty() && analyze(input.region), text);
+  }
+  reject(list, "2] = 1", File::dense_array_initializer_too_large, Block::dense_static_array_initializer_too_large,
+         reserve(space + 1));
 }
 
 // N3096 §§6.6, 6.7.10/17–22. The last initializer for a subobject
@@ -5371,6 +5468,7 @@ int main() {
   block_extern_objects();
   for_storage_declarations();
   static_table_initializers();
+  static_array_designators();
   automatic_array_designators();
   automatic_matrix_objects();
   computed_automatic_array_bounds();
