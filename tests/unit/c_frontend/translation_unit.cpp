@@ -2191,11 +2191,16 @@ void static_table_initializers() {
   }
   // Only the initialized writable array needs a dense representation.
   // Reserve two elements and both copies of their constant IDs.
-  const auto available = (ast::u64{1} << 28) - 2 * (target[B::unsigned_int].size + 2 * sizeof(ast::ConstId));
-  for (const auto declaration : {"extern unsigned int items[2]; unsigned int items[] = {1};",
-                                 "extern unsigned int items[]; unsigned int items[] = {1,-2,};",
-                                 "static unsigned int items[2]; extern unsigned int items[] = {1};",
-                                 "static unsigned int items[] = {1,-2,}; extern unsigned int items[2];"}) {
+  struct Dense { B kind; std::string_view declaration; };
+  for (const auto& [kind, declaration] : std::array{
+           Dense{B::unsigned_int, "extern unsigned int items[2]; unsigned int items[] = {1};"},
+           Dense{B::unsigned_int, "extern unsigned int items[]; unsigned int items[] = {1,-2,};"},
+           Dense{B::unsigned_int, "static unsigned int items[2]; extern unsigned int items[] = {1};"},
+           Dense{B::unsigned_int, "static unsigned int items[] = {1,-2,}; extern unsigned int items[2];"},
+           Dense{B::bool_, "bool items[2] = {2};"},
+           Dense{B::unsigned_short, "typedef unsigned short Word; static Word items[] = {1,2};"},
+           Dense{B::long_long, "typedef long long Wide; static Wide items[2]; extern Wide items[] = {1};"}}) {
+    const auto available = (ast::u64{1} << 28) - 2 * (target[kind].size + 2 * sizeof(ast::ConstId));
     const auto writable = [&](ast::u64 count) {
       return std::format("static const unsigned char space[{}]; {}", count, declaration);
     };
@@ -2212,6 +2217,11 @@ void static_table_initializers() {
   check(zeros.diags.empty() && sparse && sparse->objects.size() == 2 &&
         sparse->objects[0].first_tentative && !sparse->objects[0].initializer &&
         sparse->objects[1].initializer && sparse->objects[1].initializer->value == ast::ConstId::none, compact);
+  reject(R"(short rows[] = "x";)", "=", Problem::unsupported_declarator);
+  reject(R"(typedef unsigned short Word; static Word rows[2] = "x";)", "=", Problem::unsupported_declarator);
+  reject("typedef long Wide; extern Wide rows[1]; long rows[] = {1, -2};", "-2",
+         Problem::excess_array_initializer_elements);
+  reject("static bool rows[];", "[", Problem::incomplete_internal_tentative_array);
   reject("static int items[67108864] = {1};", "{", Problem::dense_array_initializer_too_large);
   reject("static int items[1]; extern int items[] = {2, -3};", "-3", Problem::excess_array_initializer_elements);
   reject("static unsigned int items[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
@@ -3188,6 +3198,8 @@ void file_scope_tentative_int_arrays() {
                        Problem::incompatible_object_type},
              std::pair{std::string_view{"static int rows[] = {1, 2}; extern int rows[3];"},
                        Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef short Word; extern Word rows[3]; unsigned short rows[3];"},
+                       Problem::incompatible_object_type},
              std::pair{std::string_view{"static int rows[3]; extern unsigned int rows[3];"},
                        Problem::incompatible_object_type},
              std::pair{std::string_view{"static int rows[3] = {}; extern int rows[] = {2};"},
@@ -3209,13 +3221,13 @@ void file_scope_tentative_int_arrays() {
             conflicting.region.site(rejected.error().previous->offset).offset == text.find("rows"), text);
     }
     for (const auto& [text, token] : std::array{
-             std::pair{"static unsigned short rows[3];", "["},
+             std::pair{"volatile unsigned short rows[3];", "["},
              std::pair{"const unsigned short rows[3];", "["},
              std::pair{"static const signed char rows[3];", "["},
              std::pair{"const unsigned char rows[3];", "["},
              std::pair{"const int rows[];", "["},
              std::pair{"int *rows[];", "["},
-             std::pair{"typedef int Int; Int rows[];", "["}}) {
+             std::pair{"typedef const int Int; Int rows[];", "["}}) {
       const auto outside = pp::preprocess(session, text, file);
       const auto rejected = analyze(outside.region);
       const auto* reason = rejected ? nullptr : std::get_if<Problem>(&rejected.error().failure);
@@ -3267,6 +3279,44 @@ void typed_file_objects() {
            std::pair{"signed", B::int_}, std::pair{"unsigned", B::unsigned_int}, std::pair{"long", B::long_},
            std::pair{"unsigned long", B::unsigned_long}, std::pair{"long long", B::long_long},
            std::pair{"unsigned long long", B::unsigned_long_long}}) {
+    // N3096 §§6.3.1.2–3 and 6.7.10. A typedef and its underlying spelling
+    // share both the element conversion and the composite array bound.
+    const auto arrays = std::format(
+        "typedef {0} T; typedef T Word; static {0} rows[3]; extern Word rows[] = {{-1, 65538}}; "
+        "Word data[] = {{-1, 65538}}; extern {0} data[2]; T bare[];", spelling);
+    const auto source = pp::preprocess(session, arrays, file);
+    const auto parsed = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item,
+                                                       source.region, &arena);
+    check(source.diags.empty() && parsed && parsed->objects.size() == 3, arrays);
+    if (parsed && parsed->objects.size() == 3) {
+      const auto element = ast::builtin(in, kind);
+      const auto array = [&](unsigned count) {
+        return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
+      };
+      const auto& bare = parsed->objects.back();
+      check(in.canonical(bare.type) == array(1) && !bare.initializer && !bare.first_bound &&
+            bare.first_tentative == bare.first_token, arrays);
+      for (unsigned i = 0; i < 2; ++i) {
+        const auto& entry = parsed->objects[i];
+        const auto count = i ? 2u : 3u;
+        const auto definition = arrays.find(i ? "data[] =" : "rows[] =");
+        check(in.canonical(entry.type) == array(count) && entry.first_bound == entry.first_token &&
+              entry.linkage == (i ? ast::Linkage::external : ast::Linkage::internal) &&
+              (i ? !entry.first_tentative : entry.first_tentative == entry.first_token) && entry.initializer &&
+              source.region.site(entry.initializer->definition_token).offset == definition, arrays);
+        if (!entry.initializer) continue;
+        const auto init = entry.initializer->value;
+        const bool aggregate = init != ast::ConstId::none && in.values.is<ast::VAggregate>(init);
+        check(aggregate, arrays);
+        if (!aggregate) continue;
+        const auto value = in.values.get<ast::VAggregate>(init);
+        const auto elems = in.seqs.elements(value.elems);
+        check(in.canonical(value.type) == array(count) && elems.size() == count &&
+              elems[0] == ast::int_value(in, target, element, kind == B::bool_ ? 1 : -1) &&
+              elems[1] == ast::int_value(in, target, element, kind == B::bool_ ? 1 : 65538) &&
+              (i || elems[2] == ast::int_value(in, target, element, 0)), arrays);
+      }
+    }
     const auto text = std::format("typedef {} T; extern T sample; {} read(void) {{ return sample; }} "
                                   "{} sample; T sample; extern {} sample;", spelling, spelling, spelling, spelling);
     const auto input = pp::preprocess(session, text, file);

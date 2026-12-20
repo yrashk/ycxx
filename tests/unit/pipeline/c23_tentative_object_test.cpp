@@ -688,7 +688,7 @@ void initializer_conversions() {
   }
 }
 
-// N3096 §§6.2.2, 6.2.8 and 6.9.2. Check the initializer bytes
+// N3096 §§6.2.2, 6.2.8, 6.3.1.2–3, 6.7.10 and 6.9.2. Check the initializer bytes
 // independently of the frontend's interned constant representation.
 void initialized_integer_layout() {
   namespace obj = ycxx::obj;
@@ -698,8 +698,20 @@ void initialized_integer_layout() {
     S section;
     bool local;
     std::vector<std::uint8_t> bytes;
+    std::size_t element_size = 0;
   };
   const std::array cases{
+      // #4239. Convert before narrowing bool, and retain all eight bytes of
+      // each wide element even when a prior declaration supplies the bound.
+      Case{"typedef bool Flag; static Flag x[] = {256, 0, -1};", S::data, true, {1, 0, 1}, 1},
+      Case{"unsigned short x[] = {0x12345U, -2, 0};", S::data, false, {69, 35, 254, 255, 0, 0}, 2},
+      Case{"static short x[3] = {-2, 257};", S::data, true, {254, 255, 1, 1, 0, 0}, 2},
+      Case{"extern unsigned long x[3]; typedef unsigned long Word; Word x[] = {0x8070605040302010UL, -1};",
+           S::data, false, {16, 32, 48, 64, 80, 96, 112, 128, 255, 255, 255, 255, 255, 255, 255, 255,
+                            0, 0, 0, 0, 0, 0, 0, 0}, 8},
+      Case{"static long long x[] = {-4294967297LL, 4294967296LL};", S::data, true,
+           {255, 255, 255, 255, 254, 255, 255, 255, 0, 0, 0, 0, 1, 0, 0, 0}, 8},
+      Case{"unsigned long long x[3] = {};", S::bss, false, std::vector<std::uint8_t>(24), 8},
       Case{"const unsigned char x = 511;", S::rodata, false, {255}},
       Case{"const int x; extern const int x;", S::rodata, false, {0, 0, 0, 0}},
       Case{"static const short x; extern const short x = -2;", S::rodata, true, {254, 255}},
@@ -712,7 +724,7 @@ void initialized_integer_layout() {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
     config.target = target;
-    for (const auto& [text, kind, local, bytes] : cases) {
+    for (const auto& [text, kind, local, bytes, element_size] : cases) {
       const auto description = std::format("{}: {}", target->triple, text);
       session.set_source(tu, "value.c", std::string(text), "value.o", {}, config);
       const auto& native = session.get<pl::Tu>({tu}).object;
@@ -721,10 +733,13 @@ void initialized_integer_layout() {
       const auto& symbol = native->symbols.front();
       const auto& section = native->sections[*symbol.section];
       const auto expected = obj::section::standard(kind);
+      auto align = element_size ? element_size : bytes.size();
+      if (element_size && bytes.size() >= 16 && target == &ast::x86_64_linux) align = 16;
       check(symbol.name_view() == (target == &ast::aarch64_darwin ? "_x" : "x") &&
             symbol.bind == (local ? obj::binding::local : obj::binding::global) && symbol.offset == 0 &&
             section.segment == expected.segment && section.name == expected.name &&
-            section.size() == bytes.size() && section.align_log2 == std::countr_zero(bytes.size()) &&
+            section.size() == bytes.size() && section.align_log2 == std::countr_zero(align) &&
+            (target->object_format != ast::ObjectFormat::elf || symbol.object_size == bytes.size()) &&
             (kind == S::bss ? section.is_zerofill() : section.bytes == bytes), description);
     }
   }
@@ -1611,7 +1626,10 @@ void static_short_array_tentatives(const ast::Target& target, ast::Compatibility
         "losing element qualification cites both declarations");
   check(rejects(zero, zero.find('0'), "a C array bound must be positive"),
         "an explicit zero bound is diagnosed at the written extent");
-  constexpr auto needs_complete = "C static const array tentative definition requires a complete type";
+  constexpr auto needs_complete = "C static array tentative definition requires a complete type";
+  constexpr std::string_view incomplete_bool = "static bool held[];\n";
+  check(rejects(incomplete_bool, incomplete_bool.find('['), needs_complete),
+        "a writable internal tentative array also requires a complete type at its declaration");
   check(rejects(incomplete, incomplete.find('['), needs_complete) &&
         rejects(std::string(incomplete) + "static const unsigned short held[7];\n",
                 incomplete.find('['), needs_complete),

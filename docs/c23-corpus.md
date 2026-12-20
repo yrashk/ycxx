@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 726 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 352 rejection and 303 execution) and 64
+The [standalone runner][#3502] discovers 734 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 356 rejection and 307 execution) and 66
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 724 distinct fixtures to 98 clause entries. These include
-722 standalone C cases and two multi-source directories,
+The inventory maps 732 distinct fixtures to 98 clause entries. These include
+730 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -280,6 +280,16 @@ can use the inferred size. An earlier bound still governs excess elements
 and zero filling. Other cases check tentative definitions, conflicting
 later declarations and writes after initialization (N3096 §§6.2.7,
 6.5.3.4, 6.7.10 and 6.9.2, N3220 §§6.2.7, 6.5.4.4, 6.7.11 and 6.9.3).
+
+The [file array element fixtures](../tests/own/c23/file-elements) exercise
+`bool` and signed and unsigned forms of `short`, `long` and `long long`.
+They check conversions, bounds retained across typedef spellings and writes
+in C and through a separate C++ reader. Native cases assume 16-bit shorts
+and 64-bit longs and long longs. Rejections cover incompatible ranks or
+bounds, excess elements and a string initializer for an unsigned short array.
+C++ controls check writes and narrowing from 256 to `bool` (N3096 §§6.2.5,
+6.2.7, 6.3.1.2–3, 6.7.6.2, 6.7.8, 6.7.10 and 6.9.2, N3220 §§6.2.5, 6.2.7,
+6.3.1.2–3, 6.7.7.3, 6.7.9, 6.7.11 and 6.9.3, C++ [dcl.init.list]).
 
 The [internal array fixtures](../tests/own/c23/internal-arrays) check that
 a later `extern` declaration retains internal linkage. A C program writes to
