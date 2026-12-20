@@ -1,8 +1,8 @@
-// [basic.link]. The block declaration refers to the visible internal object.
+// [basic.link]. Redeclare the internal object at namespace scope.
 static int counter = 3;
+extern int counter;
 
 static void change() {
-    extern int counter;
     counter += 7;
 }
 
