@@ -50,23 +50,33 @@ std::string_view generic_diagnostic(IntExpressionProblem problem) {
   }
 }
 
-// N3096 §§6.3.2.3, 6.6 and 6.7.10. The expression analyzer has already
-// proved the integer constant zero or nullptr at a null conversion. Only
-// parentheses and pointer conversions preserve that proof here. In
-// particular, reject a read of another pointer even if initialized to null.
-bool static_null_pointer(ast::Builder& builder, ast::NodeId id) {
+// N3096 §§6.3.2.3, 6.5.3.2, 6.6 and 6.7.10. The expression analyzer
+// checks pointer conversions and proves null constants. A direct & of a
+// file object identifies storage without reading its value. In particular,
+// never look through a pointer load, even from a const pointer object.
+std::optional<ast::ConstId> static_pointer_value(ast::Interners& in, const ast::Target& target,
+                                                 ast::Builder& builder, IntExpression expression) {
   using enum ast::ConversionKind;
-  for (;;) {
-    if (ast::kind_of(id) == ast::Nodes::index_of<ast::Paren>()) {
+  const auto ungroup = [&](ast::NodeId id) {
+    while (ast::kind_of(id) == ast::Nodes::index_of<ast::Paren>())
       id = builder.get<ast::Paren>(id).operand.id;
-      continue;
-    }
-    if (ast::kind_of(id) != ast::Nodes::index_of<ast::ImplicitConversion>()) return false;
+    return id;
+  };
+  auto id = ungroup(expression.node);
+  while (ast::kind_of(id) == ast::Nodes::index_of<ast::ImplicitConversion>()) {
     const auto conversion = builder.get<ast::ImplicitConversion>(id);
-    if (conversion.conversion == null_pointer) return true;
-    if (conversion.conversion != qualification && conversion.conversion != pointer) return false;
-    id = conversion.operand.id;
+    if (conversion.conversion == null_pointer) return static_scalar_zero(in, target, expression.type);
+    if (conversion.conversion != qualification && conversion.conversion != pointer) return std::nullopt;
+    id = ungroup(conversion.operand.id);
   }
+  if (ast::kind_of(id) != ast::Nodes::index_of<ast::Unary>()) return std::nullopt;
+  const auto unary = builder.get<ast::Unary>(id);
+  if (unary.op != ast::UnaryOp::address_of) return std::nullopt;
+  const auto object = ungroup(unary.operand.id);
+  if (ast::kind_of(object) != ast::Nodes::index_of<ast::DeclRef>()) return std::nullopt;
+  sema::Types types(in, target);
+  sema::Values values(in, types);
+  return values.address(expression.type, values.entity(builder.get<ast::DeclRef>(object).entity), 0);
 }
 
 bool invalid_constant_operand(IntExpressionProblem problem) {
@@ -211,9 +221,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!expression)
       return std::unexpected(IntReturnBodyError{expression.error().token, expression.error().problem});
     if (pointer) {
-      if (!static_null_pointer(builder, expression->node))
-        return std::unexpected(IntReturnBodyError{start, IntExpressionProblem::unsupported_pointer_assignment});
-      return static_scalar_zero(in, target, *destination);
+      if (const auto value = static_pointer_value(in, target, builder, *expression)) return *value;
+      return std::unexpected(IntReturnBodyError{start, IntExpressionProblem::unsupported_pointer_assignment});
     }
     auto value = integer_constant_value(in, target, compatibility, builder, *expression,
                                         destination.value_or(expression->type), {source_item, start});

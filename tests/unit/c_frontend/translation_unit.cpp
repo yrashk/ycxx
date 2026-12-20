@@ -2238,6 +2238,52 @@ void static_pointer_objects() {
   }
 }
 
+// N3096 §§6.6 and 6.7.10. A file address constant names the object,
+// independently of the destination pointer's qualifiers and spelling.
+void file_pointer_addresses() {
+  constexpr auto file = "/c23-unit/file-address.c";
+  constexpr std::string_view text =
+      "int n, *head = &n; const int *again = &(n); "
+      "typedef const unsigned short *View; extern unsigned short external; View view = {(&external),}; "
+      "static const int local = 3; static const void *opaque = &local;";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto input = pp::preprocess(text, file);
+  const auto analyze = [&](ast::Fp128 owner) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, owner,
+                                         ast::ItemId{1}, input.region, &arena);
+  };
+  const auto left = analyze(ast::seed(file));
+  const auto right = analyze(ast::seed("/c23-unit/other-address.c"));
+  check(input.diags.empty() && left && right && left->objects.size() == 7 && right->objects.size() == 7, text);
+  if (!left || !right || left->objects.size() != 7 || right->objects.size() != 7) return;
+  const auto path = in.intern_seq(std::span<const ast::u32>{});
+  const auto address = [&](ast::EntityId entity) {
+    return in.intern_value(ast::VLvalue{in.intern_value(ast::VEntity{entity}), path, 0});
+  };
+  using B = ast::Builtin;
+  const auto integer = ast::builtin(in, B::int_);
+  for (const auto* unit : {&*left, &*right}) {
+    const auto& objects = unit->objects;
+    check(objects[0].first_tentative == objects[0].first_token && !objects[0].initializer &&
+          objects[3].linkage == ast::Linkage::external && !objects[3].first_tentative && !objects[3].initializer &&
+          objects[5].linkage == ast::Linkage::internal && objects[5].initializer, text);
+    const auto verify = [&](unsigned index, unsigned base, ast::QualType pointee, std::string_view site) {
+      const auto& entry = objects[index];
+      check(in.canonical(entry.type) == ast::pointer_to(in, pointee) && !entry.first_tentative &&
+            entry.initializer && entry.initializer->value == address(objects[base].entity) &&
+            input.region.site(entry.initializer->definition_token).offset == text.find(site), text);
+    };
+    verify(1, 0, integer, "head =");
+    verify(2, 0, ast::with_cv(integer, ast::Cv::const_), "again =");
+    verify(4, 3, ast::builtin(in, B::unsigned_short, ast::Cv::const_), "view =");
+    verify(6, 5, ast::builtin(in, B::void_, ast::Cv::const_), "opaque =");
+  }
+  check(left->objects[0].entity == right->objects[0].entity && left->objects[3].entity == right->objects[3].entity &&
+        left->objects[5].entity != right->objects[5].entity, "internal address bases belong to the current owner");
+}
+
 // N3096 §§6.2.4, 6.7.10. Each declaration owns its static storage,
 // even when the complete constant value is shared with a shadowing array.
 void static_local_arrays() {
@@ -3966,6 +4012,7 @@ int main() {
   typed_file_objects();
   static_local_objects();
   static_pointer_objects();
+  file_pointer_addresses();
   static_local_arrays();
   file_scope_initializers();
   pointer_results();
@@ -5888,6 +5935,16 @@ int main() {
       duplicate_init, "value", duplicate_init.find("value = 2"), [](auto problem) {
     return problem == c23::TranslationUnitProblem::duplicate_initialized_object;
   });
+  for (const auto& [text, token, index] : std::array{
+           std::tuple{"int n; short *p = &n;", "&", 7u},
+           std::tuple{"const int n = 3; int *p = &n;", "&", 10u},
+           std::tuple{"int *p = &missing;", "missing", 5u},
+           std::tuple{"int *p = &later; int later;", "later", 5u},
+           std::tuple{"int n; int *p = &n + 1;", "&", 7u}}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_object_initializer;
+    }, index);
+  }
   reject.operator()<c23::TranslationUnitProblem>(
       "int *target; int *p = (target = nullptr);", "(", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_object_initializer;

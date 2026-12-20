@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 829 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 403 rejection and 355 execution) and 87
+The [standalone runner][#3502] discovers 837 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 407 rejection and 359 execution) and 89
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 827 distinct fixtures to 98 clause entries. These include
-825 standalone C cases and two multi-source directories,
+The inventory maps 835 distinct fixtures to 98 clause entries. These include
+833 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -248,6 +248,16 @@ both `b += p` and `b -= p` (N3096 §6.5.16.2p1, N3220 §6.5.17.3p1).
 GCC and Clang accept `b += p`, so that rejection is an expected failure
 on both peers. The [native peer test](../tests/daemon/c23_native_peers.py)
 checks this extension and single evaluation of the indexed left operand.
+
+The [file-scope address fixtures](../tests/own/c23/file-address) initialize
+pointers from visible integer objects, including earlier declarators and
+tentative definitions. A C++ provider defines an external target and
+checks writes through the pointer defined in C. Rejections cover later
+names, incompatible pointees, qualifier loss and assignment to a const
+pointer. C++ controls check address initialization and qualifier loss
+(N3096 §§6.2.1–2, 6.5.3.2, 6.5.16, 6.5.16.1, 6.6, 6.7.3, 6.7.10 and 6.9.2,
+N3220 §§6.2.1–2, 6.5.4.2, 6.5.17.1–2, 6.6, 6.7.4.1, 6.7.11 and 6.9.3,
+C++ [basic.start.static] and [conv.qual]).
 
 The [static null initializer fixtures](../tests/own/c23/static-null)
 initialize pointers at file and block scope using `nullptr`, integer

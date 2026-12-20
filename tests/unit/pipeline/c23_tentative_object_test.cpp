@@ -1645,6 +1645,77 @@ void static_pointer_initializers(const ast::Target& target, ast::Compatibility m
   check(inspect(warm, original) == first && first, "repair restores both pointer objects");
 }
 
+// N3096 §§6.3.2.3, 6.5.3.2, 6.6 and 6.7.10 (#4269). Change only
+// the address operand. The stored bytes alone cannot distinguish these edits.
+void file_address_initializers(const ast::Target& target, ast::Compatibility mode) {
+  namespace obj = ycxx::obj;
+  constexpr auto header = "/c23-address/select.h";
+  const bool elf = target.object_format == ast::ObjectFormat::elf;
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-address/pointer.c",
+                       "static int local;\nint outside;\nextern int remote;\n#include \"select.h\"\n",
+                       "pointer.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string_view name) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::format("const int *chosen = &{};\n", name));
+  };
+  const auto inspect = [&](pl::Session& session, std::string_view name) -> std::optional<obj::object> {
+    edit(session, name);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.variables.size() != 3 || !object) return std::nullopt;
+    const auto base = std::ranges::find(unit.entities, name, &pl::Entity::name);
+    const auto chosen = std::ranges::find(unit.entities, std::string_view("chosen"), &pl::Entity::name);
+    if (base == unit.entities.end() || chosen == unit.entities.end()) return std::nullopt;
+    const auto variable = std::ranges::find_if(unit.variables, [&](const auto& v) { return v.entity == chosen->id; });
+    auto& in = session.interners();
+    const auto type = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_));
+    const auto address = in.intern_value(ast::VLvalue{in.intern_value(ast::VEntity{base->id}),
+                                                      in.intern_seq(std::span<const ast::u32>{}), 0});
+    if (variable == unit.variables.end() || variable->type != type || variable->init != address ||
+        variable->dynamic || variable->guarded) return std::nullopt;
+
+    const auto pointer = std::ranges::find_if(object->symbols, [&](const auto& symbol) {
+      return symbol.name_view() == (elf ? "chosen" : "_chosen");
+    });
+    if (pointer == object->symbols.end() || !pointer->section || *pointer->section >= object->sections.size() ||
+        pointer->bind != obj::binding::global || pointer->offset != 0 || (elf && pointer->object_size != 8))
+      return std::nullopt;
+    const auto& data = object->sections[*pointer->section];
+    if (data.segment != "__DATA" || data.name != "__data" || data.align_log2 != 3 ||
+        data.bytes != std::vector<std::uint8_t>(8) || data.relocs.size() != 1) return std::nullopt;
+    const auto& reloc = data.relocs.front();
+    if (reloc.kind != obj::reloc_kind::abs64 || reloc.offset != pointer->offset || reloc.addend != 0 ||
+        reloc.symbol >= object->symbols.size()) return std::nullopt;
+    const auto& referent = object->symbols[reloc.symbol];
+    if (referent.name_view() != std::format("{}{}", elf ? "" : "_", name) ||
+        referent.bind != (name == "local" ? obj::binding::local : obj::binding::global) ||
+        referent.defined() != (name != "remote")) return std::nullopt;
+    return object;
+  };
+  pl::Session warm;
+  setup(warm);
+  const auto initial = inspect(warm, "local");
+  check(initial.has_value(), "a qualified pointer refers to the internal tentative definition");
+  for (const auto name : {"outside", "remote"}) {
+    pl::Session cold;
+    setup(cold);
+    const auto current = inspect(warm, name);
+    check(current && current != initial && current == inspect(cold, name),
+          std::format("retargeting the relocation to {} matches a cold build", name));
+  }
+  edit(warm, "missing");
+  const auto& invalid = warm.get<pl::TuFront>(tu);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().where.ends_with("select.h:1:22") && !warm.get<pl::Tu>({tu}).object,
+        "an undeclared address operand in the header invalidates the previous relocation");
+  check(initial && inspect(warm, "local") == initial, "repair restores the original local relocation");
+}
+
 // N3096 §§6.2.4 and 6.8.4.2. Entering the second case directly
 // bypasses the declaration, but the static already exists.
 void static_case_entry() {
@@ -2509,6 +2580,7 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
       static_pointer_initializers(*target, mode);
+      file_address_initializers(*target, mode);
     }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     string_array_edits(*target, ast::Compatibility::spec, false);
