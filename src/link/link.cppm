@@ -1123,6 +1123,7 @@ private:
             }
             case reloc_kind::x86_64_pc32:
             case reloc_kind::x86_64_plt32:
+            case reloc_kind::x86_64_32:
             case reloc_kind::x86_64_rex_gotpcrelx:
             case reloc_kind::prel32:
             case reloc_kind::prel64:

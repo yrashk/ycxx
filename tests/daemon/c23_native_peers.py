@@ -596,12 +596,38 @@ int main(void) {
             execute(work / 'native', 42)
 
 
+def unsigned_word_provider(world, compiler, standard, readelf):
+    # AMD64 psABI §4.4.1 (#4334). Check the actual unsigned word relocation
+    # before linking. A signed word (R_X86_64_32S) exercises a different rule.
+    work = world.scope
+    (work / 'row.c').write_text('int *row(void) { static int a[2] = {7, 25}; return a; }\n')
+    (work / 'row-consumer.cpp').write_text('''extern "C" int *row();
+int main() {
+    int *p = row();
+    if (p[0] != 7 || p[1] != 25) return 1;
+    p[1] += 10;
+    int *q = row();
+    if (q != p || q[1] != 35) return 2;
+    return q[0] + q[1];
+}
+''')
+    for level in ('-O0', '-O2'):
+        native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie',
+               '-c', 'row.c', '-o', 'row.o')
+        relocations = native(work, readelf, '-Wr', 'row.o')
+        assert 'R_X86_64_32' in relocations.split(), (compiler, level, relocations)
+        native(work, compiler, '-std=c++17', '-no-pie', 'row-consumer.cpp', 'row.o', '-o', 'row-system')
+        execute(work / 'row-system', 42)
+        for profile in ('spec', 'gcc', 'clang'):
+            driver_image(world, work, profile, ['-nostdlib', 'row-consumer.cpp', 'row.o'], work / 'row-native')
+            execute(work / 'row-native', 42)
+
+
 def internal_objects(world, compiler, standard, flags, readelf):
     work = world.scope
     (work / 'consumer.cpp').write_text(INTERNAL_CONSUMER)
     # Both GCC and Clang select C++ for .cpp even through the C driver.
-    # No C++ runtime is needed. Use PC-relative addresses for the static
-    # objects, since the native ELF reader excludes R_X86_64_32 (#489).
+    # Keep a PC-relative control for static objects. No C++ runtime is needed.
     native(work, compiler, '-std=c++17', '-fPIE', *flags, '-c', 'consumer.cpp', '-o', 'consumer.o')
     for side in ('left', 'right'):
         (work / f'{side}.c').write_text(f"""#include "counter.h"
@@ -720,16 +746,16 @@ def check(world, host, readelf):
             execute(work / 'peer-bool-compound', 0)
         consume_arrays(world, compiler, standard, flags, providers)
         internal_objects(world, compiler, standard, flags, readelf)
+        if standard == '-std=c23' and 'clang' not in version.lower():
+            unsigned_word_provider(world, compiler, standard, readelf)
         for level in ('-O0', '-O2'):
             cc = [compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags]
             for part in ('caller', 'provider', 'hooks'):
                 native(work, *cc, '-c', f'{part}.c', '-o', f'peer-{part}.o')
             native(work, *cc, '-DHIGH_ADDRESS', '-c', 'hooks.c', '-o', 'mapped-hooks.o')
             symbols(work, readelf, 'peer')
-            # A non-PIE reference to a string literal can use R_X86_64_32,
-            # which the native reader does not yet accept (#489). Keep the
-            # non-PIE system control and compare both linkers on the same
-            # PC-relative caller. The output executable remains non-PIE.
+            # Keep the non-PIE system control and compare both linkers
+            # on the same PC-relative caller. Both outputs remain non-PIE.
             native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fPIE', *flags,
                    '-c', 'caller.c', '-o', 'relative-caller.o')
             for caller, provider in (('ycxx', 'peer'), ('peer', 'ycxx')):
