@@ -242,11 +242,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           IntReturnBodyProblem::nonconstant_static_initializer, std::move(value.error().message)});
     return *value;
   };
-  const auto static_scalar = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
-                                  std::optional<LookupTypedef> aliases = std::nullopt) {
-    const IntCallContext scope{.lookup_typedef = aliases, .compatibility = compatibility};
-    return evaluate_scalar(destination, start, end, scope);
-  };
   sema::Types types(in, target);
   const auto declarator_end = [&](u32 token) { return kind(token) == semi || kind(token) == comma; };
   FileScopeFunctions functions(in, owner);
@@ -783,7 +778,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
-                                          StaticLocalContext{bind_static, static_scalar, compatibility,
+                                          StaticLocalContext{bind_static, evaluate_scalar, compatibility,
                                                              remaining_table_bytes, source_item});
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos, std::move(static_locals)};

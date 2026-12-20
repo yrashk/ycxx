@@ -177,6 +177,18 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!lookup_typedef || file_object(name)) return std::nullopt;
     return (*lookup_typedef)(token);
   };
+  const auto evaluate_static = [&](std::optional<ast::QualType> destination, u32 first, u32 end) {
+    // N3096 §§6.2.1/7, 6.6. An address constant can designate a file
+    // object only while it is visible. Every block binding hides it,
+    // including the scalar whose initializer we are checking.
+    const auto visible_object = [&](ast::NameId name) -> std::optional<ast::DeclRef> {
+      if (slots.contains(name) || !lookup_object) return std::nullopt;
+      return (*lookup_object)(name);
+    };
+    IntCallContext scope{.lookup_typedef = visible_typedef, .compatibility = statics->compatibility};
+    if (destination && ast::is_pointer(in, *destination)) scope.lookup_object = LookupIntObject{visible_object};
+    return statics->evaluate(destination, begin + first, begin + end, scope);
+  };
   // A declaration may relocate locals. Borrow the current span only for
   // the duration of one expression.
   const auto call_context = [&] {
@@ -312,7 +324,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       pos = initializer_end(tokens, pos, r_square);
       if (kind(pos) != r_square) return failure(expected_static_array_bound_close, pos);
       if (pos == bound_at) return failure(expected_static_array_bound, pos);
-      const auto bound = statics->evaluate(std::nullopt, begin + bound_at, begin + pos, LookupTypedef{visible_typedef});
+      const auto bound = evaluate_static(std::nullopt, bound_at, pos);
       if (!bound)
         return std::unexpected(IntReturnBodyError{bound.error().token, expected_static_array_bound, bound.error().detail});
       const auto size = fixed_array_count(in, target, statics->compatibility, *bound, bytes);
@@ -466,7 +478,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (constants.size() == count) return failure(excess_static_array_initializer_elements, pos);
         pos = initializer_end(tokens, pos, r_square);
         if (start == pos) return failure(unsupported_local_initializer, pos);
-        const auto value = statics->evaluate(value_type, begin + start, begin + pos, LookupTypedef{visible_typedef});
+        const auto value = evaluate_static(value_type, start, pos);
         if (!value)
           return std::unexpected(IntReturnBodyError{value.error().token, nonconstant_static_array_initializer,
                                                      value.error().detail});
@@ -513,8 +525,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
 
     if (is_static) {
-      const auto constant = statics->evaluate(type, begin + range->begin, begin + range->end,
-                                              LookupTypedef{visible_typedef});
+      const auto constant = evaluate_static(type, range->begin, range->end);
       if (!constant) {
         const auto& error = constant.error();
         if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem)) {

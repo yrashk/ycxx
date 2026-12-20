@@ -111,7 +111,7 @@ struct StaticLocalContext {
   std::function_ref<ast::EntityId(ast::NameId, ast::QualType, ast::u32 slot, ast::u32 token)> bind;
   // A bound retains its expression type. Initializers have a destination.
   std::function_ref<std::expected<ast::ConstId, IntReturnBodyError>(
-      std::optional<ast::QualType>, ast::u32, ast::u32, std::optional<LookupTypedef>)> evaluate;
+      std::optional<ast::QualType>, ast::u32, ast::u32, IntCallContext)> evaluate;
   ast::Compatibility compatibility;
   ast::u64& remaining_table_bytes;
   ast::ItemId source_item{};

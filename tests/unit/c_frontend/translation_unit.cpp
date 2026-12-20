@@ -2333,6 +2333,70 @@ void static_pointer_decay() {
         decl.value == address(string) && decl.init.id == ast::NodeId::none, text);
 }
 
+// N3096 §§6.2.1, 6.2.4 and 6.6. Lookup in a block still observes
+// shadowing when the initializer must denote a file-scope address.
+void block_static_file_addresses() {
+  constexpr auto file = "/c23-unit/block-address.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "static int number; int data[2]; extern const unsigned short limit; "
+      "void f(void) { { int number = 1; typedef short data; } "
+      "static int *scalar = &number, *array = data; static const int *view = {(data),}; "
+      "static const void *opaque = (&limit); }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->objects.size() == 3 && unit->functions.size() == 1 &&
+        unit->functions.front().definition, text);
+  if (unit && unit->objects.size() == 3 && unit->functions.size() == 1 && unit->functions.front().definition) {
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto path = in.intern_seq(std::span<const ast::u32>{});
+    const std::array pointees{integer, integer, ast::with_cv(integer, ast::Cv::const_),
+                              ast::builtin(in, ast::Builtin::void_, ast::Cv::const_)};
+    constexpr std::array bases{0u, 1u, 1u, 2u};
+    constexpr std::array names{"scalar =", "array =", "view =", "opaque ="};
+    check(slots.size() == 5 && fn.static_locals.size() == 4, text);
+    if (slots.size() == 5 && fn.static_locals.size() == 4) {
+      for (unsigned i = 0; i < bases.size(); ++i) {
+        const auto [index, token] = fn.static_locals[i];
+        const auto& slot = slots[i + 1];
+        const auto base = in.intern_value(ast::VEntity{unit->objects[bases[i]].entity});
+        const auto address = in.intern_value(ast::VLvalue{base, path, 0});
+        check(index == i + 1 && input.region.site(token).offset == text.find(names[i]) &&
+              slot.type == ast::pointer_to(in, pointees[i]) && in.ast.is<ast::StaticVar>(slot.decl), text);
+        if (!in.ast.is<ast::StaticVar>(slot.decl)) continue;
+        const auto decl = in.ast.get<ast::StaticVar>(slot.decl);
+        check(decl.local == index && decl.value == address && decl.init.id == ast::NodeId::none, text);
+      }
+    }
+  }
+
+  using enum c23::IntReturnBodyProblem;
+  const auto reject = [&](std::string_view code, std::string_view marker, c23::IntReturnBodyProblem reason) {
+    const auto tokens = pp::preprocess(code, file);
+    const auto result = analyze(tokens.region);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(tokens.diags.empty() && error && has_return_problem(*error, reason) && result.error().at.item == item &&
+          tokens.region.site(result.error().at.offset).offset == code.rfind(marker), code);
+  };
+  for (const auto code : {"int n; void f(int n) { static int *p = &n; }",
+                          "int n; void f(void) { int n; static int *p = &n; }",
+                          "int n; void f(void) { typedef int n; static int *p = &n; }",
+                          "int n; void f(void) { static int *n = &n; }"})
+    reject(code, "n;", unsupported_local_initializer);
+  reject("int a[2]; void f(void) { int a[2]; static int *p = a; }", "a;", nonconstant_static_initializer);
+  reject("int a[2]; void f(void) { static int *a = a; }", "a;", nonconstant_static_initializer);
+  reject("const int n = 1; void f(void) { static int *p = &n; }", "&", unsupported_local_initializer);
+  reject("int n, *q = &n; void f(void) { static int *p = q; }", "q;", unsupported_local_initializer);
+}
+
 // N3096 §§6.2.4, 6.7.10. Each declaration owns its static storage,
 // even when the complete constant value is shared with a shadowing array.
 void static_local_arrays() {
@@ -4063,6 +4127,7 @@ int main() {
   static_pointer_objects();
   file_pointer_addresses();
   static_pointer_decay();
+  block_static_file_addresses();
   static_local_arrays();
   file_scope_initializers();
   pointer_results();
@@ -6344,11 +6409,6 @@ int main() {
       return has_return_problem(error, c23::IntReturnBodyProblem::nonconstant_static_initializer);
     });
   }
-  // Named array decay at block scope remains outside the static initializer subset.
-  reject.operator()<c23::IntReturnBodyError>(
-      "int a[2]; void f(void) { static int *p = a; }", "a", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::nonconstant_static_initializer);
-  }, 17);
   for (const auto& [text, token, index] : std::array{
            std::tuple{"void f(void) { static int *p = 7; }", "7", 11u},
            std::tuple{"void f(void) { static int *p = {7}; }", "7", 12u},
