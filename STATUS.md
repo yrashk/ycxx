@@ -3,18 +3,24 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
-## Experimental native C23 (#3414, 2026-12-17)
+## Experimental native C23 (#3414, 2026-12-18)
 
-- [#4080](https://github.com/yrashk/ycxx/pull/4080) enabled the initial native
-  [C23 subset](docs/guide/c23.md). At main `4dbf7fe7e`, the
-  [x86-64 Linux job](https://github.com/yrashk/ycxx/actions/runs/50001724966/job/154129394852)
-  passed `unit.pipeline_c23_address_call`, `unit.linux_c23_native` and `unit.linux_c23_peers`.
-  The driver test checks C and mixed C/C++ executables cold and resident in all three
-  compatibility profiles, including a header edit, error and recovery.
-- The [C23 test results](https://ycxx.org/c23/) separate those checks from the regular
-  corpus. At that revision each host passed 13 preprocessing cases and left 46 cases
-  unsupported. [#4084](https://github.com/yrashk/ycxx/pull/4084) subsequently added the
-  [procedural suite](tests/own/c23/procedural) under [#4082](https://github.com/yrashk/ycxx/issues/4082).
+- The [C23 guide](docs/guide/c23.md) shows how to run
+  [CRC32](tests/own/c23/procedural/crc32.run.c) and a
+  [two-file C library with a C++ caller](tests/own/c23/procedural/mixed).
+  At [`21cf2db6b`](https://github.com/yrashk/ycxx/issues/3414#issuecomment-7856370793),
+  all 11 [procedural workloads](https://github.com/yrashk/ycxx/issues/4082)
+  passed on x86-64 Linux, including string comparison and string length.
+  Across spec, gcc and clang profiles, all 66 cold and resident executions
+  and all 33 edit and recovery checks passed.
+- With C stages explicitly enabled, the same Linux x86-64 revision passed
+  355/378 C cases in each execution mode (13/13 preprocessing, 14/19
+  acceptance, 159/166 rejection and 169/180 execution). The
+  [public report](https://ycxx.org/c23/) tracks the regular driver separately.
+  The freestanding sweep across Linux x86-64, Linux ARM64 and macOS ARM64
+  matched cold and resident outcomes on 4,851/4,851 attempted checks,
+  including matching failures. It excluded 54 header-dependent checks
+  and did not measure ARM64 execution.
 
 ## Standard headers used: the header sweep (#787, #3714, 2026-12-11)
 
