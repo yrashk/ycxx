@@ -424,6 +424,9 @@ tests = [
   "atomic/atomic-types.accept.c",
   "bit-precise/minimum-widths.run.c",
   "bit-precise/promotions-and-conversions.run.c",
+  "byte-strings/bounds.run.c",
+  "byte-strings/inferred.run.c",
+  "byte-strings/pointer.reject.c",
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
   "declarations/short-tables/qualifier.reject.c",
   "expressions/pointer-order/qualified-void.run.c",
@@ -890,6 +893,9 @@ scope = "leaf"
 owner = 3418
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "byte-strings/bounds.run.c",
+  "byte-strings/inferred.run.c",
+  "byte-strings/wide.reject.c",
   "expressions/fixed-char-array/arrays.run.c",
   "expressions/fixed-char-array/composite.run.c",
   "expressions/fixed-char-array/short.reject.c",
@@ -1057,6 +1063,8 @@ owner = 3419
 related = [3421, 3424]
 tests = [
   "byte-range/discard-byte-const.reject.c",
+  "byte-strings/inferred.run.c",
+  "byte-strings/pointer.reject.c",
   "call-subscripts/discarded.run.c",
   "call-subscripts/once.run.c",
   "expressions/discard-parameter/argument.reject.c",
@@ -1580,6 +1588,7 @@ tests = [
   "alias-objects/qualified.reject.c",
   "array-consumers/write.reject.c",
   "byte-range/write-const-byte.reject.c",
+  "byte-strings/const.reject.c",
   "call-subscripts/const-store.reject.c",
   "compound-values/chain.run.c",
   "compound-values/const.reject.c",
@@ -2249,6 +2258,11 @@ tests = [
   "block-typedefs/static-initializer.run.c",
   "byte-range/byte-conversion.run.c",
   "byte-range/partial-dynamic.run.c",
+  "byte-strings/bounds.run.c",
+  "byte-strings/element.reject.c",
+  "byte-strings/inferred.run.c",
+  "byte-strings/short.reject.c",
+  "byte-strings/wide.reject.c",
   "computed-extents/excess.reject.c",
   "computed-extents/preceding.run.c",
   "computed-extents/wide.run.c",

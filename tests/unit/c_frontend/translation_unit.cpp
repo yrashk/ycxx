@@ -4406,6 +4406,56 @@ int main() {
           "convert the character constant to the mutable array's element type before storing");
   }
 
+  // N3096 §§6.2.5, 6.4.5 and 6.7.10. The same ordinary code units
+  // have distinct signed and unsigned values on this eight-bit target.
+  {
+    using B = ast::Builtin;
+    auto c_config = config;
+    c_config.standard = lex::SourceStandard::c23;
+    pp::Session c_session(host, c_config);
+    struct Shape { std::string_view bound; unsigned size; bool braced; };
+    for (const auto& [name, kind] : std::array{
+             std::pair{"signed char", B::signed_char}, std::pair{"unsigned char", B::unsigned_char}}) {
+      const auto type = ast::builtin(in, kind);
+      const auto bytes = kind == B::signed_char ? std::array{-128, 0, -1, 0} : std::array{128, 0, 255, 0};
+      for (const auto& [bound, size, braced] : std::array{
+               Shape{"", 4, false}, Shape{"3", 3, false}, Shape{"6", 6, true}}) {
+        const auto text = std::format(
+            R"(int read({0}{1} *); int f(void) {{ {0}{1} a[{2}] = {3}"\200\0" "\377"{4}; return read(a); }})",
+            braced ? "const " : "", name, bound, braced ? "{" : "", braced ? ",}" : "");
+        const auto input = pp::preprocess(c_session, text, "/c23-unit/byte-string.c");
+        const auto tu = analyze(input.region, owner);
+        check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+        if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+        const auto& fn = *tu->back().definition;
+        const auto slots = in.seqs.elements(fn.body.locals);
+        const auto element = braced ? ast::with_cv(type, ast::Cv::const_) : type;
+        const auto array = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, size));
+        check(slots.size() == 1 && slots[0].type == array && in.ast.is<ast::LocalVar>(slots[0].decl), text);
+        if (slots.size() != 1 || !in.ast.is<ast::LocalVar>(slots[0].decl)) continue;
+        const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init;
+        const auto list = in.ast.get<ast::InitList>(init.id);
+        const auto elements = in.ast.children(list.elems);
+        check(list.info.type == array && elements.size() == size, text);
+        for (std::size_t i = 0; i < elements.size(); ++i) {
+          const auto child = elements[i];
+          if (i >= bytes.size()) {
+            check(in.ast.is<ast::ValueInit>(child.id) && in.ast.get<ast::ValueInit>(child.id).info.type == type, text);
+            continue;
+          }
+          const auto site = input.region.site(fn.begin + 1 + init.at + child.at);
+          check(in.ast.is<ast::Literal>(child.id) && in.ast.get<ast::Literal>(child.id).info.type == type &&
+                in.ast.get<ast::Literal>(child.id).value == ast::int_value(in, target, type, bytes[i]) &&
+                in.ast.width(child.id) == 2 && site.offset == text.find('"'), text);
+        }
+        const auto args = in.ast.children(in.ast.get<ast::Call>(returned_expression(in, fn)).args);
+        check(args.size() == 1 && in.ast.is<ast::ImplicitConversion>(args[0].id) &&
+              in.ast.get<ast::ImplicitConversion>(args[0].id).conversion == ast::ConversionKind::array_to_pointer &&
+              in.ast.get<ast::ImplicitConversion>(args[0].id).info.type == ast::pointer_to(in, element), text);
+      }
+    }
+  }
+
   // N3096 §§6.5.3.2, 6.5.6. Read through the current pointer, advance
   // its own slot, and subtract the unchanged starting pointer.
   {
@@ -4921,6 +4971,11 @@ int main() {
   };
   for (const auto& [declaration, token, problem] : std::array{
            BadArray{R"(char a[1] = "ab";)", R"("ab")", unsupported_local_initializer},
+           BadArray{R"(signed char a[1] = "ab";)", R"("ab")", unsupported_local_initializer},
+           BadArray{R"(unsigned char a[2] = {"a\0b"};)", R"("a\0b")", unsupported_local_initializer},
+           BadArray{R"(unsigned short a[] = "ab";)", R"("ab")", unsupported_local_initializer},
+           BadArray{R"(signed char a[] = L"ab";)", R"(L"ab")", unsupported_local_initializer},
+           BadArray{R"(static unsigned char a[3] = "ab";)", R"("ab")", expected_static_array_initializer},
            BadArray{"char *a = a;", "a", self_initializer},
            BadArray{"char *a = ;", ";", missing_local_initializer},
            BadArray{"int a[0] = {};", "0", unsupported_local_declarator},
@@ -5376,6 +5431,10 @@ int main() {
       return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
     });
   }
+  reject.operator()<c23::IntReturnBodyError>(
+      R"(void use(char *); void f(void) { unsigned char a[] = "x"; use(a); })", "a", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
+  });
   for (const auto text : {"void use(unsigned int *); void f(int *p) { use(p); }",
                           "void use(int *); void f(unsigned int *p) { use(p); }",
                           "void use(int *); void f(void) { unsigned int p[] = {1}; use(p); }"}) {
