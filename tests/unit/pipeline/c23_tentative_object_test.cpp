@@ -1645,9 +1645,28 @@ void static_pointer_initializers(const ast::Target& target, ast::Compatibility m
   check(inspect(warm, original) == first && first, "repair restores both pointer objects");
 }
 
-// N3096 §§6.3.2.3, 6.5.3.2, 6.6 and 6.7.10 (#4269). Change only
+// All supported native targets use an eight-byte absolute data relocation here.
+std::optional<std::size_t> pointer_referent(const ycxx::obj::object& object, bool elf, std::string_view name,
+                                            ycxx::obj::binding binding) {
+  namespace obj = ycxx::obj;
+  const auto pointer = std::ranges::find_if(object.symbols, [&](const auto& symbol) {
+    return symbol.name_view() == name;
+  });
+  if (pointer == object.symbols.end() || !pointer->section || *pointer->section >= object.sections.size() ||
+      pointer->bind != binding || pointer->offset != 0 || (elf && pointer->object_size != 8))
+    return std::nullopt;
+  const auto& data = object.sections[*pointer->section];
+  if (data.segment != "__DATA" || data.name != "__data" || data.align_log2 != 3 ||
+      data.bytes != std::vector<std::uint8_t>(8) || data.relocs.size() != 1) return std::nullopt;
+  const auto& reloc = data.relocs.front();
+  if (reloc.kind != obj::reloc_kind::abs64 || reloc.offset != pointer->offset || reloc.addend != 0 ||
+      reloc.symbol >= object.symbols.size()) return std::nullopt;
+  return reloc.symbol;
+}
+
+// N3096 §§6.3.2.1, 6.3.2.3, 6.5.3.2, 6.6 and 6.7.10 (#4269, #4271). Change only
 // the address operand. The stored bytes alone cannot distinguish these edits.
-void file_address_initializers(const ast::Target& target, ast::Compatibility mode) {
+void file_address_initializers(const ast::Target& target, ast::Compatibility mode, bool decay) {
   namespace obj = ycxx::obj;
   constexpr auto header = "/c23-address/select.h";
   const bool elf = target.object_format == ast::ObjectFormat::elf;
@@ -1657,11 +1676,13 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     config.target = &target;
     config.compatibility = mode;
     session.set_source(tu, "/c23-address/pointer.c",
-                       "static int local;\nint outside;\nextern int remote;\n#include \"select.h\"\n",
+                       decay ? "static int local[3];\nint outside[2];\nextern int remote[];\n#include \"select.h\"\n"
+                             : "static int local;\nint outside;\nextern int remote;\n#include \"select.h\"\n",
                        "pointer.o", {}, config);
   };
   const auto edit = [&](pl::Session& session, std::string_view name) {
-    session.db().set<pp::FileContent>(pp::path_id(header), std::format("const int *chosen = &{};\n", name));
+    session.db().set<pp::FileContent>(pp::path_id(header),
+                                     std::format("const int *chosen = {}{};\n", decay ? "" : "&", name));
   };
   const auto inspect = [&](pl::Session& session, std::string_view name) -> std::optional<obj::object> {
     edit(session, name);
@@ -1679,19 +1700,9 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     if (variable == unit.variables.end() || variable->type != type || variable->init != address ||
         variable->dynamic || variable->guarded) return std::nullopt;
 
-    const auto pointer = std::ranges::find_if(object->symbols, [&](const auto& symbol) {
-      return symbol.name_view() == (elf ? "chosen" : "_chosen");
-    });
-    if (pointer == object->symbols.end() || !pointer->section || *pointer->section >= object->sections.size() ||
-        pointer->bind != obj::binding::global || pointer->offset != 0 || (elf && pointer->object_size != 8))
-      return std::nullopt;
-    const auto& data = object->sections[*pointer->section];
-    if (data.segment != "__DATA" || data.name != "__data" || data.align_log2 != 3 ||
-        data.bytes != std::vector<std::uint8_t>(8) || data.relocs.size() != 1) return std::nullopt;
-    const auto& reloc = data.relocs.front();
-    if (reloc.kind != obj::reloc_kind::abs64 || reloc.offset != pointer->offset || reloc.addend != 0 ||
-        reloc.symbol >= object->symbols.size()) return std::nullopt;
-    const auto& referent = object->symbols[reloc.symbol];
+    const auto index = pointer_referent(*object, elf, elf ? "chosen" : "_chosen", obj::binding::global);
+    if (!index) return std::nullopt;
+    const auto& referent = object->symbols[*index];
     if (referent.name_view() != std::format("{}{}", elf ? "" : "_", name) ||
         referent.bind != (name == "local" ? obj::binding::local : obj::binding::global) ||
         referent.defined() != (name != "remote")) return std::nullopt;
@@ -1711,9 +1722,65 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
   edit(warm, "missing");
   const auto& invalid = warm.get<pl::TuFront>(tu);
   check(invalid.has_errors() && invalid.messages.size() == 1 &&
-        invalid.messages.front().where.ends_with("select.h:1:22") && !warm.get<pl::Tu>({tu}).object,
+        invalid.messages.front().where.ends_with(decay ? "select.h:1:21" : "select.h:1:22") && !warm.get<pl::Tu>({tu}).object,
         "an undeclared address operand in the header invalidates the previous relocation");
   check(initial && inspect(warm, "local") == initial, "repair restores the original local relocation");
+}
+
+// N3096 §§6.3.2.1, 6.4.5, 6.6 and 6.7.10 (#4271). A header edit
+// after an embedded zero must reach both the constant and its backing bytes.
+void string_address_initializers(const ast::Target& target, ast::Compatibility mode, bool block) {
+  namespace obj = ycxx::obj;
+  constexpr auto header = "/c23-address/literal.h";
+  const bool elf = target.object_format == ast::ObjectFormat::elf;
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-address/text.c", "#include \"literal.h\"\n", "text.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string_view initializer) {
+    const auto decl = std::format("const char *text = {};", initializer);
+    session.db().set<pp::FileContent>(pp::path_id(header), block ?
+        "const char *peek(void) { static " + decl + " return text; }\n" : decl + "\n");
+  };
+  const auto inspect = [&](pl::Session& session, char tail) -> std::optional<obj::object> {
+    edit(session, std::format("\"a\\0\" \"{}\"", tail));
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.variables.size() != 1 || !object) return std::nullopt;
+    const auto& variable = unit.variables.front();
+    auto& in = session.interners();
+    const auto element = ast::builtin(in, ast::Builtin::char_);
+    const auto array = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 4));
+    const std::array<ast::u32, 4> units{'a', 0, static_cast<ast::u32>(tail), 0};
+    const auto base = in.intern_value(ast::VString{array, in.intern_seq(std::span<const ast::u32>(units))});
+    const auto address = in.intern_value(ast::VLvalue{base, in.intern_seq(std::span<const ast::u32>{}), 0});
+    if (variable.type != ast::pointer_to(in, ast::with_cv(element, ast::Cv::const_)) ||
+        variable.init != address || variable.dynamic || variable.guarded) return std::nullopt;
+    const auto name = std::string(elf ? "" : "_") + (block ? "peek.text" : "text");
+    const auto index = pointer_referent(*object, elf, name, block ? obj::binding::local : obj::binding::global);
+    if (!index) return std::nullopt;
+    const auto& symbol = object->symbols[*index];
+    if (!symbol.section || *symbol.section >= object->sections.size()) return std::nullopt;
+    const auto& bytes = object->sections[*symbol.section].bytes;
+    if (symbol.offset > bytes.size() || bytes.size() - symbol.offset < units.size() ||
+        !std::equal(units.begin(), units.end(), bytes.begin() + static_cast<std::ptrdiff_t>(symbol.offset)))
+      return std::nullopt;
+    return object;
+  };
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto first = inspect(warm, 'b');
+  const auto changed = inspect(warm, 'c');
+  check(first && changed && first != changed && changed == inspect(cold, 'c'),
+        "editing the literal after its embedded zero reproduces cold storage and relocation");
+  edit(warm, "1");
+  check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
+        "a nonzero integer in place of a string drops the old relocation");
+  check(first && inspect(warm, 'b') == first, "repair restores the literal storage and pointer");
 }
 
 // N3096 §§6.2.4 and 6.8.4.2. Entering the second case directly
@@ -2580,7 +2647,10 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
       static_pointer_initializers(*target, mode);
-      file_address_initializers(*target, mode);
+      file_address_initializers(*target, mode, false);
+      file_address_initializers(*target, mode, true);
+      string_address_initializers(*target, mode, false);
+      string_address_initializers(*target, mode, true);
     }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     string_array_edits(*target, ast::Compatibility::spec, false);
