@@ -400,8 +400,9 @@ int main() {
   reject("callee(4,1U)", with_pointer, nonzero_pointer_argument, 4);
   reject("callee(4,(1ULL))", with_pointer, nonzero_pointer_argument, 5);
   reject("callee((nullptr),7)", decl, nullptr_requires_pointer, 3);
+  // N3096 §6.4.4.1 permits the bit-precise uwb suffix. The C++ size suffix z is invalid in C.
   reject("callee(4,0uwb)", with_pointer, unsupported_argument, 4);
-  reject("callee(4,0z)", with_pointer, unsupported_argument, 4);
+  reject("callee(4,0z)", with_pointer, invalid_integer_constant, 4);
   reject("callee(4,nullptr+1)", with_pointer, unsupported_argument, 5);
   for (const auto expression : {"callee(4,5-5)", "callee(4,false)"}) {
     const auto input = pp::preprocess(session, std::format("return {};", expression), "zero-call.c");
