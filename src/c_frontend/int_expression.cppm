@@ -63,6 +63,7 @@ enum class IntExpressionProblem {
   invalid_pointer_order,
   invalid_boolean_pointer_compound,
   invalid_pointer_conditional,
+  invalid_void_conditional,
   nonzero_null_pointer_cast,
   nonzero_pointer_assignment,
   unsupported_pointer_assignment,
@@ -157,7 +158,7 @@ bool admitted_integer_object(const ast::Interners& in, ast::QualType type);
 bool admitted_scalar_object(const ast::Interners& in, ast::QualType type);
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 
-// A direct void call needs a discarded operation or a nonfinal comma operand.
+// Void expressions can be discarded or supply a void cast or conditional arm.
 // A scalar condition requests a bool prvalue, including for an object pointer.
 enum class ExpressionUse {
   integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_operation

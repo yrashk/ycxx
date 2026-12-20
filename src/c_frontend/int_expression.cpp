@@ -277,12 +277,37 @@ public:
 
 private:
   Tk kind() const { return pos_ == end_ ? Tk::eof : region_.tokens[pos_].kind; }
-  // N3096 §§6.5.1/6, 6.5.17, 6.8.3. Parentheses preserve a void
-  // expression. At a closing parenthesis defer the decision to the
-  // enclosing group, which checks its own continuation in turn.
-  bool discarded_operand(u32 start) const {
+  // N3096 §§6.3.2.2, 6.5.15, 6.5.17. Permission applies to the whole
+  // operand only. Never propagate it into an argument or a binary RHS.
+  enum class VoidEnd { comma, group, middle, operand };
+  struct VoidContext {
+    u32 start;
+    VoidEnd end;
+  };
+
+  Expression with_void(VoidEnd end, auto parse) {
+    const auto saved = std::exchange(void_context_, VoidContext{pos_, end});
+    auto value = parse();
+    void_context_ = saved;
+    return value;
+  }
+
+  bool accepts_void(u32 start) const {
+    return discarded_root_ == start || (void_context_ && void_context_->start == start);
+  }
+
+  bool void_operand(u32 start) const {
     if (discarded_root_ == start) return kind() == Tk::eof || kind() == Tk::comma;
-    return comma_start_ == start && (kind() == Tk::comma || (discard_group_ && kind() == Tk::r_paren));
+    if (!void_context_ || void_context_->start != start) return false;
+    if (kind() == Tk::comma) return true;
+    switch (void_context_->end) {
+      case VoidEnd::comma: return false;
+      case VoidEnd::group: return kind() == Tk::r_paren;
+      case VoidEnd::middle: return kind() == Tk::colon;
+      // The enclosing cast or conditional checks its own continuation.
+      case VoidEnd::operand: return kind() == Tk::r_paren || kind() == Tk::colon || kind() == Tk::eof;
+    }
+    return false;
   }
 
   static Expression failure_at(u32 at, IntExpressionProblem problem) {
@@ -453,7 +478,7 @@ private:
       return fail(designator.token, unsupported_prototype);
     const auto fn = in_.types.get<ast::TFunction>(type);
     const bool returns_void = ast::is_void(in_, fn.ret);
-    const bool discarded_void = returns_void && (discarded_root_ == begin || comma_start_ == begin);
+    const bool discarded_void = returns_void && accepts_void(begin);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret)))
@@ -487,6 +512,7 @@ private:
             case E::nested_too_deeply:
             case E::invalid_assignment_target:
             case E::invalid_pointer_compound:
+            case E::invalid_void_conditional:
             case E::invalid_pointer_conditional:
             case E::invalid_pointer_order:
             case E::invalid_boolean_pointer_compound:
@@ -544,7 +570,7 @@ private:
     ++pos_;
     depth = std::max(depth, designator.token - begin);
     if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
-    if (discarded_void && !discarded_operand(begin)) {
+    if (discarded_void && !void_operand(begin)) {
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
     }
@@ -748,14 +774,14 @@ private:
       }
       case Tk::l_paren: {
         const u32 begin = pos_++;
-        auto inner = comma_expression(depth, discarded_root_ == begin || comma_start_ == begin);
+        auto inner = comma_expression(depth, accepts_void(begin) ? VoidEnd::group : VoidEnd::comma);
         if (!inner) return inner;
         if (kind() == Tk::eof) return failure(expected_close_paren);
         if (kind() != Tk::r_paren) return invalid_continuation();
         ++pos_;
         if (++depth > max_depth)
           return failure_at(begin, nested_too_deeply);
-        if (ast::is_void(in_, inner->type) && !discarded_operand(begin))
+        if (ast::is_void(in_, inner->type) && !void_operand(begin))
           return failure_at(begin, unsupported_token);
         // Parentheses preserve the operand's value category (N3096 §6.5.1/6, N3220 §6.5.2/6).
         return grouped(*inner, begin, 1, ast::GroupingForm::parenthesized);
@@ -1078,7 +1104,13 @@ private:
     u32 at = pos_;
     const bool saved = unevaluated_;
     unevaluated_ = saved || first_sizeof != end_;
-    auto operand = kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs) : postfix(depth);
+    const auto void_cast_before = [&](u32 token) {
+      return !casts.empty() && casts.back().operand == token && ast::is_void(in_, casts.back().type);
+    };
+    const auto primary_operand = [&] {
+      return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs) : postfix(depth);
+    };
+    auto operand = void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
     unevaluated_ = saved;
     if (!operand && operand.error().token == at && at != begin && region_.tokens[at - 1].kind == Tk::amp &&
         operand.error().problem == IntExpressionProblem::unresolved_identifier)
@@ -1115,11 +1147,13 @@ private:
       }
       if (cast && ast::is_void(in_, casts.back().type)) {
         // N3096 §§6.3.2.2, 6.5.4. Argument separators never discard a value.
-        if (constant_ || !discarded_operand(at))
-          return failure_at(at + 1, IntExpressionProblem::unsupported_body_int_cast_type);
         const auto type = casts.back().type;
+        casts.pop_back();
+        if (constant_ || (!void_cast_before(at) && !void_operand(at)))
+          return failure_at(at + 1, IntExpressionProblem::unsupported_body_int_cast_type);
         const auto node = scalar_conversion(builder_, *operand, type, ast::ConversionKind::to_void, operand_at - at);
-        return IntExpression{node, type};
+        operand = IntExpression{node, type};
+        continue;
       }
       if (cast && ast::is_pointer(in_, casts.back().type)) {
         if (constant_ && !saved && at < first_sizeof)
@@ -1291,17 +1325,12 @@ private:
   // N3096 §§6.3.2.1, 6.5.17, N3220 §§6.3.2.1, 6.5.18. Only an
   // expression production consumes comma. Call arguments, assignment
   // operands and the final arm of ?: stop before their enclosing separator.
-  Expression comma_expression(u32& depth, bool discard_group = false) {
+  Expression comma_expression(u32& depth, VoidEnd end = VoidEnd::comma) {
     const auto begin = pos_;
     // Mark only the first token of a potential comma operand. A
     // comma separating call arguments cannot discard a void argument.
     const auto operand = [&](u32& level) {
-      const auto outer = std::exchange(comma_start_, pos_);
-      const auto group = std::exchange(discard_group_, discard_group);
-      auto value = assignment(level);
-      discard_group_ = group;
-      comma_start_ = outer;
-      return value;
+      return with_void(end, [&] { return assignment(level); });
     };
     auto left = operand(depth);
     while (left && kind() == Tk::comma) {
@@ -1353,14 +1382,19 @@ private:
     const u32 question = pos_++;
     const u32 then_at = pos_;
     u32 then_depth = 0, else_depth = 0;
-    auto then_expr = comma_expression(then_depth);
+    auto then_expr = comma_expression(then_depth, VoidEnd::middle);
     if (!then_expr) return then_expr;
     if (kind() != Tk::colon) return invalid_continuation(expected_conditional_colon);
     const u32 else_at = ++pos_;
-    auto else_expr = expression(else_depth);
+    auto else_expr = with_void(VoidEnd::operand, [&] { return expression(else_depth); });
     if (!else_expr) return else_expr;
     depth = 1 + std::max({depth, then_depth, else_depth});
     if (depth > max_depth) return failure_at(question, nested_too_deeply);
+    // A void result carries only control flow. As for C++ [expr.cond],
+    // the common Conditional node discards just the selected arm.
+    const bool no_value = ast::is_void(in_, then_expr->type);
+    if (no_value != ast::is_void(in_, else_expr->type)) return failure_at(question, invalid_void_conditional);
+    if (no_value && !void_operand(begin)) return failure_at(question, unsupported_token);
     const bool pointers = ast::is_pointer(in_, then_expr->type) || ast::is_pointer(in_, else_expr->type);
     if (pointers) {
       if (!convert_null_operand(*then_expr, *else_expr) ||
@@ -1371,9 +1405,11 @@ private:
     } else if (is_nullptr(*then_expr) || is_nullptr(*else_expr)) {
       return failure_at(question, unsupported_infix_operator);
     }
-    const auto type = pointers ? common_pointer(then_expr->type, else_expr->type)
+    const auto type = no_value ? ast::builtin(in_, ast::Builtin::void_)
+                    : pointers ? common_pointer(then_expr->type, else_expr->type)
                                : *ast::usual_arithmetic(in_, target_, then_expr->type, else_expr->type);
     const auto arm = [&](IntExpression value) {
+      if (no_value) return value.node;
       return pointers ? convert_pointer(value, type) : convert_int_expression(builder_, value, type);
     };
     const auto test = scalar_truth_value(builder_, condition, ast::builtin(in_, ast::Builtin::bool_));
@@ -1476,8 +1512,7 @@ private:
   u32 frames_ = 0;
   u32 root_ = 0;
   std::optional<u32> discarded_root_;
-  std::optional<u32> comma_start_;
-  bool discard_group_ = false;
+  std::optional<VoidContext> void_context_;
 };
 
 }  // namespace

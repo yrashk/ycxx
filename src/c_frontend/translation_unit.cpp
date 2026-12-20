@@ -189,6 +189,7 @@ bool invalid_constant_operand(IntExpressionProblem problem) {
     case invalid_pointer_compound:
     case invalid_pointer_order:
     case invalid_boolean_pointer_compound:
+    case invalid_void_conditional:
     case invalid_pointer_conditional:
     case invalid_update_target:
     case incomplete_sizeof_type: return true;
@@ -1264,6 +1265,8 @@ std::string describe(const TranslationUnitFailure& failure) {
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
     if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
     if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;
+    if (*problem == IntExpressionProblem::invalid_void_conditional)
+      return "both operands of a C conditional must have void type if either does";
     if (*problem == IntExpressionProblem::invalid_pointer_conditional)
       return "C conditional requires compatible pointers, an object and void pointer pair, "
              "or a pointer and a null pointer constant";

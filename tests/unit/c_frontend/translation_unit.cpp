@@ -394,6 +394,56 @@ void direct_call_statements() {
     }
   }
 
+  // N3096 §§6.5.15, 6.5.17. The first comma belongs to the selected
+  // arm. The last comma sequences the entire void conditional before n.
+  {
+    constexpr std::string_view text =
+        "void left(void); void right(void); int f(int n) { "
+        "n ? left(), right() : (void)n++; return ((n ? (left()) : n ? right() : (void)n)), n; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 3 && tu->back().definition, text);
+    if (tu && tu->size() == 3 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto nothing = ast::builtin(in, B::void_);
+      const auto branch = [&](ast::NodeId id, ast::u32 otherwise) {
+        const auto choice = in.ast.get<ast::Conditional>(id);
+        check(choice.info.type == nothing && choice.info.category == ast::ValueCategory::prvalue &&
+              choice.condition.at == 0 && choice.then_.at == 2 && choice.else_.at == otherwise &&
+              in.ast.get<ast::ImplicitConversion>(choice.condition.id).conversion == K::boolean, text);
+        return choice;
+      };
+      const auto ungroup = [&](ast::NodeId id) {
+        const auto group = in.ast.get<ast::Paren>(id);
+        check(group.info.type == nothing && group.operand.at == 1, text);
+        return group.operand.id;
+      };
+      check(stmts.size() == 2, text);
+      if (stmts.size() == 2) {
+        const auto effect = in.ast.get<ast::ExprStmt>(stmts.front().id).expr;
+        const auto first = branch(effect.id, 10);
+        const auto calls = in.ast.get<ast::OrderedBinary>(first.then_.id);
+        const auto cast = in.ast.get<ast::ImplicitConversion>(first.else_.id);
+        check(in.ast.width(effect.id) == 15 && calls.op == ast::OrderedOp::comma && calls.info.type == nothing &&
+              calls.lhs.at == 0 && calls.rhs.at == 4 &&
+              in.ast.get<ast::Call>(calls.lhs.id).function == tu->front().declaration.entity &&
+              in.ast.get<ast::Call>(calls.rhs.id).function == (*tu)[1].declaration.entity &&
+              cast.conversion == K::to_void && cast.operand.at == 3 &&
+              in.ast.get<ast::Unary>(cast.operand.id).op == ast::UnaryOp::post_inc &&
+              input.region.site(fn.begin + stmts[0].at + effect.at + first.else_.at).offset ==
+                  text.find("(void)n++"), text);
+        const auto result = in.ast.get<ast::OrderedBinary>(returned_expression(in, fn));
+        const auto outer = branch(ungroup(ungroup(result.lhs.id)), 8);
+        const auto inner = branch(outer.else_.id, 6);
+        check(result.op == ast::OrderedOp::comma && result.info.type == ast::builtin(in, B::int_) &&
+              result.rhs.at == 23 && ungroup(outer.then_.id) == calls.lhs.id && inner.then_.id == calls.rhs.id &&
+              in.ast.get<ast::ImplicitConversion>(inner.else_.id).conversion == K::to_void &&
+              input.region.site(fn.begin + stmts[1].at + 1 + result.rhs.at).offset == text.rfind("n;"), text);
+      }
+    }
+  }
+
   // N3096 §§6.5.2.2, 6.5.17. A comma between arguments belongs
   // to the call. Only the comma after the call sequences two effects.
   {
@@ -623,6 +673,37 @@ void direct_call_statements() {
     check(error && has_return_problem(*error, reason) && parsed.error().at.item == item &&
           input.region.locs[parsed.error().at.offset].offset == offset, text);
   };
+  {
+    using Problem = c23::IntExpressionProblem;
+    for (const std::string_view text : {"void step(void); void f(int n) { n ? step() : n; }",
+                                        "void step(void); void f(int n) { n ? n : step(); }",
+                                        "void f(int n) { n ? ((void)n) : n++; }",
+                                        "int f(int n) { return n ? 1 : (void)n; }"})
+      reject(text, Problem::invalid_void_conditional, text.find('?'));
+    for (const std::string_view text : {"void step(void); int f(int n) { return n ? step() : step(); }",
+                                        "int f(int n) { return n ? (void)n : (void)0; }",
+                                        "void step(void); void f(int n) { if (n ? step() : step()) n++; }"})
+      reject(text, Problem::unsupported_token, text.find('?'));
+    constexpr std::string_view suffix = "void step(void); void f(int n) { n ? step() : step() + 1; }";
+    reject(suffix, unsupported_prototype, suffix.rfind("step"));
+    constexpr std::string_view cast = "void step(void); void f(int n) { n ? step() : (void)n + 1; }";
+    reject(cast, Problem::unsupported_body_int_cast_type, cast.rfind("void"));
+
+    for (const auto depth : {8u, 129u}) {
+      std::string text = "void step(void); int f(int n) { return ";
+      for (unsigned i = 0; i < depth; ++i) text += "n ? step() : ";
+      text += "step(), n; }";
+      const auto input = pp::preprocess(session, text, file);
+      const auto result = analyze(input.region);
+      if (depth == 8) {
+        check(input.diags.empty() && result && result->size() == 2 && result->back().definition, text);
+      } else {
+        const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+        check(input.diags.empty() && error && has_return_problem(*error, Problem::nested_too_deeply),
+              "nested void conditional arms respect the expression depth limit");
+      }
+    }
+  }
   {
     std::string chain = "int f(int n) { (void)n";
     for (unsigned i = 1; i < 128; ++i) chain += ", (void)n";

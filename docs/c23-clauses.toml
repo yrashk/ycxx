@@ -969,6 +969,14 @@ tests = [
   "void-comma/final.reject.c",
   "void-comma/return.run.c",
   "void-comma/separator.reject.c",
+  "void-conditional/argument.reject.c",
+  "void-conditional/argument.run.c",
+  "void-conditional/casts.run.c",
+  "void-conditional/comma.run.c",
+  "void-conditional/condition.reject.c",
+  "void-conditional/nested.run.c",
+  "void-conditional/return.reject.c",
+  "void-conditional/selected.run.c",
 ]
 
 [[clauses]]
@@ -1282,6 +1290,7 @@ tests = [
   "switch-ice/skipped-name.reject.c",
   "typedef-casts/block.run.c",
   "typedef-casts/parameter.run.c",
+  "void-conditional/nested.run.c",
 ]
 
 [[clauses]]
@@ -1476,6 +1485,10 @@ tests = [
   "unnamed-params/slots.run.c",
   "void-comma/argument.run.c",
   "void-comma/separator.reject.c",
+  "void-conditional/argument.reject.c",
+  "void-conditional/argument.run.c",
+  "void-conditional/nested.run.c",
+  "void-conditional/selected.run.c",
   "void-pointer-casts/once.run.c",
 ]
 
@@ -1791,6 +1804,10 @@ tests = [
   "typedef-casts/precedence.run.c",
   "typedef-casts/qualified.run.c",
   "typedef-casts/void-operand.reject.c",
+  "void-conditional/argument.run.c",
+  "void-conditional/casts.run.c",
+  "void-conditional/comma.run.c",
+  "void-conditional/reverse.reject.c",
   "void-pointer-casts/null.run.c",
   "void-pointer-casts/once.run.c",
   "void-pointer-casts/qualified.reject.c",
@@ -2065,6 +2082,16 @@ tests = [
   "switch-ice/skipped.run.c",
   "typed-pointer-casts/conditional.reject.c",
   "void-comma/selected.run.c",
+  "void-conditional/argument.reject.c",
+  "void-conditional/argument.run.c",
+  "void-conditional/casts.run.c",
+  "void-conditional/comma.run.c",
+  "void-conditional/condition.reject.c",
+  "void-conditional/mixed.reject.c",
+  "void-conditional/nested.run.c",
+  "void-conditional/return.reject.c",
+  "void-conditional/reverse.reject.c",
+  "void-conditional/selected.run.c",
   "void-pointer-casts/conditional.reject.c",
   "void-pointer-casts/null.run.c",
 ]
@@ -2291,6 +2318,8 @@ tests = [
   "void-comma/return.run.c",
   "void-comma/selected.run.c",
   "void-comma/unevaluated.run.c",
+  "void-conditional/argument.run.c",
+  "void-conditional/comma.run.c",
 ]
 
 [[clauses]]
@@ -3635,6 +3664,11 @@ tests = [
   "group-void/statements.run.c",
   "grouped-calls/void.run.c",
   "loop-jumps/null-body.run.c",
+  "void-conditional/casts.run.c",
+  "void-conditional/mixed.reject.c",
+  "void-conditional/nested.run.c",
+  "void-conditional/reverse.reject.c",
+  "void-conditional/selected.run.c",
 ]
 
 [[clauses]]
@@ -3876,6 +3910,7 @@ tests = [
   "typed-pointer-casts/loss.reject.c",
   "void-comma/final.reject.c",
   "void-comma/return.run.c",
+  "void-conditional/return.reject.c",
   "void-pointer-casts/implicit.reject.c",
   "void-pointer-casts/qualified.reject.c",
   "void-pointer-casts/zero.reject.c",
