@@ -3544,6 +3544,54 @@ void automatic_array_designators() {
     check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
   }
 
+  // N3096 §§6.3.2.1/3, 6.4.5, 6.5.2.1 and 6.7.10. A postfix
+  // subscript makes the entire string run part of one scalar clause.
+  for (const auto& [spelling, kind] : std::array{
+           std::pair{"char", ast::Builtin::char_}, std::pair{"int", ast::Builtin::int_}}) {
+    const auto text = std::format(
+        R"(int f(int n) {{ {0} a[] = {{"a" "b"[n], "xy"[0],}}; {0} ref = "a" "b"[n]; return a[1]; }})",
+        spelling);
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+    if (!unit || unit->functions.size() != 1 || !unit->functions.front().definition) continue;
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto element = ast::builtin(in, kind);
+    const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 2));
+    check(slots.size() == 3 && slots[1].type == type && slots[2].type == element, text);
+    if (slots.size() != 3) continue;
+    const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+    const auto list = in.ast.get<ast::InitList>(init.id);
+    const auto cells = in.ast.children(list.elems);
+    const auto base = fn.begin + 1 + init.at;
+    check(list.info.type == type && cells.size() == 2 && input.region.site(base).offset == text.find("{\"a\""), text);
+    if (cells.size() != 2) continue;
+    check(cells[0].id == in.ast.get<ast::LocalVar>(slots[2].decl).init.id &&
+          input.region.site(base + cells[0].at).offset == text.find("\"a\"") && in.ast.width(cells[0].id) == 5 &&
+          input.region.site(base + cells[1].at).offset == text.find("\"xy\"") && in.ast.width(cells[1].id) == 4,
+          "the indexed literal uses the scalar conversion and each clause retains its source span");
+    check(in.ast.is<ast::ImplicitConversion>(cells[0].id), text);
+    if (!in.ast.is<ast::ImplicitConversion>(cells[0].id)) continue;
+    const auto converted = in.ast.get<ast::ImplicitConversion>(cells[0].id);
+    if (kind == ast::Builtin::int_) {
+      check(converted.info.type == element && converted.conversion == ast::ConversionKind::integral, text);
+      continue;
+    }
+    check(converted.info.type == element && converted.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          in.ast.is<ast::Unary>(converted.operand.id), text);
+    if (!in.ast.is<ast::Unary>(converted.operand.id)) continue;
+    const auto deref = in.ast.get<ast::Unary>(converted.operand.id);
+    const auto add = in.ast.get<ast::Binary>(deref.operand.id);
+    const auto decay = in.ast.get<ast::ImplicitConversion>(add.lhs.id);
+    const auto index = in.ast.get<ast::ImplicitConversion>(add.rhs.id);
+    check(deref.op == ast::UnaryOp::deref && add.op == ast::BinaryOp::add &&
+          decay.conversion == ast::ConversionKind::array_to_pointer && in.ast.width(decay.operand.id) == 2 &&
+          index.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          in.ast.get<ast::LocalRef>(index.operand.id).local == 0 &&
+          input.region.site(base + cells[0].at + add.rhs.at).offset == text.find("n]"), text);
+  }
+
   // N3096 §§6.3.2.1, 6.7.10. Pointer elements use scalar conversions.
   // A const element qualifies the pointer after the array decays.
   {
@@ -3673,6 +3721,9 @@ void automatic_array_designators() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) && unit.error().at.item == item &&
           error->token == unit.error().at.offset && input.region.site(error->token).offset == text.rfind(marker), text);
   };
+  reject(R"(char a[1] = {"ab"[0], 9};)", "9", unsupported_local_initializer);
+  reject(R"(int a[] = {"ab"[missing]};)", "missing", unsupported_local_initializer);
+  reject(R"(static int a[1] = {"ab"[0]};)", "\"ab\"", unsupported_local_initializer);
   reject("int *a[] = {1};", "1", c23::IntExpressionProblem::nonzero_pointer_assignment);
   reject("int *a[] = {nullptr, 0, [1] = 7};", "7", c23::IntExpressionProblem::nonzero_pointer_assignment);
   reject("short *a[] = {&n};", "&n", unsupported_local_initializer);
@@ -6403,6 +6454,7 @@ int main() {
   // but an exact fit stores only the three explicitly written bytes.
   for (const auto& [declaration, size] : std::array{
            std::pair{R"(char a[] = "A\0" "B";)", 4u}, std::pair{R"(char a[3] = "A\0" "B";)", 3u},
+           std::pair{R"(char a[3] = {"A\0" "B",};)", 3u},
            std::pair{R"(char a[6] = {"A\0" "B",};)", 6u}, std::pair{R"(Text a = "A\0" "B";)", 6u}}) {
     const auto text = std::format("typedef char Text[6]; int f(void) {{ {} a[1] = 'x'; return a[1]; }}", declaration);
     const auto input = pp::preprocess(session, text, "/c23-unit/string-array.c");

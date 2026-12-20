@@ -465,16 +465,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return Initializer{type, list, init};
       };
       if (braced) ++pos;
-      // In a pointer list the literal instead initializes a single slot
-      // by array-to-pointer conversion (N3096 §6.3.2.1/3).
-      if (kind(pos) == string_lit && !ast::is_pointer(in, element)) {
+      // N3096 §§6.5.2.1, 6.7.10/15. In an automatic list only a
+      // complete string clause initializes a whole character array.
+      // Otherwise parse the expression and convert it to one element.
+      const auto destination = ast::builtin_of(in, value_type);
+      const bool character = destination && sema::ordinary_string_element(*destination);
+      const auto string_end = ordinary_string_end(region, begin + pos);
+      const auto after = string_end ? kind(*string_end - begin) : eof;
+      if (kind(pos) == string_lit && !ast::is_pointer(in, element) &&
+          (!string_end || is_static || !braced || (character && (after == r_brace || after == comma)))) {
         // N3096 §6.7.10. Initialize independent elements from the decoded
         // run, including embedded zeros. An exact fit omits only the final
         // null, unlike C++ [dcl.init.string].
         const auto start = pos;
-        const auto destination = ast::builtin_of(in, value_type);
-        if (!destination || !sema::ordinary_string_element(*destination) || !ordinary_string_literal(region, begin + pos))
-          return failure(unsupported_local_initializer, pos);
+        if (!character || !string_end) return failure(unsupported_local_initializer, pos);
         const auto& units = region.literal(tokens[pos]).units;
         const auto length = units.size();
         if (!count && is_static) {
@@ -490,8 +494,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto copied = sema::string_initializer_count(length + 1, count ? count : length + 1,
                                                            sema::StringTerminator::if_room);
         if (!copied) return failure(unsupported_local_initializer, pos);
-        ++pos;
-        while (kind(pos) == string_lit && (tokens[pos].flags & lex::tok_flag::continued)) ++pos;
+        pos = *string_end - begin;
         if (is_static) {
           if (braced) {
             if (kind(pos) == comma) ++pos;

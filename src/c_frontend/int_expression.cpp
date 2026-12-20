@@ -48,13 +48,16 @@ std::expected<ScalarInitializerRange, ast::u32> scalar_initializer_range(
   return ScalarInitializerRange{begin, end, next};
 }
 
-bool ordinary_string_literal(const pp::Region& region, ast::u32 at) {
-  if (at >= region.tokens.size()) return false;
+std::optional<ast::u32> ordinary_string_end(const pp::Region& region, ast::u32 at) {
+  if (at >= region.tokens.size()) return std::nullopt;
   const auto& token = region.tokens[at];
-  if (token.kind != lex::Tk::string_lit || (token.flags & lex::tok_flag::continued)) return false;
+  if (token.kind != lex::Tk::string_lit || (token.flags & lex::tok_flag::continued)) return std::nullopt;
   const auto& literal = region.literal(token);
-  return !literal.bad && !literal.raw && literal.encoding == lex::Encoding::ordinary &&
-         literal.ud_suffix == lex::no_name;
+  if (literal.bad || literal.raw || literal.encoding != lex::Encoding::ordinary ||
+      literal.ud_suffix != lex::no_name) return std::nullopt;
+  do { ++at; } while (at < region.tokens.size() && region.tokens[at].kind == lex::Tk::string_lit &&
+                       (region.tokens[at].flags & lex::tok_flag::continued));
+  return at;
 }
 
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
@@ -699,10 +702,10 @@ private:
         // its first token. Preserve the whole run for source positions.
         // C uses char[N], while C++ passes const char to the same builder.
         const auto begin = pos_;
-        if (!ordinary_string_literal(region_, begin)) return failure(unsupported_literal_type);
+        const auto end = ordinary_string_end(region_, begin);
+        if (!end || *end > end_) return failure(unsupported_literal_type);
         const auto& literal = region_.literal(region_.tokens[begin]);
-        ++pos_;
-        while (kind() == Tk::string_lit && (region_.tokens[pos_].flags & lex::tok_flag::continued)) ++pos_;
+        pos_ = *end;
         sema::Types types(in_, target_);
         sema::Values values(in_, types);
         const auto element = ast::builtin(in_, ast::Builtin::char_);

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1006 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 489 rejection and 443 execution) and 124
+The [standalone runner][#3502] discovers 1014 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 493 rejection and 447 execution) and 126
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1004 distinct fixtures to 100 clause entries. These include
-1002 standalone C cases and two multi-source directories,
+The inventory maps 1012 distinct fixtures to 100 clause entries. These include
+1010 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -603,6 +603,16 @@ assume eight-bit bytes. Rejections cover short bounds, extra initializers,
 wide strings and writes to const elements. C++ controls check persistence
 and the required terminator (N3096 §§6.2.4, 6.4.5, 6.5.16 and 6.7.10,
 N3220 §§6.2.4, 6.4.5, 6.5.17.1 and 6.7.11, C++ [dcl.init.string]).
+
+The [string element fixtures](../tests/own/c23/string-elements) distinguish
+whole character array initialization from subscripting a string to initialize
+one element. They check concatenation, inferred bounds, pointer elements
+and a runtime index that increments once. Rejections cover a pointer index,
+a character value used as a pointer, a runtime index in a static initializer
+and an overlong string. C++ controls exercise indexing and require space for
+the terminator (N3096 §§6.3.2.1, 6.4.5, 6.5.2.1, 6.6 and 6.7.10,
+N3220 §§6.3.2.1, 6.4.5, 6.5.3.2, 6.6 and 6.7.11, C++ [expr.sub] and
+[dcl.init.string]).
 
 The [byte string fixtures](../tests/own/c23/byte-strings) initialize
 automatic `signed char` and `unsigned char` arrays from ordinary strings.
