@@ -2218,6 +2218,55 @@ void static_table_initializers() {
     }
   }
 
+  // N3096 §§6.6, 6.7.10 and N3220 §§6.6, 6.7.11. Each clause
+  // evaluates in its own type before conversion to the element type.
+  const auto verify = [&](std::string_view text, B kind, std::initializer_list<int> expected,
+                          bool frozen = false) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && !unit->objects.empty() && unit->objects.back().initializer, text);
+    if (!unit || unit->objects.empty() || !unit->objects.back().initializer) return;
+    const auto& object = unit->objects.back();
+    const auto init = object.initializer->value;
+    const bool aggregate = init != ast::ConstId::none && in.values.is<ast::VAggregate>(init);
+    check(aggregate, text);
+    if (!aggregate) return;
+    const auto value = in.values.get<ast::VAggregate>(init);
+    const auto elems = in.seqs.elements(value.elems);
+    const auto element = ast::builtin(in, kind, frozen ? ast::Cv::const_ : ast::Cv::none);
+    const auto bound = ast::int_value(in, target, target.size_type, expected.size());
+    const auto type = ast::array_of(in, target, element, bound);
+    check(in.canonical(object.type) == type && in.canonical(value.type) == type &&
+          elems.size() == expected.size(), text);
+    if (elems.size() != expected.size()) return;
+    std::size_t index = 0;
+    for (const auto number : expected)
+      check(elems[index++] == ast::int_value(in, target, kind, number), text);
+  };
+  verify("int a[] = {2 * 3, 1 + 2};", B::int_, {6, 3});
+  verify("int a[1] = {1 + 2};", B::int_, {3});
+  verify("static const unsigned short a[4] = {1 + 2, (1U << 16) + 7, 'A' + 1,};",
+         B::unsigned_short, {3, 7, 66, 0}, true);
+  verify("typedef unsigned char Byte; static Byte a[] = {'A', (Byte)258 + 255, 512 / 2};",
+         B::unsigned_char, {65, 1, 0});
+  verify("bool flags[] = {1ULL << 40, 4 - 4, 0 && 1 / 0, 1 || 1 / 0};", B::bool_, {1, 0, 0, 1});
+  verify("int first[2], a[4] = {sizeof first, sizeof a, sizeof first[0], sizeof a[0]};",
+         B::int_, {8, 16, 4, 4});
+  verify("extern int a[3]; int a[] = {sizeof a, 0 ? 1, 2 : 7};", B::int_, {12, 7, 0});
+  verify("int a[] = {_Generic(1U, unsigned: 9, default: 9 / 0), 1 ? 3 : (4, 5)};", B::int_, {9, 3});
+
+  for (const auto& [text, marker] : std::array{
+           std::pair{"int n; int a[] = {2, n};", "n}"},
+           std::pair{"int a[] = {sizeof later}; int later;", "later}"},
+           std::pair{"int a[] = {sizeof a};", "a}"},
+           std::pair{"int a[] = {3, (1, 2)};", ", 2"},
+           std::pair{"static const unsigned short a[2] = {1, 7 / 0};", "7 /"}}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && !unit && unit.error().at.item == ast::ItemId{1} &&
+          input.region.site(unit.error().at.offset).offset == std::string_view(text).find(marker), text);
+  }
+
   // The shared budget includes target bytes once per object plus two
   // ConstId copies per initialized element. Keep the dense list tiny.
   const auto reject = [&](std::string_view text, std::string_view token, Problem problem) {
@@ -2296,13 +2345,13 @@ void static_table_initializers() {
   reject("static const unsigned short a[1] = {,1};", ",", Problem::expected_array_initializer_element);
   reject("static const unsigned short a[1] = {1} int b;", "int b", Problem::expected_array_initializer_end);
   constexpr auto deferred = Problem::unsupported_static_const_array_initializer;
-  reject("int items[] = {1+2};", "+", deferred);
+  reject("int items[1] = {2 * 3, 4 + 5};", "4 +", Problem::excess_array_initializer_elements);
   reject("unsigned int items[] = {[1] = 7};", "[1]", deferred);
-  reject("int items[1] = {1+2};", "+", deferred);
+  reject("int items[1] = {{1 + 2}};", "{1", deferred);
   reject("unsigned int items[2] = {[1] = 7};", "[1]", deferred);
   reject("static const unsigned short a[1] = {};", "}", deferred);
   reject("static const unsigned short a[1] = {{1}};", "{1", deferred);
-  reject("static const unsigned short a[1] = {1+2};", "+", deferred);
+  reject("static const unsigned short a[1] = {1+2, (4)};", "(4", Problem::excess_array_initializer_elements);
   reject("static const unsigned short a[1] = {1.0};", "1.0", deferred);
 }
 
