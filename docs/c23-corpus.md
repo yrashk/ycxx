@@ -1114,3 +1114,38 @@ Native C and C/C++ mixed linking, peer objects and hosted target integration are
 tracked in [#3419](https://github.com/yrashk/ycxx/issues/3419) and
 [#3424](https://github.com/yrashk/ycxx/issues/3424). Resident edits, traces and
 cache isolation are tracked in [#3417](https://github.com/yrashk/ycxx/issues/3417).
+
+## Reproduce the freestanding sweep
+
+From a full checkout with a built compiler, choose a new report filename.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_freestanding.py build/bin/ycxx sweep.json.gz
+```
+
+The runner checks syntax for C acceptance, rejection and execution fixtures.
+It also emits and checks target objects for execution fixtures. It compares
+cold and resident results on Linux x86-64, Linux AArch64 and Darwin arm64 in
+spec, gcc and clang profiles. It does not run target code. Use the hosted
+driver separately for execution, preprocessing, peer units and C++ controls.
+
+The gzip JSON report lists SHA-256 hashes under `inputs`, relative to
+`tests/`. The runner checks literal quoted includes recursively before
+compiling and checks staged bytes again afterwards. Missing companions
+stop the run. System includes depend on the selected compiler resources
+and sysroot. An unavailable header counts under `infrastructure` and
+cannot contribute to `identical`. The runner also excludes timeouts,
+abnormal exits and failures without a located error from agreement.
+
+Each target and profile has separate `own` and `wg14` stage totals.
+`attempted` counts pairs. `identical` includes equal compiler failures.
+`both` requires equal results that meet the stage expectation. Rejections
+use the driver's exact set of marked files, lines and any marked columns.
+Inspect the recorded diagnostics for cause before making a language claim.
+For example, rejecting an unsupported type on the line that tests a width
+limit cannot demonstrate a correct width check.
+
+Require `complete` and an empty `daemon_failures` list before using the
+report. Any failed expectation, unavailable input or difference returns
+a nonzero exit, even when the matrix finished. The policy stage includes
+controls for removing, modifying and restoring companion files.
