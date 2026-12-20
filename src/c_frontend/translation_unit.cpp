@@ -553,11 +553,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(name_token, incompatible_object_type, ast::Loc{source_item, previous});
       }
       const auto canonical = in.canonical(object_type);
-      // Tentative definitions use the same zero-initialized storage as
-      // integers on the supported targets. Explicit pointer initialization
-      // needs a typed constant, never the integer initializer below.
-      if (!array && (!admitted_scalar_object(in, canonical) || (ast::is_pointer(in, canonical) && kind(pos) == equal)))
-        return failure(pos, unsupported_declarator);
+      if (!array && !admitted_scalar_object(in, canonical)) return failure(pos, unsupported_declarator);
       const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
                                               prior ? prior->linkage : ast::Linkage::external);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
@@ -590,7 +586,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(name_token, duplicate_initialized_object,
                          ast::Loc{source_item, declared.initializer->definition_token});
         const u32 initializer = ++pos;
-        const auto value_type = ast::without_cv(canonical);
         const bool braced = kind(pos) == l_brace;
         if (const_string || (writable_character && kind(pos + braced) == string_lit)) {
           if (braced) ++pos;
@@ -630,11 +625,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         } else if (braced && kind(pos + 1) == r_brace) {
-          // Empty initialization supplies arithmetic zero (§6.7.10).
           pos += 2;
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
-          declared.initializer = FileScopeIntInitializer{name_token, ast::int_value(in, target, value_type, 0)};
+          declared.initializer = FileScopeIntInitializer{name_token, static_scalar_zero(in, target, canonical)};
         } else {
+          if (ast::is_pointer(in, canonical)) return failure(initializer - 1, unsupported_declarator);
           const auto range = scalar_initializer_range(tokens, initializer);
           if (!range) return failure(range.error(), unsupported_object_initializer);
           pos = range->next;

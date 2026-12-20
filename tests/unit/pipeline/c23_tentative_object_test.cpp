@@ -1548,6 +1548,75 @@ void static_local_storage() {
   }
 }
 
+// N3096 §§6.2.4, 6.7.6.1 and 6.7.10p11 (#4264). An empty
+// initializer and an omitted block-static initializer both produce null.
+void static_pointer_initializers(const ast::Target& target, ast::Compatibility mode) {
+  namespace obj = ycxx::obj;
+  namespace ir = ycxx::ir;
+  const std::string file = "typedef void *Handle;\nconst Handle root = {};\n";
+  const auto original = file + "int *peek(void) { static int *slot; return slot; }\n";
+  const auto edited = file + "int *peek(void) { static int *slot = {}; return slot; }\n";
+  const auto install = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "pointers.c", text, "pointers.o", {}, config);
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    install(session, text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 2 || !object) {
+      check(false, text);
+      return object;
+    }
+    auto& in = session.interners();
+    const auto& fn = unit.functions.front();
+    const auto& lower = session.get<pl::FunctionIr>({tu, fn.entity});
+    check(fn.guards.empty() && lower.body && ir::verify(*lower.body) &&
+          std::ranges::count(lower.body->nodes, ir::Op::load, &ir::Node::op) == 1 &&
+          std::ranges::count(lower.body->nodes, ir::Op::store, &ir::Node::op) == 0,
+          "reading the block static pointer needs no entry-time initialization");
+    const bool elf = target.object_format == ast::ObjectFormat::elf;
+    for (const bool local : {false, true}) {
+      const auto pointer = ast::pointer_to(in, ast::builtin(in, local ? ast::Builtin::int_ : ast::Builtin::void_));
+      const auto expected = local ? pointer : ast::with_cv(pointer, ast::Cv::const_);
+      const auto variable = std::ranges::find_if(unit.variables, [&](const auto& v) {
+        return in.canonical(v.type) == expected;
+      });
+      check(variable != unit.variables.end() && variable->init != ast::ConstId::none &&
+            in.values.is<ast::VNullptr>(variable->init) && !variable->dynamic && !variable->guarded,
+            "each pointer has its declared type and a null constant");
+      const auto name = std::string(elf ? "" : "_") + (local ? "peek.slot" : "root");
+      const auto symbol = std::ranges::find_if(object->symbols, [&](const auto& s) { return s.name_view() == name; });
+      if (symbol == object->symbols.end() || !symbol->section || *symbol->section >= object->sections.size()) {
+        check(false, name);
+        continue;
+      }
+      const auto& section = object->sections[*symbol->section];
+      check(symbol->bind == (local ? obj::binding::local : obj::binding::global) && symbol->offset == 0 &&
+            (!elf || symbol->object_size == 8) && section.size() == 8 && section.align_log2 == 3 &&
+            section.relocs.empty() && (local ? section.is_zerofill() :
+                section.name == "__const" && section.bytes == std::vector<std::uint8_t>(8)), name);
+    }
+    return object;
+  };
+  pl::Session warm, cold;
+  const auto first = inspect(warm, original);
+  const auto empty = inspect(warm, edited);
+  check(first && first == empty && empty == inspect(cold, edited),
+        "adding empty braces preserves native storage and matches a cold build");
+  const auto duplicate = edited + "const Handle root = {};\n";
+  install(warm, duplicate);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 &&
+        bad.messages.front().text == "redefinition of initialized C object" &&
+        bad.messages.front().offset == duplicate.rfind("root") && !warm.get<pl::Tu>({tu}).object,
+        "empty braces at file scope introduce a definition, not a tentative declaration");
+  check(inspect(warm, original) == first && first, "repair restores both pointer objects");
+}
+
 // N3096 §§6.2.4 and 6.8.4.2. Entering the second case directly
 // bypasses the declaration, but the static already exists.
 void static_case_entry() {
@@ -2411,6 +2480,7 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_short);
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
+      static_pointer_initializers(*target, mode);
     }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     string_array_edits(*target, ast::Compatibility::spec, false);
