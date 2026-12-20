@@ -748,6 +748,11 @@ void initialized_object_layout() {
       Case{"static long long x[] = {-4294967297LL, 4294967296LL};", S::data, true,
            {255, 255, 255, 255, 254, 255, 255, 255, 0, 0, 0, 0, 1, 0, 0, 0}, 8},
       Case{"unsigned long long x[3] = {};", S::bss, false, std::vector<std::uint8_t>(24), 8},
+      // #4301. Static const arrays retain their local read-only storage.
+      Case{"static const int x[] = {3, -2};", S::rodata, true, {3, 0, 0, 0, 254, 255, 255, 255}, 4},
+      Case{"static const unsigned long long x[] = {0x8070605040302010ULL, -1};", S::rodata, true,
+           {16, 32, 48, 64, 80, 96, 112, 128, 255, 255, 255, 255, 255, 255, 255, 255}, 8},
+      Case{"static const int x[3]; static const int x[] = {};", S::rodata, true, std::vector<std::uint8_t>(12), 4},
       // #4261. Only qualification of the pointer itself makes its storage read-only.
       Case{"int *const x; extern int *const x;", S::rodata, false, std::vector<std::uint8_t>(8)},
       Case{"typedef void *Handle; static const Handle x;", S::rodata, true, std::vector<std::uint8_t>(8)},
@@ -2778,9 +2783,10 @@ void static_short_array_tentatives(const ast::Target& target, ast::Compatibility
                 incomplete.find('['), needs_complete),
         "an incomplete internal tentative array cannot acquire a default or later extent");
   const auto complete_then_omitted = "static const unsigned short held[7];\n" + std::string(incomplete);
-  check(rejects(complete_then_omitted, complete_then_omitted.rfind('['),
-                "C static const array currently requires a written bound"),
-        "the supported written-bound slice explicitly defers an otherwise complete omitted-bound repeat");
+  install(warm, primary, file, complete_then_omitted);
+  const auto composite = inspect(warm, primary, complete_then_omitted, 7);
+  check(composite && updated && composite->entity == updated->entity && composite->type == updated->type &&
+        composite->object == updated->object, "an omitted bound retains the prior extent and read-only zero bytes");
 
   install(warm, primary, file, aliases);
   const auto& removed = warm.get<pl::Tu>({primary});
@@ -3000,8 +3006,10 @@ void static_table_initializers(const ast::Target& target, ast::Compatibility mod
   check(array_failure("[2] = {1,,2};\n", ",2", "expected a C array initializer element") &&
         array_failure("[2] = {1 2};\n", "2}", "expected ',' or '}' after C array initializer element"),
         "diagnose malformed separators at the unexpected token");
-  check(array_failure("[] = {17};\n", "[", "C static const array initializer currently needs a written bound"),
-        "an initialized internal array still requires a written extent");
+  const auto inferred = declarator + "[] = {17};\n";
+  install(warm, first, left, inferred);
+  check(inspect(warm, first, inferred, Elements{17}).has_value(),
+        "an initialized internal array infers its one-element bound and read-only storage");
   check(array_failure("[1] = {1, [0] = 7};\n", "[0]",
                       "C array initializer currently needs a nonempty braced list of positional "
                       "integer constant expressions"),
@@ -3207,18 +3215,21 @@ void static_block_uint_arrays(const ast::Target& target, ast::Compatibility mode
   check(small && measure(warm, 5) == small, "restoring the local array recovers the original static bytes");
 }
 
-// N3096 §§6.2.2, 6.4.5 and 6.7.10 (#4237). The same terminator
+// N3096 §§6.2.2, 6.4.5 and 6.7.10 (#4237, #4301). The same terminator
 // and bound rules apply to read-only and writable character arrays.
-void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool writable) {
+enum class StringStorage { writable, external_const, internal_const };
+void string_array_edits(const ast::Target& target, ast::Compatibility mode, StringStorage storage) {
   namespace obj = ycxx::obj;
   constexpr auto file = "/c23-fixed-string/arrays.c";
   constexpr auto header = "/c23-fixed-string/payload.h";
-  const std::string type = writable ? "char" : "const char";
-  const auto forward = "extern " + type + " route[];\n";
+  const bool writable = storage == StringStorage::writable;
+  const bool internal = storage == StringStorage::internal_const;
+  const std::string type = writable ? "char" : internal ? "static const char" : "const char";
+  const auto forward = internal ? std::string{} : "extern " + type + " route[];\n";
   const auto declaration = forward + "#include \"payload.h\"\n" + forward;
   const std::string siblings = writable
       ? "static signed char twin[3] = { \"r\" \"ed\", };\nstatic unsigned char escaped[] = \"a\\0\\377\";\n"
-      : "const char twin[3] = \"red\";\nconst char escaped[] = \"a\\0\\377\";\n";
+      : type + " twin[3] = \"red\";\n" + type + " escaped[] = \"a\\0\\377\";\n";
   const auto initial = type + " route[3] = \"r\" \"ed\";\n" + siblings;
   const auto same_bound = type + " route[3] = \"oak\";\n" + siblings;
   const auto wider = type + " route[5] = \"oak\";\n" + siblings;
@@ -3260,13 +3271,15 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool
           *found->section >= object.sections.size() || (elf && found->object_size != bytes.size())) return false;
       const auto& section = object.sections[*found->section];
       if (writable && (section.segment != "__DATA" || section.name != "__data")) return false;
+      if (internal && (section.segment != "__TEXT" || section.name != "__const")) return false;
       return !section.is_zerofill() && found->offset <= section.bytes.size() &&
           bytes.size() <= section.bytes.size() - found->offset &&
           std::equal(bytes.begin(), bytes.end(), section.bytes.begin() + static_cast<std::ptrdiff_t>(found->offset),
                      [](char unit, std::uint8_t byte) { return static_cast<unsigned char>(unit) == byte; });
     };
-    const auto sibling_binding = writable ? obj::binding::local : obj::binding::global;
-    if (!matches(route, expected, obj::binding::global) || !matches(twin, "red", sibling_binding) ||
+    const auto sibling_binding = writable || internal ? obj::binding::local : obj::binding::global;
+    if (!matches(route, expected, internal ? obj::binding::local : obj::binding::global) ||
+        !matches(twin, "red", sibling_binding) ||
         !matches(escaped, std::string_view("a\0\377\0", 4), sibling_binding) ||
         (route->section == twin->section && route->offset == twin->offset)) return std::nullopt;
     const auto entity = std::ranges::find(sema.unit.entities, std::string_view("route"), &pl::Entity::name);
@@ -3286,7 +3299,7 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool
   payload(warm, same_bound);
   const auto changed = inspect(warm, "oak");
   check(changed && changed->identity == first->identity && changed->object != first->object,
-        "a same-bound header edit changes the bytes and preserves the extern identity");
+        "a same-bound header edit changes the bytes and preserves the object identity");
   payload(warm, wider);
   const auto enlarged = inspect(warm, std::string_view("oak\0\0", 5));
   pl::Session cold;
@@ -3296,7 +3309,7 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool
   // A prior bound changes the size of the same initializer. Removing
   // just that declaration restores the inferred terminator and extent.
   const auto inferred = type + " route[] = \"cedar\";\n" + siblings;
-  payload(warm, "extern " + type + " route[5];\n" + inferred);
+  payload(warm, (internal ? "" : "extern ") + type + " route[5];\n" + inferred);
   const auto prior = inspect(warm, "cedar");
   check(prior && prior->identity == first->identity, "a prior complete bound permits an exact fit");
   payload(warm, inferred);
@@ -3305,11 +3318,11 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool
   setup(fresh, inferred);
   check(completed && completed->identity == first->identity && completed == inspect(fresh, std::string_view("cedar\0", 6)),
         "the inferred extent and terminator agree in warm and cold compilation");
-  payload(warm, "");
+  payload(warm, internal ? "extern const char route[];\n" : "");
   const auto& removed = warm.get<pl::TuSema>(tu);
   const auto& no_storage = warm.get<pl::Tu>({tu}).object;
   check(!removed.has_errors() && removed.unit.variables.empty() && no_storage && no_storage->symbols.empty(),
-        "removing the definition leaves only incomplete extern declarations and no storage");
+        "removing the definitions leaves no storage");
 
   payload(warm, short_bound);
   const auto& invalid = warm.get<pl::TuFront>(tu);
@@ -3321,7 +3334,7 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool
   payload(warm, initial);
   check(inspect(warm, "red") == first, "repair restores the original exact-fit object bytes and identities");
 
-  if (writable) return;
+  if (storage != StringStorage::external_const) return;
   const auto cpp_source = [&](pl::Session& session, std::string text) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::cxx26;
@@ -3447,7 +3460,8 @@ int main() {
     internal_inline_edits(mode);
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
-      string_array_edits(*target, mode, true);
+      string_array_edits(*target, mode, StringStorage::writable);
+      string_array_edits(*target, mode, StringStorage::internal_const);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
       declaration_only_pointer_arrays(*target, mode);
@@ -3477,7 +3491,7 @@ int main() {
       }
     }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
-    string_array_edits(*target, ast::Compatibility::spec, false);
+    string_array_edits(*target, ast::Compatibility::spec, StringStorage::external_const);
   resident_object_list();
   source_order_of_definitions();
   mixed_declaration_order();

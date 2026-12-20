@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 996 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 484 rejection and 438 execution) and 122
+The [standalone runner][#3502] discovers 1006 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 489 rejection and 443 execution) and 124
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 994 distinct fixtures to 100 clause entries. These include
-992 standalone C cases and two multi-source directories,
+The inventory maps 1004 distinct fixtures to 100 clause entries. These include
+1002 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -550,6 +550,17 @@ bounds, excess elements and a string initializer for an unsigned short array.
 C++ controls check writes and narrowing from 256 to `bool` (N3096 §§6.2.5,
 6.2.7, 6.3.1.2–3, 6.7.6.2, 6.7.8, 6.7.10 and 6.9.2, N3220 §§6.2.5, 6.2.7,
 6.3.1.2–3, 6.7.7.3, 6.7.9, 6.7.11 and 6.9.3, C++ [dcl.init.list]).
+
+The [internal const array fixtures](../tests/own/c23/const-file-arrays)
+check inferred and inherited bounds, empty and partial initialization,
+integer conversions and the bytes of ordinary strings in character arrays.
+A C++ provider exports a separate array with the same name. Rejections
+cover writes, qualifier loss on decay, an incomplete tentative definition
+and initializers that exceed the bound. C++ controls check inferred bounds,
+zero filling and rejection of writes (N3096 §§6.2.1–2, 6.2.7, 6.3.1.2–3,
+6.3.2.1, 6.4.5, 6.5.16, 6.7.6.2, 6.7.10 and 6.9.2, N3220 §§6.2.1–2,
+6.2.7, 6.3.1.2–3, 6.3.2.1, 6.4.5, 6.5.17.2, 6.7.7.3, 6.7.11 and 6.9.3,
+C++ [dcl.init.aggr], [dcl.init.string], [expr.assign] and [dcl.link]).
 
 The [internal array fixtures](../tests/own/c23/internal-arrays) check that
 a later `extern` declaration retains internal linkage. A C program writes to
