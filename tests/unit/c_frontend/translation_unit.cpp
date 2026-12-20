@@ -144,6 +144,48 @@ void file_scope_assertions() {
       check(asserted.diags.empty() && result && result->static_assertions.size() == 1, input);
     }
 
+    // N3096 §§6.5.3.4, 6.5.4, 6.5.17 and 6.6. The discarded cast
+    // contributes no value. The right operand supplies the unpromoted
+    // character type and neither operand is evaluated by sizeof.
+    constexpr std::string_view sized =
+        "static_assert(sizeof((void)0, (char)1) == 1); "
+        "_Static_assert(sizeof((void)(1 / 0), (short)1) == 2, \"unevaluated\"); "
+        "int a[sizeof((void)0, (char)1)]; int bytes = sizeof((void)0, (char)1); "
+        "int f(int n) { switch(n) { case sizeof((void)0, (char)1): return 42; default: return 0; } } "
+        "unsigned long width(int n) { return sizeof((void)n++, (char)1); }";
+    const auto tokens = pp::preprocess(session, sized, file);
+    const auto unit = analyze(tokens.region);
+    check(tokens.diags.empty() && unit && unit->static_assertions.size() == 2 && unit->objects.size() == 2 &&
+          unit->functions.size() == 2 && unit->functions[0].definition && unit->functions[1].definition, sized);
+    if (unit && unit->objects.size() == 2 && unit->functions.size() == 2 &&
+        unit->functions[0].definition && unit->functions[1].definition) {
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto bound = ast::int_value(in, target, target.size_type, 1);
+      const auto one = ast::int_value(in, target, integer, 1);
+      check(unit->objects[0].type == ast::array_of(in, target, integer, bound) &&
+            unit->objects[1].initializer && unit->objects[1].initializer->value == one, sized);
+      const auto& fn = *unit->functions[0].definition;
+      const auto dispatch = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts).front();
+      const auto selection = in.ast.get<ast::Switch>(dispatch.id);
+      const auto first = in.ast.children(in.ast.get<ast::Compound>(selection.body.id).stmts).front();
+      const auto label = in.ast.get<ast::Case>(first.id);
+      const auto at = fn.begin + dispatch.at + selection.body.at + first.at;
+      check(label.value == one && tokens.region.site(at).offset == sized.find("case") &&
+            tokens.region.site(at + label.stmt.at).offset == sized.find("return 42"), sized);
+      const auto width = returned_expression(in, *unit->functions[1].definition);
+      check(in.ast.is<ast::Literal>(width) && in.ast.get<ast::Literal>(width).value == bound &&
+            in.ast.width(width) == 13, "the complete sizeof expression folds away the unevaluated update");
+    }
+    for (const std::string_view code : {"static_assert(((void)0, (char)1));",
+                                        "int a[((void)0, (char)1)];",
+                                        "int bytes = ((void)0, (char)1);",
+                                        "int f(int n) { switch(n) { case ((void)0, (char)1): return 42; } return 0; }"}) {
+      const auto invalid = pp::preprocess(session, code, file);
+      const auto rejected = analyze(invalid.region);
+      check(invalid.diags.empty() && !rejected && rejected.error().at.item == item &&
+            invalid.region.site(rejected.error().at.offset).offset == code.find("void"), code);
+    }
+
     // The complete bound is visible to an assertion even when it came
     // from an extern following the first tentative declaration (#3789).
     for (const std::string_view input : {
@@ -1742,6 +1784,10 @@ void sizeof_typedef_names() {
   // parenthesis is where its required operand is missing.
   reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", ")", expected_expression,
          "sizeof((Capacity)");
+  reject("int probe(void) { return sizeof(void); }", "void", incomplete_sizeof_type);
+  reject("int probe(void) { return sizeof((void)0); }", "(", incomplete_sizeof_type);
+  reject("int probe(void) { return sizeof((void)0 + 1); }", "void", unsupported_body_int_cast_type);
+  reject("int probe(void) { return sizeof((void)missing, (char)1); }", "missing", unresolved_identifier);
   reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);

@@ -977,6 +977,26 @@ void initializer_scope(const ast::Target& target, ast::Compatibility mode, bool 
   inspect(warm, 6);
   install(warm, "typedef unsigned char Width;\n");
   inspect(warm, 5);
+
+  // N3096 §§6.5.3.4, 6.5.4, 6.5.17 and 6.6 (#4336). The unevaluated
+  // comma expression has the type of the last operand, without promotion.
+  const auto comma = [&](pl::Session& session, std::string_view type) {
+    session.set_source(tu, path, std::format("int count = sizeof((void)0,({})1);\n", type),
+                       "count.o", {}, config);
+  };
+  comma(warm, "char");
+  const auto narrow = inspect(warm, 1);
+  comma(warm, "int");
+  const auto wide = inspect(warm, 4);
+  pl::Session fresh;
+  comma(fresh, "int");
+  check(narrow && wide && narrow != wide && wide == inspect(fresh, 4),
+        "changing only the final cast changes the folded size as in a cold build");
+  comma(warm, "void");
+  check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
+        "a void final operand invalidates sizeof and clears the previous object");
+  comma(warm, "char");
+  check(inspect(warm, 1) == narrow && narrow, "restoring the char cast restores the original bytes");
 }
 
 // N3096 §§6.2.3 and 6.7.8. The alias contributes no new object or

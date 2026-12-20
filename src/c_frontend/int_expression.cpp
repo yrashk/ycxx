@@ -1122,9 +1122,12 @@ private:
       const u32 operand_at = at;
       const bool cast = !casts.empty() && casts.back().operand == at;
       at = cast ? casts.back().begin : at - 1;
+      // N3096 §§6.5.3.4, 6.6. Only prefixes inside sizeof inherit its
+      // unevaluated context. A cast around sizeof still applies to the result.
+      const bool unevaluated = saved || at > first_sizeof;
       if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
       if (!cast && step(region_.tokens[at].kind)) {
-        operand = update(*operand, at, at, true, saved || at > first_sizeof);
+        operand = update(*operand, at, at, true, unevaluated);
         if (!operand) return operand;
         continue;
       }
@@ -1149,14 +1152,14 @@ private:
         // N3096 §§6.3.2.2, 6.5.4. Argument separators never discard a value.
         const auto type = casts.back().type;
         casts.pop_back();
-        if (constant_ || (!void_cast_before(at) && !void_operand(at)))
+        if ((constant_ && !unevaluated) || (!void_cast_before(at) && !void_operand(at)))
           return failure_at(at + 1, IntExpressionProblem::unsupported_body_int_cast_type);
         const auto node = scalar_conversion(builder_, *operand, type, ast::ConversionKind::to_void, operand_at - at);
         operand = IntExpression{node, type};
         continue;
       }
       if (cast && ast::is_pointer(in_, casts.back().type)) {
-        if (constant_ && !saved && at < first_sizeof)
+        if (constant_ && !unevaluated)
           return failure_at(at, IntExpressionProblem::unsupported_body_int_cast_type);
         const auto type = casts.back().type;
         casts.pop_back();
