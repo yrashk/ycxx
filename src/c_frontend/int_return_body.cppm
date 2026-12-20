@@ -98,6 +98,10 @@ std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
 ast::ConstId complete_static_integer_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
                                            std::vector<ast::ConstId>& elements);
 
+// The caller checks the string extent and charges dense storage first.
+ast::ConstId static_string_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
+                                 std::span<const ast::u32> units);
+
 // A TU supplies the enclosing function identity and the same constant
 // initializer analysis as file scope. All token offsets are region-relative.
 struct StaticLocalContext {
