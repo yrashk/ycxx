@@ -40,4 +40,11 @@ private:
 ast::QualType pointer_after_star(ast::Interners& in, ast::QualType pointee,
                                 std::span<const lex::Tok> tokens, ast::u32& pos);
 
+// N3096 §§5.2.4.1, 6.7.6/7. Count typedef-derived layers as well as
+// written stars. Leave the first unsupported star for the caller's diagnostic.
+inline constexpr ast::u32 max_pointer_depth = 128;
+ast::u32 pointer_depth(const ast::Interners& in, ast::QualType type);
+bool pointer_declarator(ast::Interners& in, ast::QualType& type,
+                        std::span<const lex::Tok> tokens, ast::u32& pos);
+
 }  // namespace ycxx::c23

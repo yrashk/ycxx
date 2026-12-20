@@ -66,10 +66,13 @@ std::optional<ast::u64> array_bound_literal(const ast::Target& target, const pp:
 }
 
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
-  if (!ast::is_pointer(in, type) || !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_)) return false;
-  const auto element = ast::pointee_of(in, type);
-  return admitted_integer_object(in, element) ||
-         (ast::is_void(in, element) && sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_));
+  if (!ast::is_pointer(in, type)) return false;
+  do {
+    if (!sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_)) return false;
+    type = ast::pointee_of(in, type);
+  } while (ast::is_pointer(in, type));
+  return admitted_integer_object(in, type) ||
+         (ast::is_void(in, type) && sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_));
 }
 
 bool admitted_integer_value(const ast::Interners& in, ast::QualType type) {
@@ -270,9 +273,9 @@ private:
   // be wide. Both drafts §5.2.4.1 require at least 63 parenthesized levels.
   static constexpr u32 max_depth = 128;
 
-  // N3096 §§6.3.2.3, 6.5.9, 6.5.16.1. Among the admitted pointees,
-  // void can pair with either integer type, but corresponding signed and
-  // unsigned types are distinct. Assignment checks qualifiers separately.
+  // N3096 §§6.3.2.3, 6.5.9, 6.5.16.1. Only the immediate pointees
+  // can differ in qualification or pair with void. In particular int **
+  // converts to int *const *, but not to const int *const * or void **.
   bool matching_pointees(ast::QualType a, ast::QualType b) const {
     return ast::without_cv(a) == ast::without_cv(b) || ast::is_void(in_, a) || ast::is_void(in_, b);
   }
@@ -875,12 +878,8 @@ private:
     if (!type) return failure_at(type.error().token, invalid_sizeof_type);
     if (!*type) return failure(invalid_sizeof_type);
     auto operand = in_.canonical(**type);
-    if (kind() == Tk::star) {
-      if (ast::is_pointer(in_, operand) || ast::is_array(in_, operand))
-        return failure(unsupported_sizeof_operand);
-      ++pos_;
-      operand = pointer_after_star(in_, operand, std::span(region_.tokens).first(end_), pos_);
-    }
+    if (!pointer_declarator(in_, operand, std::span(region_.tokens).first(end_), pos_))
+      return failure(unsupported_sizeof_operand);
     if (kind() == Tk::eof) return failure(expected_close_paren);
     if (kind() != Tk::r_paren) return failure(unsupported_sizeof_operand);
     ++pos_;
@@ -888,7 +887,8 @@ private:
     // As for a named array object, sizeof preserves the complete
     // array type supplied by a typedef (N3096 §§6.5.3.4, 6.7.8).
     if (ast::is_array(in_, operand)) return sizeof_value(operand, begin, type_at);
-    const auto element = ast::is_pointer(in_, operand) ? ast::pointee_of(in_, operand) : operand;
+    auto element = operand;
+    while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);
     const auto base = ast::builtin_of(in_, element);
     if (!base || (*base != ast::Builtin::void_ && !ast::is_integral(*base)))
       return failure_at(type_at, unsupported_sizeof_operand);
@@ -929,12 +929,8 @@ private:
         if (!type) return failure_at(type.error().token, unsupported_body_int_cast_type);
         if (!*type) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
         auto destination = in_.canonical(**type);
-        if (next < end_ && region_.tokens[next].kind == Tk::star) {
-          if (ast::is_pointer(in_, destination) || ast::is_array(in_, destination))
-            return failure_at(next, unsupported_body_int_cast_type);
-          ++next;
-          destination = pointer_after_star(in_, destination, std::span(region_.tokens).first(end_), next);
-        }
+        if (!pointer_declarator(in_, destination, std::span(region_.tokens).first(end_), next))
+          return failure_at(next, unsupported_body_int_cast_type);
         const auto base = ast::builtin_of(in_, destination);
         if (!(base && (ast::is_integral(*base) || *base == ast::Builtin::void_)) &&
             !admitted_call_pointer(in_, destination))
@@ -982,7 +978,8 @@ private:
         // N3096 §6.5.3.2/1,3. Keep the qualified lvalue under &. Shared
         // address lowering of *p returns p, so neither &*p nor &a[i]
         // accesses storage, even for null p or a one-past subscript.
-        if (operand->category != ast::ValueCategory::lvalue || !admitted_integer_object(in_, operand->type))
+        if (operand->category != ast::ValueCategory::lvalue || !admitted_scalar_object(in_, operand->type) ||
+            pointer_depth(in_, operand->type) >= max_pointer_depth)
           return failure_at(operand_at, IntExpressionProblem::unsupported_address_operand);
         const auto type = ast::pointer_to(in_, operand->type);
         const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
