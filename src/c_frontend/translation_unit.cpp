@@ -159,7 +159,7 @@ std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
   const auto placement = ast::array_placed(*layout, index, ast::ptrdiff_max_bytes(target));
   if (placement.overflow) return error(steps.front().at, "address offset exceeds target limit");
   const ast::u32 path = static_cast<ast::u32>(index);
-  return values.address(expression.type, base, static_cast<ast::i64>(placement.size),
+  return values.address(expression.type, base, static_cast<std::int64_t>(placement.size),
                         std::span<const ast::u32>(&path, array ? 1 : 0));
 }
 
