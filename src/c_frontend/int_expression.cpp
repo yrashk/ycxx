@@ -12,6 +12,42 @@ import ycxx.sema.integer_literal;
 import ycxx.stack;
 
 namespace ycxx::c23 {
+ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk closing) {
+  using enum lex::Tk;
+  // Only an outer comma separates declarators or elements. A conditional's
+  // middle operand may itself contain a comma (N3096 §6.5.15).
+  ast::u32 depth = 0, questions = 0;
+  for (; pos < tokens.size(); ++pos) {
+    const auto token = tokens[pos].kind;
+    if (token == semi || token == eof || token == r_brace) break;
+    if (!depth && (token == closing || (token == comma && !questions))) break;
+    if (!depth && token == question) ++questions;
+    if (!depth && questions && token == colon) --questions;
+    if (token == l_paren || token == l_square) ++depth;
+    if (depth && (token == r_paren || token == r_square)) --depth;
+  }
+  return pos;
+}
+
+std::expected<ScalarInitializerRange, ast::u32> scalar_initializer_range(
+    std::span<const lex::Tok> tokens, ast::u32 pos) {
+  using enum lex::Tk;
+  const auto kind = [&](ast::u32 at) { return at < tokens.size() ? tokens[at].kind : eof; };
+  // N3096 §6.7.10, N3220 §6.7.11. Optional braces and a trailing comma
+  // affect the declarator boundary, not the expression or its conversion.
+  const bool braced = kind(pos) == l_brace;
+  const auto begin = pos + braced;
+  const auto end = initializer_end(tokens, begin, r_brace);
+  auto next = end;
+  if (braced) {
+    if (begin == end) return std::unexpected(begin);
+    if (kind(next) == comma) ++next;
+    if (kind(next) != r_brace) return std::unexpected(next);
+    ++next;
+  }
+  return ScalarInitializerRange{begin, end, next};
+}
+
 bool ordinary_string_literal(const pp::Region& region, ast::u32 at) {
   if (at >= region.tokens.size()) return false;
   const auto& token = region.tokens[at];

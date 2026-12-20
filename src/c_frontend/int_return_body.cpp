@@ -208,20 +208,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     u32 at = 0;
     ast::ConstId constant = ast::ConstId::none;
   };
-  const auto initializer_end = [&](u32 pos) {
-    // Only an outer comma separates declarators or elements. A conditional's middle
-    // operand is an expression even without parentheses (N3096 §6.5.15).
-    u32 depth = 0, questions = 0;
-    while (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace) {
-      if (!depth && (kind(pos) == r_square || (!questions && kind(pos) == comma))) break;
-      if (kind(pos) == l_paren || kind(pos) == l_square) ++depth;
-      if ((kind(pos) == r_paren || kind(pos) == r_square) && depth) --depth;
-      if (!depth && kind(pos) == question) ++questions;
-      if (!depth && questions && kind(pos) == colon) --questions;
-      ++pos;
-    }
-    return pos;
-  };
   // N3096 §§6.6, 6.7.6.2, 6.7.10, 6.8.4.2. A case converts to the
   // promoted switch type. Bounds and designators retain the original
   // integer type until range checking. None adds runtime evaluation.
@@ -299,7 +285,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Check the original constant before conversion to size_t. Static
       // tables store constant handles without per-element InitList edges.
       const auto bound_at = pos;
-      pos = initializer_end(pos);
+      pos = initializer_end(tokens, pos, r_square);
       if (kind(pos) != r_square) return failure(expected_static_array_bound_close, pos);
       if (pos == bound_at) return failure(expected_static_array_bound, pos);
       const auto bound = statics->evaluate(std::nullopt, begin + bound_at, begin + pos, LookupTypedef{visible_typedef});
@@ -431,7 +417,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const u32 start = pos;
       if (is_static) {
         if (constants.size() == count) return failure(excess_static_array_initializer_elements, pos);
-        pos = initializer_end(pos);
+        pos = initializer_end(tokens, pos, r_square);
         if (start == pos) return failure(unsupported_local_initializer, pos);
         const auto value = statics->evaluate(value_type, begin + start, begin + pos, LookupTypedef{visible_typedef});
         if (!value)
@@ -441,7 +427,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       } else {
         if (count && next == count) return failure(unsupported_local_initializer, pos);
         if (!fits(next + 1)) return failure(unsupported_local_declarator, pos);
-        pos = initializer_end(pos);
+        pos = initializer_end(tokens, pos, r_square);
         if (start == pos) return failure(unsupported_local_initializer, pos);
         const auto value = automatic_initializer(local.name, value_type, start, pos, ExpressionUse::array_element);
         if (!value) return std::unexpected(value.error());
@@ -472,12 +458,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
       return Initializer{type, builder.add(ast::ValueInit{info}, 2), init};
     }
-    pos = initializer_end(pos);
-    if (pos == init) return failure(missing_local_initializer, init);
+    const auto range = scalar_initializer_range(tokens, init);
+    if (!range) return failure(unsupported_local_initializer, range.error());
+    if (range->begin == range->end) return failure(missing_local_initializer, init);
+    pos = range->next;
     if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
 
     if (is_static) {
-      const auto constant = statics->evaluate(type, begin + init, begin + pos, LookupTypedef{visible_typedef});
+      const auto constant = statics->evaluate(type, begin + range->begin, begin + range->end,
+                                              LookupTypedef{visible_typedef});
       if (!constant) {
         const auto& error = constant.error();
         if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem)) {
@@ -491,7 +480,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{.type = type, .constant = *constant};
     }
 
-    return automatic_initializer(name, type, init, pos, ExpressionUse::integer_value);
+    return automatic_initializer(name, type, range->begin, range->end, ExpressionUse::integer_value);
   };
   const auto declaration = [&](u32 at, Scope& scope, bool for_init = false)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 734 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 356 rejection and 307 execution) and 66
+The [standalone runner][#3502] discovers 744 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 362 rejection and 311 execution) and 68
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 732 distinct fixtures to 98 clause entries. These include
-730 standalone C cases and two multi-source directories,
+The inventory maps 742 distinct fixtures to 98 clause entries. These include
+740 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -624,6 +624,15 @@ tails and repeated declarations (N3096 §§6.3.1.3, 6.7.10, 6.9.2 and
 N3220 §§6.3.1.3, 6.7.11, 6.9.3). Redeclarations with plain `char` or
 `unsigned short` elements are incompatible. The C++ control checks
 that 256 narrows for an eight-bit byte but fits an unsigned short.
+
+The [braced scalar initializers](../tests/own/c23/scalar-braces) check
+a single expression with or without a trailing comma. They cover automatic
+integers and pointers, persistent block statics, file-scope conversions and
+empty initializers alongside other declarators. Rejections cover excess
+values, malformed lists, an invalid pointer conversion and a nonconstant
+static initializer. C++ controls check pointer initialization and narrowing
+to `bool` (N3096 §§6.2.4, 6.3.1.2–3, 6.3.2.3 and 6.7.10, N3220 §§6.2.4,
+6.3.1.2–3, 6.3.2.3 and 6.7.11, C++ [dcl.init.list]).
 
 The [automatic array initializer fixtures](../tests/own/c23/array-expressions)
 use parameters and local values in positional and designated initializers.
