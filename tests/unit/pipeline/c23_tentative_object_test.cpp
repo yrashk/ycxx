@@ -1199,7 +1199,8 @@ void tentative_object_layout() {
              std::pair{"unsigned char", 1u}, std::pair{"short", 2u}, std::pair{"unsigned short", 2u},
              std::pair{"int", 4u}, std::pair{"unsigned", 4u}, std::pair{"long", 8u},
              std::pair{"unsigned long", 8u}, std::pair{"long long", 8u}, std::pair{"unsigned long long", 8u},
-             std::pair{"int *", 8u}, std::pair{"void *", 8u}, std::pair{"const unsigned char *", 8u}}) {
+             std::pair{"int *", 8u}, std::pair{"void *", 8u}, std::pair{"const unsigned char *", 8u},
+             std::pair{"int **", 8u}, std::pair{"int *const *", 8u}}) {
       const auto declaration = std::format("extern {} payload;", type);
       session.set_source(tu, "layout.c", declaration, "layout.o", {}, config);
       const auto& declared = session.get<pl::TuUnit>(tu);
@@ -1849,6 +1850,82 @@ void string_address_initializers(const ast::Target& target, ast::Compatibility m
   check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
         "a nonzero integer in place of a string drops the old relocation");
   check(first && inspect(warm, 'b') == first, "repair restores the literal storage and pointer");
+}
+
+// N3096 §§6.2.7, 6.3.2.3, 6.6, 6.7.6.1, 6.7.6.3, 6.7.8 and
+// 6.7.10 (#4283). The inner pointer is const through View, not its int.
+void nested_file_addresses(const ast::Target& target, ast::Compatibility mode) {
+  namespace obj = ycxx::obj;
+  constexpr pl::TuId peer{1};
+  constexpr auto header = "/c23-nested/select.h";
+  constexpr auto body =
+      "typedef int *Ptr;\ntypedef const Ptr *View;\n"
+      "static int *local;\nextern Ptr local, remote;\n"
+      "extern int *const *selected;\n#include \"select.h\"\n"
+      "View lookup(void);\nint *const *lookup(void) { return selected; }\n";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-nested/select.c", body, "select.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto inspect = [&](pl::Session& session, std::string_view name) -> std::optional<obj::object> {
+    edit(session, std::format("View selected = &{};\n", name));
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.variables.size() != 2 || unit.functions.size() != 1 || !object) return std::nullopt;
+    const auto base = std::ranges::find(unit.entities, name, &pl::Entity::name);
+    const auto fn = std::ranges::find(unit.entities, unit.functions.front().entity, &pl::Entity::id);
+    if (base == unit.entities.end() || fn == unit.entities.end()) return std::nullopt;
+    auto& in = session.interners();
+    const auto ptr = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_));
+    const auto view = ast::pointer_to(in, ast::with_cv(ptr, ast::Cv::const_));
+    const auto address = in.intern_value(ast::VLvalue{in.intern_value(ast::VEntity{base->id}),
+                                                      in.intern_seq(std::span<const ast::u32>{}), 0});
+    const auto signature = in.canonical(fn->type);
+    if (!in.types.is<ast::TFunction>(signature)) return std::nullopt;
+    const auto result = in.types.get<ast::TFunction>(signature).ret;
+    if (in.canonical(result) != view || !std::ranges::any_of(unit.variables, [&](const auto& v) {
+      return in.canonical(v.type) == view && v.init == address && !v.dynamic && !v.guarded;
+    })) return std::nullopt;
+    const bool elf = target.object_format == ast::ObjectFormat::elf;
+    const auto index = pointer_referent(*object, elf, elf ? "selected" : "_selected", obj::binding::global);
+    if (!index) return std::nullopt;
+    const auto& symbol = object->symbols[*index];
+    const bool local = name == "local";
+    if (symbol.name_view() != std::format("{}{}", elf ? "" : "_", name) || symbol.defined() != local ||
+        symbol.bind != (local ? obj::binding::local : obj::binding::global)) return std::nullopt;
+    return object;
+  };
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto first = inspect(warm, "local");
+  const auto changed = inspect(warm, "remote");
+  check(first && changed && first != changed && changed == inspect(cold, "remote"),
+        "retargeting the address from a local pointer to an external one reproduces the cold relocation");
+  if (changed && &target == &ast::x86_64_linux) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::cxx26;
+    config.target = &target;
+    config.compatibility = mode;
+    warm.set_source(peer, "/c23-nested/provider.cpp",
+                    "extern \"C\" { int *remote; int *const *lookup(); }\n"
+                    "int main() { return lookup() != &remote; }\n", "provider.o", {}, config);
+    const auto& cpp = warm.get<pl::Tu>({peer}).object;
+    check(cpp && pl::link_executable(std::array{*changed, *cpp}, "nested-result").has_value(),
+          "the C++ provider also consumes the C function returning the qualified nested pointer");
+  }
+  edit(warm, "int **selected;\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().where.ends_with("select.h:1:7") &&
+        bad.messages.front().text == "incompatible declarations of C object" && !warm.get<pl::Tu>({tu}).object,
+        "dropping the intermediate qualifier conflicts with the visible declaration");
+  check(first && inspect(warm, "local") == first, "repair restores the original nested pointer relocation");
 }
 
 // N3096 §§6.3.2.1, 6.5.3.2, 6.5.3.4, 6.5.16.1 and 6.7.6.1–3
@@ -2832,6 +2909,7 @@ int main() {
       static_block_uint_arrays(*target, mode);
       static_pointer_initializers(*target, mode);
       nested_pointer_edits(*target, mode);
+      nested_file_addresses(*target, mode);
       for (const bool block : {false, true}) {
         file_address_initializers(*target, mode, false, block);
         file_address_initializers(*target, mode, true, block);

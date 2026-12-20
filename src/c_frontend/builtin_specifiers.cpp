@@ -42,19 +42,6 @@ std::expected<std::optional<ast::QualType>, BuiltinSpecifierError> BuiltinSpecif
   return ast::builtin(in, *sema::classify_builtin(specifiers_), qualifiers_);
 }
 
-ast::QualType pointer_after_star(ast::Interners& in, ast::QualType pointee,
-                                std::span<const lex::Tok> tokens, ast::u32& pos) {
-  // N3096 §6.7.6.1/1–2, N3220 §6.7.7.2/1–2.
-  auto pointer = ast::pointer_to(in, pointee);
-  while (pos < tokens.size()) {
-    const auto kind = tokens[pos].kind;
-    if (kind != Tk::kw_const && kind != Tk::kw_volatile) break;
-    pointer = ast::with_cv(pointer, kind == Tk::kw_const ? ast::Cv::const_ : ast::Cv::volatile_);
-    ++pos;
-  }
-  return pointer;
-}
-
 ast::u32 pointer_depth(const ast::Interners& in, ast::QualType type) {
   ast::u32 count = 0;
   while (ast::is_pointer(in, type)) {
@@ -73,7 +60,15 @@ bool pointer_declarator(ast::Interners& in, ast::QualType& type,
     if (depth >= max_pointer_depth) return false;
     ++depth;
     ++pos;
-    type = pointer_after_star(in, type, tokens, pos);
+    // N3096 §6.7.6.1/1–2, N3220 §6.7.7.2/1–2. Preserve the written
+    // pointee (including any typedef) and qualify only the new pointer.
+    type = ast::pointer_to(in, type);
+    while (pos < tokens.size()) {
+      const auto kind = tokens[pos].kind;
+      if (kind != Tk::kw_const && kind != Tk::kw_volatile) break;
+      type = ast::with_cv(type, kind == Tk::kw_const ? ast::Cv::const_ : ast::Cv::volatile_);
+      ++pos;
+    }
   } while (pos < tokens.size() && tokens[pos].kind == Tk::star);
   return true;
 }
