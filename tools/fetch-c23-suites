@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Populate the external cache with pinned C test files and their digests."""
+
+import argparse
+import fnmatch
+import hashlib
+import json
+import os
+import re
+from pathlib import Path, PurePosixPath
+import subprocess
+import tarfile
+import tempfile
+
+
+PINS = Path(__file__).resolve().parent / 'c23-suites' / 'pins.json'
+CHUNK_SIZE = 1024 * 1024
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+
+
+def digest_file(source, destination=None):
+    digest = hashlib.sha256()
+    while data := source.read(CHUNK_SIZE):
+        digest.update(data)
+        if destination is not None:
+            destination.write(data)
+    return digest.hexdigest()
+
+
+def inventory_digest(files):
+    digest = hashlib.sha256()
+    for path, checksum in sorted(files.items()):
+        digest.update(path.encode('utf-8') + b'\0' + bytes.fromhex(checksum))
+    return digest.hexdigest()
+
+
+def selected(path, pin):
+    return any(fnmatch.fnmatchcase(path, pattern) for pattern in pin['files'])
+
+
+def authenticate_archive(raw, pin, compressed):
+    remaining = pin['size']
+    digest = hashlib.sha256()
+    while remaining:
+        data = raw.read(min(CHUNK_SIZE, remaining))
+        if not data:
+            raise ValueError('archive size differs from the pin')
+        digest.update(data)
+        compressed.write(data)
+        remaining -= len(data)
+    if raw.read(1):
+        raise ValueError('archive size differs from the pin')
+    if digest.hexdigest() != pin['sha256']:
+        raise ValueError('archive SHA-256 differs from the pin')
+    compressed.seek(0)
+
+
+def extract_members(compressed, pin, staging):
+    files = {}
+    with tarfile.open(fileobj=compressed, mode='r|*') as archive:
+        for member in archive:
+            path = PurePosixPath(member.name)
+            if path.is_absolute() or '..' in path.parts:
+                raise ValueError(f'unsafe archive path {member.name!r}')
+            if not path.parts or path.parts[0] != pin['root']:
+                raise ValueError(f'unexpected archive root in {member.name!r}')
+            relative = PurePosixPath(*path.parts[1:]).as_posix()
+            if member.isdir() or not selected(relative, pin):
+                continue
+            if not member.isfile() or relative in files:
+                raise ValueError(f'non-regular or duplicate test member {member.name!r}')
+            target = staging / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as source, target.open('xb') as destination:
+                files[relative] = digest_file(source, destination)
+    if not files or inventory_digest(files) != pin['inventory_sha256']:
+        raise ValueError('test inventory SHA-256 differs from the pin')
+    return files
+
+
+def checked_members(raw, pin, staging):
+    # Authenticate a bounded private copy before giving the archive to the decompressor.
+    with tempfile.TemporaryFile(dir=staging) as compressed:
+        authenticate_archive(raw, pin, compressed)
+        return extract_members(compressed, pin, staging)
+
+
+def pinned_files(manifest, pin):
+    with manifest.open('rb') as stream:
+        data = stream.read(MAX_MANIFEST_BYTES + 1)
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise ValueError(f'cache inventory too large at {manifest.parent}')
+    inventory = json.loads(data.decode('utf-8'))
+    if (not isinstance(inventory, dict) or
+            (inventory.get('revision'), inventory.get('sha256')) != (pin['revision'], pin['sha256'])):
+        raise ValueError(f'cache pin differs at {manifest.parent}')
+    files = inventory.get('files')
+    if not isinstance(files, dict) or not files:
+        raise ValueError(f'invalid cache inventory at {manifest.parent}')
+    for path, checksum in files.items():
+        relative = PurePosixPath(path)
+        if (relative.is_absolute() or '..' in relative.parts or relative.as_posix() != path
+                or not selected(path, pin) or not isinstance(checksum, str)
+                or not re.fullmatch(r'[0-9a-f]{64}', checksum)):
+            raise ValueError(f'invalid cache inventory member {path!r}')
+    if inventory_digest(files) != pin['inventory_sha256']:
+        raise ValueError(f'cache inventory SHA-256 differs from the pin at {manifest.parent}')
+    return files
+
+
+def cache_files(destination, files):
+    # A glob may silently skip an unreadable subtree. Propagate scan errors
+    # and descend only through directories needed by authenticated members.
+    directories = {parent for name in files for parent in (destination / name).parents}
+    pending = [destination]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if entry.is_symlink():
+                    raise ValueError(f'unexpected symlink in cache at {path}')
+                if entry.is_dir(follow_symlinks=False):
+                    if path not in directories:
+                        raise ValueError(f'unexpected directory in cache at {path}')
+                    pending.append(path)
+                else:
+                    yield path
+
+
+def read_cache(destination, pin):
+    manifest = destination / 'inventory.json'
+    if destination.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+        raise ValueError(f'invalid cache inventory at {destination}')
+    files = pinned_files(manifest, pin)
+    found = set()
+    for path in cache_files(destination, files):
+        if path == manifest:
+            continue
+        relative = path.relative_to(destination).as_posix()
+        if relative not in files:
+            raise ValueError(f'unexpected file in cache at {path}')
+        if not path.is_file():
+            raise ValueError(f'non-regular file in cache at {path}')
+        with path.open('rb') as source:
+            if digest_file(source) != files[relative]:
+                raise ValueError(f'cached file SHA-256 differs from the pin at {path}')
+        found.add(relative)
+    if found != files.keys():
+        raise ValueError(f'cache is missing files from its inventory at {destination}')
+    return files
+
+
+def fetch(name, pin, cache, local_archive):
+    destination = cache / f'{name}-{pin["revision"]}-{pin["inventory_sha256"]}'
+    if local_archive is None and destination.exists():
+        return destination, read_cache(destination, pin)
+    with tempfile.TemporaryDirectory(prefix=f'.{name}-', dir=cache) as temporary:
+        staging = Path(temporary) / 'verified'
+        staging.mkdir()
+        if local_archive is None:
+            command = ['curl', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
+                       '--connect-timeout', '20', '--max-time', '300', pin['url']]
+            with subprocess.Popen(command, stdout=subprocess.PIPE) as download:
+                files = checked_members(download.stdout, pin, staging)
+                if download.wait() != 0:
+                    raise ValueError('archive download failed')
+        else:
+            with local_archive.open('rb') as source:
+                files = checked_members(source, pin, staging)
+        inventory = {'suite': name, 'revision': pin['revision'], 'sha256': pin['sha256'], 'files': files}
+        (staging / 'inventory.json').write_text(json.dumps(inventory, indent=2, sort_keys=True) + '\n',
+                                                encoding='utf-8')
+        try:
+            staging.rename(destination)
+        except OSError:
+            if not destination.is_dir() or read_cache(destination, pin) != files:
+                raise
+    return destination, files
+
+
+def main():
+    pins = json.loads(PINS.read_text(encoding='utf-8'))
+    data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
+    suites = Path(os.environ.get('YCXX_SUITES') or data / 'ycxx' / 'suites')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('suite', choices=pins, nargs='?')
+    parser.add_argument('--cache', type=Path, default=suites / 'c23', help='external cache directory')
+    parser.add_argument('--archive', type=Path, help='verify a local archive instead of downloading one suite')
+    args = parser.parse_args()
+    if args.archive and args.suite is None:
+        parser.error('--archive requires a suite name')
+    try:
+        if args.cache.resolve().is_relative_to(PINS.parents[2]):
+            raise ValueError('the external test cache must be outside the repository')
+        args.cache.mkdir(parents=True, exist_ok=True)
+        for name in [args.suite] if args.suite else pins:
+            destination, files = fetch(name, pins[name], args.cache, args.archive)
+            sources = sum(path.endswith('.c') for path in files)
+            print(f'{name}: {sources} C sources in {len(files)} verified files ({destination})')
+    except (OSError, ValueError, KeyError, EOFError, tarfile.TarError) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
