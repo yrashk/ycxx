@@ -30,13 +30,13 @@ ast::ConstId static_scalar_zero(ast::Interners& in, const ast::Target& target, a
   return sema::Values(in, types).null_pointer(type);
 }
 
-ast::ConstId complete_static_integer_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
+ast::ConstId complete_static_scalar_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
                                            std::vector<ast::ConstId>& elements) {
   // VAggregate contains every element. The array retains its qualifiers,
   // while individual values have the unqualified element type.
   sema::Types types(in, target);
   const auto array = types.rec(type);
-  const auto zero = ast::int_value(in, target, ast::without_cv(array.inner), 0);
+  const auto zero = static_scalar_zero(in, target, array.inner);
   std::ranges::replace(elements, ast::ConstId::none, zero);
   elements.resize(array.bound, zero);
   return sema::Values(in, types).aggregate(type, elements);
@@ -52,7 +52,7 @@ ast::ConstId static_string_array(ast::Interners& in, const ast::Target& target, 
   std::vector<ast::ConstId> bytes;
   bytes.reserve(types.rec(type).bound);
   for (auto unit : units) bytes.push_back(values.integer(element, unit));
-  return complete_static_integer_array(in, target, type, bytes);
+  return complete_static_scalar_array(in, target, type, bytes);
 }
 
 // N3096 §§6.6, 6.7.6.2, 6.7.10, 6.8.4.2. A case converts to the
@@ -438,7 +438,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // dense storage was charged above, separately from automatic slots.
     std::vector<ast::ConstId> constants;
     const auto static_image = [&] {
-      return Initializer{.type = local.type, .constant = complete_static_integer_array(in, target, local.type, constants)};
+      return Initializer{.type = local.type, .constant = complete_static_scalar_array(in, target, local.type, constants)};
     };
     if (kind(pos) == semi || kind(pos) == comma) {
       if (!count) return failure(missing_local_initializer, pos);
@@ -571,6 +571,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           pos = initializer_end(tokens, pos, r_square);
           if (start == pos) return failure(unsupported_local_initializer, pos);
           const auto value = evaluate_static(value_type, start, pos);
+          if (!value && ast::is_pointer(in, value_type)) return std::unexpected(value.error());
           if (!value)
             return std::unexpected(IntReturnBodyError{value.error().token, nonconstant_static_array_initializer,
                                                        value.error().detail});
@@ -723,11 +724,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         type = shape.inner;
       }
       const bool array = alias_bound || kind(pos) == l_square;
-      // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level. Automatic
-      // arrays use scalar assignment conversion for each clause. The
-      // static image builder currently requires integer elements.
+      // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level for
+      // either storage duration. Each clause converts to one scalar.
       if (!admitted_scalar_object(in, type) ||
-          (array && ast::is_pointer(in, type) && (is_static || pointer_depth(in, type) >= max_pointer_depth)))
+          (array && ast::is_pointer(in, type) && pointer_depth(in, type) >= max_pointer_depth))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
