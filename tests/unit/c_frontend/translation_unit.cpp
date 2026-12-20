@@ -3371,7 +3371,7 @@ void static_pointer_tables() {
 }
 
 // N3096 §§6.2.1, 6.2.4 and 6.6. Lookup in a block still observes
-// shadowing when the initializer must denote a file-scope address.
+// shadowing when the initializer must denote a static-storage address.
 void block_static_file_addresses() {
   constexpr auto file = "/c23-unit/block-address.c";
   constexpr ast::ItemId item{1};
@@ -3415,6 +3415,48 @@ void block_static_file_addresses() {
     }
   }
 
+  // N3096 §§6.2.1, 6.2.4, 6.6. An earlier declarator in the same
+  // declaration is visible. Each shadowing object owns a distinct address
+  // even when the stored values are identical.
+  constexpr std::string_view local =
+      "int n; void f(int arg) { static int *before = &n; "
+      "static int n = 7, *p = &n; static int **indirect = &p; "
+      "static int a[] = {1, 2, 3}; static int *first = a, *end = a + 3; "
+      "{ static int n = 7, *inner = &n; } "
+      "static const int *table[] = {&n, a, &a[2], a + 3}; }";
+  const auto source = pp::preprocess(local, file);
+  const auto scoped = analyze(source.region);
+  check(source.diags.empty() && scoped && scoped->objects.size() == 1 && scoped->functions.size() == 1 &&
+        scoped->functions.front().definition, local);
+  if (scoped && scoped->objects.size() == 1 && scoped->functions.size() == 1 && scoped->functions.front().definition) {
+    const auto& fn = *scoped->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 11 && fn.static_locals.size() == 10, local);
+    if (slots.size() == 11 && fn.static_locals.size() == 10) {
+      const auto file_n = scoped->objects.front().entity;
+      const auto address = [&](ast::EntityId entity, std::int64_t bytes = 0, std::optional<ast::u32> index = {}) {
+        const auto path = index ? std::span<const ast::u32>(&*index, 1) : std::span<const ast::u32>{};
+        return in.intern_value(ast::VLvalue{in.intern_value(ast::VEntity{entity}), in.intern_seq(path), bytes});
+      };
+      const auto value = [&](unsigned i) {
+        const auto decl = in.ast.get<ast::StaticVar>(slots[i].decl);
+        check(decl.local == i && decl.init.id == ast::NodeId::none, local);
+        return decl.value;
+      };
+      const auto outer = address(slots[2].entity);
+      const auto inner = address(slots[8].entity);
+      const auto first = address(slots[5].entity);
+      const auto end = address(slots[5].entity, 12, 3);
+      check(value(1) == address(file_n) && value(2) == value(8) && value(3) == outer && value(9) == inner &&
+            value(1) != outer && value(1) != inner && outer != inner, local);
+      check(value(4) == address(slots[3].entity) && value(6) == first && value(7) == end, local);
+      const auto table = in.values.get<ast::VAggregate>(value(10));
+      const std::array expected{outer, first, address(slots[5].entity, 8, 2), end};
+      check(table.type == slots[10].type && std::ranges::equal(in.seqs.elements(table.elems), expected),
+            "after the inner block, the table captures the outer scalar and the completed array");
+    }
+  }
+
   using enum c23::IntReturnBodyProblem;
   const auto reject = [&](std::string_view code, std::string_view marker, c23::IntReturnBodyProblem reason) {
     const auto tokens = pp::preprocess(code, file);
@@ -3432,6 +3474,11 @@ void block_static_file_addresses() {
   reject("int a[2]; void f(void) { static int *a = a; }", "a;", nonconstant_static_initializer);
   reject("const int n = 1; void f(void) { static int *p = &n; }", "&", unsupported_local_initializer);
   reject("int n, *q = &n; void f(void) { static int *p = q; }", "q;", unsupported_local_initializer);
+  reject("void f(void) { static int n; { int n; static int *p = &n; } }", "n;", unsupported_local_initializer);
+  reject("void f(void) { static int a[2]; { int a[2]; static int *p = a; } }", "a;", nonconstant_static_initializer);
+  reject("void f(void) { static int n, *p = &n, *q = p; }", "p;", unsupported_local_initializer);
+  reject("void f(void) { static int a[3]; static int *p = a + 4; }", "4;", nonconstant_address_initializer);
+  reject("void f(void) { static int a[3]; static int *p = a + (2 + 2) - 1; }", "(2", nonconstant_address_initializer);
 }
 
 // N3096 §§6.2.4, 6.7.10. Each declaration owns its static storage,

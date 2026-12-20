@@ -2034,22 +2034,27 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
                              : "static int local;\nint outside;\nextern int remote;\n#include \"select.h\"\n",
                        "pointer.o", {}, config);
   };
-  const auto edit = [&](pl::Session& session, std::string_view name) {
+  const std::string local = decay ? "int local[3];\n" : "int local;\n";
+  const auto edit = [&](pl::Session& session, std::string_view name, std::string prefix = {}) {
     const auto decl = std::format("const int *chosen = {}{};\n", decay ? "" : "&", name);
     session.db().set<pp::FileContent>(pp::path_id(header), block ?
-        "const int *peek(void) {\nstatic " + decl + "return chosen;\n}\n" : decl);
+        "const int *peek(void) {\n" + prefix + "static " + decl + "return chosen;\n}\n" : decl);
   };
   const auto inspect = [&](pl::Session& session, std::string_view name, std::string_view expression = {},
-                           ast::u32 position = 0) -> std::optional<obj::object> {
-    edit(session, expression.empty() ? name : expression);
+                           ast::u32 position = 0, bool shadow = false) -> std::optional<obj::object> {
+    edit(session, expression.empty() ? name : expression, shadow ? "static " + local : "");
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto& object = session.get<pl::Tu>({tu}).object;
-    if (unit.front_failed || unit.variables.size() != 3 || !object) return std::nullopt;
-    const auto base = std::ranges::find(unit.entities, name, &pl::Entity::name);
+    if (unit.front_failed || unit.variables.size() != (shadow ? 4u : 3u) || !object) return std::nullopt;
+    const auto base = std::ranges::find_if(unit.entities, [&](const auto& entity) {
+      return entity.name == name && (entity.local_function != ast::EntityId::none) == shadow;
+    });
     const auto chosen = std::ranges::find(unit.entities, std::string_view("chosen"), &pl::Entity::name);
     if (base == unit.entities.end() || chosen == unit.entities.end()) return std::nullopt;
     if (block && (unit.functions.size() != 1 || chosen->local_function != unit.functions.front().entity ||
                   chosen->linkage != ast::Linkage::none || !unit.functions.front().guards.empty())) return std::nullopt;
+    if (shadow && (base->local_function != chosen->local_function || base->linkage != ast::Linkage::none))
+      return std::nullopt;
     const auto variable = std::ranges::find_if(unit.variables, [&](const auto& v) { return v.entity == chosen->id; });
     auto& in = session.interners();
     const auto type = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_));
@@ -2067,7 +2072,7 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     const auto index = pointer_referent(*object, elf, symbol, binding, addend);
     if (!index) return std::nullopt;
     const auto& referent = object->symbols[*index];
-    if (referent.name_view() != std::format("{}{}", elf ? "" : "_", name) ||
+    if (referent.name_view() != std::format("{}{}{}", elf ? "" : "_", shadow ? "peek." : "", name) ||
         referent.bind != (name == "local" ? obj::binding::local : obj::binding::global) ||
         referent.defined() != (name != "remote")) return std::nullopt;
     return object;
@@ -2138,6 +2143,46 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
           !warm.get<pl::Tu>({tu}).object, "reject the first invalid movement before a compensating subtraction");
     check(inside && inspect(warm, "local", "local + 1", 1) == inside,
           "repair restores the checked path and the original four-byte addend");
+  }
+  // N3096 §§6.2.1–4, 6.6 and 6.7.10 (#4326). The same initializer
+  // must switch storage when a completed local hides the file declaration.
+  if (block) {
+    const auto expression = decay ? "local + 1" : "local";
+    const auto position = decay ? 1u : 0u;
+    const auto outer = inspect(warm, "local", expression, position);
+    const auto inner = inspect(warm, "local", expression, position, true);
+    pl::Session fresh;
+    setup(fresh);
+    check(outer && inner && outer != inner && inner == inspect(fresh, "local", expression, position, true),
+          "a static local redirects the constant and its relocation from local to peek.local in warm and cold builds");
+    if (decay)
+      check(inner && inspect(warm, "local", "&local[1]", 1, true) == inner,
+            "subscript address and array decay select the same local storage and byte addend");
+    edit(warm, expression, local);
+    const auto& automatic = warm.get<pl::TuFront>(tu);
+    check(automatic.has_errors() && !automatic.messages.empty() &&
+          automatic.messages.front().where.contains("select.h:3:") && !warm.get<pl::Tu>({tu}).object,
+          "an automatic shadow cannot fall back to either static address");
+    check(inner && inspect(warm, "local", expression, position, true) == inner &&
+          outer && inspect(warm, "local", expression, position) == outer,
+          "restoring static duration then removing the shadow restores both original objects");
+
+    if (&target == &ast::x86_64_linux) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      config.target = &target;
+      config.compatibility = mode;
+      const auto program = "extern \"C\" const int *peek() { static " + local +
+          "static const int *chosen = " + (decay ? "local + 1" : "&local") + "; return chosen; }\n";
+      pl::Session cpp;
+      cpp.set_source(tu, "slots.cpp", program, "slots.o", {}, config);
+      const auto& object = cpp.get<pl::Tu>({tu}).object;
+      const auto index = object ? pointer_referent(*object, true, "_ZZ4peekE6chosen", obj::binding::local, 4 * position)
+                                : std::nullopt;
+      check(index && object->symbols[*index].name_view() == "_ZZ4peekE5local" &&
+            object->symbols[*index].defined() && object->symbols[*index].bind == obj::binding::local,
+            "C++ keeps its local symbol names and the same constant relocation addend");
+    }
   }
   edit(warm, "missing");
   const auto& invalid = warm.get<pl::TuFront>(tu);
