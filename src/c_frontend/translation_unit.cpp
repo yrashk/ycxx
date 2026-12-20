@@ -1062,6 +1062,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 }
 
 std::string describe(const TranslationUnitFailure& failure) {
+  constexpr auto excess_elements = "excess elements in C array initializer";
   if (const auto* initializer = std::get_if<ObjectInitializerError>(&failure)) {
     if (initializer->address) return "C address initializer: " + initializer->detail;
     return "C file-scope initializer is not an integer constant expression: " + initializer->detail;
@@ -1130,7 +1131,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_array_initializer_element: return "expected a C array initializer element";
       case expected_array_initializer_separator: return "expected ',' or '}' after C array initializer element";
       case expected_array_initializer_end: return "expected ',' or ';' after C array initializer";
-      case excess_array_initializer_elements: return "excess elements in C array initializer";
+      case excess_array_initializer_elements: return excess_elements;
       case invalid_object_initializer_literal: return "invalid C integer literal in file-scope initializer";
       case unsupported_array_initializer_literal: return "unsupported C integer literal in array initializer";
       case dense_array_initializer_too_large: return "C array initializer exceeds the dense materialization limit";
@@ -1203,6 +1204,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case static_array_bound_too_large: return "C block static array bound exceeds the target object size limit";
       case dense_static_array_initializer_too_large: return "C block static array initializer exceeds the dense storage limit";
       case expected_static_array_initializer: return "expected a braced scalar list or compatible ordinary string for C block static array";
+      case excess_local_array_initializer_elements: return excess_elements;
       case excess_static_array_initializer_elements: return "excess elements in C block static array initializer";
       case nonconstant_static_array_initializer:
         return "C block static array requires integer constant initializer elements" +

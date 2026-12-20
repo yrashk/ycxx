@@ -1119,6 +1119,22 @@ void grouped_object_edits(const ast::Target& target, ast::Compatibility mode, bo
           !warm.get<pl::Tu>({tu}).object, "reject a pointer-to-array or unclosed group on the edited line");
   }
   check(first && inspect(warm, grouped) == first, "repair restores the grouped declarations and object");
+
+  // N3096 §6.7.10 (#4141). The same header defines pair at file scope
+  // or as an automatic array. Only the designator changes between edits.
+  auto valid = grouped;
+  valid.insert(valid.find("{1, 2}") + 1, "[0] = ");
+  check(first && inspect(warm, valid) == first, "positional continuation exactly fills the two-element array");
+  auto excess = valid;
+  excess[excess.find("[0]") + 1] = '1';
+  edit(warm, excess);
+  const auto& overflow = warm.get<pl::TuFront>(tu);
+  const auto column = excess.find("2}") - excess.find('\n');
+  check(overflow.has_errors() && overflow.messages.size() == 1 &&
+        overflow.messages.front().text == "excess elements in C array initializer" &&
+        overflow.messages.front().where.ends_with(std::format("objects.h:2:{}", column)) &&
+        !warm.get<pl::Tu>({tu}).object, "the positional clause after the final designator is the excess element");
+  check(first && inspect(warm, valid) == first, "repairing only the designator restores the native object");
 }
 
 // N3096 §§6.2.1, 6.2.2, 6.3.2.1 and 6.5.1. Resolve each reference
