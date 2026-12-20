@@ -437,12 +437,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       for (;;) {
         const bool first = pos == first_alias;
         auto alias_type = **type;
-        if (kind(pos) == star) {
-          if (!ast::builtin_of(in, alias_type)) return failure(pos, unsupported_typedef_declarator);
-          ++pos;
-          alias_type = pointer_after_star(in, alias_type, tokens, pos);
-        }
-        if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
+        if (!pointer_declarator(in, alias_type, tokens, pos) || kind(pos) == l_paren || kind(pos) == l_square)
           return failure(pos, unsupported_typedef_declarator);
         if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
         const u32 name_token = pos++;
@@ -496,18 +491,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     for (;;) {
       auto object_type = array_alias ? in.canonical(**type) : **type;
       const auto declarator = pos;
-      if (kind(pos) == star && ast::builtin_of(in, object_type)) {
-        ++pos;
-        object_type = pointer_after_star(in, object_type, tokens, pos);
-        if (kind(pos) != identifier) return failure(pos, unsupported_declarator);
-      }
-      if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
+      if (!pointer_declarator(in, object_type, tokens, pos) || kind(pos) == l_paren || kind(pos) == l_square)
         return failure(pos, unsupported_declarator);
-      if (kind(pos) != identifier)
+      if (kind(pos) != identifier) {
+        if (pos != declarator) return failure(pos, unsupported_declarator);
         return failure(pos, declarator == first ? expected_function_name : expected_object_declarator);
+      }
       is_function = kind(pos + 1) == l_paren;
-      if (pos - declarator > 1 && (is_function || !admitted_call_pointer(in, in.canonical(object_type))))
-        return failure(declarator + 1, unsupported_declarator);
+      // A qualifier after the last star belongs to the result itself.
+      // Earlier ones belong to the object it points to (N3096 §6.7.6.1).
+      if (pos != declarator && ast::cv_of(object_type) != ast::Cv::none &&
+          (is_function || !admitted_call_pointer(in, in.canonical(object_type)))) {
+        auto qualifier = pos - 1;
+        while (qualifier > declarator && kind(qualifier - 1) != star) --qualifier;
+        return failure(qualifier, unsupported_declarator);
+      }
       if (is_function) {
         if (declarator != first) return failure(pos + 1, unsupported_declarator);
         if (array_alias) return failure(pos, unsupported_declarator);

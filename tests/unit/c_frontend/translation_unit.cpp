@@ -2589,6 +2589,89 @@ void file_pointer_addresses() {
         left->objects[5].entity != right->objects[5].entity, "internal address bases belong to the current owner");
 }
 
+// N3096 §§6.6, 6.7.6.1 and 6.7.8. Qualifiers belong to the pointer
+// level where they were written, including beneath a function result.
+void file_nested_pointers() {
+  constexpr auto file = "/c23-unit/file-nested.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef int Base; typedef Base **Pair; typedef int *P; typedef P *Alias; "
+      "extern Alias object; int **object; static int *p, **q = &p, *const *r = &p; "
+      "Pair get(void); int **get(void) { return q; } "
+      "int *const *view(void) { return &p; } Alias relay(void) { return get(); }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->objects.size() == 4 && unit->functions.size() == 4, text);
+  const auto integer = ast::builtin(in, ast::Builtin::int_);
+  const auto pointer = ast::pointer_to(in, integer);
+  const auto pair = ast::pointer_to(in, pointer);
+  const auto view = ast::pointer_to(in, ast::with_cv(pointer, ast::Cv::const_));
+  if (unit && unit->objects.size() == 4 && unit->functions.size() == 4) {
+    const auto& object = unit->objects.front();
+    check(in.canonical(object.type) == pair && object.linkage == ast::Linkage::external &&
+          !object.initializer && object.first_tentative &&
+          input.region.site(object.first_token).offset == text.find("object") &&
+          input.region.site(*object.first_tentative).offset == text.rfind("object"), text);
+    const auto& p = unit->objects[1];
+    check(p.type == pointer && p.linkage == ast::Linkage::internal && p.first_tentative == p.first_token, text);
+    const auto base = in.intern_value(ast::VEntity{p.entity});
+    const auto path = in.intern_seq(std::span<const ast::u32>{});
+    const auto address = in.intern_value(ast::VLvalue{base, path, 0});
+    for (unsigned i : {2u, 3u}) {
+      const auto& entry = unit->objects[i];
+      check(entry.type == (i == 2 ? pair : view) && entry.linkage == ast::Linkage::internal &&
+            entry.initializer && entry.initializer->value == address &&
+            input.region.site(entry.initializer->definition_token).offset == text.find(i == 2 ? "q =" : "r ="), text);
+    }
+    const auto& functions = unit->functions;
+    check(functions[0].declaration.entity == functions[1].declaration.entity &&
+          in.types.is<ast::STypedef>(functions[0].written_return_type) &&
+          in.types.is<ast::STypedef>(functions[3].written_return_type), text);
+    for (unsigned i = 0; i < functions.size(); ++i) {
+      const auto result = i == 2 ? view : pair;
+      check(in.canonical(functions[i].written_return_type) == result &&
+            in.types.get<ast::TFunction>(functions[i].declaration.type).ret == result, text);
+    }
+    check(functions[1].definition && functions[2].definition && functions[3].definition, text);
+    if (functions[3].definition) {
+      const auto call = in.ast.get<ast::Call>(returned_expression(in, *functions[3].definition));
+      check(call.function == functions[0].declaration.entity && in.canonical(call.info.type) == pair, text);
+    }
+  }
+
+  using Problem = c23::TranslationUnitProblem;
+  auto deepest = integer;
+  for (unsigned i = 0; i < 128; ++i) deepest = ast::pointer_to(in, deepest);
+  for (const bool alias : {false, true}) {
+    const auto prefix = alias ? "typedef int *P; " : "";
+    const auto base = alias ? "P" : "int";
+    const auto stars = std::string(alias ? 127 : 128, '*');
+    const auto code = std::format("{0}typedef {1} {2}Deep; {1} {2}object; Deep object; {1} {2}get(void);",
+                                  prefix, base, stars);
+    const auto tokens = pp::preprocess(code, file);
+    const auto accepted = analyze(tokens.region);
+    check(tokens.diags.empty() && accepted && accepted->objects.size() == 1 && accepted->functions.size() == 1 &&
+          in.canonical(accepted->objects.front().type) == deepest &&
+          in.canonical(accepted->functions.front().written_return_type) == deepest, code);
+    for (const auto suffix : {"object;", "get(void);", "Deep;"}) {
+      const bool is_alias = std::string_view(suffix) == "Deep;";
+      const auto bad = std::format("{}{}{} {}*{}", prefix, is_alias ? "typedef " : "", base, stars, suffix);
+      const auto source = pp::preprocess(bad, file);
+      const auto rejected = analyze(source.region);
+      const auto* reason = rejected ? nullptr : std::get_if<Problem>(&rejected.error().failure);
+      check(source.diags.empty() && reason &&
+            *reason == (is_alias ? Problem::unsupported_typedef_declarator : Problem::unsupported_declarator) &&
+            source.region.site(rejected.error().at.offset).offset == bad.rfind('*'), bad);
+    }
+  }
+}
+
 // N3096 §§6.3.2.1, 6.4.5 and 6.6. Decay names the first element
 // without reading it. A named array and an identical literal have distinct bases.
 void static_pointer_decay() {
@@ -4428,6 +4511,7 @@ int main() {
   static_local_objects();
   static_pointer_objects();
   file_pointer_addresses();
+  file_nested_pointers();
   static_pointer_decay();
   block_static_file_addresses();
   static_local_arrays();
@@ -5949,8 +6033,7 @@ int main() {
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
   for (const auto& [text, token, index] : std::array{
-           std::tuple{"int **get(void);", "*", 2u},
-           std::tuple{"int **object;", "*", 2u},
+           std::tuple{"int **const get(void);", "const", 3u},
            std::tuple{"int *const get(void);", "const", 2u},
            std::tuple{"int *volatile get(void);", "volatile", 2u},
            std::tuple{"int *volatile object;", "volatile", 2u},
@@ -5961,6 +6044,7 @@ int main() {
   }
   for (const std::string_view text : {"const char *pick(int); char *pick(int);",
                                       "const char *pick(int); const int *pick(int);",
+                                      "int **pick(int); int *const *pick(int);",
                                       "const char *pick(int); int pick(int);"}) {
     reject.operator()<c23::FunctionDeclarationError>(text, "pick", text.find("pick"), [](auto error) {
       return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
@@ -6016,20 +6100,10 @@ int main() {
       "typedef Missing Alias; typedef int Missing;", "Missing", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::missing_type_specifier;
   }, 1);
-  reject.operator()<c23::TranslationUnitProblem>(
-      "typedef int Base; typedef Base **Alias;", "*", {}, [](auto problem) {
-    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
-  }, 7);
   reject.operator()<c23::BuiltinSpecifierError>(
       "typedef int Base; typedef Base unsigned Alias;", "unsigned", {}, [](auto problem) {
     return problem.problem == c23::BuiltinSpecifierProblem::incompatible;
   }, 6);
-  reject.operator()<c23::TranslationUnitProblem>("typedef int **Pointer;", "*", {}, [](auto problem) {
-    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
-  }, 3);
-  reject.operator()<c23::TranslationUnitProblem>("typedef int *Base; typedef Base *Alias;", "*", {}, [](auto problem) {
-    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
-  }, 7);
   {
     using enum c23::TranslationUnitProblem;
     for (const auto& [text, token, index, problem] : std::array{
@@ -6326,6 +6400,7 @@ int main() {
   });
   for (const std::string_view text : {"int *value; extern const int *value;",
                                       "int *const value; extern int *value;",
+                                      "int **value; extern int *const *value;",
                                       "typedef int *P; P value; void *value;",
                                       "int value, *value;", "int *value, value[2];"}) {
     reject.operator()<c23::TranslationUnitProblem>(text, "value", text.find("value"), [](auto problem) {
@@ -6359,6 +6434,8 @@ int main() {
            std::tuple{"int a[2]; int *p = a + 1;", "a", 10u},
            std::tuple{"int a[2], *p = a, *q = p;", "p", 14u},
            std::tuple{"int n; short *p = &n;", "&", 7u},
+           std::tuple{"int *const p; int **q = &p;", "&", 10u},
+           std::tuple{"int *p; const int **q = &p;", "&", 10u},
            std::tuple{"const int n = 3; int *p = &n;", "&", 10u},
            std::tuple{"int *p = &missing;", "missing", 5u},
            std::tuple{"int *p = &later; int later;", "later", 5u},

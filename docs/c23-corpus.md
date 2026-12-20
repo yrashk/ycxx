@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 895 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 436 rejection and 388 execution) and 101
+The [standalone runner][#3502] discovers 905 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 441 rejection and 393 execution) and 103
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 893 distinct fixtures to 99 clause entries. These include
-891 standalone C cases and two multi-source directories,
+The inventory maps 903 distinct fixtures to 99 clause entries. These include
+901 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -343,6 +343,17 @@ the initializer requirement for const pointers (N3096 §§6.2.2, 6.2.7,
 6.3.2.1, 6.3.2.3, 6.5.16, 6.5.16.1, 6.7.3, 6.7.6.1, 6.7.8, 6.7.10 and
 6.9.2, N3220 §§6.2.2, 6.2.7, 6.3.2.1, 6.3.2.3, 6.5.17.1–2, 6.7.4.1,
 6.7.7.2, 6.7.9, 6.7.11 and 6.9.3, C++ [basic.start.static] and [dcl.init]).
+
+The [file-scope nested pointer fixtures](../tests/own/c23/file-nested)
+check tentative definitions, addresses of earlier pointer declarators,
+typedefs and qualification at each pointer level. C and C++ functions
+return the address of the same pointer object across translation units.
+Rejections cover conflicting declarations, qualifier loss, reads of
+pointer variables in static initializers and assignment to a const pointer.
+C++ controls check qualification and writes to the underlying integer
+(N3096 §§6.2.7, 6.3.2.3, 6.5.3.2, 6.6, 6.7.6.1, 6.7.6.3, 6.7.8, 6.7.10 and
+6.9.2, N3220 §§6.2.7, 6.3.2.3, 6.5.4.2, 6.6, 6.7.7.2, 6.7.7.4, 6.7.9,
+6.7.11 and 6.9.3, C++ [dcl.ptr] and [conv.qual]).
 
 The [nested pointer fixtures](../tests/own/c23/nested-pointer) check
 writes to a pointer and its target, typedefs, static storage, `sizeof`,
