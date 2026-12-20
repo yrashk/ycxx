@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 917 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 446 rejection and 400 execution) and 105
+The [standalone runner][#3502] discovers 927 C23 cases under `tests/own/c23`
+(13 preprocessing, 60 acceptance, 452 rejection and 402 execution) and 107
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 915 distinct fixtures to 99 clause entries. These include
-913 standalone C cases and two multi-source directories,
+The inventory maps 925 distinct fixtures to 99 clause entries. These include
+923 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -354,6 +354,16 @@ C++ controls check qualification and writes to the underlying integer
 (N3096 §§6.2.7, 6.3.2.3, 6.5.3.2, 6.6, 6.7.6.1, 6.7.6.3, 6.7.8, 6.7.10 and
 6.9.2, N3220 §§6.2.7, 6.3.2.3, 6.5.4.2, 6.6, 6.7.7.2, 6.7.7.4, 6.7.9,
 6.7.11 and 6.9.3, C++ [dcl.ptr] and [conv.qual]).
+
+The [external pointer array declarations](../tests/own/c23/extern-pointer-array)
+check equivalent fixed bounds, scalar typedefs and independent qualification
+of pointers and their targets. A complete declaration suffices for `sizeof`.
+A separate C++ provider supplies arrays for reads and writes through
+converted pointers. Rejections cover type and bound mismatches and conflicts
+with function and typedef names. C++ controls check size and qualification
+(N3096 §§6.2.2–3, 6.2.7, 6.3.2.1, 6.5.3.4, 6.7, 6.7.6.1–2 and 6.9.2,
+N3220 §§6.2.2–3, 6.2.7, 6.3.2.1, 6.5.4.4, 6.7.1, 6.7.7.2–3 and 6.9.3,
+C++ [expr.sizeof] and [basic.link]).
 
 The [automatic pointer array fixtures](../tests/own/c23/pointer-arrays)
 check positional and designated initializers, inferred bounds, empty and
