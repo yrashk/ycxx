@@ -345,6 +345,55 @@ void direct_call_statements() {
     }
   }
 
+  // N3096 §§6.3.2.2, 6.5.1, 6.5.17. Grouping a discarded void
+  // expression retains its type, sequence and each written pair of parentheses.
+  {
+    constexpr std::string_view text =
+        "void step(void); int f(int n) { ((step())); (((void)n)); "
+        "for ((step()); n; ((void)n--)) (n, step()); return ((void)n), (step()), n; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (tu && tu->size() == 2 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto nothing = ast::builtin(in, B::void_);
+      const auto ungroup = [&](ast::NodeId id) {
+        const auto group = in.ast.get<ast::Paren>(id);
+        check(group.info.type == nothing && group.info.category == ast::ValueCategory::prvalue &&
+              group.operand.at == 1 && in.ast.width(id) == in.ast.width(group.operand.id) + 2, text);
+        return group.operand.id;
+      };
+      check(stmts.size() == 4, text);
+      if (stmts.size() == 4) {
+        const auto expr = [&](ast::NodeId id) { return in.ast.get<ast::ExprStmt>(id).expr.id; };
+        const auto grouped_call = ungroup(expr(stmts[0].id));
+        const auto call = ungroup(grouped_call);
+        const auto grouped_cast = ungroup(expr(stmts[1].id));
+        const auto cast = in.ast.get<ast::ImplicitConversion>(ungroup(grouped_cast));
+        check(in.ast.get<ast::Call>(call).function == tu->front().declaration.entity &&
+              in.ast.get<ast::Call>(call).info.type == nothing && in.ast.width(grouped_call) == 5 &&
+              cast.info.type == nothing && cast.conversion == K::to_void && cast.operand.at == 3 &&
+              in.ast.get<ast::ImplicitConversion>(cast.operand.id).conversion == K::lvalue_to_rvalue, text);
+        const auto loop = in.ast.get<ast::For>(stmts[2].id);
+        const auto update = in.ast.get<ast::ImplicitConversion>(ungroup(loop.increment.id));
+        const auto body = in.ast.get<ast::OrderedBinary>(ungroup(expr(loop.body.id)));
+        check(expr(loop.init.id) == grouped_call && update.conversion == K::to_void && update.operand.at == 3 &&
+              in.ast.get<ast::Unary>(update.operand.id).op == ast::UnaryOp::post_dec &&
+              input.region.site(fn.begin + stmts[2].at + loop.increment.at).offset == text.find("((void)n--"), text);
+        check(body.op == ast::OrderedOp::comma && body.info.type == nothing && body.rhs.at == 2 &&
+              body.rhs.id == call && in.ast.get<ast::ImplicitConversion>(body.lhs.id).conversion == K::to_void, text);
+        const auto result = in.ast.get<ast::OrderedBinary>(returned_expression(in, fn));
+        const auto prefix = in.ast.get<ast::OrderedBinary>(result.lhs.id);
+        check(prefix.op == ast::OrderedOp::comma && prefix.info.type == nothing && prefix.lhs.id == grouped_cast &&
+              prefix.rhs.id == grouped_call && prefix.rhs.at == 7 &&
+              result.op == ast::OrderedOp::comma && result.info.type == ast::builtin(in, B::int_) &&
+              result.rhs.at == 13 && input.region.site(fn.begin + stmts[3].at + 1 + result.rhs.at).offset ==
+                  text.rfind("n;"), text);
+      }
+    }
+  }
+
   // N3096 §§6.5.2.2, 6.5.17. A comma between arguments belongs
   // to the call. Only the comma after the call sequences two effects.
   {
@@ -1381,10 +1430,19 @@ void direct_call_statements() {
       }
     }
   }
+  for (const std::string_view text : {"void step(void); int f(void) { return (step()); }",
+                                      "void step(void); void f(void) { (step()) + 1; }",
+                                      "void step(void); int f(int n) { if ((step())) n++; return n; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_token, text.rfind("(step"));
+  for (const std::string_view text : {"int f(int n) { return ((void)n); }",
+                                      "int f(int n) { return n, ((void)n); }"})
+    reject(text, c23::IntExpressionProblem::unsupported_token, text.find("((void)"));
   for (const std::string_view text : {
            "void step(void); int run(void) { return 1, step(); }",
+           "void step(void); void f(int n) { n = (step()); }",
            "void step(void); int take(int); int run(void) { return take((1, step())); }",
            "void step(void); int pair(int,int); int run(void) { return pair(step(), 2); }",
+           "void step(void); int pair(int,int); int run(void) { return pair((step()), 2); }",
            "void step(void); int run(void) { return 1 + step(), 2; }"})
     reject(text, unsupported_prototype, text.rfind("step"));
   constexpr std::string_view comma_arity = "int pair(int,int); int run(void) { return pair((1, 2)); }";

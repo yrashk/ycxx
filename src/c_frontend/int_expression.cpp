@@ -211,6 +211,13 @@ public:
 
 private:
   Tk kind() const { return pos_ == end_ ? Tk::eof : region_.tokens[pos_].kind; }
+  // N3096 §§6.5.1/6, 6.5.17, 6.8.3. Parentheses preserve a void
+  // expression. At a closing parenthesis defer the decision to the
+  // enclosing group, which checks its own continuation in turn.
+  bool discarded_operand(u32 start) const {
+    if (discarded_root_ == start) return kind() == Tk::eof || kind() == Tk::comma;
+    return comma_start_ == start && (kind() == Tk::comma || (discard_group_ && kind() == Tk::r_paren));
+  }
 
   static Expression failure_at(u32 at, IntExpressionProblem problem) {
     return Expression(std::unexpect, at, problem);
@@ -487,13 +494,10 @@ private:
     if (args.size() != params.size()) return fail(pos_, wrong_argument_count);
     ++pos_;
     if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
-    // N3096 §6.5.17. A direct void call in a value expression is
-    // admissible here only if the next comma discards its result.
-    if (returns_void && comma_start_ == begin && kind() != Tk::comma)
+    if (discarded_void && !discarded_operand(begin)) {
+      if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(begin, unsupported_prototype);
-    // A non-void result may participate in the rest of the expression.
-    if (discarded_void && discarded_root_ == begin && kind() != Tk::eof && kind() != Tk::comma)
-      return fail(pos_, unexpected_token_after_call);
+    }
     // Calls in non-VLA sizeof operands must type-check but require no
     // definition (N3096 §6.9/3,5) and cannot interfere with sibling arguments.
     if (!unevaluated_ && calls_->note_use) (*calls_->note_use)(name, begin, decl->linkage);
@@ -665,13 +669,15 @@ private:
       }
       case Tk::l_paren: {
         const u32 begin = pos_++;
-        auto inner = comma_expression(depth);
+        auto inner = comma_expression(depth, discarded_root_ == begin || comma_start_ == begin);
         if (!inner) return inner;
         if (kind() == Tk::eof) return failure(expected_close_paren);
         if (kind() != Tk::r_paren) return invalid_continuation();
         ++pos_;
         if (++depth > max_depth)
           return failure_at(begin, nested_too_deeply);
+        if (ast::is_void(in_, inner->type) && !discarded_operand(begin))
+          return failure_at(begin, unsupported_token);
         // Parentheses preserve the operand's value category (N3096 §6.5.1/6, N3220 §6.5.2/6).
         const ast::ExprInfo info{inner->type, inner->category, 0};
         return IntExpression{builder_.add(ast::Paren{info, {inner->node, 1}}, pos_ - begin), inner->type,
@@ -985,12 +991,8 @@ private:
         continue;
       }
       if (cast && ast::is_void(in_, casts.back().type)) {
-        // N3096 §§6.3.2.2, 6.5.4, 6.5.17 and 6.8.3. Accept a discard
-        // only at the root of a statement operation or before an expression
-        // comma. Argument separators never make a void argument valid.
-        const bool statement = discarded_root_ == at && (kind() == Tk::eof || kind() == Tk::comma);
-        const bool sequence = comma_start_ == at && kind() == Tk::comma;
-        if (constant_ || !(statement || sequence))
+        // N3096 §§6.3.2.2, 6.5.4. Argument separators never discard a value.
+        if (constant_ || !discarded_operand(at))
           return failure_at(at + 1, IntExpressionProblem::unsupported_body_int_cast_type);
         const auto type = casts.back().type;
         const auto node = scalar_conversion(builder_, *operand, type, ast::ConversionKind::to_void, operand_at - at);
@@ -1155,13 +1157,15 @@ private:
   // N3096 §§6.3.2.1, 6.5.17, N3220 §§6.3.2.1, 6.5.18. Only an
   // expression production consumes comma. Call arguments, assignment
   // operands and the final arm of ?: stop before their enclosing separator.
-  Expression comma_expression(u32& depth) {
+  Expression comma_expression(u32& depth, bool discard_group = false) {
     const auto begin = pos_;
     // Mark only the first token of a potential comma operand. A
     // comma separating call arguments cannot discard a void argument.
     const auto operand = [&](u32& level) {
       const auto outer = std::exchange(comma_start_, pos_);
+      const auto group = std::exchange(discard_group_, discard_group);
       auto value = assignment(level);
+      discard_group_ = group;
       comma_start_ = outer;
       return value;
     };
@@ -1381,6 +1385,7 @@ private:
   u32 root_ = 0;
   std::optional<u32> discarded_root_;
   std::optional<u32> comma_start_;
+  bool discard_group_ = false;
 };
 
 }  // namespace
