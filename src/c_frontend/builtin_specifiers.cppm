@@ -42,4 +42,10 @@ ast::u32 pointer_depth(const ast::Interners& in, ast::QualType type);
 bool pointer_declarator(ast::Interners& in, ast::QualType& type,
                         std::span<const lex::Tok> tokens, ast::u32& pos);
 
+// Read an identifier or transparent group after any outer pointer
+// prefix. Return the identifier site, leaving pos on the last token
+// of the direct declarator (before any suffix).
+std::optional<ast::u32> object_name(ast::Interners& in, ast::QualType& type,
+                                     std::span<const lex::Tok> tokens, ast::u32& pos);
+
 }  // namespace ycxx::c23

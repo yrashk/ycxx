@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 959 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 466 rejection and 419 execution) and 114
+The [standalone runner][#3502] discovers 969 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 471 rejection and 424 execution) and 116
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 957 distinct fixtures to 100 clause entries. These include
-955 standalone C cases and two multi-source directories,
+The inventory maps 967 distinct fixtures to 100 clause entries. These include
+965 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -120,6 +120,15 @@ conflicting bounds, negative sizes, name collisions and premature use.
 C++ controls check same-list bounds and incompatible redeclarations
 (N3096 §§6.2.1, 6.7, 6.7.6.2, 6.7.8 and 6.7.10, N3220 §§6.2.1, 6.7.1,
 6.7.7.3, 6.7.9 and 6.7.11, C++ [dcl.typedef]).
+
+The [grouped object declarators](../tests/own/c23/grouped-objects) check
+parentheses around names and pointer prefixes at file and block scope.
+They cover mixed declarations, equivalent typedefs, pointer qualification
+and an array bound that uses an outer name. Rejections cover unbalanced
+parentheses, duplicate locals, conflicting bounds and assignment to a
+const pointer. C++ controls check a mixed declaration and conflicting
+bounds (N3096 §§6.2.1, 6.7, 6.7.6 ¶¶1, 6, 6.7.6.1–2 and 6.7.8,
+N3220 §§6.2.1, 6.7.1, 6.7.7.1–3 and 6.7.9, C++ [dcl.meaning] and [dcl.array]).
 
 The [fixed array typedef fixtures](../tests/own/c23/array-alias) check
 file-scope declarations with literal and conditional bounds. They verify

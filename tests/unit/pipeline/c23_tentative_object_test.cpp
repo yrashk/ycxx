@@ -1011,6 +1011,75 @@ void array_alias_list_edits(const ast::Target& target, ast::Compatibility mode) 
   check(initial && inspect(warm, 2) == initial, "repair restores both array types and the original object");
 }
 
+// N3096 §§6.2.1, 6.7.6, 6.7.6.1–2 and 6.7.8 (#4293). Only
+// the header changes. The same declarations occur at file or block scope.
+void grouped_object_edits(const ast::Target& target, ast::Compatibility mode, bool block) {
+  constexpr auto header = "/c23-grouped/objects.h";
+  const std::string plain =
+      "typedef int Unit, *Link, Row[2];\n"
+      "Unit value = 13, *const slot = &value, pair[2] = {1, 2};\n"
+      "Link other = &value;\nRow copy = {3, 4};\n";
+  const std::string grouped =
+      "typedef int ((Unit)), (*Link), (Row)[2];\n"
+      "Unit (value) = 13, (*const (slot)) = &value, ((pair))[2] = {1, 2};\n"
+      "Link ((other)) = &value;\nRow (copy) = {3, 4};\n";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-grouped/use.c",
+        block ? "int read(void) {\n#include \"objects.h\"\nreturn *slot + pair[1] + *other + copy[0];\n}\n"
+              : "#include \"objects.h\"\n", "use.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text) -> std::optional<ycxx::obj::object> {
+    edit(session, text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed) return std::nullopt;
+    auto& in = session.interners();
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, integer);
+    const auto array = ast::array_of(in, target, integer, ast::int_value(in, target, target.size_type, 2));
+    const std::array types{integer, ast::with_cv(pointer, ast::Cv::const_), array, pointer, array};
+    if (block) {
+      if (unit.functions.size() != 1 || !unit.variables.empty()) return std::nullopt;
+      const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+      if (slots.size() != types.size()) return std::nullopt;
+      for (std::size_t i = 0; i < types.size(); ++i)
+        if (in.canonical(slots[i].type) != types[i]) return std::nullopt;
+    } else {
+      constexpr std::array names{"value", "slot", "pair", "other", "copy"};
+      if (unit.variables.size() != types.size()) return std::nullopt;
+      for (std::size_t i = 0; i < types.size(); ++i) {
+        const auto& variable = unit.variables[i];
+        if (in.canonical(variable.type) != types[i] || !variable.at ||
+            session.byte_offset(tu, *variable.at) != text.find(names[i])) return std::nullopt;
+      }
+    }
+    return session.get<pl::Tu>({tu}).object;
+  };
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto first = inspect(warm, plain);
+  const auto changed = inspect(warm, grouped);
+  check(first && changed == first && inspect(cold, grouped) == first,
+        "grouping the names and pointer prefixes preserves all five types and native output");
+  for (const auto replacement : {"(*pair)", "((pair)"}) {
+    auto broken = grouped;
+    broken.replace(broken.find("((pair))"), 8, replacement);
+    edit(warm, broken);
+    const auto& bad = warm.get<pl::TuFront>(tu);
+    check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().source &&
+          bad.messages.front().source->file == header && bad.messages.front().source->first.line == 2 &&
+          !warm.get<pl::Tu>({tu}).object, "reject a pointer-to-array or unclosed group on the edited line");
+  }
+  check(first && inspect(warm, grouped) == first, "repair restores the grouped declarations and object");
+}
+
 // N3096 §§6.2.1, 6.2.2, 6.3.2.1 and 6.5.1. Resolve each reference
 // at its point of use, including declarations contributed by a header.
 void visible_global_reads() {
@@ -3245,6 +3314,7 @@ int main() {
       array_alias_list_edits(*target, mode);
       nested_file_addresses(*target, mode);
       for (const bool block : {false, true}) {
+        grouped_object_edits(*target, mode, block);
         file_address_initializers(*target, mode, false, block);
         file_address_initializers(*target, mode, true, block);
         string_address_initializers(*target, mode, block);
