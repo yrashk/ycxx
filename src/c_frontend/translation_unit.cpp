@@ -1189,6 +1189,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_array_bound: return "unsupported C prototype array bound or qualifier";
       case unknown_array_bound_parameter: return "C array bound must name an earlier parameter in this prototype";
       case unsupported_array_bound_parameter_type: return "C array bound parameter requires plain int in this subset";
+      case expected_static_array_bound: return "C static array parameter requires a minimum bound";
       case expected_array_close_bracket: return "expected ']' after C array parameter bound";
       case unsupported_array_parameter_definition: return "unsupported array parameter in C function definition";
       case star_array_parameter_definition: return "C '[*]' array parameter is only allowed in a prototype";

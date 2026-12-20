@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1191 C23 cases under `tests/own/c23`
-(13 preprocessing, 64 acceptance, 575 rejection and 539 execution) and 160
+The [standalone runner][#3502] discovers 1203 C23 cases under `tests/own/c23`
+(13 preprocessing, 64 acceptance, 582 rejection and 544 execution) and 162
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1189 distinct fixtures to 102 clause entries. These include
-1187 standalone C cases and two multi-source directories,
+The inventory maps 1201 distinct fixtures to 102 clause entries. These include
+1199 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -258,6 +258,17 @@ Rejections cover malformed expressions, zero and negative bounds, a byte
 count too large for native `size_t` and a change to a const pointer.
 C++ controls check adjustment and a zero bound (N3096 §§6.2.1, 6.6 and
 6.7.6.2–3, N3220 §§6.2.1, 6.6 and 6.7.7.3–4, C++ [dcl.array] and [dcl.fct]).
+
+The [static minimum fixtures](../tests/own/c23/static-minimum) supply
+at least the specified number of elements on every call. They exercise
+both orders of `static` and `const`, row stride, pointer elements and
+a C++ provider with an ordinary pointer parameter. Rejections cover
+missing, unspecified and nonpositive bounds, repeated or inner `static`
+and assignment to a const pointer. C++ controls check parameter
+adjustment and const pointer assignment (N3096 §§6.3.2.1, 6.5.2.1,
+6.5.6, 6.5.16, 6.6, 6.7.3, 6.7.6.2–3 and 6.9.1, N3220 §§6.3.2.1,
+6.5.3.2, 6.5.7, 6.5.17.1, 6.6, 6.7.4.1, 6.7.7.3–4 and 6.9.2,
+C++ [dcl.fct], [dcl.link] and [expr.assign]).
 
 The [fixed parameter fixtures](../tests/own/c23/fixed-parameters) check
 positive literal bounds, pointer adjustment, element qualifiers and rejection

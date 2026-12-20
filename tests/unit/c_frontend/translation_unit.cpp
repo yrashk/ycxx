@@ -5429,6 +5429,15 @@ void fixed_matrix_parameters() {
         accepted->functions[0].declaration.type == accepted->functions[1].declaration.type &&
         accepted->functions[1].definition, "outer bracket const leaves the row elements writable");
 
+  constexpr std::string_view minimum =
+      "int use(int [static 2][3]); int use(int a[][3]); "
+      "int use(int a[const static 1 + 1][3]) { return ++a[1][2]; }";
+  const auto rows = pp::preprocess(minimum, file);
+  const auto grouped = analyze(rows.region);
+  check(rows.diags.empty() && grouped && grouped->functions.size() == 3 && grouped->functions.back().definition &&
+        grouped->functions[0].declaration.entity == grouped->functions[2].declaration.entity &&
+        grouped->functions[1].declaration.type == grouped->functions[2].declaration.type, minimum);
+
   for (const std::string_view source : {"int f(int a[][2]); int f(int a[][3]);",
                                         "int f(int a[][2]); int f(const int a[][2]);",
                                         "int f(int a[][2]); int f(int **a);"}) {
@@ -5447,9 +5456,21 @@ void fixed_matrix_parameters() {
           tokens.region.site(error->token).offset == offset && result.error().at.offset == error->token, source);
   };
   for (const std::string_view bound : {"0", "-1", "2 - 2"}) {
-    const auto source = std::format("int f(int a[][{}]);", bound);
-    reject(source, source.find(bound), Problem::invalid_array_bound);
+    const auto inner = std::format("int f(int a[][{}]);", bound);
+    reject(inner, inner.find(bound), Problem::invalid_array_bound);
+    for (const auto ending : {";", " { return 0; }"}) {
+      const auto source = std::format("int f(int a[static const {}]){}", bound, ending);
+      reject(source, source.find(bound), Problem::invalid_array_bound);
+    }
   }
+  for (const auto& [source, marker, problem] : std::array{
+           std::tuple{"int f(int a[static]);", "]", Problem::expected_static_array_bound},
+           std::tuple{"int f(int a[static *]);", "*", Problem::expected_static_array_bound},
+           std::tuple{"int f(int a[static const]);", "]", Problem::expected_static_array_bound},
+           std::tuple{"int f(int a[static static 3]);", "static", Problem::unsupported_parameter_declarator},
+           std::tuple{"int f(int a[][static 3]);", "static", Problem::unsupported_parameter_declarator},
+           std::tuple{"int f(int a[static 2][static 3]);", "static", Problem::unsupported_parameter_declarator}})
+    reject(source, std::string_view(source).rfind(marker), problem);
   constexpr std::string_view variable = "int f(int n, int a[][n]) { return 0; }";
   reject(variable, variable.find("n]"), Problem::unsupported_array_bound);
   for (const bool alias : {false, true}) {
@@ -7339,12 +7360,33 @@ int main() {
             "retain the entire declarator without treating the literal as a parameter reference");
     }
   }
+  {
+    constexpr std::string_view text = "#define MINIMUM (1 + 1)\nint q(int [const static MINIMUM]);\n";
+    const auto input = pp::preprocess(session, text, "/c23-unit/minimum-macro.c");
+    const auto tu = analyze(input.region, owner);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, integer);
+    const auto prototype = c23::parse_direct_prototype(in, integer, ast::Compatibility::spec,
+                                                      std::span(input.region.tokens).subspan(2), 2);
+    check(input.diags.empty() && tu && tu->size() == 1 && prototype && prototype->parameters.size() == 1 &&
+          prototype->function_type == tu->front().declaration.type && prototype->next_token == 14, text);
+    if (prototype && prototype->parameters.size() == 1) {
+      const auto& param = prototype->parameters.front();
+      check(!param.name && param.object_type == ast::with_cv(pointer, ast::Cv::const_) &&
+            param.begin == 3 && param.end == 13 && param.array && param.array->open == 4 &&
+            param.array->static_token == 6 && param.array->bound_token == 7 && param.array->close == 12 &&
+            input.region.site(6).offset == text.find("static") && input.region.locs[7].expansion != 0,
+            "retain the written minimum keyword and the expanded bound of an unnamed parameter");
+    }
+  }
   for (const auto& [cv, bound] : std::array{
            std::pair{ast::Cv::none, ""}, std::pair{ast::Cv::const_, ""},
            std::pair{ast::Cv::none, "2"}, std::pair{ast::Cv::const_, "2"},
            std::pair{ast::Cv::none, "const"}, std::pair{ast::Cv::const_, "const"},
            std::pair{ast::Cv::none, "const 2"}, std::pair{ast::Cv::const_, "const const 2"},
            std::pair{ast::Cv::none, "2 + 1"}, std::pair{ast::Cv::const_, "const (2 + 1)"},
+           std::pair{ast::Cv::none, "static 2"}, std::pair{ast::Cv::const_, "static 1 + 1"},
+           std::pair{ast::Cv::none, "const static 2"}, std::pair{ast::Cv::const_, "static const (2 + 1)"},
            std::pair{ast::Cv::none, "1 ? 3 : 1 / 0"}}) {
     const auto text = std::format(
         "int first({0}int [{1}]); int first({0}int *); int first({0}int values[{1}]) {{ return *values; }}",
@@ -7355,7 +7397,7 @@ int main() {
     if (!tu || tu->size() != 3 || !tu->back().definition) continue;
     const auto& definition = *tu->back().definition;
     const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, cv));
-    const auto object = std::string_view(bound).starts_with("const") ? ast::with_cv(pointer, ast::Cv::const_) : pointer;
+    const auto object = std::string_view(bound).contains("const") ? ast::with_cv(pointer, ast::Cv::const_) : pointer;
     const auto signature = ast::function_type(in, ast::builtin(in, ast::Builtin::int_), std::array{pointer},
                                                {.linkage = ast::LangLinkage::c});
     const auto slots = in.seqs.elements(definition.body.locals);
@@ -7397,6 +7439,8 @@ int main() {
   // Bracket const leaves the elements writable. Element const leaves
   // the adjusted pointer writable.
   for (const auto text : {"int f(int a[const 2]) { return ++a[0]; }",
+                          "int f(int a[static const 2]) { return ++a[0]; }",
+                          "int f(const int a[static 2]) { ++a; return *a; }",
                           "int f(const int a[2]) { ++a; return *a; }"}) {
     const auto input = pp::preprocess(session, text, "/c23-unit/parameter-qualification.c");
     const auto tu = analyze(input.region, owner);
@@ -8567,6 +8611,12 @@ int main() {
   reject.operator()<c23::PrototypeError>("int q(int a[const missing]);", "missing", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter;
   }, 7);
+  reject.operator()<c23::IntReturnBodyError>("void f(int a[static const 2]) { a = 0; }", "a", {}, [](auto error) {
+    return has_return_problem(error, unsupported_while_assignment_target);
+  }, 12);
+  reject.operator()<c23::IntReturnBodyError>("void f(const int a[const static 2]) { a[0] = 1; }", "[", {}, [](auto error) {
+    return has_return_problem(error, unmodifiable_indexed_target);
+  }, 14);
   reject.operator()<c23::IntReturnBodyError>("void f(int a[const 2]) { a = 0; }", "a", {}, [](auto error) {
     return has_return_problem(error, unsupported_while_assignment_target);
   }, 11);
