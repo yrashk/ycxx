@@ -2128,16 +2128,19 @@ void static_table_initializers() {
 
   // N3096 §§6.2.7, 6.7.10 and 6.9.2. Infer the count from the list
   // only if neither declaration supplies a bound.
-  struct Bounds { std::string_view prior, written; unsigned count; };
+  struct Bounds { std::string_view prior, written; unsigned count; bool internal = false; };
   for (const auto& [spelling, kind] : std::array{
            std::pair{"int", B::int_}, std::pair{"unsigned int", B::unsigned_int}}) {
     const auto element = ast::builtin(in, kind);
-    for (const auto& [prior, written, count] : std::array{
-             Bounds{"5", "", 5}, Bounds{"", "5", 5}, Bounds{"", "", 3}}) {
+    for (const auto& [prior, written, count, internal] : std::array{
+             Bounds{"5", "", 5}, Bounds{"", "5", 5}, Bounds{"", "", 3},
+             Bounds{"5", "", 5, true}, Bounds{"", "5", 5, true}, Bounds{"", "", 3, true}}) {
       const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
-      const auto text = std::format(
-          "extern {0} items[{1}]; {0} items[]; {0} items[{2}] = {{-1, +2, -0xfffffffdU,}}, next = 9; "
-          "extern {0} items[];", spelling, prior, written);
+      const auto prefix = internal
+          ? (prior.empty() ? std::string{"static "} : std::format("static {} items[{}]; extern ", spelling, prior))
+          : std::format("extern {0} items[{1}]; {0} items[]; ", spelling, prior);
+      const auto text = prefix + std::format(
+          "{0} items[{1}] = {{-1, +2, -0xfffffffdU,}}, next = 9; extern {0} items[];", spelling, written);
       const auto definition = text.rfind("items", text.find('='));
       const auto input = pp::preprocess(session, text, file);
       const auto unit = analyze(input.region);
@@ -2145,10 +2148,12 @@ void static_table_initializers() {
       if (!unit || unit->objects.size() != 2) continue;
       const auto& items = unit->objects.front();
       const auto& next = unit->objects.back();
-      check(items.linkage == ast::Linkage::external && items.type == type && items.first_bound &&
+      const auto tentative = !internal ? text.find("items", text.find(';')) :
+          prior.empty() ? std::string::npos : text.find("items");
+      check(items.linkage == (internal ? ast::Linkage::internal : ast::Linkage::external) &&
+            items.type == type && items.first_bound &&
             input.region.site(*items.first_bound).offset == (prior.empty() ? definition : text.find("items")) &&
-            items.first_tentative &&
-            input.region.site(*items.first_tentative).offset == text.find("items", text.find(';')) &&
+            (items.first_tentative ? input.region.site(*items.first_tentative).offset : std::string::npos) == tentative &&
             items.initializer && input.region.site(items.initializer->definition_token).offset == definition &&
             next.type == element && next.initializer &&
             next.initializer->value == ast::int_value(in, target, element, 9), text);
@@ -2200,7 +2205,9 @@ void static_table_initializers() {
   // Reserve two elements and both copies of their constant IDs.
   const auto available = (ast::u64{1} << 28) - 2 * (target[B::unsigned_int].size + 2 * sizeof(ast::ConstId));
   for (const auto declaration : {"extern unsigned int items[2]; unsigned int items[] = {1};",
-                                 "extern unsigned int items[]; unsigned int items[] = {1,-2,};"}) {
+                                 "extern unsigned int items[]; unsigned int items[] = {1,-2,};",
+                                 "static unsigned int items[2]; extern unsigned int items[] = {1};",
+                                 "static unsigned int items[] = {1,-2,}; extern unsigned int items[2];"}) {
     const auto writable = [&](ast::u64 count) {
       return std::format("static const unsigned char space[{}]; {}", count, declaration);
     };
@@ -2209,6 +2216,18 @@ void static_table_initializers() {
     check(exact.diags.empty() && fits && fits->objects.size() == 2, declaration);
     reject(writable(available + 1), "{", Problem::dense_array_initializer_too_large);
   }
+  // Each zero array alone exceeds the dense budget. Neither needs an element list.
+  constexpr std::string_view compact =
+      "static int a[67108865], b[67108865] = {}; extern int a[], b[];";
+  const auto zeros = pp::preprocess(session, compact, file);
+  const auto sparse = analyze(zeros.region);
+  check(zeros.diags.empty() && sparse && sparse->objects.size() == 2 &&
+        sparse->objects[0].first_tentative && !sparse->objects[0].initializer &&
+        sparse->objects[1].initializer && sparse->objects[1].initializer->value == ast::ConstId::none, compact);
+  reject("static int items[67108864] = {1};", "{", Problem::dense_array_initializer_too_large);
+  reject("static int items[1]; extern int items[] = {2, -3};", "-3", Problem::excess_array_initializer_elements);
+  reject("static unsigned int items[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
+  reject("static int items[] = {[1] = 7};", "[1]", Problem::unsupported_static_const_array_initializer);
   reject("int items[67108864] = {1};", "{", Problem::dense_array_initializer_too_large);
   reject("extern int items[1]; int items[] = {2, -3};", "-3", Problem::excess_array_initializer_elements);
   reject("unsigned int items[2] = {1, -};", "}", Problem::expected_array_initializer_element);
@@ -2966,6 +2985,23 @@ void file_scope_tentative_int_arrays() {
             object.first_bound && unit.region.site(*object.first_bound).offset == bound_site &&
             definition.value_or(std::string_view::npos) == tentative_site, text);
     }
+    // N3096 §§6.2.2, 6.2.7, 6.9.2. A prior complete internal declaration
+    // supplies the bound for both tentative and initialized redeclarations.
+    for (const std::string_view text : {"static int rows[3];",
+                                        "static int rows[3]; static int rows[]; extern int rows[3];",
+                                        "static int rows[3]; extern int rows[] = {};"}) {
+      const auto unit = pp::preprocess(session, text, file);
+      const auto analyzed = analyze(unit.region);
+      check(unit.diags.empty() && analyzed && analyzed->objects.size() == 1, text);
+      if (!analyzed || analyzed->objects.size() != 1) continue;
+      const auto& object = analyzed->objects.front();
+      check(object.linkage == ast::Linkage::internal && object.type == fixed &&
+            object.first_bound == object.first_token && object.first_tentative == object.first_token &&
+            static_cast<bool>(object.initializer) == text.contains('='), text);
+      if (object.initializer)
+        check(object.initializer->value == ast::ConstId::none &&
+              unit.region.site(object.initializer->definition_token).offset == text.rfind("rows"), text);
+    }
     constexpr std::string_view single = "int rows[] = {1};";
     const auto one_item = pp::preprocess(session, single, file);
     const auto initialized = analyze(one_item.region);
@@ -3055,6 +3091,10 @@ void file_scope_tentative_int_arrays() {
               conflict.find("rows", conflict.find(';')), "cite the first declaration that supplied a bound");
 
     for (const auto& [text, token, expected] : std::array{
+             std::tuple{std::string_view{"static int rows[];"}, std::string_view{"["},
+                        Problem::incomplete_internal_tentative_array},
+             std::tuple{std::string_view{"static unsigned int rows[]; static unsigned int rows[3];"},
+                        std::string_view{"["}, Problem::incomplete_internal_tentative_array},
              std::tuple{std::string_view{"static const unsigned short rows[1-2];"}, std::string_view{"1-2"},
                         Problem::invalid_object_array_bound},
              std::tuple{std::string_view{"static const unsigned short rows[18446744073709551615ULL];"},
@@ -3110,6 +3150,14 @@ void file_scope_tentative_int_arrays() {
                        Problem::incompatible_object_type},
              std::pair{std::string_view{"typedef void V; static const unsigned short rows[1]; static const V rows[1];"},
                        Problem::incompatible_object_type},
+             std::pair{std::string_view{"static int rows[] = {1, 2}; extern int rows[3];"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"static int rows[3]; extern unsigned int rows[3];"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"static int rows[3] = {}; extern int rows[] = {2};"},
+                       Problem::duplicate_initialized_object},
+             std::pair{std::string_view{"extern int rows[3]; static int rows[3];"},
+                       Problem::unsupported_mixed_object_linkage},
              std::pair{std::string_view{"int rows[]; int rows;"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows; int rows[];"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"int rows[]; int rows(void);"}, Problem::object_name_conflict},
@@ -3125,8 +3173,6 @@ void file_scope_tentative_int_arrays() {
             conflicting.region.site(rejected.error().previous->offset).offset == text.find("rows"), text);
     }
     for (const auto& [text, token] : std::array{
-             std::pair{"static int rows[3];", "["},
-             std::pair{"static int rows[];", "["},
              std::pair{"static unsigned short rows[3];", "["},
              std::pair{"const unsigned short rows[3];", "["},
              std::pair{"static const signed char rows[3];", "["},

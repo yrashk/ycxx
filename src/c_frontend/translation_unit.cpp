@@ -237,9 +237,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (kind(next + 1) == r_brace) return failure(next + 1, unsupported_static_const_array_initializer);
     const auto open = next;
     const auto array = types.rec(object.type);
-    // Internal tables already paid for the image on first declaration.
-    // External tentative arrays use compact zero fill until a list appears.
-    const auto bytes = object.linkage == ast::Linkage::internal ? 0 : target[*ast::builtin_of(in, array.inner)].size;
+    // Read-only tables already paid for the image on first declaration.
+    // Writable arrays use compact zero fill until a list appears, even
+    // when extern inherits internal linkage from a prior declaration.
+    const auto bytes = ast::cv_of(array.inner) == ast::Cv::const_ ? 0 : target[*ast::builtin_of(in, array.inner)].size;
     if (object.first_bound && !charge_dense_initializer(remaining_table_bytes, array.bound, bytes))
       return failure(next, dense_array_initializer_too_large);
     const auto element = ast::without_cv(array.inner);
@@ -473,6 +474,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const u32 name_token = pos++;
       const auto name = name_at(name_token);
       const bool array = kind(pos) == l_square;
+      const bool writable_array = array && (object_type == ast::builtin(in, ast::Builtin::int_) ||
+                                            object_type == ast::builtin(in, ast::Builtin::unsigned_int));
       const bool character_array = array && storage != ast::Storage::static_ &&
                                    object_type == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
       if (array) {
@@ -483,32 +486,29 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto base = ast::builtin_of(in, element);
         if (!base) return failure(pos, unsupported_declarator);
         const auto* previous = find_object(name);
-        if (internal) {
-          const bool table_element = (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
-                                     element == ast::builtin(in, *base, ast::Cv::const_);
-          if (!table_element) {
-            // A previous internal array necessarily has an admitted element.
-            // Diagnose the conflict before constructing an invalid type such as void[1].
-            if (previous && previous->linkage == ast::Linkage::internal && in.types.is<ast::TArray>(previous->type))
-              return failure(name_token, incompatible_object_type,
-                             ast::Loc{source_item, previous->first_bound.value_or(previous->first_token)});
-            return failure(pos, unsupported_declarator);
-          }
-          if (kind(pos + 1) == r_square) {
-            const bool complete = previous && previous->first_bound;
-            if (kind(pos + 2) == equal) {
-              if (!complete && kind(pos + 3) == l_brace && kind(pos + 4) == r_brace)
-                return failure(pos + 3, empty_initializer_for_incomplete_array);
-              return failure(pos, omitted_static_const_array_initializer_bound);
-            }
-            // N3096 §6.9.2/3. Internal tentative definitions must be complete.
-            return failure(pos, complete ? omitted_static_const_array_bound : incomplete_internal_tentative_array);
-          }
-        } else if (!character_array && object_type != ast::builtin(in, ast::Builtin::int_) &&
-                   object_type != ast::builtin(in, ast::Builtin::unsigned_int)) {
+        const bool table = internal && (*base == ast::Builtin::unsigned_short || *base == ast::Builtin::unsigned_char) &&
+                           element == ast::builtin(in, *base, ast::Cv::const_);
+        if (!table && !character_array && !writable_array) {
+          // Diagnose conflicting internal declarations before constructing
+          // an invalid type such as void[1].
+          if (internal && previous && previous->linkage == ast::Linkage::internal &&
+              in.types.is<ast::TArray>(previous->type))
+            return failure(name_token, incompatible_object_type,
+                           ast::Loc{source_item, previous->first_bound.value_or(previous->first_token)});
           return failure(pos, unsupported_declarator);
         }
         if (kind(pos + 1) == r_square) {
+          const bool complete = previous && previous->first_bound;
+          // N3096 §6.9.2/3. An internal tentative definition needs a
+          // complete composite type here, before end-of-TU completion.
+          if (internal && !complete && declarator_end(pos + 2))
+            return failure(pos, incomplete_internal_tentative_array);
+          if (table) {
+            if (kind(pos + 2) != equal) return failure(pos, omitted_static_const_array_bound);
+            if (!complete && kind(pos + 3) == l_brace && kind(pos + 4) == r_brace)
+              return failure(pos + 3, empty_initializer_for_incomplete_array);
+            return failure(pos, omitted_static_const_array_initializer_bound);
+          }
           object_type = types.array_unknown(object_type);
           pos += 2;
         } else {
@@ -518,7 +518,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           object_type = *fixed;
           // Read-only data needs real bytes. Charge each definition once,
           // sharing the TU storage budget with initialized block statics.
-          if (internal && !previous) {
+          if (table && !previous) {
             const auto width = target[*base].size;
             const auto count = types.rec(object_type).bound;
             if (!ast::array_size_fits(width, count, remaining_table_bytes))
@@ -530,7 +530,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (kind(pos) != equal && !(storage == ast::Storage::extern_ && declarator_end(pos)))
             return failure(pos, unsupported_declarator);
         } else if (!declarator_end(pos)) {
-          if (kind(pos) != equal || (!internal && kind(pos + 1) != l_brace))
+          if (kind(pos) != equal || (!table && kind(pos + 1) != l_brace))
             return failure(pos, unsupported_declarator);
         }
       }
@@ -604,8 +604,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           for (auto unit : units) bytes.push_back(values.integer(element, unit));
           const auto value = complete_static_integer_array(in, target, declared.type, bytes);
           declared.initializer = FileScopeIntInitializer{name_token, value};
-        } else if (array && kind(pos) == l_brace && kind(pos + 1) == r_brace &&
-            declared.linkage == ast::Linkage::external) {
+        } else if (writable_array && kind(pos) == l_brace && kind(pos + 1) == r_brace) {
           // N3096 §6.7.10/4,11 and N3220 §6.7.11. The composite type
           // must be complete here. End-of-TU completion is too late.
           if (!declared.first_bound) return failure(pos, empty_initializer_for_incomplete_array);
