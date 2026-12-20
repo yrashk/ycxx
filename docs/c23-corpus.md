@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 667 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 319 rejection and 277 execution) and 50
+The [standalone runner][#3502] discovers 672 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 321 rejection and 280 execution) and 51
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 665 distinct fixtures to 98 clause entries. These include
-663 standalone C cases and two multi-source directories,
+The inventory maps 670 distinct fixtures to 98 clause entries. These include
+668 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -174,6 +174,14 @@ operands run. Generic selection checks that C logical operators yield `int`,
 and a C++ overload checks for `bool`. Rejections cover addition, bitwise
 complement and `switch` (N3096 §§6.2.5, 6.3.1.2, 6.5.3.3, 6.5.13–15,
 6.8.4–5, N3220 §§6.2.5, 6.3.1.2, 6.5.4.3, 6.5.14–16 and 6.8.5–6).
+
+The [discarded scalar fixtures](../tests/own/c23/discard-scalar) use counters
+to check short-circuiting, conditional choices and comma sequencing in
+expression statements and both discarded clauses of a `for` loop. A C++
+control checks the selected effects too. Invalid operands still require
+diagnostics in a discarded conditional and an unreachable loop step
+(N3096 §§6.5.13–15, 6.5.16.2, 6.5.17, 6.8.3 and 6.8.5.3, N3220
+§§6.5.14–16, 6.5.17.3, 6.5.18, 6.8.4 and 6.8.6.4).
 
 The [explicit discard fixtures](../tests/own/c23/expressions/discard-parameter)
 cast named parameters, increments and integer-returning calls to `void`.

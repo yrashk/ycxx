@@ -637,10 +637,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
 
   using ParsedNode = std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError>;
   const auto step_token = [](lex::Tk token) { return token == plusplus || token == minusminus; };
-  // These statements discard their result, including pointer-valued updates.
-  const auto discard = [&](ast::NodeId value, u32 width) {
-    const auto void_type = ast::builtin(in, ast::Builtin::void_);
-    return builder.add(ast::builtin_conversion(value, ast::ConversionKind::to_void, void_type), width);
+  const auto expression_start = [&](lex::Tk token) {
+    return token == identifier || step_token(token) || token == l_paren || token == star || token == amp ||
+           token == kw__Generic || token == kw_sizeof || token == int_lit || token == char_lit ||
+           token == string_lit || token == kw_true || token == kw_false || token == kw_nullptr ||
+           sema::arithmetic_prefix_operator(token);
   };
   const auto operation_operand = [&](u32 at, u32 rhs_end, bool first) -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
@@ -649,7 +650,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const u32 after = target_at + 1;
     const bool indexed = after < rhs_end && kind(after) == l_square;
     const bool grouped = kind(target_at) == l_paren || kind(target_at) == star || kind(target_at) == kw__Generic;
-    if (!grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
+    if (prefix && !grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
       return failure(expected_for_step_target, target_at);
     const auto calls = call_context();
     const auto operand = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
@@ -658,9 +659,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto next = operand->next - begin;
       const auto& value = operand->expression;
       // Keep the true type on standalone calls for ABI lowering.
-      if (ast::is_void(in, value.type) || (value.direct_call() && first && next == rhs_end))
+      if (value.direct_call() && first && next == rhs_end)
         return std::pair{value.node, next};
-      return std::pair{discard(value.node, next - at), next};
+      return std::pair{discard_expression(in, builder, value), next};
     }
 
     // Preserve statement diagnostics for the outer designator only. Errors
@@ -669,7 +670,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto error = operand.error();
     if (call_start) return std::unexpected(expression_error(error));
     const auto token = error.token - begin;
-    const bool named = !prefix && !grouped && !indexed;
+    const bool named = !prefix && kind(at) == identifier && !indexed;
     const bool named_store = named && sema::assignment_operator(kind(after));
     if (named_store && token == target_at &&
         (error.problem == E::unresolved_identifier || error.problem == E::unsupported_identifier_operand))
@@ -690,7 +691,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                      : failure(unsupported_for_step_target, target_at);
     if (error.problem == E::unresolved_identifier && token == target_at)
       return failure(unsupported_for_step_target, target_at);
-    if (named && !named_store && !step_token(kind(after)))
+    if (named && !named_store && !step_token(kind(after)) && token == after && error.problem == E::unsupported_token)
       return failure(expected_while_assignment, after);
     if (named_store && kind(after) != equal) {
       const auto rhs = after + 1;
@@ -784,8 +785,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto jump = exits ? builder.add(ast::Break{}, 2) : builder.add(ast::Continue{}, 2);
       return std::pair{jump, at + 2};
     }
-    if (token == identifier || step_token(token) || token == l_paren || token == star || token == kw__Generic ||
-        (token == int_lit && kind(at + 1) == l_square)) {
+    if (expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
       if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);
       return operation_statement(at, semicolon);

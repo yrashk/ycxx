@@ -601,6 +601,8 @@ void direct_call_statements() {
     constexpr std::string_view discarded =
         "int take(int); void f(void) { take(_Generic(1, int: 2, signed int: 3)); }";
     reject(discarded, c23::IntExpressionProblem::duplicate_generic_type, discarded.find("signed"));
+    constexpr std::string_view arms = "void check(int *p) {\n    1 ? p : 1;\n}";
+    reject(arms, c23::IntExpressionProblem::invalid_pointer_conditional, arms.find('?'));
     constexpr std::string_view frozen = "int f(const unsigned short n) { return n=1; }";
     reject(frozen, c23::IntExpressionProblem::invalid_assignment_target, frozen.find('='));
     constexpr std::string_view arity = "bool check(bool); int f(void) { return check(); }";
@@ -1212,7 +1214,11 @@ void direct_call_statements() {
       reject(text, unsupported_identifier_operand, text.find('['));
   }
   constexpr std::string_view suffix = "int step(int); int run(void) { step(4) + 1; return 0; }";
-  reject(suffix, unexpected_token_after_call, suffix.find('+'));
+  const auto input = pp::preprocess(session, suffix, file);
+  const auto parsed = analyze(input.region);
+  check(parsed && parsed->size() == 2 && parsed->back().definition, "discard the sum after a non-void call");
+  constexpr std::string_view bad_suffix = "void step(int); int run(void) { step(4) + 1; return 0; }";
+  reject(bad_suffix, unexpected_token_after_call, bad_suffix.find('+'));
   constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
   reject(value, unsupported_prototype, value.rfind("step"));
 
