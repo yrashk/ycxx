@@ -2525,11 +2525,62 @@ void automatic_array_designators() {
     }
   }
   for (const auto text : {"int f(int x) { int a[] = {x, x+2}; return a[1]; }",
+                          "int f(int n) { int a[] = {1 + ++n, n = 2, [2] = (n += 1)}; return a[0]; }",
+                          "int f(int n) { int a[] = {[2] = n++, [2] = 7}; return n; }",
                           "int f(int n) { int a[] = {1 + 2, [2] = 7, [2] = n}; return a[2]; }",
                           "int f(int n) { int a[2] = {n ? (short)n : 5, n && 5}; return a[0]; }"}) {
     const auto input = pp::preprocess(session, text, file);
     const auto unit = analyze(input.region);
     check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+  }
+
+  // N3096 §6.7.10 and N3220 §6.7.11. The surviving expressions are
+  // stored in element order. The overwritten decrement is absent.
+  constexpr std::string_view effects =
+      "int next(void); int f(int n) { unsigned char a[] = { [2] = n--, [3] = n = 2, 1 + next(), "
+      "[0] = n++, next(), [2] = (n += 1, n) }; return a[0]; }";
+  const auto source = pp::preprocess(session, effects, file);
+  const auto parsed = analyze(source.region);
+  check(source.diags.empty() && parsed && parsed->functions.size() == 2 && parsed->functions.back().definition,
+        effects);
+  if (parsed && parsed->functions.size() == 2 && parsed->functions.back().definition) {
+    const auto& fn = *parsed->functions.back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+    const auto type = ast::array_of(in, target, byte, ast::int_value(in, target, target.size_type, 5));
+    check(slots.size() == 2 && slots[1].type == type, effects);
+    if (slots.size() == 2) {
+      const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+      const auto list = in.ast.get<ast::InitList>(init.id);
+      const auto elems = in.ast.children(list.elems);
+      constexpr std::array markers{"n++", "next(), [2]", "(n +=", "n = 2", "1 + next"};
+      check(list.info.type == type && elems.size() == markers.size(), effects);
+      if (elems.size() == markers.size()) {
+        const auto operand = [&](unsigned i) {
+          const auto cast = in.ast.get<ast::ImplicitConversion>(elems[i].id);
+          check(cast.info.type == byte && cast.conversion == ast::ConversionKind::integral && cast.operand.at == 0 &&
+                source.region.site(fn.begin + 1 + init.at + elems[i].at).offset == effects.find(markers[i]), effects);
+          return cast.operand.id;
+        };
+        const auto update = in.ast.get<ast::Unary>(operand(0));
+        const auto call = operand(1);
+        const auto group = in.ast.get<ast::Paren>(operand(2));
+        const auto comma = in.ast.get<ast::OrderedBinary>(group.operand.id);
+        const auto discarded = in.ast.get<ast::ImplicitConversion>(comma.lhs.id);
+        const auto read = in.ast.get<ast::ImplicitConversion>(comma.rhs.id);
+        const auto store = in.ast.get<ast::ScalarAssign>(operand(3));
+        const auto sum = in.ast.get<ast::Binary>(operand(4));
+        check(update.op == ast::UnaryOp::post_inc && in.ast.get<ast::LocalRef>(update.operand.id).local == 0 &&
+              in.ast.get<ast::Call>(call).function == parsed->functions.front().declaration.entity &&
+              sum.op == ast::BinaryOp::add && sum.rhs.id == call && sum.rhs.at == 2 &&
+              store.op == ast::AssignOp::assign && in.ast.get<ast::LocalRef>(store.lhs.id).local == 0, effects);
+        check(comma.op == ast::OrderedOp::comma && comma.rhs.at == 4 &&
+              discarded.conversion == ast::ConversionKind::to_void &&
+              in.ast.get<ast::ScalarAssign>(discarded.operand.id).op == ast::AssignOp::add &&
+              read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+              in.ast.get<ast::LocalRef>(read.operand.id).local == 0, effects);
+      }
+    }
   }
 
   constexpr std::string_view limit =
@@ -2558,10 +2609,9 @@ void automatic_array_designators() {
   reject("int a[4] = { [2 + 2] = 7 };", "2 +", array_designator_out_of_bounds);
   reject("int a[4] = { [18446744073709551615ULL] = 7 };", "1844", array_designator_out_of_bounds);
   reject("int a[4] = { [3] = 7, 89 };", "89", unsupported_local_initializer);
-  reject("int a[] = { [2] = n++, [2] = 7 };", "n++", unsupported_local_initializer);
-  reject("int a[] = { 1 + ++n };", "1 +", unsupported_local_initializer);
-  reject("int a[] = { n = 2 };", "n =", unsupported_local_initializer);
-  reject("int a[] = { [2] = (n += 1) };", "(n +=", unsupported_local_initializer);
+  reject("int a[] = { [2] = missing, [2] = 7 };", "missing", unsupported_local_initializer);
+  reject("int a[] = { [2] = &n, [2] = 7 };", "&n", unsupported_local_initializer);
+  reject("int a[3] = { [2] = a[0], [2] = 7 };", "a[0]", self_initializer);
   reject("int a[] = { [4096] = 7 };", "4096", unsupported_local_declarator);
   reject("int a[] = { [4095] = 7, 89 };", "89", unsupported_local_declarator);
   reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
@@ -5364,10 +5414,6 @@ int main() {
     reject.operator()<c23::IntReturnBodyError>(std::format("int f(void) {{ {} return 0; }}", declaration), token, {},
         [&](auto error) { return has_return_problem(error, problem); });
   }
-  reject.operator()<c23::IntReturnBodyError>(
-      "int next(void); int f(void) { int a[] = {1 + next()}; return 0; }", "1", {}, [](auto error) {
-    return has_return_problem(error, unsupported_local_initializer);
-  });
   reject.operator()<c23::IntReturnBodyError>(
       "int consume(int *); int f(void) { int values[] = {1}; return consume(&values); }", "values", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);

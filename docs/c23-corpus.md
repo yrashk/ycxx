@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 761 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 371 rejection and 319 execution) and 72
+The [standalone runner][#3502] discovers 770 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 374 rejection and 325 execution) and 73
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 759 distinct fixtures to 98 clause entries. These include
-757 standalone C cases and two multi-source directories,
+The inventory maps 768 distinct fixtures to 98 clause entries. These include
+766 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -652,6 +652,14 @@ values, malformed lists, an invalid pointer conversion and a nonconstant
 static initializer. C++ controls check pointer initialization and narrowing
 to `bool` (N3096 §§6.2.4, 6.3.1.2–3, 6.3.2.3 and 6.7.10, N3220 §§6.2.4,
 6.3.1.2–3, 6.3.2.3 and 6.7.11, C++ [dcl.init.list]).
+
+The [array initializer effects](../tests/own/c23/array-effects) cover calls,
+assignments, updates, subscripts and nested comma expressions. Two calls that
+advance one counter may run in either order in C. The C++ control requires
+source order. An overridden initializer may run once or be skipped, but its
+operands and call arguments must still meet their constraints. A designator
+still requires a constant index (N3096 §6.7.10, N3220 §6.7.11,
+C++ [dcl.init.list]).
 
 The [automatic array initializer fixtures](../tests/own/c23/array-expressions)
 use parameters and local values in positional and designated initializers.

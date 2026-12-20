@@ -499,7 +499,8 @@ struct AssignmentCall {
 // Aggregate initialization after analysis ([dcl.init.aggr], [dcl.init.general]). The sequence
 // contains one converted initializer per aggregate element, with omissions filled in and any
 // brace elision and designators resolved. A sub-aggregate's initializer is an `InitList` or a
-// prvalue of its type. Element initializations are sequenced in order.
+// prvalue of its type. The normalized children execute in order. C++ requires
+// that order. For C automatic integer arrays it is one permitted choice (#4249).
 struct InitList {
   ExprInfo info;
   [[=sequenced]] ChildList elems;
