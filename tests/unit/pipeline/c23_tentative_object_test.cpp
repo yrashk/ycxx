@@ -2131,6 +2131,67 @@ void nested_file_addresses(const ast::Target& target, ast::Compatibility mode) {
   check(first && inspect(warm, "local") == first, "repair restores the original nested pointer relocation");
 }
 
+// N3096 §§6.6, 6.7.6.2 and 6.7.6.3p6,14 (#4296). Check the bound
+// before adjustment, even when the previous declaration already uses a pointer.
+void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto header = "/c23-param/third.h";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-param/use.c", "int third(const int *);\n#include \"third.h\"\n",
+                       "use.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string_view param) {
+    session.db().set<pp::FileContent>(pp::path_id(header),
+        std::format("int third(const int {}) {{ return a[2]; }}\n", param));
+  };
+  struct Snapshot {
+    ast::Fp128 entity, signature;
+    ycxx::obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, std::string_view param) -> std::optional<Snapshot> {
+    edit(session, param);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.functions.size() != 1 || unit.entities.size() != 1 || !object) return std::nullopt;
+    auto& in = session.interners();
+    const auto& fn = unit.functions.front();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_), ast::Cv::const_);
+    if (slots.size() != 1 || slots.front().type != pointer) return std::nullopt;
+    return Snapshot{in.entities.fp(fn.entity), in.types.fp(in.canonical(unit.entities.front().type)), *object};
+  };
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  const auto direct = inspect(warm, "*const a");
+  const auto three = inspect(warm, "a[const 1 + 2]");
+  const auto five = inspect(warm, "a[const 2 * 3 - 1]");
+  check(direct && three == direct && five == direct && five == inspect(cold, "a[const 2 * 3 - 1]"),
+        "positive bound edits preserve the qualified parameter, adjusted signature and native pointer access");
+
+  const auto reject = [&](std::string_view param) {
+    edit(warm, param);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    const auto column = std::string_view("int third(const int a[const ").size() + 1;
+    if (!front.has_errors() || front.messages.size() != 1 ||
+        !front.messages.front().where.ends_with(std::format("third.h:1:{}", column)) ||
+        warm.get<pl::Tu>({tu}).object) return std::string{};
+    return std::string(front.messages.front().text);
+  };
+  const auto zero = reject("a[const 0]");
+  const auto folded = reject("a[const 3 - 3]");
+  check(!zero.empty() && zero == folded,
+        "a folded zero receives the literal-zero diagnostic at the first bound token and removes stale output");
+  pl::Session fresh;
+  setup(fresh);
+  check(direct && inspect(warm, "a[const 1 + 2]") == direct && inspect(fresh, "a[const 1 + 2]") == direct,
+        "repair restores the pointer-equivalent definition");
+}
+
 // N3096 §§6.3.2.1, 6.5.3.2, 6.5.3.4, 6.5.16.1 and 6.7.6.1–3
 // (#4281). Only the parameter adjusts from array of pointers to int **.
 void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -3360,6 +3421,7 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
       static_pointer_initializers(*target, mode);
+      parameter_bound_edits(*target, mode);
       nested_pointer_edits(*target, mode);
       matrix_edits(*target, mode);
       if_completion_edits(*target, mode);

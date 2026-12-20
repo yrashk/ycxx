@@ -4030,19 +4030,25 @@ void fixed_parameter_array_limits() {
         const auto last = ceiling / (pointer ? target->pointer_size : 4);
         for (const std::string_view ending : {";", " { return 0; }"}) {
           // Multiplying 2^62 by either element size wraps to zero in 64 bits.
-          for (const auto count : {last, last + 1, ast::u64{1} << 62}) {
-            const auto text = std::format("int f(int {}a[{}ULL]){}", pointer ? "*" : "", count, ending);
+          for (const auto& [bound, fits] : std::array{
+                   std::pair{std::format("{}ULL", last), true},
+                   std::pair{std::format("{}ULL", last + 1), false},
+                   std::pair{std::format("{}ULL", ast::u64{1} << 62), false},
+                   std::pair{std::format("const 1ULL + {}ULL", last - 1), true},
+                   std::pair{std::format("const 1ULL + {}ULL", last), false}}) {
+            const auto text = std::format("int f(int {}a[{}]){}", pointer ? "*" : "", bound, ending);
             const auto input = pp::preprocess(session, text, file);
             ast::Interners in;
             std::pmr::monotonic_buffer_resource arena;
             const auto tu = c23::analyze_translation_unit(in, *target, mode, ast::seed(file), ast::ItemId{1},
                                                           input.region, &arena);
-            if (count == last) {
+            if (fits) {
               check(input.diags.empty() && tu && tu->functions.size() == 1, text);
             } else {
               const auto* problem = tu ? nullptr : std::get_if<Problem>(&tu.error().failure);
               check(input.diags.empty() && problem && *problem == Problem::object_array_bound_too_large &&
-                    !tu.error().previous && input.region.site(tu.error().at.offset).offset == text.find('[') + 1, text);
+                    !tu.error().previous && input.region.site(tu.error().at.offset).offset ==
+                        text.find_first_of("0123456789", text.find('[')), text);
             }
           }
         }
@@ -5755,7 +5761,9 @@ int main() {
            std::pair{ast::Cv::none, ""}, std::pair{ast::Cv::const_, ""},
            std::pair{ast::Cv::none, "2"}, std::pair{ast::Cv::const_, "2"},
            std::pair{ast::Cv::none, "const"}, std::pair{ast::Cv::const_, "const"},
-           std::pair{ast::Cv::none, "const 2"}, std::pair{ast::Cv::const_, "const const 2"}}) {
+           std::pair{ast::Cv::none, "const 2"}, std::pair{ast::Cv::const_, "const const 2"},
+           std::pair{ast::Cv::none, "2 + 1"}, std::pair{ast::Cv::const_, "const (2 + 1)"},
+           std::pair{ast::Cv::none, "1 ? 3 : 1 / 0"}}) {
     const auto text = std::format(
         "int first({0}int [{1}]); int first({0}int *); int first({0}int values[{1}]) {{ return *values; }}",
         cv == ast::Cv::none ? "" : "const ", bound);
@@ -5786,6 +5794,22 @@ int main() {
           in.ast.get<ast::LocalRef>(address.operand.id).local == 0 &&
           in.ast.get<ast::LocalRef>(address.operand.id).info.type == object,
           "indirection reads an adjusted pointer parameter without a second array decay");
+  }
+
+  // N3096 §§6.2.1 and 6.6. T names the preceding parameter here.
+  // Resolving sizeof(T) as the outer char alias would make the bound zero.
+  {
+    constexpr std::string_view text =
+        "typedef char T; int f(int T, int a[sizeof(T) - 1]); "
+        "int f(int T, int a[sizeof(T) - 1]) { return a[2]; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/bound-shadow.c");
+    const auto tu = analyze(input.region, owner);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto signature = ast::function_type(in, integer, std::array{integer, ast::pointer_to(in, integer)},
+                                               {.linkage = ast::LangLinkage::c});
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition &&
+          tu->front().declaration.type == signature && tu->back().declaration.type == signature &&
+          tu->front().declaration.entity == tu->back().declaration.entity, text);
   }
 
   // Bracket const leaves the elements writable. Element const leaves
@@ -6889,9 +6913,24 @@ int main() {
   reject.operator()<c23::PrototypeError>("int q(int n, int values[n + 1]);", "+", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_array_bound;
   });
-  reject.operator()<c23::PrototypeError>("int q(int values[2 + 1]);", "+", {}, [](auto error) {
-    return error.problem == c23::PrototypeProblem::unsupported_array_bound;
-  });
+  // Valid variably modified bounds remain outside the fixed-expression subset.
+  reject.operator()<c23::PrototypeError>("int f(int n, int a[1+n]) { return 0; }", "1", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_array_bound && error.token == 9;
+  }, 9);
+  reject.operator()<c23::PrototypeError>("int q(int values[2 + ]);", "2", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_array_bound && error.token == 6;
+  }, 6);
+  reject.operator()<c23::PrototypeError>("typedef char T; int f(int a[sizeof(T) - 1]);", "sizeof", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::invalid_array_bound && error.token == 10;
+  }, 10);
+  for (const auto& [bound, first] : std::array{std::pair{"1 - 1", "1"}, std::pair{"-1", "-"}}) {
+    for (const auto ending : {";", " { return 0; }"}) {
+      const auto text = std::format("int q(int values[const {}]){}", bound, ending);
+      reject.operator()<c23::PrototypeError>(text, first, {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::invalid_array_bound && error.token == 7;
+      }, 7);
+    }
+  }
   for (const auto text : {"int q(int values[0]);", "int q(int values[0]) { return 0; }"}) {
     reject.operator()<c23::PrototypeError>(text, "0", {}, [](auto error) {
       return error.problem == c23::PrototypeProblem::invalid_array_bound && error.token == 6;

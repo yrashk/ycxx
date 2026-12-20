@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 977 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 474 rejection and 429 execution) and 118
+The [standalone runner][#3502] discovers 986 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 479 rejection and 433 execution) and 120
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 975 distinct fixtures to 100 clause entries. These include
-973 standalone C cases and two multi-source directories,
+The inventory maps 984 distinct fixtures to 100 clause entries. These include
+982 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -239,6 +239,14 @@ the even-numbered parameters. The rejection cases cover duplicate names,
 expired names, missing arguments and incompatible parameter types
 (N3096 §§6.2.1, 6.5.2.2, 6.7.6.3 and 6.9.1,
 N3220 §§6.2.1, 6.5.3.3, 6.7.7.4 and 6.9.2).
+
+The [computed parameter bounds](../tests/own/c23/parameter-ice) use
+arithmetic, casts, conditional selection and `sizeof` before array parameter
+adjustment. An earlier parameter hides a file typedef in a later bound.
+Rejections cover malformed expressions, zero and negative bounds, a byte
+count too large for native `size_t` and a change to a const pointer.
+C++ controls check adjustment and a zero bound (N3096 §§6.2.1, 6.6 and
+6.7.6.2–3, N3220 §§6.2.1, 6.6 and 6.7.7.3–4, C++ [dcl.array] and [dcl.fct]).
 
 The [fixed parameter fixtures](../tests/own/c23/fixed-parameters) check
 positive literal bounds, pointer adjustment, element qualifiers and rejection

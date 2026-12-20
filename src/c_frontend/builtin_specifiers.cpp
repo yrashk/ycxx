@@ -98,4 +98,19 @@ std::optional<ast::u32> object_name(ast::Interners& in, ast::QualType& type,
   return name;
 }
 
+bool scan_array_bound(std::span<const lex::Tok> tokens, ast::u32& pos) {
+  ast::u32 brackets = 0, parens = 0;
+  for (; pos < tokens.size(); ++pos) {
+    const auto kind = tokens[pos].kind;
+    if (kind == Tk::r_square && !brackets) return true;
+    if (kind == Tk::eof || kind == Tk::semi || kind == Tk::l_brace || kind == Tk::r_brace ||
+        (kind == Tk::r_paren && !parens)) return false;
+    if (kind == Tk::l_square) ++brackets;
+    if (kind == Tk::r_square) --brackets;
+    if (kind == Tk::l_paren) ++parens;
+    if (kind == Tk::r_paren) --parens;
+  }
+  return false;
+}
+
 }  // namespace ycxx::c23

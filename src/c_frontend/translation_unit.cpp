@@ -352,14 +352,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const u32 open = next++;
     if (kind(next) == r_square) return failure(open, expected_array_typedef_bound);
     const u32 start = next;
-    for (u32 depth = 0;; ++next) {
-      const auto token = kind(next);
-      if (token == r_square && !depth) break;
-      if (token == eof || token == semi || token == l_brace || token == r_brace)
-        return failure(next, alias ? expected_array_typedef_close_bracket : unsupported_object_array_bound);
-      if (token == l_square) ++depth;
-      if (token == r_square) --depth;
-    }
+    if (!scan_array_bound(tokens, next))
+      return failure(next, alias ? expected_array_typedef_close_bracket : unsupported_object_array_bound);
     // Limit draft nodes as for static assertions. The nesting limit
     // alone does not bound a wide, balanced expression.
     if (next - start > ast::max_node_index / 8)
@@ -716,21 +710,59 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto& error = std::get<BuiltinSpecifierError>(prototype.error());
       return failure(error.token, error);
     }
-    // N3096 §§6.7.6.2/1 and 6.7.6.3/6. Check the written bound before
-    // declaring the function. Without static it imposes no minimum on
-    // the argument and does not contribute to the adjusted pointer type.
-    for (const auto& parameter : prototype->parameters) {
-      if (!parameter.array) continue;
+    // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
+    // hide outer names. Their adjusted types are available to sizeof.
+    std::vector<ast::LocalRec> bound_locals;
+    std::unordered_map<ast::NameId, u32> slots;
+    const auto find_slot = [&](ast::NameId name) -> std::optional<u32> {
+      const auto it = slots.find(name);
+      if (it == slots.end()) return std::nullopt;
+      return it->second;
+    };
+    const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+      if (slots.contains(name_at(token))) return std::nullopt;
+      return lookup_typedef(token);
+    };
+    const auto visible_object = [&](ast::NameId id) -> std::optional<ast::DeclRef> {
+      if (slots.contains(id)) return std::nullopt;
+      return lookup_object(id);
+    };
+    std::size_t introduced = 0;
+    const auto& parameters = prototype->parameters;
+    for (std::size_t i = 0; i < parameters.size(); ++i) {
+      const auto& parameter = parameters[i];
+      if (!parameter.array || parameter.array->bound_parameter) continue;
       const auto at = parameter.array->bound_token;
-      if (kind(at) != int_lit) continue;
-      const auto bound = array_bound_literal(target, region, at);
-      if (!bound) return failure(at, PrototypeError{at, PrototypeProblem::unsupported_array_bound, {}});
-      if (!*bound) return failure(at, PrototypeError{at, PrototypeProblem::invalid_array_bound, {}});
+      const auto end = parameter.end - 1;
+      if (at == end || kind(at) == star) continue;
+      // Materialize the prototype scope only for bounds that need it.
+      for (; introduced < i; ++introduced) {
+        const auto& earlier = parameters[introduced];
+        if (!earlier.name) continue;
+        const auto id = name_at(*earlier.name);
+        slots.emplace(id, static_cast<u32>(bound_locals.size()));
+        bound_locals.push_back({id, earlier.object_type, ast::EntityId::none, ast::NodeId::none, 0});
+      }
+      // Use the file array evaluator and signed extent checks. The
+      // written extent never contributes to the adjusted signature.
+      const auto unsupported = PrototypeError{at, PrototypeProblem::unsupported_array_bound, {}};
+      if (end - at > ast::max_node_index / 8) return failure(at, unsupported);
+      auto scope = file_scope;
+      scope.locals = bound_locals;
+      scope.find_slot = find_slot;
+      scope.lookup_typedef = visible_typedef;
+      scope.lookup_object = visible_object;
+      const auto bound = evaluate_scalar(std::nullopt, at, end, scope);
+      if (!bound) return failure(at, unsupported);
       const auto element = ast::pointee_of(in, parameter.object_type);
       const auto layout = sema::scalar_placement(target, types.rec(element));
-      if (!layout) return failure(at, PrototypeError{at, PrototypeProblem::unsupported_array_bound, {}});
-      if (!ast::array_size_fits(layout->size, *bound, ast::max_array_bytes(target, compatibility)))
+      if (!layout) return failure(at, unsupported);
+      const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
+      if (!count) {
+        if (count.error() == ArrayBoundProblem::nonpositive)
+          return failure(at, PrototypeError{at, PrototypeProblem::invalid_array_bound, {}});
         return failure(at, object_array_bound_too_large);
+      }
     }
     pos = prototype->next_token;
     const bool definition = kind(pos) == l_brace;
