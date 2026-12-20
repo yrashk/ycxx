@@ -628,7 +628,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           pos = constant_expression_end(region, initializer);
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
           if (pos - initializer > ast::max_node_index / 8) return failure(initializer, unsupported_object_initializer);
-          auto value = static_integer(canonical, initializer, pos);
+          // N3096 §§6.2.1/7, 6.5.3.4, 6.6. Unlike a bound, the
+          // initializer sees the completed declarator, including its own
+          // type in sizeof. Evaluated object reads still fail the ICE check.
+          auto value = evaluate_integer(canonical, initializer, pos, file_scope);
           if (!value) {
             auto& error = value.error();
             if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
