@@ -389,6 +389,10 @@ tests = [
   "internal-arrays/distinct.run.c",
   "internal-arrays/inferred.run.c",
   "internal-arrays/tentative.run.c",
+  "internal-inline/fold.run.c",
+  "internal-inline/inherited.run.c",
+  "internal-inline/late.run.c",
+  "internal-inline/spellings.run.c",
   "internal-objects/distinct.run.c",
   "internal-objects/initialized.run.c",
   "internal-objects/tentative.run.c",
@@ -2215,6 +2219,7 @@ tests = [
   "initialization/short-tables/qualifier.reject.c",
   "internal-arrays/bound.reject.c",
   "internal-arrays/element.reject.c",
+  "internal-inline/conflict.reject.c",
   "internal-objects/incompatible.reject.c",
   "internal-objects/qualifiers.reject.c",
   "loop-scope/same-block-redeclaration.reject.c",
@@ -2377,6 +2382,14 @@ title = "Function specifiers"
 scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
+tests = [
+  "internal-inline/fold.run.c",
+  "internal-inline/inherited.run.c",
+  "internal-inline/late.run.c",
+  "internal-inline/main.reject.c",
+  "internal-inline/object.reject.c",
+  "internal-inline/repeated.run.c",
+]
 
 [[clauses]]
 id = "6.7.6"
@@ -3387,6 +3400,9 @@ tests = [
   "initialization/file-scope-empty-arrays/duplicate-definition.reject.c",
   "initialization/short-tables/duplicate.reject.c",
   "internal-arrays/duplicate.reject.c",
+  "internal-inline/inherited.run.c",
+  "internal-inline/late.run.c",
+  "internal-inline/missing.reject.c",
   "internal-objects/duplicate.reject.c",
   "static-pointers/duplicate.reject.c",
 ]

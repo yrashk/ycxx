@@ -46,6 +46,9 @@ enum class TranslationUnitProblem {
   invalid_object_initializer,
   duplicate_initialized_object,
   missing_internal_function_definition,
+  inline_requires_function,
+  hosted_inline_main,
+  unsupported_external_inline,
   expected_typedef_name,
   unsupported_typedef_declarator,
   unsupported_array_typedef_element,
@@ -102,6 +105,8 @@ struct FileScopeFunction {
   // DeclSema has the canonical signature. Preserve aliases on the result
   // itself and on the pointed-to type in a direct pointer declarator.
   ast::QualType written_return_type;
+  // Retain repeated C function specifiers independently of C++ inline flags.
+  std::vector<ast::u32> inline_tokens{};
 };
 
 struct FileScopeIntInitializer {

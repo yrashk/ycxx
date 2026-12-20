@@ -4816,10 +4816,125 @@ void typed_file_objects() {
   }
 }
 
+// N3096 §§6.2.2, 6.7.4 and 6.9, N3220 §§6.7.5 and 6.9.1. See #3610.
+void internal_inline_declarations() {
+  ast::Interners in;
+  const auto& target = ast::x86_64_linux;
+  const auto owner = ast::seed("/c23-unit/inline.c");
+  const ast::ItemId item{1};
+  pp::DiskHost host;
+  std::pmr::monotonic_buffer_resource arena;
+  constexpr auto path = "/c23-unit/inline.c";
+  constexpr std::string_view input =
+      "static inline int counter(void);\n"
+      "int read_counter(void) { return counter(); }\n"
+      "extern inline int counter(void) { return 25; }\n"
+      "inline static __inline__ int unused(void);\n"
+      "static int other(void);\n"
+      "int __inline other(void) { return 17; }\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    pp::Session session(host, config);
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, owner, item, region, &arena, std::nullopt, true);
+    };
+    const auto parsed = pp::preprocess(session, input, path);
+    const auto accepted = analyze(parsed.region);
+    check(parsed.diags.empty() && accepted && accepted->functions.size() == 6,
+          "accept effective internal inline, an unused repeated declaration and a late definition");
+    if (accepted && accepted->functions.size() == 6) {
+      const auto& functions = accepted->functions;
+      const auto& first = functions[0];
+      const auto& definition = functions[2];
+      const auto& repeated = functions[3];
+      const auto& inherited = functions[5];
+      check(first.declaration.entity == definition.declaration.entity &&
+            first.declaration.type == definition.declaration.type && first.group.first == definition.group.first &&
+            definition.group.definition && inherited.group.definition && !repeated.group.definition &&
+            first.declaration.storage == ast::Storage::static_ && definition.declaration.storage == ast::Storage::extern_ &&
+            inherited.declaration.storage == ast::Storage::none &&
+            functions[4].declaration.entity == inherited.declaration.entity,
+            "retain written storage and the original C binding and canonical type");
+      check(std::ranges::all_of(std::array{0u, 2u, 3u, 4u, 5u}, [&](unsigned index) {
+        const auto& declaration = functions[index].declaration;
+        return declaration.linkage == ast::Linkage::internal && (declaration.flags & sema::decl_flag::inline_) == 0;
+      }), "ordinary internal native binding does not acquire C++ inline flags");
+      check(first.inline_tokens.size() == 1 && definition.inline_tokens.size() == 1 &&
+            parsed.region.site(first.inline_tokens.front()).offset == input.find("inline int counter") &&
+            parsed.region.site(definition.inline_tokens.front()).offset == input.rfind("inline int counter") &&
+            functions[1].inline_tokens.empty() && functions[4].inline_tokens.empty(),
+            "retain inline per declaration independently of prior storage or a shared function entity");
+      check(repeated.inline_tokens.size() == 2 &&
+            parsed.region.site(repeated.inline_tokens[0]).offset == input.find("inline static __inline__") &&
+            parsed.region.site(repeated.inline_tokens[1]).offset == input.find("__inline__") &&
+            inherited.inline_tokens.size() == 1 &&
+            parsed.region.site(inherited.inline_tokens.front()).offset == input.find("__inline other"),
+            "retain repeated inline tokens and both GNU spellings at their written offsets");
+      if (functions[1].definition) {
+        const auto call = returned_expression(in, *functions[1].definition);
+        check(in.ast.is<ast::Call>(call) && in.ast.get<ast::Call>(call).function == first.declaration.entity,
+              "bind the earlier call to the TU-local function defined later");
+      } else {
+        check(false, "publish the earlier calling definition");
+      }
+    }
+
+    using enum c23::TranslationUnitProblem;
+    const auto reject = [&](std::string_view text, c23::TranslationUnitProblem reason, std::string_view anchor,
+                            std::string_view previous = {}) {
+      const auto bad = pp::preprocess(session, text, path);
+      const auto rejected = analyze(bad.region);
+      const auto* problem = rejected ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejected.error().failure);
+      check(bad.diags.empty() && problem && *problem == reason &&
+            bad.region.site(rejected.error().at.offset).offset == text.find(anchor), text);
+      if (!previous.empty()) {
+        check(!rejected && rejected.error().previous &&
+              bad.region.site(rejected.error().previous->offset).offset == text.find(previous),
+              "diagnose the first corresponding internal declaration as well as its use");
+      }
+    };
+    reject("static inline int missing(void); int f(void) { return missing(); }",
+           missing_internal_function_definition, "missing();", "missing(void)");
+    reject("static int missing(void); extern inline int missing(void); int f(void) { return missing(); }",
+           missing_internal_function_definition, "missing();", "missing(void)");
+    reject("static inline int missing(void); int f(void) { if (0) return missing(); return 0; }",
+           missing_internal_function_definition, "missing();", "missing(void)");
+    reject("inline int main(void);", hosted_inline_main, "inline");
+    reject("static inline int main(void) { return 0; }", hosted_inline_main, "inline");
+    reject("inline int outside(void) { return 11; }", unsupported_external_inline, "inline");
+    reject("extern inline int outside(void) { return 11; }", unsupported_external_inline, "inline");
+    reject("inline int object;", inline_requires_function, "inline");
+    reject("static int inline first, second;", inline_requires_function, "inline");
+    reject("typedef inline int T, U;", inline_requires_function, "inline");
+    reject("static inline int left(void), right(void);", unsupported_declarator, ",");
+    reject("inline typedef int Alias;", inline_requires_function, "inline");
+
+    const auto freestanding = pp::preprocess(session, "static inline int main(void) { return 0; }", path);
+    const auto entry = c23::analyze_translation_unit(in, target, mode, owner, item, freestanding.region, &arena);
+    check(freestanding.diags.empty() && entry && entry->functions.size() == 1 &&
+          entry->functions.front().declaration.linkage == ast::Linkage::internal,
+          "the hosted inline restriction on main does not apply in a freestanding translation unit");
+
+    constexpr std::string_view conflict = "static inline int f(int n); inline static long f(int n);";
+    const auto conflicting = pp::preprocess(session, conflict, path);
+    const auto mismatch = analyze(conflicting.region);
+    const auto* error = mismatch ? nullptr : std::get_if<c23::FunctionDeclarationError>(&mismatch.error().failure);
+    check(error && error->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+          conflicting.region.site(mismatch.error().at.offset).offset == conflict.rfind("f(int") &&
+          mismatch.error().previous &&
+          conflicting.region.site(mismatch.error().previous->offset).offset == conflict.find("f(int"),
+          "diagnose an incompatible inline redeclaration at both original names");
+  }
+}
+
 }  // namespace
 
 int main() {
   file_scope_assertions();
+  internal_inline_declarations();
   direct_call_statements();
   sizeof_typedef_names();
   integer_typedef_casts();
@@ -6826,7 +6941,7 @@ int main() {
     return problem == c23::TranslationUnitProblem::unsupported_declarator;
   });
   reject.operator()<c23::TranslationUnitProblem>("inline int f(void) { return 1; }", "inline", {}, [](auto problem) {
-    return problem == c23::TranslationUnitProblem::unsupported_declaration_specifier;
+    return problem == c23::TranslationUnitProblem::unsupported_external_inline;
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int f(void) { return later(4,7); } extern int later(int,int);", "later", {}, [](auto error) {
