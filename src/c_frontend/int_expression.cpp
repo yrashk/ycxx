@@ -81,6 +81,13 @@ bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
     if (!sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_)) return false;
     type = ast::pointee_of(in, type);
   } while (ast::is_pointer(in, type));
+  // The adjusted parameter may point to a complete row. Its
+  // qualification is the qualification of its innermost element.
+  while (ast::is_array(in, type)) {
+    const auto row = in.types.get<ast::TArray>(in.canonical(type));
+    if (row.bound == ast::ConstId::none) return false;
+    type = row.elem;
+  }
   return admitted_integer_object(in, type) ||
          (ast::is_void(in, type) && sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_));
 }
