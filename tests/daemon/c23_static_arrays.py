@@ -3,9 +3,11 @@
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import sys
 
+from c23_native_activation import driver_image, execute
 from process import Env, failures
 
 
@@ -158,8 +160,6 @@ def static_array_errors():
         (f'{prefix}[1] = {{17U, 99U}};', '17U, 99U', '99U', 'excess elements in C block static array initializer'),
         (f'{prefix}[2] = {{17U, index}};', '17U, index', 'index',
          'C block static array requires integer constant initializer elements'),
-        ('static unsigned int table[2] = {17U};', 'static unsigned int', 'unsigned',
-         'C block static array currently requires const unsigned int elements'),
     ):
         yield f'{declaration} {{ {fragment} return table[0UL]; }}', written, token, message
     yield (f'{declaration} {{ {default} return table[index; }}', 'table[index;', ';', invalid)
@@ -260,6 +260,60 @@ def check_writable_arrays(world):
         world.same_daemon(f'C23 writable file-scope arrays in {profile}', pid)
 
 
+# N3096 §§6.2.2, 6.2.4, 6.7.10 (#4217). Same-spelled arrays have
+# separate storage. Each update must survive the next entry to its block.
+def check_writable_block_arrays(world):
+    source = world.scope / 'block-tables.c'
+    original = """typedef unsigned short Slot;
+unsigned int left(unsigned int step) {
+    static unsigned int table[2] = {17U, 0x12345678U};
+    table[0] = table[0] + step;
+    return table[0];
+}
+int right(int step) {
+    static int table[2];
+    table[0] = table[0] + step;
+    return table[0];
+}
+int third(int step) {
+    static Slot table[2] = {};
+    table[0] = table[0] + step;
+    return table[0];
+}
+int main(void) {
+    left(1);
+    if (right(3) != 3 || third(5) != 5) return 1;
+    if (right(4) != 7 || third(6) != 11) return 2;
+    return left(2);
+}
+"""
+    edited = original.replace('17U', '18U')
+    broken = edited.replace('18U', 'step')
+    pid = world.pid()
+    for target in TARGETS:
+        for profile in C_PROFILES:
+            options = ['-std=c23', f'--target={target}', f'-fcompat={profile}']
+
+            def inspect(text, start):
+                binary, ir = check_valid(world, source, text, options, ('left', 'right', 'third'), {}, normalize_ir)
+                # All three targets use little-endian 32-bit unsigned int.
+                assert start.to_bytes(4, 'little') + bytes.fromhex('78563412') in binary, options
+                # PARITY: by design: execute this native ELF only on its matching Linux host.
+                if target == 'x86_64-unknown-linux-gnu' and sys.platform == 'linux' and platform.machine() == 'x86_64':
+                    image = world.scope / 'block-tables'
+                    driver_image(world, world.scope, profile, ['-nostdlib', source.with_suffix('.o').name], image)
+                    execute(image, start + 3)
+                return binary, ir
+
+            first = inspect(original, 17)
+            changed = inspect(edited, 18)
+            assert first[0] != changed[0] and first[1] == changed[1], options
+            check_error(world, source, broken, options, '{step,', 'step',
+                        'C block static array requires integer constant initializer elements')
+            assert inspect(original, 17) == first, options
+            world.same_daemon(f'C23 writable block arrays in {profile}/{target}', pid)
+
+
 def check_static_arrays(world):
     source = world.scope / 'static-array.c'
     cxx = source.with_suffix('.cpp')
@@ -306,6 +360,7 @@ if __name__ == '__main__':
         check_static_arrays(world)
         check_pointer_guards(world)
         check_writable_arrays(world)
+        check_writable_block_arrays(world)
     finally:
         world.close()
     sys.exit(bool(failures))

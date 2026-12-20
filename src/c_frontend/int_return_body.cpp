@@ -304,10 +304,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // until the closing brace, even after an earlier designator.
     sema::Types types(in, target);
     local.type = count ? types.array(element, count) : types.array_unknown(element);
-    if (is_static && (kind(pos) != equal || kind(pos + 1) != l_brace))
-      return failure(expected_static_array_initializer, pos + (kind(pos) == equal));
+    // N3096 §§6.2.4/3, 6.7.10/11. A static array without an
+    // initializer has the same constant image as an empty list. The
+    // dense storage was charged above, separately from automatic slots.
+    std::vector<ast::ConstId> constants;
+    const auto static_image = [&] {
+      return Initializer{.type = local.type, .constant = complete_static_integer_array(in, target, local.type, constants)};
+    };
     if (kind(pos) == semi || kind(pos) == comma) {
       if (!count) return failure(missing_local_initializer, pos);
+      if (is_static) return static_image();
       remaining_elements -= count;
       return Initializer{local.type};
     }
@@ -319,12 +325,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // char). Keep qualifiers on the array element through decay and reads.
     const auto value_type = ast::without_cv(element);
     std::vector<ast::Child> elements;
-    std::vector<ast::ConstId> constants;
     const bool braced = kind(pos) == l_brace;
+    // Static images consume constant elements, never the automatic
+    // string initializer's expression list.
+    if (is_static && (!braced || kind(pos + 1) == string_lit))
+      return failure(expected_static_array_initializer, pos + braced);
     const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
       if (is_static) {
         ++pos;  // Closing brace of a checked positional list.
-        return Initializer{.type = local.type, .constant = complete_static_integer_array(in, target, local.type, constants)};
+        return static_image();
       }
       if (!count) {
         if (elements.empty()) return failure(unsupported_local_initializer, pos);
@@ -554,8 +563,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         type = shape.inner;
       }
       const bool array = alias_bound || kind(pos) == l_square;
-      if (array && is_static && type != ast::builtin(in, ast::Builtin::unsigned_int, ast::Cv::const_))
-        return failure(unsupported_static_array_type, at + (kind(at) == kw_static));
       // The same integer object types can stand alone or form an array
       // (N3096 §6.2.5). Arrays of pointers need separate initialization.
       if ((array || is_static || !pointer) && !admitted_integer_object(in, type))

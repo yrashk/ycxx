@@ -889,7 +889,6 @@ std::string describe(const TranslationUnitFailure& failure) {
       case self_initializer: return "reading a C object in its own initializer is unsupported";
       case value_in_void_return: return "a void C function cannot return a value";
       case missing_local_initializer: return "expected an initializer for this C local";
-      case unsupported_static_array_type: return "C block static array currently requires const unsigned int elements";
       case expected_static_array_bound:
         return "C block static array requires an explicit integer constant bound" +
                (body.detail.empty() ? std::string{} : ": " + body.detail);
@@ -897,7 +896,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonpositive_static_array_bound: return "C block static array bound must be positive";
       case static_array_bound_too_large: return "C block static array bound exceeds the target object size limit";
       case dense_static_array_initializer_too_large: return "C block static array initializer exceeds the dense storage limit";
-      case expected_static_array_initializer: return "C block static array currently requires a braced initializer";
+      case expected_static_array_initializer: return "C block static array initializer currently requires a braced list of integer constants";
       case excess_static_array_initializer_elements: return "excess elements in C block static array initializer";
       case nonconstant_static_array_initializer:
         return "C block static array requires integer constant initializer elements" +

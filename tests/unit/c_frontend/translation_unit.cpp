@@ -2000,6 +2000,92 @@ void static_local_objects() {
         in.ast.get<ast::LocalRef>(result.lhs.id).local == 0, "leaving the nested block restores the outer static");
 }
 
+// N3096 §§6.2.4, 6.7.10. Each declaration owns its static storage,
+// even when the complete constant value is shared with a shadowing array.
+void static_local_arrays() {
+  using B = ast::Builtin;
+  constexpr auto file = "/c23-unit/static-local-arrays.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  for (const auto& [spelling, kind] : std::array{
+           std::pair{"bool", B::bool_}, std::pair{"char", B::char_},
+           std::pair{"signed char", B::signed_char}, std::pair{"unsigned char", B::unsigned_char},
+           std::pair{"short", B::short_}, std::pair{"unsigned short", B::unsigned_short},
+           std::pair{"int", B::int_}, std::pair{"unsigned", B::unsigned_int}, std::pair{"long", B::long_},
+           std::pair{"unsigned long", B::unsigned_long}, std::pair{"long long", B::long_long},
+           std::pair{"unsigned long long", B::unsigned_long_long}}) {
+    for (const bool frozen : {false, true}) {
+      const auto text = std::format(
+          "typedef {0} Word; int f(void) {{ static {1}Word a[1+2] = {{-1, 0 ? 1/0 : 256+2,}}, b[3] = {{}}; "
+          "{{ static {1}Word a[3]; }} {2} return a[0]; }}", spelling, frozen ? "const " : "", frozen ? "" : "a[0]++;");
+      const auto input = pp::preprocess(text, file);
+      const auto unit = analyze(input.region);
+      check(input.diags.empty() && unit && unit->objects.empty() && unit->functions.size() == 1 &&
+            unit->functions.front().definition, text);
+      if (!unit || unit->functions.size() != 1 || !unit->functions.front().definition) continue;
+      const auto& fn = *unit->functions.front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto element = ast::builtin(in, kind, frozen ? ast::Cv::const_ : ast::Cv::none);
+      const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 3));
+      const std::array sites{text.find("a[1+2]"), text.find("b[3]"), text.find("a[3]")};
+      check(slots.size() == sites.size() && fn.static_locals.size() == sites.size(), text);
+      if (slots.size() != sites.size() || fn.static_locals.size() != sites.size()) continue;
+      std::set<ast::EntityId> entities;
+      for (unsigned i = 0; i < slots.size(); ++i) {
+        const auto& slot = slots[i];
+        const auto [index, token] = fn.static_locals[i];
+        check(index == i && input.region.site(token).offset == sites[i] && slot.type == type &&
+              slot.entity != ast::EntityId::none && entities.insert(slot.entity).second &&
+              !(slot.flags & ast::local_flag::indeterminate) && in.ast.is<ast::StaticVar>(slot.decl), text);
+        if (!in.ast.is<ast::StaticVar>(slot.decl)) continue;
+        const auto decl = in.ast.get<ast::StaticVar>(slot.decl);
+        const bool aggregate = decl.value != ast::ConstId::none && in.values.is<ast::VAggregate>(decl.value);
+        check(decl.local == i && decl.init.id == ast::NodeId::none && decl.destructor == ast::EntityId::none &&
+              aggregate, text);
+        if (!aggregate) continue;
+        const auto value = in.values.get<ast::VAggregate>(decl.value);
+        const auto elements = in.seqs.elements(value.elems);
+        const auto zero = ast::int_value(in, target, kind, 0);
+        check(value.type == type && elements.size() == 3 &&
+              elements[0] == (i ? zero : ast::int_value(in, target, kind, -1)) &&
+              elements[1] == (i ? zero : ast::int_value(in, target, kind, 258)) && elements[2] == zero, text);
+      }
+    }
+  }
+  using enum c23::IntReturnBodyProblem;
+  const auto reject = [&](std::string_view text, std::string_view marker, c23::IntReturnBodyProblem reason) {
+    const auto input = pp::preprocess(text, file);
+    const auto unit = analyze(input.region);
+    const auto* error = unit ? nullptr : std::get_if<c23::IntReturnBodyError>(&unit.error().failure);
+    check(input.diags.empty() && error && has_return_problem(*error, reason) &&
+          input.region.site(unit.error().at.offset).offset == text.find(marker), text);
+  };
+  reject("void f(void) { static int a[] = {1}; }", "]", expected_static_array_bound);
+  reject("void f(void) { static short a[-1]; }", "-", nonpositive_static_array_bound);
+  reject("void f(int n) { static int a[n]; }", "n]", expected_static_array_bound);
+  reject("void f(int n) { static bool a[2] = {1, n}; }", "n}", nonconstant_static_array_initializer);
+  reject("void f(void) { static long a[1] = {3, 4}; }", "4", excess_static_array_initializer_elements);
+  reject("void f(void) { static int a[2] = {[1]=7}; }", "[1]", nonconstant_static_array_initializer);
+  reject(R"(void f(void) { static char a[2] = "x"; })", "\"x\"", expected_static_array_initializer);
+  reject(R"(void f(void) { static char a[2] = {"x"}; })", "\"x\"", expected_static_array_initializer);
+  reject("void f(void) { static const int a[2]; a[0] = 1; }", "[0]", unmodifiable_indexed_target);
+  reject("typedef int Row[2]; void f(void) { static Row a; }", "a;", unsupported_local_declarator);
+
+  // Reserve almost the full TU budget without expanding a large initializer.
+  const auto available = (ast::u64{1} << 28) - 3 * (target[B::long_long].size + 2 * sizeof(ast::ConstId));
+  const auto near_limit = [](ast::u64 bytes) {
+    return std::format("static const unsigned char space[{}]; void f(void) {{ static long long a[3]; }}", bytes);
+  };
+  const auto exact = pp::preprocess(near_limit(available), file);
+  check(exact.diags.empty() && analyze(exact.region), "charge the image and both dense sequences for implicit zeros");
+  reject(near_limit(available + 1), "3]; }", dense_static_array_initializer_too_large);
+}
+
 // N3096 §6.9.2/2,5 and N3220 §6.9.3/2,5. A tentative bound is completed only at the end of the TU.
 // N3096 §§6.3.1.3, 6.5.3.3 and 6.7.10. Reduction to unsigned short
 // can hide a wrong operand type. Check the typed operation separately.
@@ -3115,6 +3201,7 @@ int main() {
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();
+  static_local_arrays();
   file_scope_initializers();
   pointer_results();
   ast::Interners in;
@@ -5259,9 +5346,6 @@ int main() {
       return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_declarator);
     });
   }
-  reject.operator()<c23::IntReturnBodyError>("void f(void) { static int a[2]; }", "int", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_static_array_type);
-  });
   reject.operator()<c23::IntReturnBodyError>("void f(void) { int n; static int n; }", "n", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::duplicate_local_name);
   }, 11);
