@@ -2725,6 +2725,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Check preprocessing acceptance without diagnostic pattern matching.**
+  Require a single literal no-diagnostics comment and a successful reference
+  run with empty stderr. Leave recipes that require diagnostic wording
+  unsupported under DECISIONS §2.4. Learned on #3426.
+
+- **Validate external test operands in their original positions.** Removing
+  `%s` before checking a Clang invocation made `-o %s -` look like the
+  allowed `-o -`. Check the operand before substituting the authenticated
+  input. Learned on #3426.
+
+- **Make a mixed-language peer test prove both language modes.** A C23 companion can check
+  `__STDC_VERSION__` and `__cplusplus` before exporting an ordinary C symbol. Give its C++
+  companion the same filename stem and call both functions to expose peer object overwrites.
+  [#3786](https://github.com/yrashk/ycxx/issues/3786)
+
 - **Replay a resource lookup in its original search path.** An explicit
   resource directory can select different bytes from an identically spelled
   include. Replay lookups and misses against the same ordered directories.
@@ -2877,6 +2892,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep objects and executables in the temporary directory and pass source paths
     from the fixture directory.
   - Learned on #2712.
+
+- **Preprocessed source can resemble a diagnostic.** A C23 external test's expanded text can
+  contain a file-and-line error spelling. Use the compiler's stderr to classify a rejected
+  preprocessing request. Keep stdout and the exact upstream options in the transcript. Separate
+  header-version disagreements from core language results when recording the case. Learned on
+  #3426.
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
   bug was silent: a class with virtual bases dropped its virtual bases' empty subobjects as a
@@ -3431,6 +3452,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: reuse the validated same-revision cases for draft outcomes and report generated
     tests outside their measured plan. Use the complete archive when its revision matches.
   - Learned on #2330.
+
+- **Authenticate a test archive before decoding it.** The #3426 cache review found that
+  a checksum after tar extraction let unverified bytes reach decompression. Bound and
+  verify the compressed input first. On a cache hit, match the allowlisted member inventory
+  before opening cached files. A valid archive can still select a different cache entry
+  when the pinned member inventory changes.
 
 - **Build your own baseline: another worktree's `build/bin/ycxx` may predate its checkout.**
   #1721 took the `<iostream>` baseline from a sibling worktree whose HEAD was the same `main`
@@ -5286,3 +5313,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   C analysis units. Construct the active expected alternative directly and
   avoid forwarding a second temporary result for a local read. Check all
   changed units even when CI stops at the first one. (#4079)
+
+- **Check ELF data symbols separately from their storage.** A correctly sized
+  data section can still have a symbol with `STT_NOTYPE` and a zero extent.
+  Check type and size for ordinary BSS, initialized and read-only data, and
+  retain undefined and function symbols as controls. (#3548)
