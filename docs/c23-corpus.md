@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 787 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 382 rejection and 334 execution) and 77
+The [standalone runner][#3502] discovers 795 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 386 rejection and 338 execution) and 79
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 785 distinct fixtures to 98 clause entries. These include
-783 standalone C cases and two multi-source directories,
+The inventory maps 793 distinct fixtures to 98 clause entries. These include
+791 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -248,6 +248,16 @@ both `b += p` and `b -= p` (N3096 §6.5.16.2p1, N3220 §6.5.17.3p1).
 GCC and Clang accept `b += p`, so that rejection is an expected failure
 on both peers. The [native peer test](../tests/daemon/c23_native_peers.py)
 checks this extension and single evaluation of the indexed left operand.
+
+The [void pointer cast fixtures](../tests/own/c23/void-pointer-casts) check
+address preservation and single evaluation of nested calls. An explicit cast
+can remove `const` from a pointer to a writable object. Implicit qualifier
+loss requires a diagnostic. Both `(void *)0` and `(const void *)0` yield
+null pointers, but only the former is a null pointer constant in C. C++
+controls check the explicit conversion back to an object pointer
+(N3096 §§6.3.2.3, 6.5.2.2, 6.5.4, 6.5.15, 6.5.16.1 and 6.8.6.4,
+N3220 §§6.3.2.3, 6.5.3.3, 6.5.5, 6.5.16, 6.5.17.2 and 6.8.7.5,
+C++ [conv.ptr] and [expr.static.cast]).
 
 The [null pointer constant fixtures](../tests/own/c23/ice-null) use
 zero-valued integer constant expressions in pointer initializers, assignments,

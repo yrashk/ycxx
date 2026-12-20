@@ -721,9 +721,12 @@ void direct_call_statements() {
              Arm{"p", 1, K::lvalue_to_rvalue}, Arm{"q", 1, K::qualification},
              Arm{"v", 1, K::qualification}, Arm{"(0UL)", 3, K::null_pointer},
              Arm{"nullptr", 1, K::null_pointer}, Arm{"(void *)0", 5, K::null_pointer},
+             Arm{"(const void *)0", 6, K::null_pointer}, Arm{"(const void *)q", 6, K::pointer},
              Arm{"5UL - 5UL", 3, K::null_pointer}, Arm{"(void *)(5UL - 5UL)", 9, K::null_pointer}}) {
       for (const bool reverse : {false, true}) {
-        const bool erased = other == "v";
+        // Only the unqualified void * cast of integer zero is a null
+        // pointer constant. A qualified void pointer sets the common type.
+        const bool erased = other == "v" || other.starts_with("(const void *)");
         const auto text = std::format(
             "const {} *pick(int n, const int *p, int *const q, void *v) {{ return n ? {} : {}; }}",
             erased ? "void" : "int", reverse ? other : "p", reverse ? "p" : other);
@@ -1130,6 +1133,41 @@ void direct_call_statements() {
     constexpr std::string_view choice = "int *choose(int pick, int *p, int n) {\n    return pick ? p : n - n;\n}";
     reject(choice, c23::IntExpressionProblem::invalid_pointer_conditional, choice.find('?'));
   }
+  // N3096 §§6.3.2.3 and 6.5.4. The explicit cast can remove a pointee
+  // qualifier. Reading the pointer itself only removes top-level const.
+  for (const bool qualified : {false, true}) {
+    const auto text = std::format(
+        "int inspect({0}void *); int f(const int *const p) {{ return inspect(({0}void *)p); }}",
+        qualified ? "const " : "");
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& fn = *tu->back().definition;
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
+    const auto args = in.ast.children(call.args);
+    check(args.size() == 1 && args.front().at == 2, text);
+    if (args.size() != 1) continue;
+    const auto cast = in.ast.get<ast::ImplicitConversion>(args.front().id);
+    const auto read = in.ast.get<ast::ImplicitConversion>(cast.operand.id);
+    const auto ref = in.ast.get<ast::LocalRef>(read.operand.id);
+    const auto prefix = qualified ? 5u : 4u;
+    const auto pointee = ast::builtin(in, B::void_, qualified ? ast::Cv::const_ : ast::Cv::none);
+    const auto target_type = ast::pointer_to(in, pointee);
+    const auto source_type = ast::pointer_to(in, ast::builtin(in, B::int_, ast::Cv::const_));
+    check(cast.conversion == K::pointer && cast.info.type == target_type &&
+          cast.info.category == ast::ValueCategory::prvalue && cast.operand.at == prefix &&
+          in.ast.width(args.front().id) == prefix + 1 && in.ast.width(cast.operand.id) == 1 &&
+          input.region.site(fn.begin + 2 + args.front().at + cast.operand.at).offset == text.rfind("p)"), text);
+    check(read.conversion == K::lvalue_to_rvalue && read.info.type == source_type && read.operand.at == 0 &&
+          ref.info.type == ast::with_cv(source_type, ast::Cv::const_) && ref.local == 0, text);
+  }
+  for (const std::string_view text : {"void f(int *p, int *q) { p = (const void *)q; }",
+                                      "void f(int *p) { p = (const void *)0; }"})
+    reject(text, c23::IntExpressionProblem::unsupported_pointer_assignment, text.find("(const void"));
+  for (const std::string_view text : {"int inspect(int *); int f(int *q) { return inspect((const void *)q); }",
+                                      "int inspect(int *); int f(void) { return inspect((const void *)0); }"})
+    reject(text, c23::DirectIntCallProblem::discarded_pointer_qualifiers, text.find("(const void"));
   // N3096 §§6.3.2.3, 6.5.4, 6.5.9, 6.5.16.1 and 6.7.10.
   // An explicit void-pointer cast is part of the written null constant.
   // Retain both conversions and the grouping at every use site.
@@ -1196,6 +1234,8 @@ void direct_call_statements() {
   }
   for (const auto text : {"int f(int *q) { const int *p = nullptr; p = q; return p == q; }",
                           "int f(void) { void *p = ((void *)0); p = nullptr; return 0 == p; }",
+                          "int f(const int *q) { int *p = (void *)q; p = (void *)q; return p == q; }",
+                          "int f(int *q) { const void *p = (const void *)q; return p == q; }",
                           "int f(void) { int *const p = nullptr; return p == 0; }",
                           "int f(int *p) { while (0) p = 0; return 1; }"}) {
     const auto input = pp::preprocess(session, text, file);

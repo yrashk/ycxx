@@ -275,11 +275,11 @@ private:
     return {builder_.add(read, builder_.width(object.node)), type};
   }
 
-  ast::NodeId convert_pointer(IntExpression from, ast::QualType to) {
-    if (from.type == to) return from.node;
+  ast::NodeId convert_pointer(IntExpression from, ast::QualType to, u32 prefix = 0) {
+    if (!prefix && from.type == to) return from.node;
     const auto kind = ast::without_cv(ast::pointee_of(in_, from.type)) == ast::without_cv(ast::pointee_of(in_, to))
                           ? ast::ConversionKind::qualification : ast::ConversionKind::pointer;
-    return builder_.add(ast::builtin_conversion(from.node, kind, to), builder_.width(from.node));
+    return scalar_conversion(builder_, from, to, kind, prefix);
   }
 
   // N3096 §§6.3.1.2, 6.5.16.1. Among integer destinations, only
@@ -919,10 +919,12 @@ private:
         if (!type) return failure_at(type.error().token, unsupported_body_int_cast_type);
         if (!*type) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
         auto destination = in_.canonical(**type);
-        if (destination == ast::builtin(in_, ast::Builtin::void_) && next < end_ &&
-            region_.tokens[next].kind == Tk::star) {
-          destination = ast::pointer_to(in_, destination);
+        if (ast::is_void(in_, destination) && next < end_ && region_.tokens[next].kind == Tk::star) {
           ++next;
+          destination = pointer_after_star(in_, destination, std::span(region_.tokens).first(end_), next);
+          if (!admitted_call_pointer(in_, destination))
+            return failure_at(pos_ + 1, unsupported_body_int_cast_type);
+          destination = ast::without_cv(destination);
         } else {
           const auto base = ast::builtin_of(in_, destination);
           if (!base || (!ast::is_integral(*base) && *base != ast::Builtin::void_))
@@ -991,6 +993,27 @@ private:
         const auto node = scalar_conversion(builder_, *operand, type, ast::ConversionKind::to_void, operand_at - at);
         return IntExpression{node, type};
       }
+      if (cast && ast::is_pointer(in_, casts.back().type)) {
+        if (constant_ && !saved && at < first_sizeof)
+          return failure_at(at, IntExpressionProblem::unsupported_body_int_cast_type);
+        const auto type = casts.back().type;
+        casts.pop_back();
+        // Both drafts §§6.3.2.3, 6.5.4. An explicit cast may drop pointee
+        // qualifiers. Only integer constant zero cast to unqualified void *
+        // remains a null pointer constant for a subsequent conversion.
+        if (ast::is_pointer(in_, operand->type)) {
+          operand = IntExpression{convert_pointer(*operand, type, operand_at - at), type};
+        } else if (auto converted = null_pointer(*operand, type, operand_at - at)) {
+          if (admitted_integer_value(in_, operand->type) && ast::cv_of(ast::pointee_of(in_, type)) == ast::Cv::none)
+            converted->constant_token = at;
+          operand = *converted;
+        } else if (operand->constant_token) {
+          return failure_at(*operand->constant_token, IntExpressionProblem::nonzero_null_pointer_cast);
+        } else {
+          return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
+        }
+        continue;
+      }
       const bool boolean_cast = cast && boolean_destination(casts.back().type);
       if (is_nullptr(*operand) && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
         return failure_at(*operand->constant_token, IntExpressionProblem::unsupported_literal_type);
@@ -1011,22 +1034,6 @@ private:
       if (cast) {
         const auto type = casts.back().type;
         casts.pop_back();
-        // An integer constant zero cast to unqualified void * remains a
-        // null pointer constant (both drafts §6.3.2.3/3). Keep the written
-        // cast under the later conversion to the destination pointer.
-        if (ast::is_pointer(in_, type)) {
-          if (constant_ && !saved && at < first_sizeof)
-            return failure_at(at, IntExpressionProblem::unsupported_body_int_cast_type);
-          auto converted = null_pointer(*operand, type, operand_at - at);
-          if (!converted) {
-            if (operand->constant_token)
-              return failure_at(*operand->constant_token, IntExpressionProblem::nonzero_null_pointer_cast);
-            return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
-          }
-          converted->constant_token = at;
-          operand = *converted;
-          continue;
-        }
         // N3096 §§6.3.1.2–3. Test bool in the full source width. Signed
         // narrowing uses the same low-bit policy as return conversion.
         const auto conversion = boolean_cast ? ast::ConversionKind::boolean : ast::ConversionKind::integral;
