@@ -566,6 +566,9 @@ owner = 3423
 tags = ["implementation-defined", "unspecified"]
 tests = [
   "atomic/core-operations.run.c",
+  "character-casts/copy.run.c",
+  "character-casts/qualified.run.c",
+  "character-casts/reload.run.c",
 ]
 
 [[clauses]]
@@ -961,6 +964,11 @@ tags = ["implementation-defined"]
 tests = [
   "array-address/loss.reject.c",
   "array-address/qualified.run.c",
+  "character-casts/copy.run.c",
+  "character-casts/offset.run.c",
+  "character-casts/once.run.c",
+  "character-casts/qualified.run.c",
+  "character-casts/reload.run.c",
   "file-nested/loss.reject.c",
   "file-nested/qualified.run.c",
   "file-pointers/opaque.run.c",
@@ -1212,6 +1220,12 @@ title = "General"
 scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
+tests = [
+  "character-casts/copy.run.c",
+  "character-casts/offset.run.c",
+  "character-casts/qualified.run.c",
+  "character-casts/reload.run.c",
+]
 
 [[clauses]]
 id = "6.5.2"
@@ -1295,6 +1309,8 @@ tests = [
   "call-subscripts/once.run.c",
   "call-subscripts/pointer-index.reject.c",
   "call-subscripts/scalar.reject.c",
+  "character-casts/offset.run.c",
+  "character-casts/once.run.c",
   "expressions/static-uint-array/static-uint-array.run.c",
   "expressions/static-uint-array/values.run.c",
   "expressions/static-uint-array/write.reject.c",
@@ -1373,6 +1389,7 @@ tests = [
   "byte-strings/pointer.reject.c",
   "call-subscripts/discarded.run.c",
   "call-subscripts/once.run.c",
+  "character-casts/call.reject.c",
   "expressions/discard-parameter/argument.reject.c",
   "expressions/discard-parameter/calls.run.c",
   "expressions/fixed-string-arguments/embedded-units.run.c",
@@ -1678,6 +1695,13 @@ scope = "leaf"
 owner = 3421
 tests = [
   "block-typedefs/static-initializer.run.c",
+  "character-casts/copy.run.c",
+  "character-casts/loss.reject.c",
+  "character-casts/offset.run.c",
+  "character-casts/once.run.c",
+  "character-casts/qualified.run.c",
+  "character-casts/reload.run.c",
+  "character-casts/write.reject.c",
   "expressions/discard-parameter/calls.run.c",
   "expressions/discard-parameter/discard.run.c",
   "expressions/discard-parameter/update.run.c",
@@ -2011,6 +2035,7 @@ tests = [
   "byte-range/write-const-byte.reject.c",
   "byte-strings/const.reject.c",
   "call-subscripts/const-store.reject.c",
+  "character-casts/write.reject.c",
   "compound-values/chain.run.c",
   "compound-values/const.reject.c",
   "compound-values/converted.run.c",
@@ -2078,6 +2103,8 @@ tests = [
   "byte-range/discard-byte-const.reject.c",
   "call-subscripts/for-step.run.c",
   "call-subscripts/once.run.c",
+  "character-casts/assignment.reject.c",
+  "character-casts/loss.reject.c",
   "const-file-arrays/write.reject.c",
   "expressions/assignment-values/converted-chain.run.c",
   "file-address/incompatible.reject.c",
@@ -2956,6 +2983,7 @@ tests = [
   "block-typedefs/object.run.c",
   "block-typedefs/repeat.accept.c",
   "block-typedefs/restore.run.c",
+  "character-casts/copy.run.c",
   "declarations/short-tables/aliases.accept.c",
   "declarations/short-tables/repeated.accept.c",
   "file-alias/bound.reject.c",
@@ -3097,6 +3125,7 @@ tests = [
   "byte-strings/inferred.run.c",
   "byte-strings/short.reject.c",
   "byte-strings/wide.reject.c",
+  "character-casts/loss.reject.c",
   "computed-extents/excess.reject.c",
   "computed-extents/preceding.run.c",
   "computed-extents/wide.run.c",

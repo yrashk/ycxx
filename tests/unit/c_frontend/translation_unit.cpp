@@ -1730,6 +1730,86 @@ void integer_typedef_casts() {
             read.operand.at == 0 && in.ast.get<ast::LocalRef>(read.operand.id).local == 0, text);
     }
 
+    // N3096 §§6.3.2.3/7, 6.5/6–7 and 6.5.4. A character pointer
+    // may inspect the bytes of an object regardless of its declared type.
+    struct ByteCast {
+      std::string_view result, written;
+      B kind;
+      ast::u32 prefix;
+      bool frozen;
+    };
+    for (const auto& [result, written, kind, prefix, frozen] : std::array{
+             ByteCast{"char", "char *", B::char_, 4, false},
+             ByteCast{"signed char", "signed char *", B::signed_char, 5, false},
+             ByteCast{"unsigned char", "unsigned char *", B::unsigned_char, 5, false},
+             ByteCast{"const unsigned char", "const unsigned char *", B::unsigned_char, 6, true},
+             ByteCast{"const unsigned char", "const Byte *", B::unsigned_char, 5, true},
+             ByteCast{"unsigned char", "Bytes", B::unsigned_char, 3, false}}) {
+      const auto text = std::format("typedef unsigned char Byte; typedef Byte *Bytes; "
+                                    "{} *f({}int *p) {{ return ({})p; }}",
+                                    result, frozen ? "" : "const ", written);
+      const auto input = pp::preprocess(session, text, file);
+      const auto parsed = analyze(input.region);
+      check(input.diags.empty() && parsed && parsed->functions.size() == 1 && parsed->functions.front().definition, text);
+      if (!parsed || parsed->functions.size() != 1 || !parsed->functions.front().definition) continue;
+      const auto& fn = *parsed->functions.front().definition;
+      const auto result_id = returned_expression(in, fn);
+      const auto cast = in.ast.get<ast::ImplicitConversion>(result_id);
+      const auto read = in.ast.get<ast::ImplicitConversion>(cast.operand.id);
+      const auto element = ast::builtin(in, kind, frozen ? ast::Cv::const_ : ast::Cv::none);
+      const auto source = frozen ? integer : ast::with_cv(integer, ast::Cv::const_);
+      check(cast.conversion == K::reinterpret && cast.info.category == ast::ValueCategory::prvalue &&
+            in.canonical(cast.info.type) == ast::pointer_to(in, element) && cast.operand.at == prefix &&
+            in.ast.width(result_id) == prefix + 1 && input.region.site(fn.begin + 2 + prefix).offset == text.rfind("p;") &&
+            read.conversion == K::lvalue_to_rvalue && read.info.type == ast::pointer_to(in, source) &&
+            in.ast.get<ast::LocalRef>(read.operand.id).local == 0, text);
+    }
+
+    constexpr std::string_view indexed = "int f(int *p) { return ((unsigned char *)p)[0]; }";
+    const auto direct_read = pp::preprocess(session, indexed, file);
+    check(direct_read.diags.empty() && analyze(direct_read.region), indexed);
+
+    // Keep both byte offsets and the final typed read without assuming
+    // which byte of an unsigned integer is the least significant.
+    constexpr std::string_view copy =
+        "unsigned f(unsigned *p) { unsigned char *bytes = (unsigned char *)p; "
+        "bytes[1] = bytes[2]; return *p; }";
+    const auto copy_input = pp::preprocess(session, copy, file);
+    const auto copied = analyze(copy_input.region);
+    check(copy_input.diags.empty() && copied && copied->functions.size() == 1 && copied->functions.front().definition,
+          copy);
+    if (copied && copied->functions.size() == 1 && copied->functions.front().definition) {
+      const auto& fn = *copied->functions.front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto byte = ast::builtin(in, B::unsigned_char);
+      const auto bytes = ast::pointer_to(in, byte);
+      check(slots.size() == 2 && slots[1].type == bytes && stmts.size() == 3, copy);
+      if (slots.size() == 2 && stmts.size() == 3) {
+        const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+        const auto discard = in.ast.get<ast::ImplicitConversion>(in.ast.get<ast::ExprStmt>(stmts[1].id).expr.id);
+        const auto store = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+        const auto load = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
+        check(in.ast.get<ast::ImplicitConversion>(init.id).conversion == K::reinterpret &&
+              store.op == ast::AssignOp::assign && store.info.type == byte &&
+              load.conversion == K::lvalue_to_rvalue && load.info.type == byte, copy);
+        const auto cell = [&](ast::NodeId id, int offset) {
+          const auto deref = in.ast.get<ast::Unary>(id);
+          const auto add = in.ast.get<ast::Binary>(deref.operand.id);
+          const auto base = in.ast.get<ast::ImplicitConversion>(add.lhs.id);
+          check(deref.op == ast::UnaryOp::deref && deref.info.type == byte && add.op == ast::BinaryOp::add &&
+                add.info.type == bytes && in.ast.get<ast::LocalRef>(base.operand.id).local == 1 &&
+                in.ast.get<ast::Literal>(add.rhs.id).value == ast::int_value(in, target, integer, offset), copy);
+        };
+        cell(store.lhs.id, 1);
+        cell(load.operand.id, 2);
+        const auto reload = in.ast.get<ast::ImplicitConversion>(returned_expression(in, fn));
+        const auto original = in.ast.get<ast::Unary>(reload.operand.id);
+        check(reload.conversion == K::lvalue_to_rvalue && reload.info.type == ast::builtin(in, B::unsigned_int) &&
+              original.op == ast::UnaryOp::deref && original.info.type == reload.info.type, copy);
+      }
+    }
+
     // Integer zero and a null void pointer reach the same destination
     // through different conversions. Neither typed result is a null pointer constant.
     constexpr std::string_view nulls =
@@ -1794,6 +1874,10 @@ void integer_typedef_casts() {
     reject("typedef int *P; int f(void) { return (P)0; }", "(P)", Problem::unsupported_identifier_operand);
     reject("typedef int *P; int *f(short *q) { return (P)q; }", "q;");
     reject("int *f(unsigned int *q) { return (int *)q; }", "q;");
+    reject("int *f(unsigned char *q) { return (int *)q; }", "q;");
+    reject("void f(int *q, unsigned char *p) { p = q; }", "q;", Problem::unsupported_pointer_assignment);
+    reject("int f(int *p) { return ((const unsigned char *)p)[1] = 0; }", "=",
+           Problem::invalid_assignment_target);
     reject("int *f(int n, int *p) { return n ? p : (char *)0; }", "?",
            c23::IntExpressionProblem::invalid_pointer_conditional);
     reject("typedef float Real; int f(void) { return (Real)1; }", "Real");
@@ -7654,6 +7738,10 @@ int main() {
     return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
+      "void use(unsigned char *); void f(int *p) { use(p); }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
       "void use(char *); void f(const char *p) { use(p); }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   });
@@ -7938,6 +8026,7 @@ int main() {
            std::pair{"int *object = 7;", "7"},
            std::pair{"int scalar, *object = {7};", "7"},
            std::pair{"int *object = (char *)0;", "("},
+           std::pair{"int n; static unsigned char *p = (unsigned char *)&n;", "("},
            std::pair{"int *object = (const void *)0;", "("},
            std::pair{"int value = 3.5;", "3.5"},
            std::pair{"int get(void); int value = get();", "get"},
