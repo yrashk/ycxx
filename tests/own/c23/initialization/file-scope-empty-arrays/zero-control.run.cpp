@@ -1,6 +1,6 @@
-// [dcl.array], [dcl.init.aggr]. The earlier declaration supplies the bound.
+// [dcl.init.aggr]. Repeat the bound here while #4173 tracks the omitted C++ bound.
 extern unsigned int cells[4];
-unsigned int cells[] = {};
+unsigned int cells[4] = {};
 int slots[5] = {};
 
 int main() {

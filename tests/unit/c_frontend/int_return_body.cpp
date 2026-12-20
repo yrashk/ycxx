@@ -1489,6 +1489,33 @@ int main() {
     check(input.diags.empty() && analyze(input.region), text);
   }
 
+  // N3096 §§6.8.4.2, 6.8.6.4. Every switch entry, including the
+  // unmatched path, reaches a return without a following statement.
+  for (const auto text : {
+           "int f(void) { switch (3) { case 1 + 2: return 7; default: return 9; } }",
+           "int f(void) { switch (2) { default: return 9; case 1: case 2: return 7; } }",
+           "int f(void) { switch (0) { case 1: default: return 7; } }"}) {
+    const auto input = pp::preprocess(text, "terminal-switch.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), text);
+  }
+
+  // Check the nonvoid fallthrough guard at the function's closing
+  // brace. These bodies are analyzed only.
+  for (const auto text : {
+           "int f(void) { switch (0) { case 1: return 7; } }",
+           "int f(void) { switch (1) { case 1: break; default: return 9; } }",
+           "int f(void) { switch (0) { case 1: return 7; default: } }",
+           "int f(void) { switch (0) { case 1: return 7; default: if (0) return 9; } }"}) {
+    const auto input = pp::preprocess(text, "switch-fallthrough.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && !body && has_problem(body.error(), IntReturnBodyProblem::unsupported_statement) &&
+          body.error().token == body_end(input.region) - 1, text);
+  }
+
   // N3096 §§6.2.1, 6.8.4.2. A completed inner scope leaves its
   // local slots in the body, but a later label bypasses no live binding.
   for (const auto text : {
@@ -2156,6 +2183,17 @@ int main() {
                  IntReturnBodyProblem::missing_comma_operand, 12);
   expect_failure("int f(void) { int i=0; i++, missing++; return i; }",
                  IntReturnBodyProblem::unsupported_for_step_target, 9);
+  // The final permitted operand is present. Propagate its target error
+  // past the preceding operations and point beyond the prefix operator.
+  {
+    std::string updates;
+    for (unsigned i = 0; i < 127; ++i) updates += "n++, ";
+    updates += "++absent";
+    expect_failure("int f(void) { int n=0; " + updates + "; return n; }",
+                   IntReturnBodyProblem::unsupported_for_step_target, 6 + 3 * 127 + 1);
+    expect_failure("int f(void) { int n=0; for (; n; " + updates + ") {} return n; }",
+                   IntReturnBodyProblem::unsupported_for_step_target, 11 + 3 * 127 + 1);
+  }
   {
     std::string chain = "int f(void) { int n=0; n++";
     for (unsigned i = 1; i < 128; ++i) chain += ", n++";
