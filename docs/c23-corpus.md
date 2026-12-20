@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 691 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 331 rejection and 289 execution) and 57
+The [standalone runner][#3502] discovers 699 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 337 rejection and 291 execution) and 59
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 689 distinct fixtures to 98 clause entries. These include
-687 standalone C cases and two multi-source directories,
+The inventory maps 697 distinct fixtures to 98 clause entries. These include
+695 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -167,6 +167,16 @@ The [fixed parameter fixtures](../tests/own/c23/fixed-parameters) check
 positive literal bounds, pointer adjustment, element qualifiers and rejection
 of zero bounds. Without `static`, a parameter bound imposes no minimum
 argument length (N3096 §§6.7.6.2–3, N3220 §§6.7.7.3–4).
+
+The [array parameter qualifier fixtures](../tests/own/c23/bracket-const)
+check that `int a[const 2]` adjusts to `int *const a`. The function can
+change the elements but cannot reassign or increment the pointer. Repeated
+`const` has the same effect. Only element qualification affects function
+type compatibility. Rejections also cover zero bounds in prototypes and
+bracket qualifiers on local arrays. C++ accepts the explicit const pointer
+and rejects the bracket spelling (N3096 §§6.2.7, 6.5.2.4, 6.5.16, 6.7.3
+and 6.7.6.2–3, N3220 §§6.2.7, 6.5.3.5, 6.5.17.1, 6.7.4.1 and 6.7.7.3–4,
+C++ [dcl.fct] and [dcl.array]).
 
 The [null condition fixtures](../tests/own/c23/nullptr-conditions) check
 that `nullptr` tests false in branches and loops. Side effects show which

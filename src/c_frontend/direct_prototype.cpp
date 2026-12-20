@@ -75,13 +75,13 @@ public:
     if (kind() == Tk::l_brace) {
       for (const auto& parameter : parameters) {
         if (!parameter.array) continue;
-        const auto open = parameter.array->open;
-        const auto bound = tokens_[open - first_token_ + 1].kind;
+        const auto at = parameter.array->bound_token;
+        const auto bound = tokens_[at - first_token_].kind;
         // Neither omitted nor literal bounds require evaluation on entry.
         if (bound == Tk::r_square || bound == Tk::int_lit) continue;
         if (bound == Tk::star)
-          return failure(PrototypeProblem::star_array_parameter_definition, open + 1);
-        return failure(PrototypeProblem::unsupported_array_parameter_definition, open);
+          return failure(PrototypeProblem::star_array_parameter_definition, at);
+        return failure(PrototypeProblem::unsupported_array_parameter_definition, parameter.array->open);
       }
     }
 
@@ -108,9 +108,13 @@ private:
     return true;
   }
 
-  std::expected<ParameterArray, DirectPrototypeError> read_array() {
+  std::expected<ParameterArray, DirectPrototypeError> read_array(ast::QualType& adjusted) {
     const u32 open = token();
     ++pos_;  // [
+    // N3096 §§6.7.3, 6.7.6.3/6. Bracket qualifiers apply to the
+    // adjusted pointer object, independently of its element type.
+    while (take(Tk::kw_const)) adjusted = ast::with_cv(adjusted, ast::Cv::const_);
+    const auto bound_token = token();
     std::optional<u32> bound;
     if (kind() == Tk::identifier) {
       // Only completed earlier declarators introduce names at this point
@@ -125,13 +129,12 @@ private:
       // The translation unit owns the literal table and target. Keep the
       // written token in the range for validation before binding the name.
       ++pos_;
-    } else if (kind() == Tk::kw_static || kind() == Tk::kw_const || kind() == Tk::kw_volatile ||
-               restrict_qualifier(kind())) {
+    } else if (kind() == Tk::kw_static || kind() == Tk::kw_volatile || restrict_qualifier(kind())) {
       return failure(PrototypeProblem::unsupported_parameter_declarator, token());
     } else {
       take(Tk::star);
     }
-    if (take(Tk::r_square)) return ParameterArray{open, bound};
+    if (take(Tk::r_square)) return ParameterArray{open, bound_token, bound};
     if (kind() == Tk::eof || kind() == Tk::r_paren || kind() == Tk::comma || kind() == Tk::semi)
       return failure(PrototypeProblem::expected_array_close_bracket, token());
     return failure(PrototypeProblem::unsupported_array_bound, token());
@@ -164,8 +167,6 @@ private:
       const bool pointer_element = ast::is_pointer(in_, type) && ast::builtin_of(in_, ast::pointee_of(in_, type));
       if (!element && !pointer_element) return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       if (element == ast::Builtin::void_) return failure(PrototypeProblem::invalid_array_element_type, token());
-      const auto array = read_array();
-      if (!array) return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, array.error());
       // No admitted bound needs evaluation. Retain its spelling separately
       // and apply the shared parameter adjustment to the qualified element
       // (N3096 §§6.7.6.2/4–5, 6.7.6.3/6, N3220 §§6.7.7.3/4–5, 6.7.7.4/6).
@@ -174,6 +175,8 @@ private:
       // Adjustment uses the canonical array. Keep the written element
       // alias on the parameter object just as for a pointer declarator.
       if (in_.canonical(type) != type) adjusted = ast::pointer_to(in_, type);
+      const auto array = read_array(adjusted);
+      if (!array) return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, array.error());
       return ParameterDeclaration{adjusted, begin, token(), name, *array};
     }
     // N3096 §§6.7.3, 6.7.6.3/6. A typedef can supply the array

@@ -475,6 +475,10 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "bracket-const/adjusted.run.c",
+  "bracket-const/conflict.reject.c",
+  "bracket-const/prototype.run.c",
+  "bracket-const/reassign.reject.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
@@ -1122,6 +1126,7 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
+  "bracket-const/increment.reject.c",
   "byte-range/literal-walk.run.c",
   "call-subscripts/const-update.reject.c",
   "call-subscripts/for-step.run.c",
@@ -1587,6 +1592,8 @@ tests = [
   "alias-objects/element.reject.c",
   "alias-objects/qualified.reject.c",
   "array-consumers/write.reject.c",
+  "bracket-const/element.reject.c",
+  "bracket-const/reassign.reject.c",
   "byte-range/write-const-byte.reject.c",
   "byte-strings/const.reject.c",
   "call-subscripts/const-store.reject.c",
@@ -1988,6 +1995,9 @@ tags = ["implementation-defined", "conditional"]
 note = "The _Atomic qualifier depends on atomic type support. The const, volatile and restrict rules remain applicable."
 tests = [
   "atomic/atomic-types.accept.c",
+  "bracket-const/adjusted.run.c",
+  "bracket-const/element.reject.c",
+  "bracket-const/reassign.reject.c",
   "declarations/scalar-specifiers/duplicate-qualifiers.accept.c",
 ]
 
@@ -2065,6 +2075,10 @@ tests = [
   "array-alias/zero.reject.c",
   "array-consumers/bound.run.c",
   "block-typedefs/array-bound.run.c",
+  "bracket-const/adjusted.run.c",
+  "bracket-const/object.reject.c",
+  "bracket-const/prototype.run.c",
+  "bracket-const/zero.reject.c",
   "computed-extents/conditional.run.c",
   "computed-extents/negative.reject.c",
   "computed-extents/noninteger.reject.c",
@@ -2136,6 +2150,12 @@ tests = [
   "array-consumers/qualification.reject.c",
   "array-consumers/signatures.accept.c",
   "array-consumers/write.reject.c",
+  "bracket-const/adjusted.run.c",
+  "bracket-const/conflict.reject.c",
+  "bracket-const/element.reject.c",
+  "bracket-const/increment.reject.c",
+  "bracket-const/prototype.run.c",
+  "bracket-const/reassign.reject.c",
   "first-native/empty-parameter-list.reject.c",
   "fixed-parameters/adjusted.run.c",
   "fixed-parameters/conflicting.reject.c",

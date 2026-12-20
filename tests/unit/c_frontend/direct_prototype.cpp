@@ -71,8 +71,25 @@ int main() {
   if (count_array && count_array->parameters.size() == 2) {
     const auto& values = count_array->parameters[1];
     check(values.begin == 14 && values.end == 20 && values.name == 16 && values.array &&
-          values.array->open == 17 && values.array->bound_parameter == 12,
+          values.array->open == 17 && values.array->bound_token == 18 && values.array->bound_parameter == 12,
           "retain the parameter declaration, brackets and earlier named bound's declaration token");
+  }
+
+  // N3096 §6.7.6.3/6,14. Repeated const inside the brackets
+  // qualifies only the adjusted pointer object, independently of the element.
+  const auto qualified_count = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::comma},
+      {Tk::kw_const}, {Tk::kw_int}, {Tk::identifier, 0, 4}, {Tk::l_square}, {Tk::kw_const}, {Tk::kw_const},
+      {Tk::identifier, 0, 3}, {Tk::r_square}, {Tk::r_paren}, {Tk::semi}});
+  check(qualified_count && count_pointer && qualified_count->function_type == count_pointer->function_type &&
+        qualified_count->parameters.size() == 2 && qualified_count->next_token == 23,
+        "bracket qualification does not change the signature or consume the next declaration");
+  if (qualified_count && qualified_count->parameters.size() == 2) {
+    const auto& values = qualified_count->parameters[1];
+    const auto pointer = pointer_to(in, with_cv(int_type, Cv::const_));
+    check(values.object_type == with_cv(pointer, Cv::const_) && values.name == 16 &&
+          values.begin == 14 && values.end == 22 && values.array && values.array->open == 17 &&
+          values.array->bound_token == 20 && values.array->bound_parameter == 12,
+          "retain the written bound and its referenced declaration across both qualifiers");
   }
 
   const auto omitted = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}, {Tk::semi}});
@@ -83,10 +100,34 @@ int main() {
         star->parameters.front().name == 12 && star->parameters.front().array &&
         !star->parameters.front().array->bound_parameter,
         "omitted and star bounds adjust without a size declaration, preserving written names");
+  const auto qualified_star = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::kw_const}, {Tk::star},
+      {Tk::r_square}, {Tk::r_paren}, {Tk::semi}});
+  check(qualified_star && star && qualified_star->function_type == star->function_type &&
+        qualified_star->parameters.size() == 1 && !qualified_star->parameters.front().name &&
+        qualified_star->parameters.front().array && qualified_star->parameters.front().array->open == 12 &&
+        qualified_star->parameters.front().array->bound_token == 14 &&
+        qualified_star->parameters.front().object_type == with_cv(pointer_to(in, int_type), Cv::const_),
+        "an unnamed prototype with a qualified star bound still adjusts to int *");
   const auto omitted_definition = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 1},
       {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
   check(omitted_definition && omitted && omitted_definition->function_type == omitted->function_type,
         "an omitted bound adjusts the same way in a definition and a prototype");
+
+  const auto qualified_omitted = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 1},
+      {Tk::l_square}, {Tk::kw_const}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
+  const auto qualified_literal = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 1},
+      {Tk::l_square}, {Tk::kw_const}, {Tk::kw_const}, {Tk::int_lit}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
+  const auto check_bound = [&](const auto& result, u32 bound) {
+    check(result && omitted && result->function_type == omitted->function_type && result->parameters.size() == 1,
+          "both qualified definitions retain the pointer signature");
+    if (!result || result->parameters.size() != 1) return;
+    const auto& parameter = result->parameters.front();
+    check(parameter.array && parameter.array->open == 13 && parameter.array->bound_token == bound &&
+          !parameter.array->bound_parameter && parameter.object_type == with_cv(pointer_to(in, int_type), Cv::const_),
+          "locate the closing bracket or written literal immediately after the bracket qualifiers");
+  };
+  check_bound(qualified_omitted, 15);
+  check_bound(qualified_literal, 16);
 
   const auto pointer_array = parse({{Tk::l_paren}, {Tk::kw_const}, {Tk::kw_char}, {Tk::star},
       {Tk::kw_const}, {Tk::identifier, 0, 4}, {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
@@ -149,6 +190,13 @@ int main() {
                  PrototypeProblem::unsupported_array_bound_parameter_type, 16, 12);
   expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::r_paren}},
                  PrototypeProblem::expected_array_close_bracket, 13);
+  for (const auto token : {Tk::kw_static, Tk::kw_restrict, Tk::kw_volatile})
+    expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::kw_const}, {token},
+                    {Tk::int_lit}, {Tk::r_square}, {Tk::r_paren}},
+                   PrototypeProblem::unsupported_parameter_declarator, 14);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::kw_const}, {Tk::r_square},
+                  {Tk::l_square}, {Tk::int_lit}, {Tk::r_square}, {Tk::r_paren}},
+                 PrototypeProblem::unsupported_parameter_declarator, 15);
   expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::kw_static}, {Tk::r_square}, {Tk::r_paren}},
                  PrototypeProblem::unsupported_parameter_declarator, 13);
   expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::star}, {Tk::r_square},

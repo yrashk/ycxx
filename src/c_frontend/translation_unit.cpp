@@ -670,7 +670,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // the argument and does not contribute to the adjusted pointer type.
     for (const auto& parameter : prototype->parameters) {
       if (!parameter.array) continue;
-      const auto at = parameter.array->open + 1;
+      const auto at = parameter.array->bound_token;
       if (kind(at) != int_lit) continue;
       const auto bound = array_bound_literal(target, region, at);
       if (!bound) return failure(at, PrototypeError{at, PrototypeProblem::unsupported_array_bound, {}});
