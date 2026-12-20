@@ -50,6 +50,25 @@ std::string_view generic_diagnostic(IntExpressionProblem problem) {
   }
 }
 
+// N3096 §§6.3.2.3, 6.6 and 6.7.10. The expression analyzer has already
+// proved the integer constant zero or nullptr at a null conversion. Only
+// parentheses and pointer conversions preserve that proof here. In
+// particular, reject a read of another pointer even if initialized to null.
+bool static_null_pointer(ast::Builder& builder, ast::NodeId id) {
+  using enum ast::ConversionKind;
+  for (;;) {
+    if (ast::kind_of(id) == ast::Nodes::index_of<ast::Paren>()) {
+      id = builder.get<ast::Paren>(id).operand.id;
+      continue;
+    }
+    if (ast::kind_of(id) != ast::Nodes::index_of<ast::ImplicitConversion>()) return false;
+    const auto conversion = builder.get<ast::ImplicitConversion>(id);
+    if (conversion.conversion == null_pointer) return true;
+    if (conversion.conversion != qualification && conversion.conversion != pointer) return false;
+    id = conversion.operand.id;
+  }
+}
+
 bool invalid_constant_operand(IntExpressionProblem problem) {
   using enum IntExpressionProblem;
   switch (problem) {
@@ -178,16 +197,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // Both file and block statics require constant initialization. Check
   // the whole closed subset before evaluating only selected operands
   // (§6.6). Convert once as for assignment (§6.7.10/12).
-  const auto evaluate_integer = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
-                                    const IntCallContext& scope)
+  const auto evaluate_scalar = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
+                                    IntCallContext scope)
       -> std::expected<ast::ConstId, IntReturnBodyError> {
     // Reclaim each element's drafts immediately, even for a long table.
     std::pmr::monotonic_buffer_resource scratch;
     ast::Builder builder(in, &scratch);
+    const bool pointer = destination && ast::is_pointer(in, *destination);
+    if (pointer) scope.destination = destination;
+    const auto use = pointer ? ExpressionUse::integer_value : ExpressionUse::integer_constant;
     const auto expression = analyze_int_expression(in, builder, target, region, start, end,
-                                                   std::nullopt, &scope, ExpressionUse::integer_constant);
+                                                   std::nullopt, &scope, use);
     if (!expression)
       return std::unexpected(IntReturnBodyError{expression.error().token, expression.error().problem});
+    if (pointer) {
+      if (!static_null_pointer(builder, expression->node))
+        return std::unexpected(IntReturnBodyError{start, IntExpressionProblem::unsupported_pointer_assignment});
+      return static_scalar_zero(in, target, *destination);
+    }
     auto value = integer_constant_value(in, target, compatibility, builder, *expression,
                                         destination.value_or(expression->type), {source_item, start});
     if (!value)
@@ -195,10 +222,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           IntReturnBodyProblem::nonconstant_static_initializer, std::move(value.error().message)});
     return *value;
   };
-  const auto static_integer = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
+  const auto static_scalar = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
                                   std::optional<LookupTypedef> aliases = std::nullopt) {
     const IntCallContext scope{.lookup_typedef = aliases, .compatibility = compatibility};
-    return evaluate_integer(destination, start, end, scope);
+    return evaluate_scalar(destination, start, end, scope);
   };
   sema::Types types(in, target);
   const auto declarator_end = [&](u32 token) { return kind(token) == semi || kind(token) == comma; };
@@ -235,10 +262,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §§6.2.1/7, 6.5.3.4, 6.6, 6.7.10/12. Scalars and array
   // elements see the completed declarator, including its type in sizeof.
   // Only the list context needs element-specific syntax diagnostics.
-  const auto file_integer = [&](ast::QualType type, u32 first, u32 end, bool element)
+  const auto file_scalar = [&](ast::QualType type, u32 first, u32 end, bool element)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     if (end - first > ast::max_node_index / 8) return failure(first, unsupported_object_initializer);
-    auto value = evaluate_integer(type, first, end, file_scope);
+    auto value = evaluate_scalar(type, first, end, file_scope);
     if (value) return *value;
     auto& error = value.error();
     const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
@@ -293,7 +320,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // Without a declared size, charge before converting each element.
         return failure(open, dense_array_initializer_too_large);
       }
-      const auto value = file_integer(element, first, next, true);
+      const auto value = file_scalar(element, first, next, true);
       if (!value) return std::unexpected(value.error());
       elements.push_back(*value);
       if (after == comma) ++next;
@@ -322,7 +349,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // alone does not bound a wide, balanced expression.
     if (next - start > ast::max_node_index / 8)
       return failure(start, alias ? unsupported_array_typedef_bound : unsupported_object_array_bound);
-    const auto bound = evaluate_integer(std::nullopt, start, next, file_scope);
+    const auto bound = evaluate_scalar(std::nullopt, start, next, file_scope);
     if (!bound) {
       const auto at = bound.error().token;
       if (!alias) return failure(at, unsupported_object_array_bound);
@@ -629,12 +656,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
           declared.initializer = FileScopeIntInitializer{name_token, static_scalar_zero(in, target, canonical)};
         } else {
-          if (ast::is_pointer(in, canonical)) return failure(initializer - 1, unsupported_declarator);
           const auto range = scalar_initializer_range(tokens, initializer);
           if (!range) return failure(range.error(), unsupported_object_initializer);
           pos = range->next;
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
-          const auto value = file_integer(canonical, range->begin, range->end, false);
+          const auto value = file_scalar(canonical, range->begin, range->end, false);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         }
@@ -737,7 +763,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
-                                          StaticLocalContext{bind_static, static_integer, compatibility,
+                                          StaticLocalContext{bind_static, static_scalar, compatibility,
                                                              remaining_table_bytes, source_item});
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos, std::move(static_locals)};
@@ -827,8 +853,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case static_array_budget_exceeded: return "C static array exceeds the remaining translation-unit storage budget";
       case invalid_object_array_bound: return "a C array bound must be positive";
       case object_array_bound_too_large: return "C array exceeds the target object-size limit";
-      case unsupported_object_initializer: return "unsupported C file-scope integer initializer";
-      case invalid_object_initializer: return "invalid C integer constant expression in file-scope initializer";
+      case unsupported_object_initializer: return "unsupported C file-scope initializer";
+      case invalid_object_initializer: return "invalid C constant expression in file-scope initializer";
       case duplicate_initialized_object: return "redefinition of initialized C object";
     }
   }

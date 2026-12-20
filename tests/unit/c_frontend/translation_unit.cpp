@@ -2198,6 +2198,44 @@ void static_pointer_objects() {
   check(read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
         in.ast.get<ast::LocalRef>(read.operand.id).local == 1 && in.ast.get<ast::LocalRef>(store.lhs.id).local == 1,
         "load the persistent pointer before updating the same slot");
+
+  // N3096 §§6.3.2.3, 6.6 and 6.7.10. File and block statics
+  // have the same null image after the initializer's assignment conversion.
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  for (const auto expression : {"0", "{0}", "((0UL))", "nullptr", "{(nullptr),}", "5UL - 5UL",
+                                "0 ? 1 / 0 : 0", "(void *)0", "{((void *)(3 - 3)),}", "(int *)0",
+                                "(P)0", "((P)(void *)0)"}) {
+    const auto code = std::format(
+        "typedef int *P; int scalar, *object = {0}; static const int *view = {0}; "
+        "void f(void) {{ static int *p = {0}; static P q = {0}; }}", expression);
+    const auto tokens = pp::preprocess(session, code, file);
+    const auto parsed = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                      ast::ItemId{1}, tokens.region, &arena);
+    check(tokens.diags.empty() && parsed && parsed->objects.size() == 3 && parsed->functions.size() == 1 &&
+          parsed->functions.front().definition, code);
+    if (!parsed || parsed->objects.size() != 3 || parsed->functions.size() != 1 ||
+        !parsed->functions.front().definition) continue;
+    const auto& object = parsed->objects[1];
+    const auto& view = parsed->objects[2];
+    check(object.type == pointer && object.linkage == ast::Linkage::external && !object.first_tentative &&
+          object.initializer && object.initializer->value == null &&
+          tokens.region.site(object.initializer->definition_token).offset == code.find("object"), code);
+    check(view.type == ast::pointer_to(in, ast::with_cv(integer, ast::Cv::const_)) &&
+          view.linkage == ast::Linkage::internal && view.initializer && view.initializer->value == null, code);
+    const auto& definition = *parsed->functions.front().definition;
+    const auto locals = in.seqs.elements(definition.body.locals);
+    check(locals.size() == 2 && definition.static_locals.size() == 2, code);
+    for (const auto& slot : locals) {
+      check(in.canonical(slot.type) == pointer && in.ast.is<ast::StaticVar>(slot.decl), code);
+      if (!in.ast.is<ast::StaticVar>(slot.decl)) continue;
+      const auto decl = in.ast.get<ast::StaticVar>(slot.decl);
+      check(decl.value == null && decl.init.id == ast::NodeId::none, code);
+    }
+  }
 }
 
 // N3096 §§6.2.4, 6.7.10. Each declaration owns its static storage,
@@ -5451,9 +5489,6 @@ int main() {
            std::tuple{"int *const get(void);", "const", 2u},
            std::tuple{"int *volatile get(void);", "volatile", 2u},
            std::tuple{"int *volatile object;", "volatile", 2u},
-           std::tuple{"int scalar, *object = 0;", "=", 5u},
-           std::tuple{"int *object = 0;", "=", 3u},
-           std::tuple{"int *object = {0};", "=", 3u},
            std::tuple{"int (*get)(void);", "(", 1u}}) {
     reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
       return problem == c23::TranslationUnitProblem::unsupported_declarator;
@@ -5853,8 +5888,23 @@ int main() {
       duplicate_init, "value", duplicate_init.find("value = 2"), [](auto problem) {
     return problem == c23::TranslationUnitProblem::duplicate_initialized_object;
   });
+  reject.operator()<c23::TranslationUnitProblem>(
+      "int *target; int *p = (target = nullptr);", "(", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_object_initializer;
+  }, 8);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "int *target = nullptr; int *p = target;", "target", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_object_initializer;
+  }, 10);
+  reject.operator()<c23::TranslationUnitProblem>("int n; int *p = n;", "n", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_object_initializer;
+  }, 7);
   for (const auto& [text, token] : std::array{
            std::pair{"int value = {3, 42};", "42"},
+           std::pair{"int *object = 7;", "7"},
+           std::pair{"int scalar, *object = {7};", "7"},
+           std::pair{"int *object = (char *)0;", "("},
+           std::pair{"int *object = (const void *)0;", "("},
            std::pair{"int value = 3.5;", "3.5"},
            std::pair{"int get(void); int value = get();", "get"},
            std::pair{"int value = 2, other = 3.5;", "3.5"}}) {
@@ -5864,6 +5914,7 @@ int main() {
   }
   for (const auto& [text, token] : std::array{
            std::pair{"int value = ;", ";"},
+           std::pair{"int *object = missing;", "missing"},
            std::pair{"const int limit = 3; int value = limit;", "limit"},
            std::pair{"int value = 1 || missing;", "missing"}}) {
     reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
@@ -6174,6 +6225,8 @@ int main() {
   for (const auto& [text, token] : std::array{
            std::pair{"int next(void); int f(void) { static int n=next(); return n; }", "next"},
            std::pair{"int f(int seed) { static int n=seed; return n; }", "seed"},
+           std::pair{"void f(int seed) { static int *p = seed; }", "seed"},
+           std::pair{"void f(int *q) { static int *p = {q}; }", "q"},
            std::pair{"int f(int seed) { static int n={seed,}; return n; }", "seed"},
            std::pair{"int f(void) { static int n=0 ? 1 : 7/0; return n; }", "7"}}) {
     reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
@@ -6181,9 +6234,10 @@ int main() {
     });
   }
   for (const auto& [text, token, index] : std::array{
-           std::tuple{"void f(void) { static int *p = 0; }", "0", 11u},
-           std::tuple{"void f(void) { static int *p = {0}; }", "{", 11u},
-           std::tuple{"typedef int *P; void f(void) { static P p = nullptr; }", "nullptr", 15u}}) {
+           std::tuple{"void f(void) { static int *p = 7; }", "7", 11u},
+           std::tuple{"void f(void) { static int *p = {7}; }", "7", 12u},
+           std::tuple{"void f(void) { static int *p = (char *)0; }", "(", 11u},
+           std::tuple{"typedef int *P; void f(void) { static P p = (const void *)0; }", "(", 15u}}) {
     reject.operator()<c23::IntReturnBodyError>(text, token, {}, [](auto error) {
       return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_initializer);
     }, index);

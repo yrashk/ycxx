@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 820 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 398 rejection and 351 execution) and 85
+The [standalone runner][#3502] discovers 829 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 403 rejection and 355 execution) and 87
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 818 distinct fixtures to 98 clause entries. These include
-816 standalone C cases and two multi-source directories,
+The inventory maps 827 distinct fixtures to 98 clause entries. These include
+825 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -248,6 +248,15 @@ both `b += p` and `b -= p` (N3096 §6.5.16.2p1, N3220 §6.5.17.3p1).
 GCC and Clang accept `b += p`, so that rejection is an expected failure
 on both peers. The [native peer test](../tests/daemon/c23_native_peers.py)
 checks this extension and single evaluation of the indexed left operand.
+
+The [static null initializer fixtures](../tests/own/c23/static-null)
+initialize pointers at file and block scope using `nullptr`, integer
+constant expressions and compatible casts. They check optional braces,
+parentheses and persistence after a store. Rejections cover object reads,
+assignments, qualifier loss, incompatible pointer types and nonzero integers.
+C++ controls distinguish zero literals from computed zeros
+(N3096 §§6.2.4, 6.3.2.3, 6.5.16.1, 6.6 and 6.7.10, N3220 §§6.2.4,
+6.3.2.3, 6.5.17.2, 6.6 and 6.7.11, C++ [conv.ptr]).
 
 The [static pointer fixtures](../tests/own/c23/static-pointers) check
 null initialization at block and file scope, persistent updates, distinct

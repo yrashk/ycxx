@@ -1607,6 +1607,34 @@ void static_pointer_initializers(const ast::Target& target, ast::Compatibility m
   const auto empty = inspect(warm, edited);
   check(first && first == empty && empty == inspect(cold, edited),
         "adding empty braces preserves native storage and matches a cold build");
+  // N3096 §§6.3.2.3, 6.6 and 6.7.10 (#4266). All of these conversions
+  // end in a null pointer, including the cast through the void pointer alias.
+  const auto initialized = [](std::string_view root, std::string_view slot) {
+    return std::format("typedef void *Handle;\nconst Handle root = {};\n"
+                       "int *peek(void) {{ static int *slot = {}; return slot; }}\n", root, slot);
+  };
+  for (const auto& [root, slot] : std::array{
+           std::pair{"0", "nullptr"}, std::pair{"nullptr", "0"},
+           std::pair{"7 - 7", "sizeof(int) - sizeof(int)"},
+           std::pair{"{(Handle)0,}", "{(int *)(Handle)0,}"}}) {
+    const auto text = initialized(root, slot);
+    check(inspect(warm, text) == first && first, text);
+  }
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    install(warm, text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().offset == text.rfind(token) && !warm.get<pl::Tu>({tu}).object, text);
+  };
+  reject(initialized("1", "nullptr"), "1");
+  const auto restored = initialized("nullptr", "(int *)0");
+  pl::Session fresh;
+  check(inspect(warm, restored) == first && first && inspect(fresh, restored) == first,
+        "repairing a nonzero file initializer restores the same cold and resident null storage");
+  // Reading a const pointer is not a null constant even when its value is known.
+  reject(initialized("nullptr", "root"), "root");
+  check(inspect(warm, restored) == first && first, "removing the block initializer read restores both objects");
+
   const auto duplicate = edited + "const Handle root = {};\n";
   install(warm, duplicate);
   const auto& bad = warm.get<pl::TuFront>(tu);

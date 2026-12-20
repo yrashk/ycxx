@@ -506,7 +506,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
       return Initializer{type, builder.add(ast::ValueInit{info}, 2), init};
     }
-    if (is_static && ast::is_pointer(in, type)) return failure(unsupported_local_initializer, init);
     const auto range = scalar_initializer_range(tokens, init);
     if (!range) return failure(unsupported_local_initializer, range.error());
     if (range->begin == range->end) return failure(missing_local_initializer, init);
