@@ -13,9 +13,9 @@ namespace pl = ycxx::pipeline;
 namespace pp = ycxx::pp;
 using ycxx::unit::check;
 
-namespace {
-
 namespace ast = ycxx::ast;
+
+namespace c23_static_assertion_test {
 
 // N3096 §§6.2.1p7, 6.5.3.4, 6.6, 6.7p3, 6.7.6.2 and 6.7.8 (#3889).
 // Read the alias through the same declaration and layout queries as a consumer.
@@ -68,6 +68,12 @@ struct FixedArrayTypedefProbe {
     co_return aliases;
   }
 };
+
+}  // namespace c23_static_assertion_test
+
+namespace {
+
+using c23_static_assertion_test::FixedArrayTypedefProbe;
 
 constexpr pl::TuId program{0}, assertion_only{1};
 constexpr auto header_path = "/c23-assert/limits.h";
