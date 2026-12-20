@@ -3745,6 +3745,70 @@ void typed_file_objects() {
           ref.info.category == ast::ValueCategory::lvalue, text);
   }
 
+  // N3096 §§6.2.2, 6.7.6.1 and 6.9.2. Each declarator adds its own
+  // pointer and qualifiers. Only the scalar has an explicit initializer.
+  constexpr std::string_view mixed =
+      "typedef int *P; extern P first; int *first, scalar = 5, *const fixed, data[2], *last; "
+      "extern const P fixed; P last; int use(void) { first = &scalar; *first = 7; return *first; }";
+  const auto list = pp::preprocess(session, mixed, file);
+  const auto group = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item,
+                                                   list.region, &arena);
+  check(list.diags.empty() && group && group->objects.size() == 5 &&
+        group->functions.size() == 1 && group->functions.front().definition, mixed);
+  if (group && group->objects.size() == 5) {
+    const auto integer = ast::builtin(in, B::int_);
+    const auto pointer = ast::pointer_to(in, integer);
+    const auto array = ast::array_of(in, target, integer, ast::int_value(in, target, target.size_type, 2));
+    const std::array types{pointer, integer, ast::with_cv(pointer, ast::Cv::const_), array, pointer};
+    constexpr std::array names{"first", "scalar", "fixed", "data", "last"};
+    std::set<ast::EntityId> entities;
+    for (unsigned i = 0; i < types.size(); ++i) {
+      const auto& entry = group->objects[i];
+      check(entry.linkage == ast::Linkage::external && in.canonical(entry.type) == types[i] &&
+            entry.entity != ast::EntityId::none && entities.insert(entry.entity).second &&
+            list.region.site(entry.first_token).offset == mixed.find(names[i]) &&
+            entry.first_bound.has_value() == (i == 3), mixed);
+      if (i == 1) {
+        check(!entry.first_tentative && entry.initializer &&
+              entry.initializer->value == ast::int_value(in, target, integer, 5), mixed);
+      } else {
+        check(!entry.initializer && entry.first_tentative &&
+              list.region.site(*entry.first_tentative).offset == mixed.find(names[i], mixed.find("*first")), mixed);
+      }
+    }
+  }
+
+  constexpr std::string_view pointers =
+      "typedef const void *Handle; extern Handle shared; static const int *const hidden; "
+      "extern const int *const hidden; const int *read(void) { return hidden; }";
+  const auto declarations = pp::preprocess(session, pointers, file);
+  const auto bind = [&](ast::Fp128 owner) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, owner, item,
+                                         declarations.region, &arena);
+  };
+  const auto a = bind(ast::seed(file));
+  const auto b = bind(ast::seed("/c23-unit/other.c"));
+  check(declarations.diags.empty() && a && b && a->objects.size() == 2 && b->objects.size() == 2, pointers);
+  if (a && b && a->objects.size() == 2 && b->objects.size() == 2) {
+    const auto& shared = a->objects[0];
+    const auto& hidden = a->objects[1];
+    const auto result = ast::pointer_to(in, ast::builtin(in, B::int_, ast::Cv::const_));
+    const auto frozen = ast::with_cv(result, ast::Cv::const_);
+    check(in.canonical(shared.type) == ast::pointer_to(in, ast::builtin(in, B::void_, ast::Cv::const_)) &&
+          shared.linkage == ast::Linkage::external && shared.entity == b->objects[0].entity &&
+          !shared.first_tentative && !shared.initializer, pointers);
+    check(in.canonical(hidden.type) == frozen && hidden.linkage == ast::Linkage::internal &&
+          hidden.entity != b->objects[1].entity && hidden.first_tentative == hidden.first_token &&
+          !hidden.initializer && a->functions.size() == 1 && a->functions.front().definition, pointers);
+    if (a->functions.size() == 1 && a->functions.front().definition) {
+      const auto id = returned_expression(in, *a->functions.front().definition);
+      const auto load = in.ast.get<ast::ImplicitConversion>(id);
+      const auto ref = in.ast.get<ast::DeclRef>(load.operand.id);
+      check(load.conversion == ast::ConversionKind::lvalue_to_rvalue && load.info.type == result &&
+            ref.info.type == frozen && ref.entity == hidden.entity, pointers);
+    }
+  }
+
   // N3096 §§6.2.2 and 6.9.2. The later extern inherits the visible
   // internal declaration, even when it provides the initializer.
   constexpr std::string_view text =
@@ -5317,7 +5381,8 @@ int main() {
            std::tuple{"int **get(void);", "*", 2u},
            std::tuple{"int *const get(void);", "const", 2u},
            std::tuple{"int *volatile get(void);", "volatile", 2u},
-           std::tuple{"int *object;", ";", 3u},
+           std::tuple{"int *volatile object;", "volatile", 2u},
+           std::tuple{"int scalar, *object = 0;", "=", 5u},
            std::tuple{"int *object = 0;", "=", 3u},
            std::tuple{"int (*get)(void);", "(", 1u}}) {
     reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
@@ -5678,6 +5743,7 @@ int main() {
   // Mixed linkage is outside the supported subset (N3096 §6.2.2/7).
   for (const std::string_view text : {"extern int value; static int value;",
                                       "int value; static int value = 1;",
+                                      "extern void *value; static void *value;",
                                       "static int value; extern int value; int value;",
                                       "static int value = 1; int value = 2;"}) {
     reject.operator()<c23::TranslationUnitProblem>(text, "value", text.find("value"), [](auto problem) {
@@ -5688,6 +5754,14 @@ int main() {
       "static long value; extern unsigned long value;", "value", 12, [](auto problem) {
     return problem == c23::TranslationUnitProblem::incompatible_object_type;
   });
+  for (const std::string_view text : {"int *value; extern const int *value;",
+                                      "int *const value; extern int *value;",
+                                      "typedef int *P; P value; void *value;",
+                                      "int value, *value;", "int *value, value[2];"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "value", text.find("value"), [](auto problem) {
+      return problem == c23::TranslationUnitProblem::incompatible_object_type;
+    });
+  }
   for (const auto text : {"int value,;", "int value = 2,;", "int value[2],;"}) {
     reject.operator()<c23::TranslationUnitProblem>(text, ";", {}, [](auto problem) {
       return problem == c23::TranslationUnitProblem::expected_object_declarator;

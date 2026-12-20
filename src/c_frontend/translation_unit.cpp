@@ -447,22 +447,31 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       continue;
     }
-    if (kind(pos) == star && ast::builtin_of(in, **type)) {
-      // N3096 §6.7.6.1/1–2, N3220 §6.7.7.2/1–2. The specifiers qualify
-      // the pointee. Admit one unqualified pointer layer on the result.
-      *type = ast::pointer_to(in, **type);
-      ++pos;
-      if (kind(pos) != identifier) return failure(pos, unsupported_declarator);
-    }
-    if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
-      return failure(pos, unsupported_declarator);
-    if (kind(pos) != identifier) return failure(pos, expected_function_name);
-    // N3096 §§6.7, 6.7.6. Each init-declarator starts from the
-    // same specifiers. Publish its binding before the next declarator.
-    const bool is_function = kind(pos + 1) == l_paren;
-    if (array_alias && is_function) return failure(pos, unsupported_declarator);
-    while (!is_function) {
+    // N3096 §§6.7, 6.7.6.1. Each declarator starts from the original
+    // specifiers. A star and its qualifiers apply only to this name.
+    const u32 first = pos;
+    bool is_function = false;
+    for (;;) {
       auto object_type = array_alias ? in.canonical(**type) : **type;
+      const auto declarator = pos;
+      if (kind(pos) == star && ast::builtin_of(in, object_type)) {
+        ++pos;
+        object_type = pointer_after_star(in, object_type, tokens, pos);
+        if (kind(pos) != identifier) return failure(pos, unsupported_declarator);
+      }
+      if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
+        return failure(pos, unsupported_declarator);
+      if (kind(pos) != identifier)
+        return failure(pos, declarator == first ? expected_function_name : expected_object_declarator);
+      is_function = kind(pos + 1) == l_paren;
+      if (pos - declarator > 1 && (is_function || !admitted_call_pointer(in, in.canonical(object_type))))
+        return failure(declarator + 1, unsupported_declarator);
+      if (is_function) {
+        if (declarator != first) return failure(pos + 1, unsupported_declarator);
+        if (array_alias) return failure(pos, unsupported_declarator);
+        *type = object_type;
+        break;
+      }
       const u32 name_token = pos++;
       const auto name = name_at(name_token);
       if (array_alias && kind(pos) == l_square) return failure(name_token, unsupported_declarator);
@@ -534,7 +543,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
       }
       if (!declarator_end(pos) && kind(pos) != equal) return failure(pos, unsupported_declarator);
-      // For ordinary integer objects compatibility requires the same type,
+      // For ordinary scalar objects compatibility requires the same type,
       // including qualification, through typedefs (N3096 §§6.2.7, 6.7/4).
       // Check the prior declaration even for a currently unsupported scalar.
       const auto* prior = find_object(name);
@@ -544,7 +553,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(name_token, incompatible_object_type, ast::Loc{source_item, previous});
       }
       const auto canonical = in.canonical(object_type);
-      if (!array && !admitted_integer_object(in, canonical)) return failure(pos, unsupported_declarator);
+      // Tentative definitions use the same zero-initialized storage as
+      // integers on the supported targets. Explicit pointer initialization
+      // needs a typed constant, never the integer initializer below.
+      if (!array && (!admitted_scalar_object(in, canonical) || (ast::is_pointer(in, canonical) && kind(pos) == equal)))
+        return failure(pos, unsupported_declarator);
       const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
                                               prior ? prior->linkage : ast::Linkage::external);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
@@ -634,8 +647,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         declared.first_tentative = name_token;
       }
       if (kind(pos++) == semi) break;
-      if (kind(pos) != identifier) return failure(pos, expected_object_declarator);
-      if (kind(pos + 1) == l_paren) return failure(pos + 1, unsupported_declarator);
     }
     if (!is_function) continue;
     const u32 name_token = pos++;

@@ -726,7 +726,7 @@ void initializer_conversions() {
 
 // N3096 §§6.2.2, 6.2.8, 6.3.1.2–3, 6.7.10 and 6.9.2. Check the initializer bytes
 // independently of the frontend's interned constant representation.
-void initialized_integer_layout() {
+void initialized_object_layout() {
   namespace obj = ycxx::obj;
   using S = obj::standard_section;
   struct Case {
@@ -748,6 +748,9 @@ void initialized_integer_layout() {
       Case{"static long long x[] = {-4294967297LL, 4294967296LL};", S::data, true,
            {255, 255, 255, 255, 254, 255, 255, 255, 0, 0, 0, 0, 1, 0, 0, 0}, 8},
       Case{"unsigned long long x[3] = {};", S::bss, false, std::vector<std::uint8_t>(24), 8},
+      // #4261. Only qualification of the pointer itself makes its storage read-only.
+      Case{"int *const x; extern int *const x;", S::rodata, false, std::vector<std::uint8_t>(8)},
+      Case{"typedef void *Handle; static const Handle x;", S::rodata, true, std::vector<std::uint8_t>(8)},
       Case{"const unsigned char x = 511;", S::rodata, false, {255}},
       Case{"const int x; extern const int x;", S::rodata, false, {0, 0, 0, 0}},
       Case{"static const short x; extern const short x = -2;", S::rodata, true, {254, 255}},
@@ -1179,9 +1182,9 @@ void incompatible_object_types() {
   }
 }
 
-// N3096 §§6.2.8, 6.9.2. LP64 SysV AMD64 and AAPCS64 integer layout.
+// N3096 §§6.2.8, 6.9.2. LP64 SysV AMD64 and AAPCS64 integer and pointer layout.
 // A one-byte prefix makes the alignment padding independently observable.
-void integer_object_layout() {
+void tentative_object_layout() {
   namespace obj = ycxx::obj;
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     pl::Session session;
@@ -1195,7 +1198,8 @@ void integer_object_layout() {
              std::pair{"bool", 1u}, std::pair{"char", 1u}, std::pair{"signed char", 1u},
              std::pair{"unsigned char", 1u}, std::pair{"short", 2u}, std::pair{"unsigned short", 2u},
              std::pair{"int", 4u}, std::pair{"unsigned", 4u}, std::pair{"long", 8u},
-             std::pair{"unsigned long", 8u}, std::pair{"long long", 8u}, std::pair{"unsigned long long", 8u}}) {
+             std::pair{"unsigned long", 8u}, std::pair{"long long", 8u}, std::pair{"unsigned long long", 8u},
+             std::pair{"int *", 8u}, std::pair{"void *", 8u}, std::pair{"const unsigned char *", 8u}}) {
       const auto declaration = std::format("extern {} payload;", type);
       session.set_source(tu, "layout.c", declaration, "layout.o", {}, config);
       const auto& declared = session.get<pl::TuUnit>(tu);
@@ -1222,6 +1226,84 @@ void integer_object_layout() {
       }
     }
   }
+}
+
+// N3096 §§6.2.2, 6.7.6.1 and 6.9.2 (#4261). Changing only the
+// pointee changes the semantic type even though the storage is identical.
+void pointer_header_objects() {
+  constexpr pl::TuId right{1};
+  constexpr auto header = "/c23-pointer/state.h";
+  const std::string local = "static Ptr slot;\nextern Ptr slot;\n";
+  const auto initial = "typedef int *Ptr;\n" + local;
+  const auto changed = "typedef void *Ptr;\n" + local;
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &ast::x86_64_linux;
+    for (const auto id : {tu, right})
+      session.set_source(id, std::format("/c23-pointer/{}.c", id.n), "#include \"state.h\"\n",
+                         std::format("{}.o", id.n), {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto identity = [](pl::Session& session, pl::TuId id, ast::Builtin base, bool internal) {
+    auto& in = session.interners();
+    const auto type = ast::pointer_to(in, ast::builtin(in, base));
+    const auto& unit = session.get<pl::TuUnit>(id);
+    const auto& object = session.get<pl::Tu>({id}).object;
+    if (unit.front_failed || unit.entities.size() != 1 || !object) {
+      check(false, "publish the header pointer and compile both translation units");
+      return ast::EntityId::none;
+    }
+    const auto& slot = unit.entities.front();
+    check(slot.name == "slot" && slot.type == type && slot.lang == ast::LangLinkage::c &&
+          slot.linkage == (internal ? ast::Linkage::internal : ast::Linkage::external),
+          "the pointer alias publishes its canonical type and inherited linkage");
+    if (internal) {
+      check(unit.variables.size() == 1 && unit.variables.front().entity == slot.id &&
+            unit.variables.front().type == type && unit.variables.front().init == ast::ConstId::none &&
+            object->symbols.size() == 1 && object->symbols.front().bind == ycxx::obj::binding::local &&
+            object->symbols.front().object_size == 8, "one tentative pointer occupies a local LP64 slot");
+    } else {
+      check(unit.variables.empty() && object->symbols.empty(), "extern alone drops both definitions");
+    }
+    return slot.id;
+  };
+  pl::Session warm;
+  setup(warm);
+  edit(warm, initial);
+  const auto left_id = identity(warm, tu, ast::Builtin::int_, true);
+  const auto right_id = identity(warm, right, ast::Builtin::int_, true);
+  check(left_id != right_id, "two header-local pointers have distinct identities");
+  const auto before = warm.get<pl::Tu>({tu}).object;
+  edit(warm, changed);
+  pl::Session cold;
+  setup(cold);
+  edit(cold, changed);
+  for (auto id : {tu, right}) {
+    const auto expected = id == tu ? left_id : right_id;
+    check(identity(warm, id, ast::Builtin::void_, true) == expected &&
+          identity(cold, id, ast::Builtin::void_, true) != ast::EntityId::none &&
+          warm.get<pl::Tu>({id}).object == cold.get<pl::Tu>({id}).object,
+          "changing the pointee retains each identity and matches cold object emission");
+  }
+  edit(warm, "typedef void *Ptr;\nextern Ptr slot;\n");
+  const auto shared = identity(warm, tu, ast::Builtin::void_, false);
+  check(shared != left_id && shared != right_id && shared == identity(warm, right, ast::Builtin::void_, false),
+        "extern declarations share a single external pointer identity");
+  edit(warm, initial + "extern const int *slot;\n");
+  for (auto id : {tu, right}) {
+    const auto& front = warm.get<pl::TuFront>(id);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().where.ends_with("state.h:4:19") &&
+          front.messages.front().text == "incompatible declarations of C object" &&
+          !warm.get<pl::Tu>({id}).object, "a changed pointee qualifier conflicts at the later pointer name");
+  }
+  edit(warm, initial);
+  check(identity(warm, tu, ast::Builtin::int_, true) == left_id &&
+        identity(warm, right, ast::Builtin::int_, true) == right_id && before && warm.get<pl::Tu>({tu}).object == before,
+        "repair restores the local pointer identities and original storage");
 }
 
 // N3096 §§6.2.2, 6.2.4 and 6.9.2. Both C inputs get the same
@@ -2297,7 +2379,7 @@ int main() {
   tentative_definition();
   initialized_definition();
   initializer_conversions();
-  initialized_integer_layout();
+  initialized_object_layout();
   const_linkage();
   resident_initializers();
   visible_global_reads();
@@ -2305,7 +2387,8 @@ int main() {
   aliased_object();
   ordinary_namespace_conflicts();
   incompatible_object_types();
-  integer_object_layout();
+  tentative_object_layout();
+  pointer_header_objects();
   internal_header_objects();
   resident_object_types();
   static_local_storage();

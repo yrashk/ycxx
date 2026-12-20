@@ -153,6 +153,8 @@ std::optional<ast::u64> array_bound_literal(const ast::Target& target, const pp:
 bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
 // Ordinary integer storage can also carry const, but no volatile accesses.
 bool admitted_integer_object(const ast::Interners& in, ast::QualType type);
+// The same ordinary scalar types can designate local and file objects.
+bool admitted_scalar_object(const ast::Interners& in, ast::QualType type);
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 
 // A direct void call needs a discarded operation or a nonfinal comma operand.
