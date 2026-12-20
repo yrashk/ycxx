@@ -1664,9 +1664,9 @@ std::optional<std::size_t> pointer_referent(const ycxx::obj::object& object, boo
   return reloc.symbol;
 }
 
-// N3096 §§6.3.2.1, 6.3.2.3, 6.5.3.2, 6.6 and 6.7.10 (#4269, #4271). Change only
-// the address operand. The stored bytes alone cannot distinguish these edits.
-void file_address_initializers(const ast::Target& target, ast::Compatibility mode, bool decay) {
+// N3096 §§6.3.2.1, 6.3.2.3, 6.5.3.2, 6.6 and 6.7.10 (#4269, #4271, #4273).
+// Change only the address operand. The stored bytes alone cannot distinguish these edits.
+void file_address_initializers(const ast::Target& target, ast::Compatibility mode, bool decay, bool block) {
   namespace obj = ycxx::obj;
   constexpr auto header = "/c23-address/select.h";
   const bool elf = target.object_format == ast::ObjectFormat::elf;
@@ -1681,8 +1681,9 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
                        "pointer.o", {}, config);
   };
   const auto edit = [&](pl::Session& session, std::string_view name) {
-    session.db().set<pp::FileContent>(pp::path_id(header),
-                                     std::format("const int *chosen = {}{};\n", decay ? "" : "&", name));
+    const auto decl = std::format("const int *chosen = {}{};\n", decay ? "" : "&", name);
+    session.db().set<pp::FileContent>(pp::path_id(header), block ?
+        "const int *peek(void) {\nstatic " + decl + "return chosen;\n}\n" : decl);
   };
   const auto inspect = [&](pl::Session& session, std::string_view name) -> std::optional<obj::object> {
     edit(session, name);
@@ -1692,6 +1693,8 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     const auto base = std::ranges::find(unit.entities, name, &pl::Entity::name);
     const auto chosen = std::ranges::find(unit.entities, std::string_view("chosen"), &pl::Entity::name);
     if (base == unit.entities.end() || chosen == unit.entities.end()) return std::nullopt;
+    if (block && (unit.functions.size() != 1 || chosen->local_function != unit.functions.front().entity ||
+                  chosen->linkage != ast::Linkage::none || !unit.functions.front().guards.empty())) return std::nullopt;
     const auto variable = std::ranges::find_if(unit.variables, [&](const auto& v) { return v.entity == chosen->id; });
     auto& in = session.interners();
     const auto type = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_));
@@ -1700,7 +1703,8 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     if (variable == unit.variables.end() || variable->type != type || variable->init != address ||
         variable->dynamic || variable->guarded) return std::nullopt;
 
-    const auto index = pointer_referent(*object, elf, elf ? "chosen" : "_chosen", obj::binding::global);
+    const auto symbol = std::string(elf ? "" : "_") + (block ? "peek.chosen" : "chosen");
+    const auto index = pointer_referent(*object, elf, symbol, block ? obj::binding::local : obj::binding::global);
     if (!index) return std::nullopt;
     const auto& referent = object->symbols[*index];
     if (referent.name_view() != std::format("{}{}", elf ? "" : "_", name) ||
@@ -1719,11 +1723,35 @@ void file_address_initializers(const ast::Target& target, ast::Compatibility mod
     check(current && current != initial && current == inspect(cold, name),
           std::format("retargeting the relocation to {} matches a cold build", name));
   }
+  if (block && &target == &ast::x86_64_linux) {
+    constexpr pl::TuId peer{1};
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::cxx26;
+    config.target = &target;
+    config.compatibility = mode;
+    const std::string definition = decay ? "int remote[2] = {41, 42};" : "int remote = 41;";
+    warm.set_source(peer, "/c23-address/peer.cpp",
+                    "extern \"C\" { const int *peek(); " + definition + " }\n"
+                    "int main() { return *peek() != 41; }\n", "peer.o", {}, config);
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    const auto& cpp = warm.get<pl::Tu>({peer}).object;
+    check(object && cpp && pl::link_executable(std::array{*object, *cpp}, "block-address").has_value(),
+          "the C block-static relocation resolves to a C++ definition with C linkage");
+  }
   edit(warm, "missing");
   const auto& invalid = warm.get<pl::TuFront>(tu);
+  const auto location = block ? (decay ? "select.h:2:28" : "select.h:2:29")
+                              : (decay ? "select.h:1:21" : "select.h:1:22");
   check(invalid.has_errors() && invalid.messages.size() == 1 &&
-        invalid.messages.front().where.ends_with(decay ? "select.h:1:21" : "select.h:1:22") && !warm.get<pl::Tu>({tu}).object,
+        invalid.messages.front().where.ends_with(location) && !warm.get<pl::Tu>({tu}).object,
         "an undeclared address operand in the header invalidates the previous relocation");
+  if (block) {
+    const auto hidden = std::format("const int *peek(int local) {{\nstatic const int *chosen = {}local;\n"
+                                    "return chosen;\n}}\n", decay ? "" : "&");
+    warm.db().set<pp::FileContent>(pp::path_id(header), hidden);
+    check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
+          "a parameter hides the file object and cannot supply its static address");
+  }
   check(initial && inspect(warm, "local") == initial, "repair restores the original local relocation");
 }
 
@@ -2647,10 +2675,11 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
       static_pointer_initializers(*target, mode);
-      file_address_initializers(*target, mode, false);
-      file_address_initializers(*target, mode, true);
-      string_address_initializers(*target, mode, false);
-      string_address_initializers(*target, mode, true);
+      for (const bool block : {false, true}) {
+        file_address_initializers(*target, mode, false, block);
+        file_address_initializers(*target, mode, true, block);
+        string_address_initializers(*target, mode, block);
+      }
     }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     string_array_edits(*target, ast::Compatibility::spec, false);
