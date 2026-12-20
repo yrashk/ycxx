@@ -2003,16 +2003,22 @@ void static_block_uint_arrays(const ast::Target& target, ast::Compatibility mode
         "repair restores the original static bytes, owner and declaration site");
 }
 
-void string_array_edits(const ast::Target& target) {
+// N3096 §§6.2.2, 6.4.5 and 6.7.10 (#4237). The same terminator
+// and bound rules apply to read-only and writable character arrays.
+void string_array_edits(const ast::Target& target, ast::Compatibility mode, bool writable) {
   namespace obj = ycxx::obj;
   constexpr auto file = "/c23-fixed-string/arrays.c";
   constexpr auto header = "/c23-fixed-string/payload.h";
-  constexpr auto declaration = "extern const char route[];\n#include \"payload.h\"\nextern const char route[];\n";
-  const std::string siblings = "const char twin[3] = \"red\";\nconst char escaped[] = \"a\\0\\377\";\n";
-  const auto initial = std::string("const char route[3] = \"r\" \"ed\";\n") + siblings;
-  const auto same_bound = std::string("const char route[3] = \"oak\";\n") + siblings;
-  const auto wider = std::string("const char route[5] = \"oak\";\n") + siblings;
-  const auto short_bound = std::string("const char route[2] = \"oak\";\n") + siblings;
+  const std::string type = writable ? "char" : "const char";
+  const auto forward = "extern " + type + " route[];\n";
+  const auto declaration = forward + "#include \"payload.h\"\n" + forward;
+  const std::string siblings = writable
+      ? "static signed char twin[3] = { \"r\" \"ed\", };\nstatic unsigned char escaped[] = \"a\\0\\377\";\n"
+      : "const char twin[3] = \"red\";\nconst char escaped[] = \"a\\0\\377\";\n";
+  const auto initial = type + " route[3] = \"r\" \"ed\";\n" + siblings;
+  const auto same_bound = type + " route[3] = \"oak\";\n" + siblings;
+  const auto wider = type + " route[5] = \"oak\";\n" + siblings;
+  const auto short_bound = type + " route[2] = \"oak\";\n" + siblings;
   const auto payload = [&](pl::Session& session, const std::string& contents) {
     session.db().set<pp::FileContent>(pp::path_id(header), contents);
   };
@@ -2020,6 +2026,7 @@ void string_array_edits(const ast::Target& target) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
     config.target = &target;
+    config.compatibility = mode;
     session.set_source(tu, file, declaration, "arrays.o", {}, config);
     payload(session, contents);
   };
@@ -2044,16 +2051,19 @@ void string_array_edits(const ast::Target& target) {
     const auto route = symbol("route");
     const auto twin = symbol("twin");
     const auto escaped = symbol("escaped");
-    const auto matches = [&](auto found, std::string_view bytes) {
-      if (found == object.symbols.end() || found->bind != obj::binding::global || found->weak || !found->section ||
+    const auto matches = [&](auto found, std::string_view bytes, obj::binding binding) {
+      if (found == object.symbols.end() || found->bind != binding || found->weak || !found->section ||
           *found->section >= object.sections.size() || (elf && found->object_size != bytes.size())) return false;
       const auto& section = object.sections[*found->section];
+      if (writable && (section.segment != "__DATA" || section.name != "__data")) return false;
       return !section.is_zerofill() && found->offset <= section.bytes.size() &&
           bytes.size() <= section.bytes.size() - found->offset &&
           std::equal(bytes.begin(), bytes.end(), section.bytes.begin() + static_cast<std::ptrdiff_t>(found->offset),
                      [](char unit, std::uint8_t byte) { return static_cast<unsigned char>(unit) == byte; });
     };
-    if (!matches(route, expected) || !matches(twin, "red") || !matches(escaped, std::string_view("a\0\377\0", 4)) ||
+    const auto sibling_binding = writable ? obj::binding::local : obj::binding::global;
+    if (!matches(route, expected, obj::binding::global) || !matches(twin, "red", sibling_binding) ||
+        !matches(escaped, std::string_view("a\0\377\0", 4), sibling_binding) ||
         (route->section == twin->section && route->offset == twin->offset)) return std::nullopt;
     const auto entity = std::ranges::find(sema.unit.entities, std::string_view("route"), &pl::Entity::name);
     if (entity == sema.unit.entities.end()) return std::nullopt;
@@ -2065,6 +2075,10 @@ void string_array_edits(const ast::Target& target) {
   const auto first = inspect(warm, "red");
   check(first.has_value(), "emit exact-fit bytes and keep equal-content C array objects in separate storage");
   if (!first) return;
+  if (writable) {
+    payload(warm, "char route[] = {114, 101, 100};\n" + siblings);
+    check(inspect(warm, "red") == first, "a positional list emits the same bytes as the exact-fit string");
+  }
   payload(warm, same_bound);
   const auto changed = inspect(warm, "oak");
   check(changed && changed->identity == first->identity && changed->object != first->object,
@@ -2077,8 +2091,8 @@ void string_array_edits(const ast::Target& target) {
         "a widened bound zero-fills the array in resident and cold output with the same object identity");
   // A prior bound changes the size of the same initializer. Removing
   // just that declaration restores the inferred terminator and extent.
-  const auto inferred = std::string("const char route[] = \"cedar\";\n") + siblings;
-  payload(warm, "extern const char route[5];\n" + inferred);
+  const auto inferred = type + " route[] = \"cedar\";\n" + siblings;
+  payload(warm, "extern " + type + " route[5];\n" + inferred);
   const auto prior = inspect(warm, "cedar");
   check(prior && prior->identity == first->identity, "a prior complete bound permits an exact fit");
   payload(warm, inferred);
@@ -2103,6 +2117,7 @@ void string_array_edits(const ast::Target& target) {
   payload(warm, initial);
   check(inspect(warm, "red") == first, "repair restores the original exact-fit object bytes and identities");
 
+  if (writable) return;
   const auto cpp_source = [&](pl::Session& session, std::string text) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::cxx26;
@@ -2223,6 +2238,7 @@ int main() {
   cpp_static_local_controls();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      string_array_edits(*target, mode, true);
       initializer_scope(*target, mode);
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
@@ -2237,7 +2253,7 @@ int main() {
       static_block_uint_arrays(*target, mode);
     }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
-    string_array_edits(*target);
+    string_array_edits(*target, ast::Compatibility::spec, false);
   resident_object_list();
   source_order_of_definitions();
   mixed_declaration_order();

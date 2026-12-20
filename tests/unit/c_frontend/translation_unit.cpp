@@ -2721,11 +2721,14 @@ void file_scope_string_arrays() {
   const auto analyze = [&](const pp::Region& region) {
     return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
   };
-  const auto character = ast::builtin(in, ast::Builtin::char_);
-  const auto element = ast::with_cv(character, ast::Cv::const_);
-  struct Case { std::string_view source, bytes; };
+  using B = ast::Builtin;
+  struct Case {
+    std::string_view source, bytes;
+    std::optional<B> writable = {};
+    ast::Linkage linkage = ast::Linkage::external;
+  };
   using namespace std::string_view_literals;
-  for (const auto& [source, bytes] : std::array{
+  for (const auto& [source, bytes, writable, linkage] : std::array{
            Case{"#define VERSION \"C23\"\nextern const char route[];\n"
                 "const char route[] = VERSION \" native\"; extern const char route[];", "C23 native\0"sv},
            Case{R"(const char route[1 + sizeof(int)] = "abc";)", "abc\0\0"sv},
@@ -2733,7 +2736,18 @@ void file_scope_string_arrays() {
            Case{R"(const char route[] = "A\0" "\n\377";)", "A\0\n\377\0"sv},
            Case{R"(extern const char route[]; const char route[3] = "abc"; extern const char route[];)", "abc"sv},
            Case{R"(extern const char route[3]; const char route[] = "a\0b";)", "a\0b"sv},
-           Case{R"(extern const char route[5]; const char route[] = "abc"; extern const char route[];)", "abc\0\0"sv}}) {
+           Case{R"(extern const char route[5]; const char route[] = "abc"; extern const char route[];)", "abc\0\0"sv},
+           Case{R"(char route[] = "ab";)", "ab\0"sv, B::char_},
+           Case{R"(static char route[] = {""}; extern char route[1];)", "\0"sv, B::char_, ast::Linkage::internal},
+           Case{R"(signed char route[] = {"\200\0" "\377",};)", "\200\0\377\0"sv, B::signed_char},
+           Case{R"(static signed char route[3] = "\200\0\377";)", "\200\0\377"sv,
+                B::signed_char, ast::Linkage::internal},
+           Case{R"(extern unsigned char route[5]; unsigned char route[] = {"\377" "\0b"};)",
+                "\377\0b\0\0"sv, B::unsigned_char},
+           Case{R"(static unsigned char route[] = "a\377";)", "a\377\0"sv, B::unsigned_char, ast::Linkage::internal},
+           Case{"unsigned char route[4] = {-1, 0, 258};", "\377\0\2\0"sv, B::unsigned_char}}) {
+    const auto character = ast::builtin(in, writable.value_or(B::char_));
+    const auto element = writable ? character : ast::with_cv(character, ast::Cv::const_);
     const auto input = pp::preprocess(session, source, file);
     const auto parsed = analyze(input.region);
     check(input.diags.empty() && parsed && parsed->objects.size() == 1 && parsed->functions.empty(), source);
@@ -2741,7 +2755,7 @@ void file_scope_string_arrays() {
     const auto& object = parsed->objects.front();
     const auto bound = ast::int_value(in, target, ast::builtin(in, target.size_type), ast::Bits128{bytes.size(), 0});
     const auto type = ast::array_of(in, target, element, bound);
-    check(object.type == type && object.linkage == ast::Linkage::external && !object.first_tentative &&
+    check(object.type == type && object.linkage == linkage && !object.first_tentative &&
           object.initializer && input.region.site(object.first_token).offset == source.find("route") &&
           input.region.site(object.initializer->definition_token).offset == source.rfind("route", source.find('=')),
           source);
@@ -2769,6 +2783,40 @@ void file_scope_string_arrays() {
           invalid.error().previous.has_value() == previous.has_value() &&
           (!previous || input.region.site(invalid.error().previous->offset).offset == *previous), source);
   };
+  // A tentative external array completes to one element. A complete array
+  // with an empty initializer uses no dense payload, even over the image limit.
+  constexpr std::string_view compact =
+      "char rows[]; static signed char zeros[268435457]; extern signed char zeros[] = {};";
+  const auto input = pp::preprocess(session, compact, file);
+  const auto parsed = analyze(input.region);
+  const auto one = ast::int_value(in, target, target.size_type, 1);
+  check(input.diags.empty() && parsed && parsed->objects.size() == 2 &&
+        parsed->objects[0].type == ast::array_of(in, target, ast::builtin(in, B::char_), one) &&
+        parsed->objects[0].first_tentative && !parsed->objects[0].initializer &&
+        parsed->objects[1].linkage == ast::Linkage::internal && parsed->objects[1].initializer &&
+        parsed->objects[1].initializer->value == ast::ConstId::none, compact);
+
+  // Reserve room for two bytes and both copies of their constant IDs.
+  const auto available = (ast::u64{1} << 28) - 2 * (target[B::unsigned_char].size + 2 * sizeof(ast::ConstId));
+  const auto dense = [](ast::u64 count) {
+    return std::format(R"(static const unsigned char space[{}]; static unsigned char route[] = {{"a",}};)", count);
+  };
+  const auto exact = pp::preprocess(session, dense(available), file);
+  const auto fits = analyze(exact.region);
+  check(exact.diags.empty() && fits && fits->objects.size() == 2, "a two-byte string fits the remaining budget");
+  reject(dense(available + 1), "\"a\"", dense_array_initializer_too_large);
+  reject(R"(char route[4294967296UL] = "a";)", "\"a\"", dense_array_initializer_too_large);
+  reject(R"(unsigned char route[1] = {"a\0"};)", "\"a", string_array_too_short);
+  reject(R"(static signed char route[1] = "a" "b";)", "\"a\"", string_array_too_short);
+  reject(R"(char route[] = u8"ab";)", "u8", unsupported_string_array_initializer);
+  reject(R"(static unsigned char route[] = {L"ab"};)", "L", unsupported_string_array_initializer);
+  reject(R"(char route[] = {"a", 1};)", "1", unsupported_string_array_initializer);
+  reject("signed char route[1] = {1, 2};", "2", excess_array_initializer_elements);
+  reject("unsigned char route[] = {};", "{", empty_initializer_for_incomplete_array);
+  reject("static char route[];", "[", incomplete_internal_tentative_array);
+  constexpr std::string_view mixed = R"(static char route[] = "a"; extern signed char route[2];)";
+  reject(mixed, "route", incompatible_object_type, mixed.find("route"));
+
   reject("const char route[];", ";", unsupported_declarator);
   reject("const char route[] = 3;", "3", unsupported_string_array_initializer);
   reject(R"(const char route[] = u8"south";)", "u8", unsupported_string_array_initializer);
@@ -3178,7 +3226,7 @@ void file_scope_tentative_int_arrays() {
              std::pair{"static const signed char rows[3];", "["},
              std::pair{"const unsigned char rows[3];", "["},
              std::pair{"const int rows[];", "["},
-             std::pair{"char rows[];", "["}, std::pair{"int *rows[];", "["},
+             std::pair{"int *rows[];", "["},
              std::pair{"typedef int Int; Int rows[];", "["}}) {
       const auto outside = pp::preprocess(session, text, file);
       const auto rejected = analyze(outside.region);

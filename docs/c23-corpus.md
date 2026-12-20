@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 717 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 347 rejection and 299 execution) and 62
+The [standalone runner][#3502] discovers 726 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 352 rejection and 303 execution) and 64
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 715 distinct fixtures to 98 clause entries. These include
-713 standalone C cases and two multi-source directories,
+The inventory maps 724 distinct fixtures to 98 clause entries. These include
+722 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -304,6 +304,16 @@ A later declaration comes too late. Other cases cover a tentative definition,
 conflicting bounds and duplicate definitions. A C++ control reads and writes
 the zero-initialized elements (N3096 §§6.2.7, 6.7.6.2, 6.7.10 and 6.9.2,
 N3220 §§6.2.7, 6.7.7.3, 6.7.11 and 6.9.3).
+
+The [writable file string fixtures](../tests/own/c23/file-strings) check
+plain, signed and unsigned character arrays with internal and external
+linkage. Identical strings initialize independent writable objects. Earlier
+bounds determine exact fits and padding. A separately compiled C++ reader
+checks high bytes and writes to all three element types. Other cases cover
+empty and positional lists, tentative definitions, excess values, short
+bounds and incompatible strings. C++ controls check writes and the required
+terminator (N3096 §§6.2.2, 6.2.5, 6.2.7, 6.4.5, 6.7.10 and 6.9.2, N3220
+§§6.2.2, 6.2.5, 6.2.7, 6.4.5, 6.7.11 and 6.9.3, C++ [dcl.init.string]).
 
 The [byte string fixtures](../tests/own/c23/byte-strings) initialize
 automatic `signed char` and `unsigned char` arrays from ordinary strings.

@@ -112,9 +112,19 @@ def check_embed_directories(world):
             if language == 'c':
                 syntax = [*args, *ordinary, '-fsyntax-only']
                 assert compare([*syntax, '../src/semantic.c']) == (0, b'', b''), profile
+                assert compare([*syntax, order]) == (0, b'', b''), profile
+                # N3096 §6.7.10. The resource supplies one byte, so the next
+                # written element exceeds the edited destination bound.
+                source = root / 'src/resource-order.c'
+                original = source.read_bytes()
+                edited = original.replace(b'quoted_local[]', b'quoted_local[1]').replace(
+                    b'#embed "inputs/shared.bin"\n', b'#embed "inputs/shared.bin"\n, 99\n')
+                source.write_bytes(edited)
                 status, output, diagnostics = compare([*syntax, order])
-                expected = b'../src/resource-order.c:17:27: error: unsupported C declarator'
+                expected = b'../src/resource-order.c:19:3: error: excess elements in C array initializer'
                 assert status == 1 and not output and expected in diagnostics, (profile, status, output, diagnostics)
+                source.write_bytes(original)
+                assert compare([*syntax, order]) == (0, b'', b''), profile
             world.same_daemon(f'embed directories in {standard}/{profile}', daemon_pid)
 
 
