@@ -84,6 +84,10 @@ bool admitted_integer_object(const ast::Interners& in, ast::QualType type) {
          admitted_integer_value(in, ast::without_cv(type));
 }
 
+bool admitted_scalar_object(const ast::Interners& in, ast::QualType type) {
+  return admitted_integer_object(in, type) || admitted_call_pointer(in, type);
+}
+
 // N3096 §§6.3.2.1, 6.5.16. Check the object designated by the
 // expression, independently of how the lvalue was formed.
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object) {
@@ -639,7 +643,7 @@ private:
           // sizeof_value still checks the source-point bound before decay.
           if (ast::is_array(in_, object->info.type))
             return array_identifier(builder_.add(*object, 1), object->info.type);
-          if (!admitted_integer_object(in_, object->info.type)) return failure(unsupported_identifier_operand);
+          if (!admitted_scalar_object(in_, object->info.type)) return failure(unsupported_identifier_operand);
           ++pos_;
           // Keep the lvalue until its context applies conversion (N3096 §§6.5.1/3, 6.3.2.1/2).
           return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};

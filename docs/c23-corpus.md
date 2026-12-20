@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 802 C23 cases under `tests/own/c23`
-(13 preprocessing, 58 acceptance, 389 rejection and 342 execution) and 81
+The [standalone runner][#3502] discovers 812 C23 cases under `tests/own/c23`
+(13 preprocessing, 58 acceptance, 394 rejection and 347 execution) and 83
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 800 distinct fixtures to 98 clause entries. These include
-798 standalone C cases and two multi-source directories,
+The inventory maps 810 distinct fixtures to 98 clause entries. These include
+808 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -248,6 +248,17 @@ both `b += p` and `b -= p` (N3096 §6.5.16.2p1, N3220 §6.5.17.3p1).
 GCC and Clang accept `b += p`, so that rejection is an expected failure
 on both peers. The [native peer test](../tests/daemon/c23_native_peers.py)
 checks this extension and single evaluation of the indexed left operand.
+
+The [file-scope pointer fixtures](../tests/own/c23/file-pointers) check
+null initialization of tentative definitions, pointer typedefs, mixed
+declarators, array decay and writes through restored pointers. A C++ peer
+checks imported and exported pointer objects and independent internal
+storage. Rejections cover type conflicts, writes to const pointers and
+loss of pointee qualification. C++ controls check zero initialization and
+the initializer requirement for const pointers (N3096 §§6.2.2, 6.2.7,
+6.3.2.1, 6.3.2.3, 6.5.16, 6.5.16.1, 6.7.3, 6.7.6.1, 6.7.8, 6.7.10 and
+6.9.2, N3220 §§6.2.2, 6.2.7, 6.3.2.1, 6.3.2.3, 6.5.17.1–2, 6.7.4.1,
+6.7.7.2, 6.7.9, 6.7.11 and 6.9.3, C++ [basic.start.static] and [dcl.init]).
 
 The [typed pointer cast fixtures](../tests/own/c23/typed-pointer-casts)
 restore pointers to integer objects from void pointers, including through

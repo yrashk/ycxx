@@ -120,7 +120,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // 6.7.6.3/14, N3220 §§6.3.2.1/2, 6.7.7.4/14). Stores check the slot type.
   for (const auto& param : prototype.parameters) {
     const auto type = in.canonical(param.object_type);
-    if (!admitted_integer_object(in, type) && !admitted_call_pointer(in, type)) {
+    if (!admitted_scalar_object(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }
@@ -149,7 +149,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
-      if (admitted_call_pointer(in, type) || admitted_integer_object(in, type)) return *index;
+      if (admitted_scalar_object(in, type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (slots.contains(operand) || lookup(operand))
@@ -202,7 +202,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto alias = visible_typedef(begin + offset);
     if (!alias) return std::nullopt;
     const auto type = in.canonical(*alias);
-    if (!admitted_integer_object(in, type) && !admitted_call_pointer(in, type) && !ast::is_array(in, type))
+    if (!admitted_scalar_object(in, type) && !ast::is_array(in, type))
       return std::nullopt;
     return alias;
   };
