@@ -2053,10 +2053,12 @@ void static_local_arrays() {
            std::pair{"int", B::int_}, std::pair{"unsigned", B::unsigned_int}, std::pair{"long", B::long_},
            std::pair{"unsigned long", B::unsigned_long}, std::pair{"long long", B::long_long},
            std::pair{"unsigned long long", B::unsigned_long_long}}) {
-    for (const bool frozen : {false, true}) {
+    for (const auto& [frozen, alias] : std::array{
+             std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}}) {
       const auto text = std::format(
-          "typedef {0} Word; int f(void) {{ static {1}Word a[1+2] = {{-1, 0 ? 1/0 : 256+2,}}, b[3] = {{}}; "
-          "{{ static {1}Word a[3]; }} {2} return a[0]; }}", spelling, frozen ? "const " : "", frozen ? "" : "a[0]++;");
+          "typedef {0} Word{1}; int f(void) {{ static {2}Word a{3} = {{-1, 0 ? 1/0 : 256+2,}}, b{4} = {{}}; "
+          "{{ static {2}Word a{4}; }} {5} return a[0]; }}", spelling, alias ? "[1+2]" : "", frozen ? "const " : "",
+          alias ? "" : "[1+2]", alias ? "" : "[3]", frozen ? "" : "a[0]++;");
       const auto input = pp::preprocess(text, file);
       const auto unit = analyze(input.region);
       check(input.diags.empty() && unit && unit->objects.empty() && unit->functions.size() == 1 &&
@@ -2065,8 +2067,15 @@ void static_local_arrays() {
       const auto& fn = *unit->functions.front().definition;
       const auto slots = in.seqs.elements(fn.body.locals);
       const auto element = ast::builtin(in, kind, frozen ? ast::Cv::const_ : ast::Cv::none);
-      const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 3));
-      const std::array sites{text.find("a[1+2]"), text.find("b[3]"), text.find("a[3]")};
+      const auto bound = ast::int_value(in, target, target.size_type, 3);
+      const auto type = ast::array_of(in, target, element, bound);
+      if (alias) {
+        const auto base = ast::array_of(in, target, ast::builtin(in, kind), bound);
+        check(unit->array_aliases.size() == 1 && in.canonical(unit->array_aliases.front().type) == base,
+              "qualifying a static object leaves the original array alias unchanged");
+      }
+      const std::array sites{text.find(alias ? "a =" : "a[1+2]"), text.find(alias ? "b =" : "b[3]"),
+                             text.find(alias ? "a;" : "a[3]")};
       check(slots.size() == sites.size() && fn.static_locals.size() == sites.size(), text);
       if (slots.size() != sites.size() || fn.static_locals.size() != sites.size()) continue;
       std::set<ast::EntityId> entities;
@@ -2133,6 +2142,20 @@ void static_local_arrays() {
       }
     }
   }
+  constexpr std::string_view strings =
+      R"(typedef unsigned char Key[3]; int f(void) { static const Key key = {"\377x"}; )"
+      R"(static const unsigned char direct[3] = "\377x"; return key[0] + direct[1]; })";
+  const auto source = pp::preprocess(strings, file);
+  const auto parsed = analyze(source.region);
+  check(source.diags.empty() && parsed && parsed->functions.size() == 1 && parsed->functions.front().definition,
+        strings);
+  if (parsed && parsed->functions.size() == 1 && parsed->functions.front().definition) {
+    const auto slots = in.seqs.elements(parsed->functions.front().definition->body.locals);
+    check(slots.size() == 2 && slots[0].type == slots[1].type && slots[0].entity != slots[1].entity &&
+          in.ast.is<ast::StaticVar>(slots[0].decl) && in.ast.is<ast::StaticVar>(slots[1].decl) &&
+          in.ast.get<ast::StaticVar>(slots[0].decl).value == in.ast.get<ast::StaticVar>(slots[1].decl).value,
+          "the alias shares the direct array's typed string image while retaining separate storage");
+  }
   using enum c23::IntReturnBodyProblem;
   const auto reject = [&](std::string_view text, std::string_view marker, c23::IntReturnBodyProblem reason) {
     const auto input = pp::preprocess(text, file);
@@ -2154,7 +2177,10 @@ void static_local_arrays() {
   reject(R"(void f(void) { static signed char a[] = L"x"; })", "L\"", unsupported_local_initializer);
   reject(R"(void f(void) { static const char a[] = "x"; a[0] = 1; })", "[0]", unmodifiable_indexed_target);
   reject("void f(void) { static const int a[2]; a[0] = 1; }", "[0]", unmodifiable_indexed_target);
-  reject("typedef int Row[2]; void f(void) { static Row a; }", "a;", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { static Row a[3]; }", "[3]", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { static Row a = {1,2,3}; }", "3", excess_static_array_initializer_elements);
+  reject("typedef int Row[2]; void f(int n) { static Row a = {n}; }", "n}", nonconstant_static_array_initializer);
+  reject("typedef int Row[2]; void f(void) { static const Row a; a[0] = 1; }", "[0]", unmodifiable_indexed_target);
 
   // Reserve almost the full TU budget without expanding a large initializer.
   const auto available = (ast::u64{1} << 28) - 3 * (target[B::long_long].size + 2 * sizeof(ast::ConstId));
@@ -2164,6 +2190,16 @@ void static_local_arrays() {
   const auto exact = pp::preprocess(near_limit(available), file);
   check(exact.diags.empty() && analyze(exact.region), "charge the image and both dense sequences for implicit zeros");
   reject(near_limit(available + 1), "3]; }", dense_static_array_initializer_too_large);
+
+  // Static aliases charge the same image budget as direct arrays, independently
+  // of the element limit for automatic objects in the same function.
+  const auto alias_limit = [](ast::u64 bytes) {
+    return std::format("static const unsigned char space[{}]; typedef long long Row[3]; "
+                       "void f(void) {{ int scratch[4096]; static Row table; }}", bytes);
+  };
+  const auto full = pp::preprocess(alias_limit(available), file);
+  check(full.diags.empty() && analyze(full.region), "a static alias fits beside a full automatic frame");
+  reject(alias_limit(available + 1), "table", dense_static_array_initializer_too_large);
 
   const auto remaining = (ast::u64{1} << 28) - 3 * (target[B::unsigned_char].size + 2 * sizeof(ast::ConstId));
   const auto inferred = [](ast::u64 bytes) {
@@ -2750,7 +2786,7 @@ void automatic_array_aliases() {
   reject("typedef int Half[2048]; void f(void) { int a[1]; Half b, c = {}; }", "c =", unsupported_local_declarator);
   reject("typedef int Row[2]; void f(void) { Row a[3]; }", "[", unsupported_local_declarator);
   reject("typedef int Row[2]; void f(void) { Row *p; }", "*", unsupported_local_declarator);
-  reject("typedef int Row[2]; void f(void) { static Row a; }", "a;", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { static Row *p; }", "*", unsupported_local_declarator);
   reject("typedef int Row[2]; void f(void) { Row a = {1,2,3}; }", "3", unsupported_local_initializer);
   reject("typedef int Row[2]; void f(void) { Row a = {[2]=3}; }", "2]", array_designator_out_of_bounds);
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
