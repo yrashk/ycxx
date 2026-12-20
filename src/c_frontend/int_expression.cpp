@@ -1295,9 +1295,8 @@ private:
       if (op->precedence == BinaryPrecedence::equality && (lp || rp)) {
         if (!convert_null_operand(*left, *right)) {
           const auto& constant = lp ? *right : *left;
-          if (constant.constant_token)
-            return failure_at(*constant.constant_token, IntExpressionProblem::nonzero_pointer_comparison);
-          return failure_at(lp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
+          return failure_at(constant.constant_token.value_or(lp ? right_at : begin),
+                            IntExpressionProblem::invalid_pointer_equality_operand);
         }
         lp = rp = true;
       }
