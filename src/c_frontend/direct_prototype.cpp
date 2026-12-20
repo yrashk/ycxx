@@ -77,8 +77,9 @@ public:
         if (!parameter.array) continue;
         const auto at = parameter.array->bound_token;
         const auto bound = tokens_[at - first_token_].kind;
-        // Neither omitted nor literal bounds require evaluation on entry.
-        if (bound == Tk::r_square || bound == Tk::int_lit) continue;
+        // The translation unit validates fixed expressions before binding
+        // the function. Variable bounds would require entry evaluation.
+        if (!parameter.array->bound_parameter && bound != Tk::star) continue;
         if (bound == Tk::star)
           return failure(PrototypeProblem::star_array_parameter_definition, at);
         return failure(PrototypeProblem::unsupported_array_parameter_definition, parameter.array->open);
@@ -125,14 +126,12 @@ private:
         return failure(PrototypeProblem::unsupported_array_bound_parameter_type, token(), prior->second.token);
       bound = prior->second.token;
       ++pos_;
-    } else if (kind() == Tk::int_lit) {
-      // The translation unit owns the literal table and target. Keep the
-      // written token in the range for validation before binding the name.
-      ++pos_;
     } else if (kind() == Tk::kw_static || kind() == Tk::kw_volatile || restrict_qualifier(kind())) {
       return failure(PrototypeProblem::unsupported_parameter_declarator, token());
     } else {
-      take(Tk::star);
+      // Keep the whole expression for target-aware constant evaluation.
+      if (!take(Tk::star) && !scan_array_bound(tokens_, pos_))
+        return failure(PrototypeProblem::expected_array_close_bracket, token());
     }
     if (take(Tk::r_square)) return ParameterArray{open, bound_token, bound};
     if (kind() == Tk::eof || kind() == Tk::r_paren || kind() == Tk::comma || kind() == Tk::semi)

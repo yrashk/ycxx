@@ -117,17 +117,24 @@ int main() {
       {Tk::l_square}, {Tk::kw_const}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
   const auto qualified_literal = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 1},
       {Tk::l_square}, {Tk::kw_const}, {Tk::kw_const}, {Tk::int_lit}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
+  const auto qualified_expression = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 1},
+      {Tk::l_square}, {Tk::kw_const}, {Tk::l_paren}, {Tk::int_lit}, {Tk::plus}, {Tk::int_lit}, {Tk::r_paren},
+      {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
   const auto check_bound = [&](const auto& result, u32 bound) {
     check(result && omitted && result->function_type == omitted->function_type && result->parameters.size() == 1,
-          "both qualified definitions retain the pointer signature");
+          "qualified definitions retain the pointer signature");
     if (!result || result->parameters.size() != 1) return;
     const auto& parameter = result->parameters.front();
     check(parameter.array && parameter.array->open == 13 && parameter.array->bound_token == bound &&
           !parameter.array->bound_parameter && parameter.object_type == with_cv(pointer_to(in, int_type), Cv::const_),
-          "locate the closing bracket or written literal immediately after the bracket qualifiers");
+          "locate the closing bracket or first bound token immediately after the bracket qualifiers");
   };
   check_bound(qualified_omitted, 15);
   check_bound(qualified_literal, 16);
+  check_bound(qualified_expression, 15);
+  check(qualified_expression && qualified_expression->parameters.size() == 1 &&
+        qualified_expression->parameters.front().name == 12 && qualified_expression->parameters.front().end == 21 &&
+        qualified_expression->next_token == 22, "a grouped bound ends at its bracket, beyond the inner parenthesis");
 
   const auto pointer_array = parse({{Tk::l_paren}, {Tk::kw_const}, {Tk::kw_char}, {Tk::star},
       {Tk::kw_const}, {Tk::identifier, 0, 4}, {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});

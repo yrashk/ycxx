@@ -48,4 +48,7 @@ bool pointer_declarator(ast::Interners& in, ast::QualType& type,
 std::optional<ast::u32> object_name(ast::Interners& in, ast::QualType& type,
                                      std::span<const lex::Tok> tokens, ast::u32& pos);
 
+// Stop on the matching ] or the first enclosing declaration boundary.
+bool scan_array_bound(std::span<const lex::Tok> tokens, ast::u32& pos);
+
 }  // namespace ycxx::c23
