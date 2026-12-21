@@ -5462,11 +5462,14 @@ void pointer_array_typedefs() {
   check(erased_input.diags.empty() && analyze(erased_input.region), erased);
 
   // Adjustment reserves one level, including any stars hidden in P.
-  const auto stars = std::string(127, '*');
   for (const bool block : {false, true}) {
-    const auto source = [&](unsigned count) {
-      const auto alias = "typedef int *P; typedef P " + stars.substr(0, count) + "Table[1];";
-      return block ? "void f(void) { " + alias + " Table local; }" : alias + " int f(Table);";
+    const auto source = [block](unsigned count) {
+      std::string result;
+      if (block) result += "void f(void) { ";
+      result += "typedef int *P; typedef P ";
+      result.append(count, '*');
+      result += block ? "Table[1]; Table local; }" : "Table[1]; int f(Table);";
+      return result;
     };
     const auto limit = pp::preprocess(source(126), file);
     check(limit.diags.empty() && analyze(limit.region), "127 pointer levels leave room for decay");
