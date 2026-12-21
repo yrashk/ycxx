@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1119 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 541 rejection and 504 execution) and 146
+The [standalone runner][#3502] discovers 1127 C23 cases under `tests/own/c23`
+(13 preprocessing, 64 acceptance, 545 rejection and 505 execution) and 148
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1117 distinct fixtures to 101 clause entries. These include
-1115 standalone C cases and two multi-source directories,
+The inventory maps 1125 distinct fixtures to 102 clause entries. These include
+1123 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -110,6 +110,17 @@ compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+The [structure typedef fixtures](../tests/own/c23/record-typedef) declare
+tagless structures with integer and floating members. Separate structures
+reuse member names, including a visible typedef name. One program includes
+`<stddef.h>` before and after a structure typedef and checks `NULL`.
+These cases leave structure layout and member access untested. Rejections
+cover a repeated member, distinct structures given the same typedef name
+and collisions with an object or scalar typedef. C++ controls check a
+typedef for an unnamed class and a duplicate member (N3096 §§6.2.3, 6.7,
+6.7.2, 6.7.2.1, 6.7.2.3, 6.7.8, 6.10.2 and 7.21, N3220 §§6.2.3, 6.7.1,
+6.7.3.1–2, 6.7.3.4, 6.7.9 and 6.10.3, C++ [dcl.typedef] and [class.mem]).
 
 The [array typedef lists](../tests/own/c23/array-alias-lists) mix scalar,
 pointer and fixed array names at file and block scope. Later bounds can

@@ -465,6 +465,9 @@ tests = [
   "extern-pointer-array/typedef.reject.c",
   "pointer-typedefs/parameter.reject.c",
   "pointer-typedefs/shadow.run.c",
+  "record-typedef/member.reject.c",
+  "record-typedef/object.reject.c",
+  "record-typedef/spaces.accept.c",
   "typedef-chain/alias-after-function.reject.c",
   "typedef-chain/function-conflict.reject.c",
 ]
@@ -2517,6 +2520,10 @@ tests = [
   "pointer-typedefs/file-conflict.reject.c",
   "pointer-typedefs/parameter.reject.c",
   "pointer-typedefs/repeat.accept.c",
+  "record-typedef/alias.reject.c",
+  "record-typedef/distinct.reject.c",
+  "record-typedef/member.reject.c",
+  "record-typedef/object.reject.c",
   "typed-objects/bool-byte.reject.c",
   "typed-objects/changed-signedness.reject.c",
   "typed-objects/distinct-ranks.reject.c",
@@ -2569,6 +2576,8 @@ tests = [
   "expressions/sizeof/incompatible-specifiers.reject.c",
   "expressions/sizeof/integer-names.run.c",
   "narrow-locals/unsigned-bool.reject.c",
+  "record-typedef/builtin.accept.c",
+  "record-typedef/natural.accept.c",
   "typedef-casts/rank.reject.c",
   "typedef-casts/signedness.reject.c",
   "typedef-chain/hidden-parameter-type.reject.c",
@@ -2582,6 +2591,12 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "record-typedef/builtin.accept.c",
+  "record-typedef/distinct.reject.c",
+  "record-typedef/header.run.c",
+  "record-typedef/member.reject.c",
+  "record-typedef/natural.accept.c",
+  "record-typedef/spaces.accept.c",
   "variably-modified/vm-record-member.reject.c",
 ]
 
@@ -2597,6 +2612,9 @@ id = "6.7.3.4"
 title = "Tags"
 scope = "leaf"
 owner = 3420
+tests = [
+  "record-typedef/distinct.reject.c",
+]
 
 [[clauses]]
 id = "6.7.3.5"
@@ -3080,6 +3098,13 @@ tests = [
   "pointer-typedefs/qualified.run.c",
   "pointer-typedefs/repeat.accept.c",
   "pointer-typedefs/shadow.run.c",
+  "record-typedef/alias.reject.c",
+  "record-typedef/builtin.accept.c",
+  "record-typedef/distinct.reject.c",
+  "record-typedef/header.run.c",
+  "record-typedef/natural.accept.c",
+  "record-typedef/object.reject.c",
+  "record-typedef/spaces.accept.c",
   "sizeof-alias/earlier-chain.run.c",
   "sizeof-alias/inherited-qualification.run.c",
   "sizeof-arrays/aliases.run.c",
@@ -4012,6 +4037,7 @@ owner = 3418
 tags = ["implementation-defined", "library-provider"]
 tests = [
   "preprocess/phase2/space-before-newline.pp.c",
+  "record-typedef/header.run.c",
 ]
 
 [[clauses]]

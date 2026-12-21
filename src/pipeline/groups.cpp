@@ -621,21 +621,47 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     return out;
   }
   out.static_assertions = std::move(analyzed->static_assertions);
-  for (const auto& alias : analyzed->array_aliases) {
-    const auto* item = item_at(alias.first_token);
-    if (!item) {
-      error(alias.first_token, "C array typedef could not be mapped to its source item");
-      return out;
+  const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {
+    if (const auto* item = item_at(token)) return ast::Loc{item_id(*item), token - item->begin};
+    error(token, "C declaration could not be mapped to its source item");
+    return std::nullopt;
+  };
+  const auto declare_at = [&](EntityId entity, std::uint32_t token) {
+    const auto at = anchor(token);
+    if (at) out.declared.emplace_back(entity, *at);
+    return at.has_value();
+  };
+  // Publish types at their source positions among objects and functions.
+  // Fields and layout belong to this revision, not the nominal entity.
+  auto alias = analyzed->array_aliases.begin();
+  auto record = analyzed->records.begin();
+  const auto publish_arrays_before = [&](std::uint32_t end) {
+    while (alias != analyzed->array_aliases.end() && alias->first_token < end) {
+      if (!declare_at(alias->entity, alias->first_token)) return false;
+      ++alias;
     }
-    out.declared.emplace_back(alias.entity, ast::Loc{item_id(*item), alias.first_token - item->begin});
-  }
+    return true;
+  };
+  const auto publish_types_before = [&](std::uint32_t end) {
+    while (record != analyzed->records.end() && record->struct_token < end) {
+      if (!publish_arrays_before(record->struct_token)) return false;
+      ClassShape shape;
+      shape.entity = in.types.get<ast::TClass>(record->type).entity;
+      if (!declare_at(shape.entity, record->struct_token)) return false;
+      for (const auto& member : record->members) {
+        if (!declare_at(member.entity, member.name_token)) return false;
+        shape.fields.push_back(member.type);
+        shape.field_names.push_back(member.name);
+      }
+      if (!declare_at(record->alias, record->name_token)) return false;
+      out.shapes.classes.push_back(std::move(shape));
+      ++record;
+    }
+    return publish_arrays_before(end);
+  };
   std::vector<std::pair<std::uint32_t, Variable>> object_definitions;
   const auto publish_int_object = [&](const c23::FileScopeIntObject& object) {
-    const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {
-      if (const auto* item = item_at(token)) return ast::Loc{item_id(*item), token - item->begin};
-      error(token, "C object declaration could not be mapped to its source item");
-      return std::nullopt;
-    };
+    if (!publish_types_before(object.first_token)) return false;
     // An explicit initializer overrides end-of-TU zero initialization.
     const auto definition_token = object.initializer ? std::optional{object.initializer->definition_token}
                                                      : object.first_tentative;
@@ -668,6 +694,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   for (const auto& function : analyzed->functions) {
     while (object != analyzed->objects.end() && object->first_token < function.begin)
       if (!publish_int_object(*object++)) return out;
+    if (!publish_types_before(function.begin)) return out;
     const auto& declaration = function.declaration;
     const auto* item = item_at(function.begin);
     if (!item || item->begin != function.begin || item->end != function.end) {
@@ -710,6 +737,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   }
   for (; object != analyzed->objects.end(); ++object)
     if (!publish_int_object(*object)) return out;
+  if (!publish_types_before(region.tokens.size())) return out;
   // A declaration-only extern does not set native definition order.
   std::ranges::sort(object_definitions, {}, &std::pair<std::uint32_t, Variable>::first);
   out.unit.variables.reserve(out.unit.variables.size() + object_definitions.size());
