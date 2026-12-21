@@ -285,7 +285,7 @@ private:
   Tk kind() const { return pos_ == end_ ? Tk::eof : region_.tokens[pos_].kind; }
   // N3096 §§6.3.2.2, 6.5.15, 6.5.17. Permission applies to the whole
   // operand only. Never propagate it into an argument or a binary RHS.
-  enum class VoidEnd { comma, group, middle, operand };
+  enum class VoidEnd { comma, group, middle, operand, sizeof_operand };
   struct VoidContext {
     u32 start;
     VoidEnd end;
@@ -307,6 +307,9 @@ private:
     if (!void_context_ || void_context_->start != start) return false;
     if (kind() == Tk::comma) return true;
     switch (void_context_->end) {
+      // N3096 §6.5.3.4. Let sizeof diagnose the incomplete operand
+      // after parsing its type, regardless of the following operator.
+      case VoidEnd::sizeof_operand: return kind() != Tk::l_square && !step(kind());
       case VoidEnd::comma: return false;
       case VoidEnd::group: return kind() == Tk::r_paren;
       case VoidEnd::middle: return kind() == Tk::colon;
@@ -1151,7 +1154,9 @@ private:
     const auto primary_operand = [&] {
       return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs) : postfix(depth);
     };
-    auto operand = void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
+    const bool measured = at != begin && region_.tokens[at - 1].kind == Tk::kw_sizeof;
+    auto operand = measured ? with_void(VoidEnd::sizeof_operand, primary_operand)
+                 : void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
     unevaluated_ = saved;
     address_name_ = saved_name;
     if (!operand && operand.error().token == at && addressing &&
