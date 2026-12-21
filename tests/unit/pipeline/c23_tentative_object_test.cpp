@@ -2097,9 +2097,9 @@ void nested_record_edits(const ast::Target& target) {
   edit("#define BASE int\n#define PICK Missing\n");
   const auto& bad = warm.get<pl::TuFront>(tu);
   check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
-        bad.messages.front().where.ends_with("use.c:4:43") && warm.get<Probe>(tu).empty() &&
+        bad.messages.front().where.ends_with("use.c:4:31") && warm.get<Probe>(tu).empty() &&
         !warm.get<pl::Tu>({tu}).object,
-        "the missing tag reports its member name and withdraws the stale shape and object");
+        "the missing tag reports its struct specifier and withdraws the stale shape and object");
   edit(initial);
   check(original && inspect(warm, tu, 0, small) == original && cold(initial, 0, small) == original,
         "repair restores the original nominal member type, identities and layout");

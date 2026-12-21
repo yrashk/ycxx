@@ -6451,10 +6451,12 @@ void record_definitions() {
   reject("typedef int Row[2]; struct Mark { Row values; };", "Row values", unsupported_record_member);
   // N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3 (#3530). The ordinary
   // typedef cannot complete a structure tag, nor can a later definition.
-  reject("typedef int Item; struct Box { struct Item value; };", "value", incomplete_record_member);
-  reject("struct Box { struct Box self; };", "self", incomplete_record_member);
+  reject("typedef int Item; struct Box { struct Item value; };", "struct Item", incomplete_record_member);
+  reject("struct Box { struct Box self; };", "struct Box self", incomplete_record_member);
   reject("struct Box { const struct Late value; }; struct Late { int x; };",
-         "value", incomplete_record_member);
+         "struct Late value", incomplete_record_member);
+  reject("struct Box { int x; }; struct Box { struct Box self; };",
+         "Box {", incompatible_struct_definition, true);
   reject("struct Box { struct Inner { int x; } value; };", "struct Inner", unsupported_record_member);
   reject("struct Item { int x; }; struct Box { struct Item *value; };", "*", unsupported_member_declarator);
   reject("struct Item { int x; }; struct Box { struct Item value[2]; };", "[", unsupported_member_declarator);

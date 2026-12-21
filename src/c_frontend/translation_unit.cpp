@@ -653,7 +653,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
         const auto prior = file_tags.find(tag);
         if (prior == file_tags.end())
-          return failure(pos, incomplete_record_member);
+          return failure(keyword_at, incomplete_record_member);
         member_type = in.qualified(result.records[prior->second.index].type, specs.qualifiers());
         placement = prior->second.placement;
       } else {
