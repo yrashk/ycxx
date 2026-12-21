@@ -16,8 +16,10 @@ ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk
 // N3096 §6.7.10. An elided row consumes just its own elements.
 // Leave its final comma or the enclosing closing brace to the parent.
 // An explicit list can still designate an earlier slot at capacity.
-constexpr bool array_list_end(lex::Tk token, bool braced, ast::u64 next, ast::u64 bound) {
-  return token == lex::Tk::r_brace || (!braced && next == bound);
+// A designator belongs to the nearest explicitly braced list.
+constexpr bool array_list_end(lex::Tk token, lex::Tk following, bool braced, ast::u64 next, ast::u64 bound) {
+  return token == lex::Tk::r_brace ||
+         (!braced && (next == bound || (token == lex::Tk::comma && following == lex::Tk::l_square)));
 }
 
 struct ScalarInitializerRange {
