@@ -702,7 +702,10 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     if (!publish_types_before(function.begin)) return out;
     const auto& declaration = function.declaration;
     const auto* item = item_at(function.begin);
-    if (!item || item->begin != function.begin || item->end != function.end) {
+    // N3096 §6.7. A prototype can share its item with other
+    // declarators. A definition still occupies the entire item.
+    if (!item || item->end < function.end ||
+        (function.definition && (item->begin != function.begin || item->end != function.end))) {
       error(function.begin, "C declaration could not be mapped to its source item");
       return out;
     }

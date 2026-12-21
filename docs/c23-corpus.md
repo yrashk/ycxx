@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1241 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 597 rejection and 566 execution) and 170
+The [standalone runner][#3502] discovers 1251 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 603 rejection and 570 execution) and 172
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1239 distinct fixtures to 102 clause entries. These include
-1237 standalone C cases and two multi-source directories,
+The inventory maps 1249 distinct fixtures to 102 clause entries. These include
+1247 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -253,6 +253,15 @@ Rejections cover objects, hosted `main`, incompatible declarations and
 a missing definition even when the call is unreachable. C++ controls check
 inline variables and hosted `main` (N3096 §§6.2.2, 6.7, 6.7.4 and 6.9,
 N3220 §§6.2.2, 6.7.1, 6.7.5 and 6.9.1, C++ [dcl.inline] and [basic.start.main]).
+
+The [prototype list fixtures](../tests/own/c23/prototype-list) combine
+direct function prototypes with scalar objects, check pointer and integer
+results and reuse a typedef after a parameter temporarily hides it.
+Rejections cover object and function name conflicts, incompatible
+prototypes, duplicate parameters, a trailing comma and a function body
+after a list. C++ controls check mixed declarators and a name conflict
+(N3096 §§6.2.1, 6.7, 6.7.6.3 and 6.9.1–2, N3220 §§6.2.1, 6.7.1,
+6.7.7.4 and 6.9.2–3, C++ [dcl.decl], [dcl.fct] and [basic.scope.scope]).
 
 The [unnamed parameter fixtures](../tests/own/c23/unnamed-params) check
 argument side effects and the scope of names in a prior prototype. A C++
