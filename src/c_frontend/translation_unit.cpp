@@ -449,7 +449,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   const auto static_array_list = [&](this auto&& parse, FileScopeIntObject& object, u32 name_token, u32& next,
                                      ast::QualType type, bool nested) -> std::expected<ast::ConstId, TranslationUnitError> {
-    if (kind(next) != l_brace) return failure(next, unsupported_static_const_array_initializer);
+    const bool braced = kind(next) == l_brace;
+    if (!braced && !nested) return failure(next, unsupported_static_const_array_initializer);
     const auto open = next;
     const auto array = types.rec(type);
     const bool rows = types.is_array(array.inner);
@@ -462,8 +463,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // element even when the preceding position was the last one.
     const auto count = object.first_bound ? array.bound : 0;
     u32 cursor = 0;
-    ++next;
-    while (kind(next) != r_brace) {
+    if (braced) ++next;
+    while (!array_list_end(kind(next), braced, cursor, count)) {
+      if (cursor) {
+        if (kind(next) != comma) return failure(next, expected_array_initializer_separator);
+        ++next;
+        if (kind(next) == r_brace) break;
+      }
       const bool designated = kind(next) == l_square;
       if (designated && (nested || rows)) return failure(next, unsupported_static_const_array_initializer);
       if (rows) {
@@ -472,8 +478,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!row) return std::unexpected(row.error());
         elements.push_back(*row);
         ++cursor;
-        if (kind(next) == comma) ++next;
-        else if (kind(next) != r_brace) return failure(next, expected_array_initializer_separator);
         continue;
       }
       const auto index_at = designated ? next + 1 : open;
@@ -516,9 +520,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto value = file_scalar(element, *range, true);
       if (!value) return std::unexpected(value.error());
       elements[cursor++] = *value;
-      if (after == comma) ++next;
     }
-    ++next;
+    if (braced) ++next;
     if (!nested) {
       if (!declarator_end(next)) return failure(next, expected_array_initializer_end);
       infer_extent(object, name_token, elements.size());

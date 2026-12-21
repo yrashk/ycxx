@@ -325,8 +325,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            (kind(at) == identifier && object_alias(at));
   };
   u32 remaining_elements = max_array_elements;
-  // A single token can generate a literal node per decoded byte.
-  auto remaining_string_nodes = ast::max_node_index - 8 * tokens.size();
+  // Charge decoded string bytes and implicit rows without brace tokens
+  // separately from the per-token allowance.
+  auto remaining_expansion_nodes = ast::max_node_index - 8 * tokens.size();
   struct Initializer {
     ast::QualType type;
     ast::NodeId node = ast::NodeId::none;
@@ -518,7 +519,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       auto count = u32(shape.bound);
       const bool rows = ast::is_array(in, element);
       if (nested && stack::deep()) return failure(statement_nesting_too_deep, pos);
-      if (nested && kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
       // N3096 §§6.7.10/12, 6.3.1.3. Convert as for assignment to the
       // unqualified value type (including modulo conversion to unsigned
       // char). Keep qualifiers on the array element through decay and reads.
@@ -529,7 +529,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
         if (is_static) {
           if (!count) type = local.type = types.array(element, constants.size());
-          ++pos;  // Closing brace of a checked list.
+          if (braced) ++pos;
           return static_image(type, constants);
         }
         if (!count) {
@@ -539,8 +539,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         }
         if (!nested) remaining_elements -= scalar_count ? scalar_count : count;
         elements.resize(count);
-        if (std::ranges::find(elements, ast::Child{}) != elements.end()) {
-          const auto zero = builder.add(ast::ValueInit{{value_type, ast::ValueCategory::prvalue, 0}}, 1);
+        const bool partial = std::ranges::find(elements, ast::Child{}) != elements.end();
+        const bool elided = nested && !braced;
+        if (elided) {
+          const auto nodes = 1u + unsigned(partial);
+          if (nodes > remaining_expansion_nodes) return failure(body_too_large, init);
+          remaining_expansion_nodes -= nodes;
+        }
+        if (partial) {
+          // A borrowed closing delimiter lies just outside the row.
+          const auto zero = builder.add(ast::ValueInit{{value_type, ast::ValueCategory::prvalue, 0}}, elided ? 0 : 1);
           std::ranges::replace(elements, ast::Child{}, ast::Child{zero, tail_at});
         }
         if (braced) {
@@ -562,12 +570,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto string_end = ordinary_string_end(region, begin + pos);
       const auto after = string_end ? kind(*string_end - begin) : eof;
       if (kind(pos) == string_lit && !ast::is_pointer(in, element) &&
-          (!string_end || is_static || !braced || (character && (after == r_brace || after == comma)))) {
+          (!string_end || is_static || (!braced && !nested) ||
+           (character && (after == r_brace || after == comma)))) {
         // N3096 §6.7.10. Initialize independent elements from the decoded
         // run, including embedded zeros. An exact fit omits only the final
         // null, unlike C++ [dcl.init.string].
         const auto start = pos;
-        if (!character || !string_end) return failure(unsupported_local_initializer, pos);
+        if (!character || !string_end || (nested && !braced)) return failure(unsupported_local_initializer, pos);
         const auto& units = region.literal(tokens[pos]).units;
         const auto length = units.size();
         if (!count && is_static) {
@@ -592,8 +601,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           }
           return Initializer{.type = type, .constant = static_string_array(in, target, type, units)};
         }
-        if (*copied > remaining_string_nodes) return failure(body_too_large, start);
-        remaining_string_nodes -= *copied;
+        if (*copied > remaining_expansion_nodes) return failure(body_too_large, start);
+        remaining_expansion_nodes -= *copied;
         const auto append = [&](u32 unit) {
           const auto byte = sema::integer_literal_node(in, target, *destination, unit);
           elements.push_back({builder.add(byte, pos - start), start - init});
@@ -603,7 +612,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (braced && kind(pos) == comma) ++pos;
         return finish(start - init);
       }
-      if (!braced) return failure(is_static ? expected_static_array_initializer : unsupported_local_initializer, pos);
+      if (!braced && !nested)
+        return failure(is_static ? expected_static_array_initializer : unsupported_local_initializer, pos);
       // The next positional clause follows the most recent designator,
       // even when it moves backwards. Keep the high-water mark separately
       // in elements.size() for arrays of unknown bound (N3096 §6.7.10).
@@ -659,7 +669,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             elements[next++] = {value->node, value->at - init};
           }
         }
-        if (kind(pos) == r_brace) break;
+        if (array_list_end(kind(pos), braced, next, count)) break;
         if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
         ++pos;
       }
