@@ -2283,7 +2283,6 @@ void grouped_object_declarators() {
            std::pair{"int ((broken);", unsupported_declarator},
            std::pair{"int (fn)(void);", unsupported_declarator},
            std::pair{"int ((array[2]));", unsupported_declarator},
-           std::pair{"int ((*ptr))[2];", unsupported_declarator},
            std::pair{"typedef int ((*Ptr))[2];", unsupported_typedef_declarator},
            std::pair{"typedef int (Row[2]);", unsupported_typedef_declarator}}) {
     const auto bad = pp::preprocess(source, file);
@@ -4237,6 +4236,43 @@ void fixed_file_matrices() {
          "int bare[3][2], blank[3][2] = {}; extern int bare[3][2], blank[3][2]; "
          "int cube[2][3][2] = {{{{1,}, {}}, {{2}, 3}}, {}};", ast::Linkage::external);
 
+  // N3096 §§6.3.2.1, 6.6 and 6.7.6.1–2. The suffix belongs
+  // to the pointee, so the object itself has no array bound.
+  constexpr std::string_view pointers =
+      "typedef int Row[2]; int a[2][2]; extern int (*p)[1+1]; int (*p)[2] = a; "
+      "static int (*const second)[2] = &a[1]; extern int (*const second)[2]; "
+      "const int (*view)[2] = a; int (*whole)[2][2] = &a; "
+      "int ((*ptr))[2]; extern Row *ptr; Row *alias = a; "
+      "extern int (*imported)[2]; int read(void) { return p[1][0]; }";
+  const auto tokens = pp::preprocess(pointers, file);
+  const auto declarations = analyze(tokens.region);
+  check(tokens.diags.empty() && declarations && declarations->objects.size() == 8 &&
+        declarations->functions.size() == 1 && declarations->functions.front().definition, pointers);
+  if (declarations && declarations->objects.size() == 8) {
+    const auto& objects = declarations->objects;
+    const auto two = ast::int_value(in, target, target.size_type, 2);
+    const auto row = ast::array_of(in, target, ast::builtin(in, B::int_), two);
+    const auto pointer = ast::pointer_to(in, row);
+    const auto view = ast::pointer_to(in, ast::array_of(in, target, ast::builtin(in, B::int_, ast::Cv::const_), two));
+    const auto matrix = ast::array_of(in, target, row, two);
+    const auto base = in.intern_value(ast::VEntity{objects[0].entity});
+    const auto direct = in.intern_value(ast::VLvalue{base, in.intern_seq(std::span<const ast::u32>{}), 0});
+    constexpr std::array<ast::u32, 1> index{1};
+    const auto second = in.intern_value(ast::VLvalue{base, in.intern_seq(std::span<const ast::u32>(index)), 8});
+    check(objects[0].type == matrix && tokens.region.site(objects[1].first_token).offset == pointers.find("p)[1") &&
+          objects[1].initializer &&
+          tokens.region.site(objects[1].initializer->definition_token).offset == pointers.find("p)[2] ="), pointers);
+    const std::array types{pointer, ast::with_cv(pointer, ast::Cv::const_), view, ast::pointer_to(in, matrix),
+                           pointer, pointer, pointer};
+    for (unsigned i = 1; i < objects.size(); ++i) {
+      const auto& object = objects[i];
+      check(in.canonical(object.type) == types[i - 1] && !object.first_bound &&
+            object.linkage == (i == 2 ? ast::Linkage::internal : ast::Linkage::external) &&
+            object.first_tentative.has_value() == (i == 5) && object.initializer.has_value() == (i != 5 && i != 7) &&
+            (!object.initializer || object.initializer->value == (i == 2 ? second : direct)), pointers);
+    }
+  }
+
   constexpr std::string_view tentative = "int m[2][3]; extern int m[2][3]; extern int imported[2][3];";
   const auto source = pp::preprocess(tentative, file);
   const auto parsed = analyze(source.region);
@@ -4257,6 +4293,15 @@ void fixed_file_matrices() {
           result.error().previous.has_value() == conflict &&
           (!conflict || bad.region.site(result.error().previous->offset).offset == code.find("rows")), code);
   };
+  reject("extern int (*rows)[2]; int (*rows)[3];", "rows)[3]", incompatible_object_type, true);
+  reject("int (*rows)[2]; extern const int (*rows)[1+1];", "rows)[1+", incompatible_object_type, true);
+  reject("int *rows[2]; int (*rows)[2];", "rows)[2]", incompatible_object_type, true);
+  reject("int a[2][3]; int (*p)[2] = a;", "a;", unsupported_object_initializer);
+  reject("const int a[2][2]; int (*p)[2] = a;", "a;", unsupported_object_initializer);
+  reject("int (*p)[];", "[]", unsupported_object_array_bound);
+  reject("extern int (*p)[2][0];", "0", invalid_object_array_bound);
+  reject("int (*p)[2 - 2];", "2 -", invalid_object_array_bound);
+  reject("int (*p)[missing];", "missing", unsupported_object_array_bound);
   reject("static int rows[2][3]; extern int rows[3][2];", "rows[3]", incompatible_object_type, true);
   reject("static int rows[2][3]; static int rows[2][4];", "rows[2][4]", incompatible_object_type, true);
   reject("static int m[2][1 - 1];", "1 -", invalid_object_array_bound);
@@ -4294,6 +4339,8 @@ void fixed_file_matrices() {
   reject(reserve(available + 1), "{", dense_array_initializer_too_large);
   constexpr std::string_view compact =
       "static const int m[8192][8192]; static const int m[8192][8192] = {}; extern const int m[8192][8192];";
+  const auto descriptor = pp::preprocess(std::string(compact) + " const int (*large)[8192][8192] = &m;", file);
+  check(descriptor.diags.empty() && analyze(descriptor.region), "the row pointer reserves no second matrix image");
   const auto full = pp::preprocess(compact, file);
   const auto result = analyze(full.region);
   check(full.diags.empty() && result && result->objects.size() == 1 && result->objects.front().initializer &&
