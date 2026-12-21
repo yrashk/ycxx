@@ -594,7 +594,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // in elements.size() for arrays of unknown bound (N3096 §6.7.10).
       u32 next = 0;
       while (kind(pos) != r_brace) {
-        if (is_static && (nested || rows) && kind(pos) == l_square)
+        if ((nested || rows) && kind(pos) == l_square)
           return failure(unsupported_local_initializer, pos);
         const bool designated = !nested && !rows && kind(pos) == l_square;
         const auto index_at = pos + unsigned(designated);
