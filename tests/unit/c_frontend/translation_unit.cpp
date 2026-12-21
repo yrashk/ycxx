@@ -4113,6 +4113,103 @@ void automatic_array_designators() {
   reject("int a[2]; int b[] = { [4094] = 7 };", "4094", unsupported_local_declarator);
 }
 
+// N3096 §§6.3.2.1, 6.5.3.2 and 6.7.3. Address-of keeps the
+// selected array object and its qualification through transparent grouping.
+void fixed_array_addresses() {
+  using B = ast::Builtin;
+  using K = ast::ConversionKind;
+  const auto& target = ast::x86_64_linux;
+  constexpr auto file = "/c23-unit/array-address.c";
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  const auto integer = ast::builtin(in, B::int_);
+  const auto three = ast::int_value(in, target, target.size_type, 3);
+  const auto row = ast::array_of(in, target, integer, three);
+  const auto frozen = ast::array_of(in, target, ast::with_cv(integer, ast::Cv::const_), three);
+  const auto common = ast::pointer_to(in, frozen);
+  constexpr std::string_view text =
+      "int f(int n) { int a[3]; const int b[3] = {}; "
+      "const void *p = n ? &_Generic(n++, int: (a)) : &((b)); return &b == &a; }";
+  const auto input = pp::preprocess(session, text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+  if (unit && unit->functions.size() == 1 && unit->functions.front().definition) {
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 4 && slots[1].type == row && slots[2].type == frozen, text);
+    if (slots.size() == 4) {
+      const auto init = in.ast.get<ast::LocalVar>(slots[3].decl).init;
+      const auto erased = in.ast.get<ast::ImplicitConversion>(init.id);
+      const auto choice = in.ast.get<ast::Conditional>(erased.operand.id);
+      const auto adjusted = in.ast.get<ast::ImplicitConversion>(choice.then_.id);
+      const auto address = in.ast.get<ast::Unary>(adjusted.operand.id);
+      const auto selected = in.ast.get<ast::Paren>(address.operand.id);
+      const auto grouped = in.ast.get<ast::Paren>(selected.operand.id);
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto start = fn.begin + stmts[2].at + init.at + choice.then_.at + address.operand.at;
+      check(erased.conversion == K::pointer && erased.info.type ==
+            ast::pointer_to(in, ast::builtin(in, B::void_, ast::Cv::const_)) &&
+            choice.info.type == common && adjusted.conversion == K::qualification && adjusted.info.type == common &&
+            address.op == ast::UnaryOp::address_of && address.info.type == ast::pointer_to(in, row) &&
+            selected.form == ast::GroupingForm::generic_selection && selected.info.type == row &&
+            selected.info.category == ast::ValueCategory::lvalue && grouped.info.type == row &&
+            in.ast.get<ast::LocalRef>(grouped.operand.id).local == 1 &&
+            input.region.site(start).offset == text.find("_Generic") &&
+            input.region.site(start + selected.operand.at).offset == text.find("(a)"), text);
+      const auto rhs = in.ast.get<ast::Unary>(choice.else_.id);
+      check(rhs.op == ast::UnaryOp::address_of && rhs.info.type == common &&
+            in.ast.get<ast::Paren>(rhs.operand.id).info.type == frozen, text);
+      const auto result = in.ast.get<ast::ImplicitConversion>(returned_expression(in, fn));
+      const auto equal = in.ast.get<ast::Binary>(result.operand.id);
+      const auto qualify = in.ast.get<ast::ImplicitConversion>(equal.rhs.id);
+      check(result.info.type == integer && equal.op == ast::BinaryOp::eq &&
+            in.ast.get<ast::Unary>(equal.lhs.id).info.type == common &&
+            qualify.conversion == K::qualification && qualify.info.type == common, text);
+    }
+  }
+
+  constexpr std::string_view stride = "long f(int i) { int m[2][3]; return &m[i++] - m; }";
+  const auto rows = pp::preprocess(session, stride, file);
+  const auto body = analyze(rows.region);
+  check(rows.diags.empty() && body && body->functions.size() == 1 && body->functions.front().definition, stride);
+  if (body && body->functions.size() == 1 && body->functions.front().definition) {
+    const auto& fn = *body->functions.front().definition;
+    const auto diff = in.ast.get<ast::Binary>(returned_expression(in, fn));
+    const auto address = in.ast.get<ast::Unary>(diff.lhs.id);
+    const auto element = in.ast.get<ast::Unary>(address.operand.id);
+    const auto add = in.ast.get<ast::Binary>(element.operand.id);
+    const auto step = in.ast.get<ast::Unary>(add.rhs.id);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    const auto start = fn.begin + stmts.back().at + 1 + address.operand.at + element.operand.at + add.rhs.at;
+    check(diff.op == ast::BinaryOp::sub && diff.info.type == ast::builtin(in, target.ptrdiff_type) &&
+          address.op == ast::UnaryOp::address_of && address.info.type == ast::pointer_to(in, row) &&
+          element.op == ast::UnaryOp::deref && element.info.type == row && add.info.type == address.info.type &&
+          step.op == ast::UnaryOp::post_inc && in.ast.get<ast::LocalRef>(step.operand.id).local == 0 &&
+          rows.region.site(start).offset == stride.find("i++"), stride);
+  }
+
+  constexpr std::string_view storage = "int a[3]; static void *p = &a + 1;";
+  const auto tokens = pp::preprocess(session, storage, file);
+  const auto objects = analyze(tokens.region);
+  check(tokens.diags.empty() && objects && objects->objects.size() == 2, storage);
+  if (objects && objects->objects.size() == 2) {
+    const auto base = in.intern_value(ast::VEntity{objects->objects.front().entity});
+    const auto empty = in.intern_seq(std::span<const ast::u32>{});
+    const auto& p = objects->objects.back();
+    check(p.initializer && p.initializer->value == in.intern_value(ast::VLvalue{base, empty, 12}),
+          "one past the whole array uses the array stride without selecting an element");
+  }
+}
+
 // N3096 §§6.3.2.1, 6.5.2.1, 6.5.3.4, 6.7.6.2 and 6.7.10.
 // Each subscript decays just its own array and designates one element.
 void automatic_matrix_objects() {
@@ -5590,6 +5687,7 @@ int main() {
   static_table_initializers();
   static_array_designators();
   automatic_array_designators();
+  fixed_array_addresses();
   automatic_matrix_objects();
   computed_automatic_array_bounds();
   automatic_array_aliases();
@@ -6155,6 +6253,8 @@ int main() {
              SizeCase{"unsigned long f(void) { unsigned char b=0; return sizeof(b=511); }", 1, 6},
              SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof (1, a); }", 8, 6},
              SizeCase{"unsigned long f(void) { int a[3] = {1}; return sizeof ((a)); }", 12, 6},
+             SizeCase{"unsigned long f(void) { int a[3]; return sizeof *(&a); }", 12, 6},
+             SizeCase{"unsigned long f(void) { int a[3]; return sizeof *(&((a))); }", 12, 10},
              SizeCase{"unsigned long f(int a[]) { return sizeof a; }", 8, 2},
              SizeCase{"unsigned long f(const int *p) { return sizeof *p; }", 4, 3},
              SizeCase{"unsigned long f(const bool *p) { return sizeof p[1]; }", 1, 5},
@@ -7441,8 +7541,23 @@ int main() {
         [&](auto error) { return has_return_problem(error, problem); });
   }
   reject.operator()<c23::IntReturnBodyError>(
-      "int consume(int *); int f(void) { int values[] = {1}; return consume(&values); }", "values", {}, [](auto error) {
-    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
+      "int consume(int *); int f(void) { int values[] = {1}; return consume(&values); }", "&", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int take(void *); int f(void) { const int a[3] = {}; return take(&a); }", "&", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  });
+  for (const auto source : {
+           "int take(void *); int f(int n) { int a[3]; const int b[3] = {}; return take(n ? &a : &b); }",
+           "int take(void *); int f(int n) { int a[3]; const int b[3] = {}; return take(n ? &b : &a); }"}) {
+    reject.operator()<c23::IntReturnBodyError>(source, "n", {}, [](auto error) {
+      return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int n) { int a[2], b[3]; return (n ? &a : &b) != 0; }", "?", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::invalid_pointer_conditional);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int consume(int *); int f(void) { int values[] = {1}; return consume(values + values); }",

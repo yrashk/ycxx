@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1061 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 516 rejection and 471 execution) and 134
+The [standalone runner][#3502] discovers 1071 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 520 rejection and 477 execution) and 136
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1059 distinct fixtures to 100 clause entries. These include
-1057 standalone C cases and two multi-source directories,
+The inventory maps 1069 distinct fixtures to 100 clause entries. These include
+1067 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -428,6 +428,18 @@ with function and typedef names. C++ controls check size and qualification
 (N3096 §§6.2.2–3, 6.2.7, 6.3.2.1, 6.5.3.4, 6.7, 6.7.6.1–2 and 6.9.2,
 N3220 §§6.2.2–3, 6.2.7, 6.3.2.1, 6.5.4.4, 6.7.1, 6.7.7.2–3 and 6.9.3,
 C++ [expr.sizeof] and [basic.link]).
+
+The [array address fixtures](../tests/own/c23/array-address) take the
+address of a whole array through parentheses and generic selection.
+They check row stride, comparisons, index evaluation, conversions to
+void pointers and conditional selection between const arrays. Rejections
+cover incompatible widths, conversion to an element pointer, qualifier
+loss and writes through a const array pointer. C++ controls check array
+size after indirection and reject conversion to an element pointer
+(N3096 §§6.3.2.1, 6.3.2.3, 6.5.1.1, 6.5.3.2, 6.5.3.4, 6.5.6, 6.5.8–9,
+6.5.15–16 and 6.7.3, N3220 §§6.3.2.1, 6.3.2.3, 6.5.2.1, 6.5.4.2,
+6.5.4.4, 6.5.7, 6.5.9–10, 6.5.16, 6.5.17.1 and 6.7.4.1,
+C++ [expr.unary.op], [expr.sizeof] and [conv.array]).
 
 The [multidimensional array fixtures](../tests/own/c23/matrix) check
 row stride, reversed subscripts, writes through a row passed to a function
