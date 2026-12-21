@@ -1923,6 +1923,76 @@ void pointer_member_edits(const ast::Target& target) {
         "restoring a qualified pointer recovers its identity and emits no type-only symbol");
 }
 
+// N3096 §§6.2.3, 6.7.2.1 and 6.7.8 (#3526). Adapt 58f11abfa to
+// header changes, including one edit that leaves the layout unchanged.
+void member_typedef_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId other{1};
+  constexpr auto header = "/c23-member/types.h";
+  const std::string initial = "typedef volatile unsigned long Word;\n";
+  const std::string plain = "typedef unsigned long Word;\n";
+  const std::string narrow = "typedef unsigned char Word;\n";
+  const std::string record = "typedef const Word CW; struct Rec { const CW Word; Word other; };\n";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "/c23-member/read.c", "#include \"types.h\"\n" + record, "read.o", {}, config);
+    session.set_source(other, "/c23-member/other.c", initial + record, "other.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto inspect = [&](pl::Session& session, pl::TuId id, ast::Builtin base, ast::Cv first, ast::Cv second)
+      -> std::optional<ast::Fp128> {
+    const Probe::Value wide{16, 8, 0, 8}, small{2, 1, 0, 1};
+    if (session.get<Probe>(id) != (base == ast::Builtin::unsigned_long ? wide : small)) return std::nullopt;
+    const auto& shape = session.get<pl::UnitShapes>(id).classes.front();
+    auto& in = session.interners();
+    if (shape.fields.size() != 2 || !in.types.is<ast::STypedef>(shape.fields[0]) ||
+        !in.types.is<ast::STypedef>(shape.fields[1]) ||
+        in.canonical(shape.fields[0]) != ast::builtin(in, base, first) ||
+        in.canonical(shape.fields[1]) != ast::builtin(in, base, second)) return std::nullopt;
+    return in.entities.fp(shape.entity);
+  };
+  using enum ast::Cv;
+  const auto word = ast::Builtin::unsigned_long;
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  edit(warm, initial);
+  const auto tag = inspect(warm, tu, word, const_volatile, volatile_);
+  const auto peer = inspect(warm, other, word, const_volatile, volatile_);
+  check(tag && peer && tag != peer, "each TU applies use-site const to the volatile alias in its own record");
+  const auto runs = warm.db().runs<pl::TuSema>(other);
+  edit(warm, plain);
+  edit(cold, plain);
+  check(tag && inspect(warm, tu, word, const_, none) == tag && inspect(cold, tu, word, const_, none) == tag,
+        "dropping volatile changes both field types while keeping const, tag identity and layout");
+  edit(warm, narrow);
+  pl::Session fresh;
+  setup(fresh);
+  edit(fresh, narrow);
+  check(tag && inspect(warm, tu, ast::Builtin::unsigned_char, const_, none) == tag &&
+        inspect(fresh, tu, ast::Builtin::unsigned_char, const_, none) == tag,
+        "a width edit changes the offsets and size to match the cold record");
+  edit(warm, "typedef unsigned long Different;\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && warm.get<Probe>(tu).empty() && !warm.get<pl::Tu>({tu}).object,
+        "removing the required typedef withdraws the old record");
+  edit(warm, initial);
+  check(tag && inspect(warm, tu, word, const_volatile, volatile_) == tag &&
+        inspect(warm, other, word, const_volatile, volatile_) == peer && warm.db().runs<pl::TuSema>(other) == runs,
+        "restoration recovers both qualified fields without reanalyzing the unrelated TU");
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  warm.set_source(tu, "/c23-member/read.c",
+                  "typedef char Byte; struct Mark { const Byte *volatile cell; Byte payload[2]; };\n",
+                  "read.o", {}, config);
+  check(warm.get<Probe>(tu) == Probe::Value{16, 8, 0, 8}, "the pointer and array keep their distinct placements");
+}
+
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
 // Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
 void declaration_only_pointer_arrays(const ast::Target& target, ast::Compatibility mode) {
@@ -5074,6 +5144,7 @@ int main() {
     record_typedef_edits(*target);
     named_record_edits(*target);
     pointer_member_edits(*target);
+    member_typedef_edits(*target);
     record_extent_edits(*target, false);
     record_extent_edits(*target, true);
   }

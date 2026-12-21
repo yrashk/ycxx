@@ -6393,6 +6393,39 @@ void record_definitions() {
     }
   }
 
+  // N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8 (#3526).
+  // A member's name does not hide a typedef from subsequent members.
+  {
+    constexpr std::string_view text =
+        "typedef char Byte; typedef Byte Unit;\n"
+        "struct Mark { const Unit *volatile cell; Byte Byte[2]; Unit other; };\n"
+        "struct Mark { const char *volatile cell; char Byte[2]; char other; };\n"
+        "typedef struct { Byte x; } Pair;";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 2 && unit->records[0].members.size() == 3 &&
+          unit->records[1].members.size() == 1, text);
+    if (unit && unit->records.size() == 2 && unit->records[0].members.size() == 3 &&
+        unit->records[1].members.size() == 1) {
+      const auto& fields = unit->records[0].members;
+      const auto byte = ast::builtin(in, ast::Builtin::char_);
+      const auto pointer = ast::pointer_to(in, ast::with_cv(byte, ast::Cv::const_));
+      const auto two = ast::int_value(in, target, target.size_type, 2);
+      check(in.canonical(fields[0].type) == ast::with_cv(pointer, ast::Cv::volatile_) &&
+            in.canonical(fields[1].type) == ast::array_of(in, target, byte, two) &&
+            input.region.site(fields[1].name_token).offset == text.find("Byte[2]"),
+            "pointer and fixed array fields keep their canonical types and first declaration sites");
+      check(in.types.is<ast::STypedef>(fields[2].type) && in.canonical(fields[2].type) == byte &&
+            in.types.is<ast::STypedef>(unit->records[1].members[0].type) &&
+            in.canonical(unit->records[1].members[0].type) == byte,
+            "both named and tagless records preserve the written scalar alias");
+    }
+  }
+
   using enum c23::TranslationUnitProblem;
   const auto reject = [&](std::string_view text, std::string_view token, c23::TranslationUnitProblem expected,
                           bool note = false) {
@@ -6413,7 +6446,9 @@ void record_definitions() {
   reject("typedef int Pair; typedef struct { int x; } Pair;", "Pair", conflicting_typedef_type, true);
   reject("typedef struct { int x; } Pair; typedef int Pair;", "Pair", conflicting_typedef_type, true);
   reject("typedef struct { int x; } Pair; int Pair;", "Pair", object_name_conflict, true);
-  reject("typedef int Word; typedef struct { Word x; } Pair;", "Word", unsupported_record_member);
+  reject("struct Mark { Unknown value; }; typedef int Unknown;", "Unknown value", unsupported_record_member);
+  reject("typedef int *Pointer; struct Mark { Pointer p; };", "Pointer p", unsupported_record_member);
+  reject("typedef int Row[2]; struct Mark { Row values; };", "Row values", unsupported_record_member);
   reject("typedef struct { void context; } Pair;", "context", unsupported_record_member);
   reject("typedef struct { int **x; } Pair;", "**", unsupported_member_declarator);
   reject("struct R { void *x[2]; };", "[", unsupported_member_declarator);
@@ -9739,6 +9774,10 @@ int main() {
       "typedef Missing Alias; typedef int Missing;", "Missing", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::missing_type_specifier;
   }, 1);
+  reject.operator()<c23::BuiltinSpecifierError>(
+      "typedef long Count; struct Mark { Count unsigned size; };", "unsigned", {}, [](auto problem) {
+        return problem.problem == c23::BuiltinSpecifierProblem::incompatible;
+      }, 8);
   reject.operator()<c23::BuiltinSpecifierError>(
       "typedef int Base; typedef Base unsigned Alias;", "unsigned", {}, [](auto problem) {
     return problem.problem == c23::BuiltinSpecifierProblem::incompatible;
