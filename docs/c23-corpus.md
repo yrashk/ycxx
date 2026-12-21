@@ -118,6 +118,12 @@ compatibility mode remain pending in this inventory.
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
 
+The [fixed array field fixtures](../tests/own/c23/record-fields) check a
+one-element array, several arrays of different scalar types in one
+structure, and the constraint against a zero bound (N3096 §§6.7.2.1,
+6.7.6.2 and 6.7.8). A C++ control declares the same mixed fields. These
+declaration tests do not require a record object or member access.
+
 The [structure typedef fixtures](../tests/own/c23/record-typedef) declare
 tagless structures with integer and floating members. Separate structures
 reuse member names, including a visible typedef name. One program includes

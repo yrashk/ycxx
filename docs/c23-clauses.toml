@@ -3004,6 +3004,8 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "record-fields/mixed.accept.c",
+  "record-fields/single.accept.c",
   "record-typedef/builtin.accept.c",
   "record-typedef/distinct.reject.c",
   "record-typedef/header.run.c",
@@ -3444,6 +3446,9 @@ tests = [
   "pointer-tables/designated.run.c",
   "pointer-tables/names.run.c",
   "pointer-tables/offsets.run.c",
+  "record-fields/mixed.accept.c",
+  "record-fields/single.accept.c",
+  "record-fields/zero.reject.c",
   "row-alias/width.reject.c",
   "row-alias/zero.reject.c",
   "row-composition/alias.reject.c",
@@ -3733,6 +3738,8 @@ tests = [
   "pointer-typedefs/qualified.run.c",
   "pointer-typedefs/repeat.accept.c",
   "pointer-typedefs/shadow.run.c",
+  "record-fields/mixed.accept.c",
+  "record-fields/single.accept.c",
   "record-typedef/alias.reject.c",
   "record-typedef/builtin.accept.c",
   "record-typedef/distinct.reject.c",

@@ -6297,6 +6297,40 @@ void anonymous_record_typedefs() {
       check(first[i] != other[i], "record, alias and member identities belong to their translation unit");
   }
 
+  // N3096 §§6.7.2.1 and 6.7.6.2 (#3507). The two spellings denote
+  // one shared array type, including the scalar element qualifiers.
+  {
+    constexpr std::string_view fields =
+        "#define COUNT 0x3u\n"
+        "typedef struct { char mark; const volatile int words[COUNT]; short end; } Key;\n"
+        "typedef struct { const volatile int digits[03L]; } Digits;\n";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, fields, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    if (input.diags.empty() && unit && unit->records.size() == 2 && unit->records[0].members.size() == 3 &&
+        unit->records[1].members.size() == 1) {
+      const auto& words = unit->records[0].members[1];
+      const auto element = ast::builtin(in, ast::Builtin::int_, ast::Cv::const_volatile);
+      const auto three = ast::int_value(in, target, target.size_type, 3);
+      check(words.type == ast::array_of(in, target, element, three) && words.type == unit->records[1].members[0].type,
+            "a fixed member is a qualified-element array even after macro expansion");
+      check(input.region.site(words.name_token).offset == fields.find("words") &&
+            input.region.locs[words.name_token + 2].expansion != 0,
+            "retain the original member name and the expanded bound's source");
+    } else {
+      check(false, fields);
+    }
+    constexpr std::string_view malformed = "typedef struct { int digits[08]; } Key;";
+    const auto bad = pp::preprocess(session, malformed, file);
+    const auto invalid = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                       item, bad.region, &arena);
+    check(!bad.diags.empty() && !invalid && bad.region.site(invalid.error().at.offset).offset == malformed.find("08"),
+          "a malformed octal member extent keeps its preprocessing diagnostic and source token");
+  }
+
   using enum c23::TranslationUnitProblem;
   const auto reject = [&](std::string_view text, std::string_view token, c23::TranslationUnitProblem expected,
                           bool note = false) {
@@ -6319,7 +6353,28 @@ void anonymous_record_typedefs() {
   reject("typedef struct { int x; } Pair; int Pair;", "Pair", object_name_conflict, true);
   reject("typedef int Word; typedef struct { Word x; } Pair;", "Word", unsupported_record_member);
   reject("typedef struct { int *x; } Pair;", "*", unsupported_member_declarator);
-  reject("typedef struct { int x[2]; } Pair;", "[", unsupported_member_declarator);
+  reject("typedef struct { int x[0]; } Pair;", "0", invalid_object_array_bound);
+  reject("typedef struct { int x[4611686018427387904ULL]; } Pair;", "4611", object_array_bound_too_large);
+  reject("typedef struct { int x[2]; int x; } Pair;", "x", duplicate_member, true);
+  reject("typedef struct { int x; char tail[]; } Pair;", "[", unsupported_flexible_member);
+  reject("typedef struct { int x[n]; } Pair;", "n]", unsupported_member_array_bound);
+  reject("typedef struct { int x[2+1]; } Pair;", "+", unsupported_member_array_bound);
+  reject("typedef struct { int x[2][3]; } Pair;", "[3]", unsupported_member_array_rank);
+  reject("typedef struct { int x[2; } Pair;", "; }", expected_member_array_close);
+
+  // The Clang profile has a stricter record limit than its array limit.
+  const auto check_limit = [&](std::string_view text, c23::TranslationUnitProblem expected) {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto result = c23::analyze_translation_unit(in, target, ast::Compatibility::clang, ast::seed(file),
+                                                      item, input.region, &arena);
+    const auto* problem = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+    check(input.diags.empty() && problem && *problem == expected, text);
+  };
+  check_limit("typedef struct { char x[1152921504606846976]; } Big;", unsupported_record_layout);
+  check_limit("typedef struct { char x[2305843009213693952]; } Big;", object_array_bound_too_large);
 
   // These valid declarations are outside the typedef-only subset.
   reject("typedef struct { int x; } Pair; Pair object;", "Pair", unsupported_record_use);
