@@ -53,10 +53,23 @@ enum class TranslationUnitProblem {
   hosted_inline_main,
   unsupported_external_inline,
   unsupported_record_member,
+  incomplete_record_member,
+  record_nesting_too_deep,
   unsupported_member_declarator,
+  unsupported_member_array_bound,
+  unsupported_flexible_member,
+  unsupported_member_array_rank,
+  expected_member_array_close,
   duplicate_member,
   unsupported_record_layout,
   unsupported_record_use,
+  unsupported_enum_target,
+  expected_enumerator,
+  enumerator_name_conflict,
+  unsupported_enumerator_value,
+  enumerator_out_of_range,
+  unsupported_enum_declarator,
+  incompatible_struct_definition,
   expected_typedef_name,
   unsupported_typedef_declarator,
   restricted_function_pointer,
@@ -158,11 +171,28 @@ struct RecordMember {
 struct FileScopeRecord {
   ast::QualType type;
   ast::EntityId alias;
+  // name_token identifies the tag for a standalone definition (alias
+  // is none), or the ordinary alias for a tagless typedef.
   ast::u32 struct_token, name_token;
   std::vector<RecordMember> members;
 };
 
+struct FileScopeEnumeratorSource {
+  ast::u32 token;
+  // C int constant type, which can differ from the enum's compatible integer type.
+  ast::ConstId value;
+};
+
+struct FileScopeEnum {
+  ast::QualType type;
+  ast::u32 enum_token;
+  sema::EnumRec record;
+  // In the same order as record.enumerators, whose values use the compatible type.
+  std::vector<FileScopeEnumeratorSource> sources;
+};
+
 struct FileScopeDeclarations {
+  std::vector<FileScopeEnum> enums;
   std::vector<FileScopeRecord> records;
   std::vector<FileScopeArrayAlias> array_aliases;
   std::vector<FileScopeFunction> functions;
