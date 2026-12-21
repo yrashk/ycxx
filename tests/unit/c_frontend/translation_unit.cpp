@@ -6603,10 +6603,10 @@ void hosted_main_arguments() {
         in.ast.get<ast::Compound>(hosted->functions.front().definition->body.tree).stmts.size == 0,
         "hosted entry fallthrough retains the empty source body");
   const auto freestanding = analyze(input.region, false);
-  const auto* failure = freestanding ? nullptr : std::get_if<c23::IntReturnBodyError>(&freestanding.error().failure);
-  check(failure && has_return_problem(*failure, c23::IntReturnBodyProblem::unsupported_statement) &&
-        input.region.site(failure->token).offset == body.find('}'),
-        "the same name and parameters do not grant freestanding fallthrough");
+  check(freestanding && freestanding->functions.size() == 1 && freestanding->functions.front().definition &&
+        freestanding->functions.front().definition->body.discardable_fallthrough &&
+        in.ast.get<ast::Compound>(freestanding->functions.front().definition->body.tree).stmts.size == 0,
+        "freestanding main can reach its closing brace like any other C function");
 
   const auto candidates = pp::preprocess(
       "int empty(void); long result(int, char **); int one(int); int count(unsigned, char **); "
@@ -9182,8 +9182,21 @@ int main() {
     const auto functions = analyze(input.region, owner);
     check(input.diags.empty() && functions && functions->size() == 1 && functions->front().definition, text);
   }
-  reject.operator()<c23::IntReturnBodyError>("int f(int n) { { if (n) return 1; } }", "}", {}, [](auto error) {
-    return error.token == 16 && has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
-  }, 16);
+  {
+    // N3096 §6.9.1. Both calls discard the result on the live-end path.
+    constexpr std::string_view text =
+        "int f(int n) { { if (n) return 1; } } "
+        "int *g(int n) { if (n) return nullptr; } "
+        "void use(void) { f(0); g(0); }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/discard-result.c");
+    const auto functions = analyze(input.region, owner);
+    check(input.diags.empty() && functions && functions->size() == 3 &&
+          (*functions)[0].definition && (*functions)[0].definition->body.discardable_fallthrough &&
+          (*functions)[1].definition && (*functions)[1].definition->body.discardable_fallthrough &&
+          (*functions)[2].definition, text);
+  }
+  reject.operator()<c23::IntReturnBodyError>("int *g(void) { return; }", ";", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::missing_return_value);
+  });
   return unit::result("c23.translation_unit");
 }

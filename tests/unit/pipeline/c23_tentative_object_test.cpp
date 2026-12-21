@@ -3079,8 +3079,8 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
         "repair restores the original read-only matrix identity and layout");
 }
 
-// N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1p12 (#4295). YCXX currently
-// rejects reachable fallthrough here. C does not require that diagnostic.
+// N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1p12 (#4295, #4332). A live
+// closing brace permits a discarded result. A written bare return is a constraint violation.
 void if_completion_edits(const ast::Target& target, ast::Compatibility mode) {
   constexpr auto header = "/c23-completion/arms.h";
   const auto setup = [&](pl::Session& session) {
@@ -3120,14 +3120,62 @@ void if_completion_edits(const ast::Target& target, ast::Compatibility mode) {
   setup(cold);
   const auto first = image(warm, initial);
   check(first.has_value(), "two returning arms emit the written if without a trailing return");
-  edit(warm, nested + "\n");
+  const auto live = image(warm, nested + "\n");
+  check(live && live == image(cold, nested + "\n"),
+        "a path past the final if compiles identically cold and resident without a synthetic AST return");
+  edit(warm, nested + "\nelse return;\n");
   const auto& bad = warm.get<pl::TuFront>(tu);
-  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.ends_with("sign.c:3:1") &&
-        !warm.get<pl::Tu>({tu}).object, "a missing final else leaves a path to the closing brace and drops old output");
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.contains("arms.h:2:") &&
+        !warm.get<pl::Tu>({tu}).object, "an explicit bare return diagnoses the edited arm and drops stale output");
+  check(live && image(warm, nested + "\n") == live, "removing the invalid return restores the live end");
   const auto fixed = image(warm, repaired);
-  check(fixed && first && fixed != first && fixed == image(cold, repaired),
-        "repairing the nested else changes the zero case and matches a cold object byte for byte");
+  pl::Session fresh;
+  setup(fresh);
+  check(fixed && first && fixed != first && fixed == image(fresh, repaired),
+        "adding the final else changes the zero case and matches a cold object byte for byte");
   check(first && image(warm, initial) == first, "restoring the simple if restores the original object bytes");
+
+  // [stmt.return] still applies to a C++ definition with C language linkage.
+  // Inspect only the ABI type of the C return operand. No caller reads its value.
+  namespace ir = ycxx::ir;
+  pp::Config config;
+  config.target = &target;
+  config.compatibility = mode;
+  const std::string body = "int *touch(int *p) { *p = 42; }\n";
+  const auto inspect = [&](bool cpp) {
+    config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+    warm.set_source(tu, "/c23-completion/touch.c", cpp ? "extern \"C\" " + body : body, "touch.o", {}, config);
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& lowered = warm.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    const auto end = graph.terminator(ir::BlockId{0});
+    if (cpp) return graph.node(end).op == ir::Op::unreachable;
+    const auto args = graph.operands_of(end);
+    auto& in = warm.interners();
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_));
+    return graph.node(end).op == ir::Op::ret && args.size() == 2 &&
+           graph.value(args.front()).type == ir::Ty::state() && graph.value(args.back()).type == ir::Ty::of(pointer) &&
+           std::ranges::any_of(graph.nodes_of(ir::BlockId{0}), [&](auto id) {
+             return graph.node(id).op == ir::Op::store &&
+                    graph.value(graph.operands_of(id)[1]).type == ir::Ty::of(pointer);
+           });
+  };
+  check(inspect(true), "C++ fallthrough remains unreachable even with C linkage");
+  check(inspect(false), "C retains the store and returns through the declared pointer ABI");
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(object.has_value(), "emit the C pointer-result function with a live end");
+  if (object && &target == &ast::x86_64_linux) {
+    constexpr pl::TuId peer{1};
+    config.standard = ycxx::lex::SourceStandard::cxx26;
+    warm.set_source(peer, "/c23-completion/use.cpp",
+                    "extern \"C\" int *touch(int *);\nint main() { int n = 0; touch(&n); return n != 42; }\n",
+                    "use.o", {}, config);
+    const auto& caller = warm.get<pl::Tu>({peer}).object;
+    check(caller && pl::link_executable(std::array{*object, *caller}, "live-end").has_value(),
+          "link a C++ caller that discards the result and observes only the C store");
+  }
 }
 
 // N3096 §§6.2.4 and 6.8.4.2. Entering the second case directly

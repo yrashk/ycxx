@@ -1007,11 +1007,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   struct Control {
     Selection* selection;
     bool in_loop;
-    bool has_break = false;
   };
-  // A statement known not to reach its successor. Propagate through
-  // labels and the last item of a compound, never through just one if arm.
-  std::optional<u32> terminal;
   const auto statement = [&](this auto&& parse, u32 at, u32 nesting, Control* enclosing, Scope* block = nullptr) -> ParsedNode {
     const auto token = kind(at);
     if (token == semi) return std::pair{builder.add(ast::ExprStmt{}, 1), at + 1};
@@ -1021,7 +1017,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool exits = token == kw_break;
       if (!enclosing || (!exits && !enclosing->in_loop)) return failure(exits ? misplaced_break : misplaced_continue, at);
       if (kind(at + 1) != semi) return failure(expected_semicolon, at + 1);
-      if (exits) enclosing->has_break = true;
       const auto jump = exits ? builder.add(ast::Break{}, 2) : builder.add(ast::Continue{}, 2);
       return std::pair{jump, at + 2};
     }
@@ -1035,7 +1030,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!semicolon) return std::unexpected(semicolon.error());
       const auto result = build_return(at, *semicolon);
       if (!result) return std::unexpected(result.error());
-      terminal = at;
       return success(std::pair{*result, *semicolon + 1});
     }
     if (token != l_brace && token != kw_if && token != kw_while && token != kw_for && token != kw_do &&
@@ -1069,7 +1063,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto item = block && starts_declaration(pos) ? declaration(pos, *block)
                                                             : parse(pos, nesting + 1, enclosing, block);
         if (!item) return std::unexpected(item.error());
-        if (terminal == pos) terminal = at;
         child = {item->first, pos - at};
         pos = item->second;
       }
@@ -1082,23 +1075,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       Scope scope{outer ? 0u : at, !outer, {}, enclosing && enclosing->selection};
       std::vector<ast::Child> children;
       u32 next = at + 1;
-      bool final_return = false;
-      bool terminal_tail = false;
       while (kind(next) != r_brace) {
         if (kind(next) == eof) return failure(expected_close_brace, next);
-        if (final_return) return failure(unsupported_statement, next);
-        final_return = outer && !returns_void && kind(next) == kw_return;
         const auto item = starts_declaration(next) ? declaration(next, scope) : parse(next, nesting + 1, enclosing, &scope);
         if (!item) return std::unexpected(item.error());
-        terminal_tail = terminal == next;
         children.push_back({item->first, next - at});
         next = item->second;
       }
-      // Shared lowering terminates void fallthrough and returns zero at a
-      // live end of hosted main (N3096 §5.1.2.2.3/1, N3220 §5.1.2.3.4/1).
-      if (outer && !returns_void && !hosted_main && !terminal_tail)
-        return failure(unsupported_statement, next);
-      if (terminal_tail) terminal = at;
       // Bindings end at the closing brace. The shared Compound ends each
       // automatic object's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).
       leave_scope(scope);
@@ -1119,10 +1102,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       Control context{&selection, enclosing && enclosing->in_loop};
       const auto body = parse(close + 1, nesting + 1, &context);
       if (!body) return std::unexpected(body.error());
-      // N3096 §6.8.4.2. A default covers unmatched values. With no
-      // break targeting this switch, even fallthrough from earlier labels
-      // must pass the terminal tail before reaching the closing brace.
-      if (selection.has_default && !context.has_break && terminal == close + 1) terminal = at;
       const ast::Switch dispatch{{}, {promoted, 2}, {body->first, close + 1 - at}};
       return std::pair{builder.add(dispatch, body->second - at), body->second};
     }
@@ -1165,10 +1144,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto body = parse(close + 1, nesting + 1, &loop_context);
       if (!body) return std::unexpected(body.error());
       leave_scope(scope);
-      // N3096 §6.8.5.3/2. An omitted control is a nonzero constant.
-      // A break in a nested loop cannot make this loop fall through.
-      if (nesting == 1 && truth.id == ast::NodeId::none && !loop_context.has_break)
-        terminal = at;
       const ast::For loop{{initializer->first, init_at - at}, truth, increment, {body->first, close + 1 - at}};
       return success(std::pair{builder.add(loop, body->second - at), body->second});
     }
@@ -1211,13 +1186,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // (N3096 §6.8.4.1/3, N3220 §6.8.5.2/3).
     ast::Child alternative;
     if (kind(next) == kw_else) {
-      // N3096 §6.8.4.1/2. Exactly one arm is selected. Save the
-      // first arm's completion before parsing the alternative.
-      const bool then_terminal = terminal == close + 1;
       const u32 start = next + 1;
       const auto other = parse(start, nesting + 1, enclosing);
       if (!other) return std::unexpected(other.error());
-      if (then_terminal && terminal == start) terminal = at;
       alternative = {other->first, start - at};
       next = other->second;
     }
@@ -1231,7 +1202,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                       .locals = builder.seq(std::span<const ast::LocalRec>(locals)),
                                       .expansions = builder.seq(std::span<const ast::ExpansionRec>{}),
                                       .dependent_calls = builder.seq(std::span<const u32>{}),
-                                      .closures = builder.seq(std::span<const ast::ClosureDef>{})});
+                                      .closures = builder.seq(std::span<const ast::ClosureDef>{}),
+                                      .discardable_fallthrough = !returns_void && !hosted_main});
 }
 
 }  // namespace ycxx::c23

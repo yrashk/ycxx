@@ -1503,17 +1503,55 @@ int main() {
     check(lowered && ir::verify(lowered->body).has_value(), text);
   }
 
-  // Check the nonvoid fallthrough guard at the function's closing
-  // brace. These bodies are analyzed only.
+  // N3096 §6.9.1. A caller may discard the result when the closing
+  // brace is reached. The source tree needs no synthetic return statement.
+  for (const auto result : {int_type, ast::pointer_to(in, int_type)}) {
+    const auto text = result == int_type ? "int f(void) {}" : "int *f(void) {}";
+    const auto input = pp::preprocess(text, "empty-function.c");
+    const auto start = body_begin(input.region);
+    auto declaration = decl;
+    declaration.type = ast::function_type(in, result, {}, {.linkage = ast::LangLinkage::c});
+    const c23::DirectPrototype signature{declaration.type, {}, 0};
+    const auto body = analyze_int_return_body(in, target, signature, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(input.diags.empty() && body && body->discardable_fallthrough &&
+          in.ast.get<ast::Compound>(body->tree).stmts.size == 0 && in.ast.width(body->tree) == 2, text);
+    if (!body) continue;
+    const auto lowered = irgen::function_ir(in, irgen::FunctionInput{entity, declaration, *body, item, start}, facts);
+    check(lowered && ir::verify(lowered->body), text);
+    if (!lowered) continue;
+    const auto& graph = lowered->body;
+    const auto end = graph.terminator(ir::BlockId{0});
+    const auto operands = graph.operands_of(end);
+    check(graph.node(end).op == ir::Op::ret && operands.size() == 2 &&
+          graph.value(operands.back()).type == ir::Ty::of(result),
+          "the live end returns through the declared ABI without specifying a source-level value");
+  }
+
+  // Analyze and lower live exits, dead tails and partial returns without
+  // consuming any result on a path that reaches the closing brace.
   for (const auto text : {
+           "int f(void) { for (; 0;) return 5; }",
+           "int f(void) { if (0) for (;;) return 5; }",
+           "int f(void) { return 1; {} }",
+           "int f(void) { if (0) return 7; }",
+           "int f(void) { if (0) return 7; else ; }",
+           "int f(void) { if (1) ; else return 11; }",
+           "int f(void) { if (0) if (1) return 7; else return 11; }",
+           "int f(void) { for (;;) { if (1) break; else return 7; } }",
+           "int f(void) { for (;;) break; }",
+           "int f(void) { for (;;) { if (0) break; return 1; } }",
+           "int f(void) { if (1) return 7; if (2) return 11; }",
            "int f(void) { switch (0) { case 1: return 7; } }",
            "int f(void) { switch (1) { case 1: break; default: return 9; } }",
            "int f(void) { switch (0) { case 1: return 7; default: } }",
            "int f(void) { switch (0) { case 1: return 7; default: if (0) return 9; } }"}) {
-    const auto input = pp::preprocess(text, "switch-fallthrough.c");
+    const auto input = pp::preprocess(text, "nonvoid-end.c");
     const auto body = analyze(input.region);
-    check(input.diags.empty() && !body && has_problem(body.error(), IntReturnBodyProblem::unsupported_statement) &&
-          body.error().token == body_end(input.region) - 1, text);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body), text);
   }
 
   // N3096 §§6.2.1, 6.8.4.2. A completed inner scope leaves its
@@ -2210,10 +2248,10 @@ int main() {
     check(!result && has_problem(result.error(), problem) && result.error().token == body_begin(input.region) + relative,
           text);
   };
+  // An explicit return still has to supply a value, even in dead code.
+  expect_failure("int f(void) { return 1; return; }", IntReturnBodyProblem::missing_return_value, 5);
   expect_failure("int f(void) { return; }", IntReturnBodyProblem::missing_return_value, 2);
   expect_failure("int f(void) { for (;;) return; }", IntReturnBodyProblem::missing_return_value, 7);
-  expect_failure("int f(void) { for (; 0;) return 5; }", IntReturnBodyProblem::unsupported_statement, 10);
-  expect_failure("int f(void) { if (0) for (;;) return 5; }", IntReturnBodyProblem::unsupported_statement, 13);
   expect_failure("int f(void) { int x = ; return 1; }", IntReturnBodyProblem::missing_local_initializer, 4);
   expect_failure("int f(void) { int x = , y; return 1; }", IntReturnBodyProblem::missing_local_initializer, 4);
   expect_failure("int f(void) { int x }", IntReturnBodyProblem::expected_semicolon, 3);
@@ -2234,20 +2272,12 @@ int main() {
   expect_failure("int f(void) { return 9223372036854775808; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
   expect_failure("int f(void) { return 1 }", IntReturnBodyProblem::expected_semicolon, 3);
   expect_failure("int f(void) { return 1;", IntReturnBodyProblem::expected_close_brace, 4);
-  expect_failure("int f(void) { return 1; {} }", IntReturnBodyProblem::unsupported_statement, 4);
   expect_failure("int f(void) { return 1; } int g(void);", IntReturnBodyProblem::unexpected_token_after_body, 5);
   expect_failure("int f(void) { if 1) return 7; return 11; }", IntReturnBodyProblem::expected_if_open_paren, 2);
   expect_failure("int f(void) { if (1 return 7; return 11; }", IntReturnBodyProblem::expected_if_close_paren, 4);
   expect_failure("int f(void) { if () return 7; return 11; }", c23::IntExpressionProblem::expected_expression, 3);
   expect_failure("int f(void) { if (1.0) return 7; return 11; }", c23::IntExpressionProblem::unsupported_literal_type, 3);
   expect_failure("int f(void) { if (1) int x=0; return 1; }", IntReturnBodyProblem::unsupported_statement, 5);
-  expect_failure("int f(void) { if (0) return 7; }", IntReturnBodyProblem::unsupported_statement, 8);
-  expect_failure("int f(void) { if (0) return 7; else ; }", IntReturnBodyProblem::unsupported_statement, 10);
-  expect_failure("int f(void) { if (1) ; else return 11; }", IntReturnBodyProblem::unsupported_statement, 10);
-  expect_failure("int f(void) { if (0) if (1) return 7; else return 11; }",
-                 IntReturnBodyProblem::unsupported_statement, 16);
-  expect_failure("int f(void) { for (;;) { if (1) break; else return 7; } }",
-                 IntReturnBodyProblem::unsupported_statement, 18);
   // N3096 §§6.8.1 and 6.8.4.2. Reject repeated converted values
   // at the second label and diagnose a missing colon at its successor.
   expect_failure("int f(void) { case 1: return 0; }", IntReturnBodyProblem::misplaced_case, 1);
@@ -2282,8 +2312,6 @@ int main() {
   expect_failure("int f(void) { do ; while (0) return 0; }", IntReturnBodyProblem::expected_semicolon, 7);
   expect_failure("int f(void) { while (1) { break } return 0; }", IntReturnBodyProblem::expected_semicolon, 7);
   expect_failure("int f(void) { do continue while (0); return 0; }", IntReturnBodyProblem::expected_semicolon, 3);
-  expect_failure("int f(void) { for (;;) break; }", IntReturnBodyProblem::unsupported_statement, 8);
-  expect_failure("int f(void) { for (;;) { if (0) break; return 1; } }", IntReturnBodyProblem::unsupported_statement, 17);
   expect_failure("int f(void) { do { int i = 1; } while (i); return 0; }",
                  c23::IntExpressionProblem::unresolved_identifier, 11);
   expect_failure("int f(void) { int i=0; i++,; return i; }", IntReturnBodyProblem::missing_comma_operand, 9);
@@ -2344,7 +2372,6 @@ int main() {
   expect_failure("int f(void) { int n=2; while(n) n%=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
   expect_failure("int f(void) { int n=2; while(n) n=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
   expect_failure("int f(void) { int n=2; while(n) n=1 }", IntReturnBodyProblem::expected_semicolon, 13);
-  expect_failure("int f(void) { if (1) return 7; if (2) return 11; }", IntReturnBodyProblem::unsupported_statement, 15);
   expect_failure("int f(void) { if (1) return 7; if () return 11; return 3; }",
                  c23::IntExpressionProblem::expected_expression, 10);
   const auto invalid_constant = pp::preprocess("int f(void) { return 08; }", "bad-octal.c");

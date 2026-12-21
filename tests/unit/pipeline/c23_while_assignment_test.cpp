@@ -260,15 +260,20 @@ void hosted_main_fallthrough() {
   check(first && image(warm) == first && image(cold) == first,
         "restoring hosted fallthrough matches the original and cold executable");
 
+  // N3096 §6.9.1p12 (#4332). A live end also admits ordinary
+  // non-void functions. No implicit hosted result is required there.
   source(warm, file, implicit, true);
-  check(warm.get<pl::TuFront>(tu).has_errors() && !image(warm),
-        "a mode-only edit to freestanding does not admit hosted main fallthrough");
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object,
+        "a freestanding function named main can reach its closing brace");
   source(warm, file, implicit);
   check(first && image(warm) == first, "restoring hosted mode recovers the original executable");
-  for (const auto invalid : {"int helper(void) {}\n", "static int main(void) {}\n",
-                             "int main(int count) {}\n", "int main(void) { return; }\n"}) {
+  source(warm, file, "int helper(void) {}\n");
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object,
+        "an ordinary non-void helper can reach its closing brace");
+  for (const auto invalid : {"static int main(void) {}\n", "int main(int count) {}\n", "int main(void) { return; }\n"}) {
     source(warm, file, invalid);
-    check(warm.get<pl::TuFront>(tu).has_errors() && !image(warm), "fallthrough stays limited to supported hosted main");
+    check(warm.get<pl::TuFront>(tu).has_errors() && !image(warm),
+          "hosted main still requires an admitted signature, external linkage and a value on explicit return");
   }
 }
 
