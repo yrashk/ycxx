@@ -235,10 +235,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return (*lookup_typedef)(token);
   };
   const auto evaluate_static = [&](std::optional<ast::QualType> destination, u32 first, u32 end) {
-    // N3096 §§6.2.1/7, 6.6. An address constant can designate a file
-    // object only while it is visible. A block extern redeclares it,
-    // whereas a new scalar hides it even in its own initializer.
+    // N3096 §§6.2.1/7, 6.2.4, 6.6. Only a completed block static
+    // has a storage entity here. Other local bindings still hide outer
+    // objects. A block extern refers to the visible file declaration.
     const auto visible_object = [&](ast::NameId name) -> std::optional<ast::DeclRef> {
+      if (const auto index = find_local(name)) {
+        const auto& local = locals[*index];
+        if (local.entity == ast::EntityId::none) return std::nullopt;
+        return ast::DeclRef{{in.canonical(local.type), ast::ValueCategory::lvalue, 0}, local.entity};
+      }
       if (hides_file_object(name) || !lookup_object) return std::nullopt;
       return (*lookup_object)(name);
     };

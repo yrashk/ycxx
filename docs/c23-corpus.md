@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1137 C23 cases under `tests/own/c23`
-(13 preprocessing, 64 acceptance, 550 rejection and 510 execution) and 150
+The [standalone runner][#3502] discovers 1148 C23 cases under `tests/own/c23`
+(13 preprocessing, 64 acceptance, 555 rejection and 516 execution) and 152
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1135 distinct fixtures to 102 clause entries. These include
-1133 standalone C cases and two multi-source directories,
+The inventory maps 1146 distinct fixtures to 102 clause entries. These include
+1144 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -375,6 +375,17 @@ element addresses and qualifier loss (N3096 §§6.2.2, 6.2.4, 6.3.2.1, 6.4.5,
 6.5.2.1, 6.5.3.2, 6.5.6, 6.5.16.1, 6.6 and 6.7.10, N3220 §§6.2.2,
 6.2.4, 6.3.2.1, 6.4.5, 6.5.3.2, 6.5.4.2, 6.5.7, 6.5.17.2, 6.6 and 6.7.11,
 C++ [expr.add], [expr.unary.op], [dcl.link] and [conv.qual]).
+
+The [static local address fixtures](../tests/own/c23/static-slot) form
+addresses of earlier static locals, including an array declared in the
+same list and a pointer whose value changes between calls. They check
+array offsets, pointer tables, nested shadowing and independent objects
+with the same name in different functions. Rejections cover hidden
+statics, a runtime index, a stored pointer read and qualifier loss.
+C++ controls check persistence and qualifier loss (N3096 §§6.2.1–2, 6.2.4,
+6.3.2.1, 6.5.3.2, 6.5.6, 6.5.16.1, 6.6 and 6.7.10, N3220 §§6.2.1–2,
+6.2.4, 6.3.2.1, 6.5.4.2, 6.5.7, 6.5.17.2, 6.6 and 6.7.11,
+C++ [stmt.dcl], [expr.unary.op] and [conv.qual]).
 
 The [block-scope address fixtures](../tests/own/c23/block-address)
 initialize static pointers from file-scope integers and arrays. They check
