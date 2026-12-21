@@ -510,6 +510,7 @@ tests = [
   "declarations/tentative-array/typedef-name-control.accept.c",
   "extern-pointer-array/function.reject.c",
   "extern-pointer-array/typedef.reject.c",
+  "file-tags/spaces.accept.c",
   "pointer-typedefs/parameter.reject.c",
   "pointer-typedefs/shadow.run.c",
   "record-typedef/member.reject.c",
@@ -741,6 +742,11 @@ tests = [
   "file-row-pointer/qualified.run.c",
   "file-strings/bounds.run.c",
   "file-strings/short.reject.c",
+  "file-tags/changed-name.reject.c",
+  "file-tags/changed-type.reject.c",
+  "file-tags/missing.reject.c",
+  "file-tags/reordered.reject.c",
+  "file-tags/repeat.accept.c",
   "infer-arrays/changed.reject.c",
   "infer-arrays/composite.run.c",
   "infer-arrays/excess.reject.c",
@@ -3004,6 +3010,7 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "file-tags/single.accept.c",
   "record-fields/mixed.accept.c",
   "record-fields/single.accept.c",
   "record-typedef/builtin.accept.c",
@@ -3028,6 +3035,12 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "file-tags/changed-name.reject.c",
+  "file-tags/changed-type.reject.c",
+  "file-tags/missing.reject.c",
+  "file-tags/reordered.reject.c",
+  "file-tags/repeat.accept.c",
+  "file-tags/single.accept.c",
   "record-typedef/distinct.reject.c",
 ]
 

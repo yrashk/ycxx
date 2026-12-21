@@ -611,12 +611,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     for (auto bound : extents | std::views::reverse) element = ast::array_of(in, target, element, bound);
     return element;
   };
-  // N3096 §§6.7.2.1, 6.7.2.3, 6.7.8. The ordinary typedef name
-  // identifies this unnamed definition within the TU across edits. It
-  // does not introduce a tag. Member names have their own namespace.
-  const auto record_typedef = [&](u32& pos) -> std::expected<void, TranslationUnitError> {
-    const auto keyword = pos + 1;
-    pos += 3;  // typedef struct {
+  // N3096 §§6.2.3, 6.7.2.1, 6.7.2.3. Tags are independent of
+  // ordinary names. A tagless definition is anchored by its sole typedef.
+  std::unordered_map<ast::NameId, std::size_t> file_tags;
+  const auto record_definition = [&](u32& pos) -> std::expected<void, TranslationUnitError> {
+    const bool tagged = kind(pos) == kw_struct;
+    const auto keyword = tagged ? pos : pos + 1;
+    pos += 3;  // struct Tag {   or   typedef struct {
     if (!region.possibly_packed.empty() || region.has_clang_attribute_pragma)
       return failure(keyword, unsupported_record_layout);
     std::vector<RecordMember> members;
@@ -657,19 +658,36 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (members.empty()) return failure(pos, unsupported_record_member);
     ++pos;
-    if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
-    const auto name_token = pos++;
+    if (!tagged && kind(pos) != identifier) return failure(pos, expected_typedef_name);
+    const auto name_token = tagged ? keyword + 1 : pos++;
     const auto name = name_at(name_token);
-    if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
+    if (kind(pos) != semi) return failure(pos, tagged ? unsupported_record_use : unsupported_typedef_declarator);
     ++pos;
-    if (const auto function = functions.lookup(name))
-      return failure(name_token, ordinary_name_conflict, function->first.at);
-    if (const auto prior = object_location(name)) return failure(name_token, object_name_conflict, prior);
-    // A second definition is a distinct type even for identical fields.
-    if (const auto prior = typedefs.find(name); prior != typedefs.end())
-      return failure(name_token, conflicting_typedef_type, prior->second.at);
-    const auto key = ast::mix(ast::mix(ast::seed("ycxx.c23.unnamed_struct"), owner), in.names.fp(name));
-    const auto entity = register_entity({.kind = sema::EntityKind::class_, .name = in.names.intern(""),
+    if (tagged) {
+      // C23 permits matching complete definitions in one scope (N3096
+      // §§6.2.7/1, 6.7.2.3/1,4). For builtin fields and complete fixed
+      // arrays, compatibility here is equality of canonical types.
+      const auto [prior, fresh] = file_tags.emplace(name, result.records.size());
+      if (!fresh) {
+        const auto& first = result.records[prior->second];
+        const auto matches = [&](const RecordMember& a, const RecordMember& b) {
+          return a.name == b.name && in.same_type(a.type, b.type);
+        };
+        if (!std::ranges::equal(first.members, members, matches))
+          return failure(name_token, incompatible_struct_definition, ast::Loc{source_item, first.name_token});
+        return {};
+      }
+    } else {
+      if (const auto function = functions.lookup(name))
+        return failure(name_token, ordinary_name_conflict, function->first.at);
+      if (const auto prior = object_location(name)) return failure(name_token, object_name_conflict, prior);
+      // A second unnamed definition is a distinct type even for identical fields.
+      if (const auto prior = typedefs.find(name); prior != typedefs.end())
+        return failure(name_token, conflicting_typedef_type, prior->second.at);
+    }
+    const auto domain = tagged ? ast::seed("ycxx.c23.struct_tag") : ast::seed("ycxx.c23.unnamed_struct");
+    const auto key = ast::mix(ast::mix(domain, owner), in.names.fp(name));
+    const auto entity = register_entity({.kind = sema::EntityKind::class_, .name = tagged ? name : in.names.intern(""),
         .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = key});
     if (ast::record_layout({}, placements, false, true, std::to_underlying(entity), nullptr, 0,
                            ast::max_record_bytes(target, compatibility)).overflow)
@@ -678,8 +696,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     for (auto& member : members)
       member.entity = register_entity({.kind = sema::EntityKind::data_member, .name = member.name,
           .type = member.type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
-    const auto alias = bind_alias(name, type);
-    typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{type, alias}), {source_item, name_token}});
+    auto alias = ast::EntityId::none;
+    if (!tagged) {
+      alias = bind_alias(name, type);
+      typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{type, alias}), {source_item, name_token}});
+    }
     result.records.push_back({type, alias, keyword, name_token, std::move(members)});
     return {};
   };
@@ -865,8 +886,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
   while (kind(pos) != eof) {
     const u32 begin = pos;
-    if (kind(pos) == kw_typedef && kind(pos + 1) == kw_struct && kind(pos + 2) == l_brace) {
-      if (const auto record = record_typedef(pos); !record) return std::unexpected(record.error());
+    if (((kind(pos) == kw_typedef && kind(pos + 1) == kw_struct) ||
+         (kind(pos) == kw_struct && kind(pos + 1) == identifier)) && kind(pos + 2) == l_brace) {
+      if (const auto record = record_definition(pos); !record) return std::unexpected(record.error());
       continue;
     }
     if (kind(pos) == kw_static_assert) {
@@ -1210,7 +1232,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_member_declarator: return "expected one named C struct member followed by ';'";
       case duplicate_member: return "duplicate C struct member name";
       case unsupported_record_layout: return "unsupported C struct layout";
-      case unsupported_record_use: return "C struct types are supported only in typedef declarations";
+      case incompatible_struct_definition: return "incompatible definition of C structure tag";
+      case unsupported_record_use: return "unsupported use of a C structure type";
       case expected_typedef_name: return "expected a C typedef name";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
       case unsupported_array_typedef_element: return "C array typedef requires a supported integer or pointer element type";
