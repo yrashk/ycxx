@@ -134,7 +134,7 @@ void rejects(std::string_view reason, const obj::object& o) {
 
 // AMD64 psABI §4.4.1. R_X86_64_32S is type 11, distinct from the
 // zero-extending type 10. The signed addend lives in Elf64_Rela.
-void signed_word_relocation() {
+void absolute_word_relocations() {
   obj::object input;
   input.name = "signed-word.o";
   input.arch = obj::target::x86_64_linux;
@@ -165,13 +165,46 @@ void signed_word_relocation() {
   const auto short_field = obj::elf::read_object(malformed, input.name);
   check(!short_field && short_field.error().contains("relocation lies outside its section"),
         "three remaining bytes cannot hold R_X86_64_32S");
-  malformed = *file;
-  set_field(malformed, rela + 8, 4, 10);
-  const auto unsigned_word = obj::elf::read_object(malformed, input.name);
-  check(!unsigned_word && unsigned_word.error().contains("unsupported x86-64 relocation type 10"),
-        "an unsigned absolute word in .text cannot be treated as R_X86_64_32S");
+  // Only the low half of r_info changes. In particular a negative
+  // Elf64_Sxword addend is legal with either extension rule.
+  auto unsigned_file = *file;
+  set_field(unsigned_file, rela + 8, 4, 10);
+  auto expected = input;
+  expected.sections[text].relocs.front().kind = obj::reloc_kind::x86_64_32;
+  const auto unsigned_word = obj::elf::read_object(unsigned_file, input.name);
+  check(unsigned_word && *unsigned_word == expected && *unsigned_word != input,
+        "read R_X86_64_32 at the last four bytes of .text with its signed addend intact");
+  const auto encoded = obj::elf::write_object(expected);
+  check(encoded && *encoded == unsigned_file, "write type 10 without changing the symbol, field or addend");
+  set_field(unsigned_file, rela, 8, 2);
+  const auto truncated = obj::elf::read_object(unsigned_file, input.name);
+  check(!truncated && truncated.error().contains("relocation lies outside its section"),
+        "three remaining bytes cannot hold R_X86_64_32");
   code.bytes.pop_back();
   rejects("relocation outside section", input);
+  expected.sections[text].bytes.pop_back();
+  rejects("relocation outside section", expected);
+
+  obj::object mixed;
+  mixed.name = "mixed-words.o";
+  mixed.arch = obj::target::x86_64_linux;
+  const auto data = mixed.add_section(obj::standard_section::data);
+  const auto target = mixed.reference("external");
+  auto& words = mixed.sections[data];
+  words.emit32(0);
+  words.relocate(obj::reloc_kind::x86_64_32, target, 0xffff'ffffu);
+  words.emit32(0);
+  words.relocate(obj::reloc_kind::abs32, target, -1);
+  const auto data_file = obj::elf::write_object(mixed);
+  check(data_file.has_value(), data_file ? "write adjacent absolute words" : data_file.error());
+  if (data_file) {
+    const auto decoded = obj::elf::read_object(*data_file, mixed.name);
+    check(decoded && *decoded == mixed && words.relocs[0].offset == 0 && words.relocs[1].offset == 4,
+          "round-trip adjacent R_X86_64_32 and R_X86_64_32S with distinct 64-bit addends");
+  }
+  words.relocs.pop_back();
+  mixed.arch = obj::target::aarch64_linux;
+  rejects("unsupported AArch64 relocation", mixed);
 }
 
 void rtti_name_group() {
@@ -715,6 +748,22 @@ void read_gnu_marker() {
   auto read = obj::elf::read_object(file, expected.name);
   check(read && *read == expected, read ? "GNU ELF keeps runtime section and symbol indices" : read.error());
 
+  // Type 10 in allocated data is retained even when another type 10
+  // in the same file targets discarded DWARF. Keep the adjacent 64-bit entry.
+  auto words = file;
+  set_field(words, runtime_relocations + 8, 4, 10);
+  set_field(words, runtime_relocations + 16, 8, 0xffff'ffffu);
+  auto expected_words = expected;
+  auto& first = expected_words.sections[pointers].relocs.front();
+  first.kind = obj::reloc_kind::x86_64_32;
+  first.addend = 0xffff'ffffu;
+  const auto imported = obj::elf::read_object(words, expected.name);
+  check(imported && *imported == expected_words, "preserve the full positive RELA addend of a data word");
+  set_field(words, runtime_relocations + 12, 4, 3);
+  const auto bad_target = obj::elf::read_object(words, expected.name);
+  check(!bad_target && bad_target.error().contains("invalid ELF relocation symbol"),
+        "an allocated unsigned word cannot reference the discarded DWARF section");
+
   auto reject = [&](std::size_t offset, std::size_t width, std::uint64_t value, std::string_view reason) {
     auto bad = file;
     set_field(bad, offset, width, value);
@@ -730,7 +779,7 @@ void read_gnu_marker() {
   reject(symbol_table + 5 * 24 + 16, 8, 2, "out-of-section value or size");
   reject(debug_relocations, 8, 9, "ELF relocation lies outside its section");
   reject(debug_relocations + 12, 4, 6, "invalid ELF relocation symbol");
-  reject(runtime_relocations + 8, 4, 10, "unsupported x86-64 relocation type");
+  reject(runtime_relocations + 8, 4, 12, "unsupported x86-64 relocation type");  // R_X86_64_16
   reject(runtime_relocations + 12, 4, 1, "invalid ELF relocation symbol");  // FILE
   reject(runtime_relocations + 12, 4, 3, "invalid ELF relocation symbol");  // DWARF section
 }
@@ -783,7 +832,7 @@ void reject_bad_files(std::span<const std::uint8_t> file) {
   change(symtab + 24 + 8, 8, 9, "out-of-section value");
   change(rela, 8, std::uint64_t{1} << 32, "relocation offset exceeds 32 bits");
   change(rela, 8, 17, "relocation lies outside its section");
-  change(rela + 8, 4, 10, "unsupported x86-64 relocation type");
+  change(rela + 8, 4, 12, "unsupported x86-64 relocation type");  // R_X86_64_16
   change(rela + 12, 4, 0, "invalid ELF relocation symbol");
   change(rela + 12, 4, 8, "invalid ELF relocation symbol");
   change(rela + 24, 8, 5, "composed ELF relocations");
@@ -808,7 +857,7 @@ int main(int argc, char** argv) {
       check(bool(out), "write ELF fixture");
     }
   }
-  signed_word_relocation();
+  absolute_word_relocations();
   read_large_offsets();
   read_shared_names();
   read_function_symbols();

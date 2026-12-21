@@ -1158,10 +1158,11 @@ std::expected<bytes, ycxx::link::error> link_with_details(
         }
         const bool wide_absolute = r.kind == reloc_kind::abs64;
         const bool signed_absolute = r.kind == reloc_kind::abs32;
+        const bool unsigned_absolute = r.kind == reloc_kind::x86_64_32;
         const bool got_load = r.kind == reloc_kind::x86_64_rex_gotpcrelx;
         const bool plain_got = r.kind == reloc_kind::got_rel32;
         if (r.minus) return section_error(o, s, "ELF symbol-difference relocations are unsupported");
-        if (!wide_absolute && !signed_absolute && !got_load && !plain_got &&
+        if (!wide_absolute && !signed_absolute && !unsigned_absolute && !got_load && !plain_got &&
             r.kind != reloc_kind::x86_64_pc32 && r.kind != reloc_kind::x86_64_plt32) {
           return section_error(o, s, "unsupported x86-64 ELF relocation kind");
         }
@@ -1208,7 +1209,12 @@ std::expected<bytes, ycxx::link::error> link_with_details(
           target = layout->thunk_address(index);
         }
         auto value = target + static_cast<std::uint64_t>(r.addend);  // R_X86_64_64: S + A modulo 2^64
-        if (!wide_absolute) {
+        if (unsigned_absolute) {
+          // AMD64 psABI §4.4.1: zero-extension must recover S + A. With S below
+          // 2^47 and a signed 64-bit addend, negative sums wrap above UINT32_MAX.
+          if (value > std::numeric_limits<std::uint32_t>::max())
+            return section_error(o, s, std::format("R_X86_64_32 overflows for '{}'", name));
+        } else if (!wide_absolute) {
           // AMD64 psABI §4.4.1: R_X86_64_32S must sign-extend to S + A.
           // Use the same checked signed field as PC32, with no place subtraction.
           const auto place = signed_absolute ? 0 : section_address(oi, si) + r.offset;
