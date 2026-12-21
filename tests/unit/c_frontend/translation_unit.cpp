@@ -6523,6 +6523,23 @@ void anonymous_enum_definitions() {
     members(unit->enums[2], positive, {2147483647});
     members(unit->enums[3], positive, {2147483647});
   }
+  const auto identities = [&](std::string_view unrelated) {
+    ast::Interners fresh;
+    (void)fresh.names.intern(unrelated);
+    const auto parsed = c23::analyze_translation_unit(fresh, target, ast::Compatibility::spec, ast::seed(file),
+                                                      item, input.region, &arena);
+    std::vector<ast::Fp128> ids;
+    if (!parsed) return ids;
+    for (const auto& e : parsed->enums) {
+      if (!fresh.types.is<ast::TEnum>(e.type)) return ids;
+      ids.push_back(fresh.entities.fp(fresh.types.get<ast::TEnum>(e.type).entity));
+      for (const auto& member : e.record.enumerators) ids.push_back(fresh.entities.fp(member.entity));
+    }
+    return ids;
+  };
+  const auto before = identities("unrelated_left");
+  check(before.size() == 15 && before == identities("unrelated_right"),
+        "the first interned name cannot affect anonymous enum or enumerator identities");
   const auto reject = [&](std::string_view code, std::string_view token, c23::TranslationUnitProblem expected) {
     const auto bad = pp::preprocess(session, code, file);
     const auto result = analyze(bad.region);
@@ -6538,6 +6555,7 @@ void anonymous_enum_definitions() {
     reject(std::format("{} enum {{ A = 1 }};", declaration), "A", enumerator_name_conflict);
     reject(std::format("enum {{ A = 1 }}; {}", declaration), "A", enumerator_name_conflict);
   }
+  reject("enum { N = 2 }; typedef int A[N];", "N", unsupported_array_typedef_bound);
   reject("enum { A, A };", "A", enumerator_name_conflict);
   reject("enum { A = 2147483647, WIDER };", "WIDER", enumerator_out_of_range);
   reject("enum { A = -1U };", "-", enumerator_out_of_range);

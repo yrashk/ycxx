@@ -610,8 +610,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!bound) {
         const auto at = bound.error().token;
         if (!alias) return failure(at, unsupported_object_array_bound);
-        if (kind(at) == identifier && !typedefs.contains(name_at(at)) && !find_object(name_at(at)) &&
-            !functions.lookup(name_at(at)))
+        if (kind(at) == identifier && !prior_ordinary(name_at(at)))
           return failure(at, undeclared_array_typedef_bound_name);
         return failure(at, unsupported_array_typedef_bound);
       }
@@ -923,8 +922,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // this occurrence within the TU without incorporating its value or type.
       const auto scope = ast::mix(ast::seed("ycxx.c23.anonymous_enum"), owner);
       const auto identity = ast::mix(scope, in.names.fp(pending.front().name));
-      const auto entity = register_entity({.kind = sema::EntityKind::enum_, .lang = ast::LangLinkage::c,
-                                            .linkage = ast::Linkage::none, .head = identity});
+      const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = in.names.intern(""),
+          .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
       const auto compatible = std::ranges::any_of(pending, [](const PendingEnumerator& member) {
         return ast::is_negative(member.value);
       }) ? int_type : ast::builtin(in, ast::Builtin::unsigned_int);
