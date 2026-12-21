@@ -3956,7 +3956,7 @@ void static_table_initializers() {
   // N3096 §§6.6, 6.7.10 and N3220 §§6.6, 6.7.11. Each clause
   // evaluates in its own type before conversion to the element type.
   const auto verify = [&](std::string_view text, B kind, std::initializer_list<int> expected,
-                          bool frozen = false) {
+                          bool frozen = false, ast::Linkage linkage = ast::Linkage::internal) {
     const auto input = pp::preprocess(session, text, file);
     const auto unit = analyze(input.region);
     check(input.diags.empty() && unit && !unit->objects.empty() && unit->objects.back().initializer, text);
@@ -3972,7 +3972,7 @@ void static_table_initializers() {
     const auto bound = ast::int_value(in, target, target.size_type, expected.size());
     const auto type = ast::array_of(in, target, element, bound);
     check(in.canonical(object.type) == type && in.canonical(value.type) == type &&
-          elems.size() == expected.size() && (!frozen || object.linkage == ast::Linkage::internal), text);
+          elems.size() == expected.size() && (!frozen || object.linkage == linkage), text);
     if (elems.size() != expected.size()) return;
     std::size_t index = 0;
     for (const auto number : expected)
@@ -3982,6 +3982,11 @@ void static_table_initializers() {
   verify("unsigned int items[] = {[1] = 7};", B::unsigned_int, {0, 7});
   verify("unsigned int items[2] = {[1] = 7};", B::unsigned_int, {0, 7});
   verify("static const int a[] = {[2] = 4};", B::int_, {0, 0, 4}, true);
+  verify("const int a[] = {[2] = 4}; extern const int a[3];", B::int_, {0, 0, 4}, true, ast::Linkage::external);
+  verify("extern const unsigned short a[3]; const unsigned short a[] = {65537, sizeof a};",
+         B::unsigned_short, {1, 6, 0}, true, ast::Linkage::external);
+  verify("const char route[] = {'A', 'B', 0};", B::char_, {65, 66, 0}, true, ast::Linkage::external);
+  verify("typedef int Row[2]; const Row a = {1, 2};", B::int_, {1, 2}, true, ast::Linkage::external);
   verify("static const unsigned short a[1] = {[0] = 65537};", B::unsigned_short, {1}, true);
   verify("extern int a[4]; int a[] = {[sizeof a / sizeof a[0] - 2] = 5};", B::int_, {0, 0, 5, 0});
   verify("int a[] = {2 * 3, 1 + 2};", B::int_, {6, 3});
@@ -4078,6 +4083,9 @@ void static_table_initializers() {
            Dense{B::unsigned_int, "static unsigned int items[2]; extern unsigned int items[] = {1};"},
            Dense{B::unsigned_int, "static unsigned int items[] = {1,-2,}; extern unsigned int items[2];"},
            Dense{B::bool_, "bool items[2] = {2};"},
+           Dense{B::int_, "const int items[] = {1,2}; extern const int items[2];"},
+           Dense{B::unsigned_char, "extern const unsigned char items[2]; const unsigned char items[] = {1};"},
+           Dense{B::long_long, "const long long items[2]; const long long items[] = {1};"},
            Dense{B::int_, "static const int items[] = {1,2}; extern const int items[2];"},
            Dense{B::int_, "static const int items[2] = {1};"},
            Dense{B::long_long, "static const long long items[2]; extern const long long items[] = {1};"},
@@ -4106,6 +4114,25 @@ void static_table_initializers() {
   check(declaration.diags.empty() && analyze(declaration.region), external);
   reject(external + " int *const slots[];", "slots", Problem::static_array_budget_exceeded);
   reject(external + " int *const slots[] = {};", "slots", Problem::static_array_budget_exceeded);
+  constexpr std::string_view compact_external =
+      "extern const int rows[67108864]; const int rows[]; const int rows[] = {}; extern const char unused[1];";
+  const auto compact_input = pp::preprocess(session, compact_external, file);
+  const auto compact_unit = analyze(compact_input.region);
+  check(compact_input.diags.empty() && compact_unit && compact_unit->objects.size() == 2, compact_external);
+  if (compact_unit && compact_unit->objects.size() == 2) {
+    const auto& rows = compact_unit->objects[0];
+    check(rows.linkage == ast::Linkage::external && rows.first_bound == rows.first_token && rows.first_tentative &&
+          compact_input.region.site(*rows.first_tentative).offset == compact_external.find("rows[];") &&
+          rows.initializer && rows.initializer->value == ast::ConstId::none &&
+          compact_input.region.site(rows.initializer->definition_token).offset == compact_external.find("rows[] =") &&
+          !compact_unit->objects[1].first_tentative && !compact_unit->objects[1].initializer, compact_external);
+  }
+  reject(std::string(compact_const) + " const int extra[];", "extra", Problem::static_array_budget_exceeded);
+  const auto layout_only = std::string(compact_const) + " extern const int more[2];";
+  reject(layout_only + " const int more[];", "more[2]", Problem::static_array_budget_exceeded);
+  reject(layout_only + " const int more[] = {};", "more[2]", Problem::static_array_budget_exceeded);
+  reject("const int items[] = {};", "{", Problem::empty_initializer_for_incomplete_array);
+  reject("const int items[1] = {1, 2};", "2", Problem::excess_array_initializer_elements);
   // Each zero array alone exceeds the dense budget. Neither needs an element list.
   constexpr std::string_view compact =
       "static int a[67108865], b[67108865] = {}; extern int a[], b[];";
@@ -6025,8 +6052,7 @@ void file_scope_string_arrays() {
   constexpr std::string_view mixed = R"(static char route[] = "a"; extern signed char route[2];)";
   reject(mixed, "route", incompatible_object_type, mixed.find("route"));
 
-  reject("const char route[];", ";", unsupported_declarator);
-  reject("const char route[] = 3;", "3", unsupported_string_array_initializer);
+  reject("const char route[] = 3;", "3", unsupported_static_const_array_initializer);
   reject(R"(const char route[] = u8"south";)", "u8", unsupported_string_array_initializer);
   reject(R"(const char route[2] = "abc";)", "\"abc\"", string_array_too_short);
   reject(R"(extern const char route[1]; const char route[] = "a\0";)", "\"a", string_array_too_short);
@@ -6541,6 +6567,9 @@ void file_scope_tentative_int_arrays() {
                        Problem::incompatible_object_type},
              std::pair{std::string_view{"extern char *volatile rows[2]; extern char *rows[2];"},
                        Problem::incompatible_object_type},
+             std::pair{std::string_view{"extern const int rows[2]; const int rows[3];"}, Problem::incompatible_object_type},
+             std::pair{std::string_view{"const char rows[]; extern char rows[2];"}, Problem::incompatible_object_type},
+             std::pair{std::string_view{"int rows[2]; const int rows[] = {1};"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"extern int rows; extern char *rows[2];"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"extern char *rows[2]; extern int rows;"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"extern char *rows[2]; int rows(void);"}, Problem::object_name_conflict},
@@ -6558,12 +6587,29 @@ void file_scope_tentative_int_arrays() {
             conflicting.region.site(rejected.error().at.offset).offset == text.rfind("rows") &&
             conflicting.region.site(rejected.error().previous->offset).offset == text.find("rows"), text);
     }
+    // External tentative definitions complete at the end of the TU.
+    // The implicit single element does not invent a written bound.
+    using Kind = ast::Builtin;
+    for (const auto& [text, kind, count] : std::array{
+             std::tuple{"const unsigned short rows[3];", Kind::unsigned_short, 3},
+             std::tuple{"const unsigned char rows[3];", Kind::unsigned_char, 3},
+             std::tuple{"const int rows[];", Kind::int_, 1},
+             std::tuple{"typedef const int Int; Int rows[];", Kind::int_, 1},
+             std::tuple{"const char route[];", Kind::char_, 1}}) {
+      const auto declaration = pp::preprocess(session, text, file);
+      const auto unit = analyze(declaration.region);
+      check(declaration.diags.empty() && unit && unit->objects.size() == 1, text);
+      if (!unit || unit->objects.size() != 1) continue;
+      const auto& object = unit->objects.front();
+      const auto element = ast::builtin(in, kind, ast::Cv::const_);
+      const auto size = ast::int_value(in, target, target.size_type, count);
+      check(object.linkage == ast::Linkage::external && object.first_tentative == object.first_token &&
+            !object.initializer && object.first_bound.has_value() == (count == 3) &&
+            in.canonical(object.type) == ast::array_of(in, target, element, size), text);
+    }
     for (const auto& [text, token] : std::array{
              std::pair{"volatile unsigned short rows[3];", "["},
-             std::pair{"const unsigned short rows[3];", "["},
-             std::pair{"const unsigned char rows[3];", "["},
-             std::pair{"const int rows[];", "["},
-             std::pair{"typedef const int Int; Int rows[];", "["}}) {
+             std::pair{"const volatile int rows[3];", "["}}) {
       const auto outside = pp::preprocess(session, text, file);
       const auto rejected = analyze(outside.region);
       const auto* reason = rejected ? nullptr : std::get_if<Problem>(&rejected.error().failure);

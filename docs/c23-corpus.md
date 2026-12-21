@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1273 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 612 rejection and 583 execution) and 178
+The [standalone runner][#3502] discovers 1283 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 617 rejection and 588 execution) and 180
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1271 distinct fixtures to 102 clause entries. These include
-1269 standalone C cases and two multi-source directories,
+The inventory maps 1281 distinct fixtures to 102 clause entries. These include
+1279 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -766,6 +766,17 @@ bounds, excess elements and a string initializer for an unsigned short array.
 C++ controls check writes and narrowing from 256 to `bool` (N3096 §§6.2.5,
 6.2.7, 6.3.1.2–3, 6.7.6.2, 6.7.8, 6.7.10 and 6.9.2, N3220 §§6.2.5, 6.2.7,
 6.3.1.2–3, 6.7.7.3, 6.7.9, 6.7.11 and 6.9.3, C++ [dcl.init.list]).
+
+The [external const array fixtures](../tests/own/c23/external-const)
+check inherited bounds, tentative definitions, integer conversions and
+character arrays initialized by lists and strings. A C++ reader verifies
+the address and contents of exported C objects. Rejections cover writes,
+qualifier loss, conflicting declarations, excess elements and a string
+that exceeds the bound. C++ controls check explicit external linkage and
+reject a write (N3096 §§6.2.2, 6.2.7, 6.3.1.2–3, 6.3.2.1, 6.4.5, 6.5.16,
+6.7, 6.7.3, 6.7.10 and 6.9.2, N3220 §§6.2.2, 6.2.7, 6.3.1.2–3, 6.3.2.1,
+6.4.5, 6.5.17.1, 6.7.1, 6.7.4.1, 6.7.11 and 6.9.3, C++ [basic.link],
+[dcl.init.aggr], [dcl.link] and [expr.assign]).
 
 The [internal const array fixtures](../tests/own/c23/const-file-arrays)
 check inferred and inherited bounds, empty and partial initialization,

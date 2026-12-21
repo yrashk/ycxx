@@ -793,6 +793,13 @@ void initialized_object_layout() {
       Case{"static const unsigned long long x[] = {0x8070605040302010ULL, -1};", S::rodata, true,
            {16, 32, 48, 64, 80, 96, 112, 128, 255, 255, 255, 255, 255, 255, 255, 255}, 8},
       Case{"static const int x[3]; static const int x[] = {};", S::rodata, true, std::vector<std::uint8_t>(12), 4},
+      // N3096 §§6.2.2, 6.7.3 and 6.7.10 (#4358). A plain const
+      // definition has the same read-only bytes and an external symbol.
+      Case{"const int x[] = {3, -2};", S::rodata, false, {3, 0, 0, 0, 254, 255, 255, 255}, 4},
+      Case{"const unsigned short x[3];", S::rodata, false, std::vector<std::uint8_t>(6), 2},
+      Case{"typedef const int Word; Word x[];", S::rodata, false, std::vector<std::uint8_t>(4), 4},
+      Case{"extern const unsigned short x[3]; const unsigned short x[] = {[1] = 0x1234};",
+           S::rodata, false, {0, 0, 52, 18, 0, 0}, 2},
       // #4261. Only qualification of the pointer itself makes its storage read-only.
       Case{"int *const x; extern int *const x;", S::rodata, false, std::vector<std::uint8_t>(8)},
       Case{"typedef void *Handle; static const Handle x;", S::rodata, true, std::vector<std::uint8_t>(8)},
@@ -4327,7 +4334,7 @@ void static_block_uint_arrays(const ast::Target& target, ast::Compatibility mode
   check(tail && clauses(warm, 4, last) == tail, "repair restores the block-static aggregate and native bytes");
 }
 
-// N3096 §§6.2.2, 6.4.5 and 6.7.10 (#4237, #4301). The same terminator
+// N3096 §§6.2.2, 6.4.5 and 6.7.10 (#4237, #4301, #4358). The same terminator
 // and bound rules apply to read-only and writable character arrays.
 enum class StringStorage { writable, external_const, internal_const };
 void string_array_edits(const ast::Target& target, ast::Compatibility mode, StringStorage storage) {
@@ -4383,7 +4390,7 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, Stri
           *found->section >= object.sections.size() || (elf && found->object_size != bytes.size())) return false;
       const auto& section = object.sections[*found->section];
       if (writable && (section.segment != "__DATA" || section.name != "__data")) return false;
-      if (internal && (section.segment != "__TEXT" || section.name != "__const")) return false;
+      if (!writable && (section.segment != "__TEXT" || section.name != "__const")) return false;
       return !section.is_zerofill() && found->offset <= section.bytes.size() &&
           bytes.size() <= section.bytes.size() - found->offset &&
           std::equal(bytes.begin(), bytes.end(), section.bytes.begin() + static_cast<std::ptrdiff_t>(found->offset),
@@ -4395,7 +4402,8 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, Stri
         !matches(escaped, std::string_view("a\0\377\0", 4), sibling_binding) ||
         (route->section == twin->section && route->offset == twin->offset)) return std::nullopt;
     const auto entity = std::ranges::find(sema.unit.entities, std::string_view("route"), &pl::Entity::name);
-    if (entity == sema.unit.entities.end()) return std::nullopt;
+    if (entity == sema.unit.entities.end() ||
+        entity->linkage != (internal ? ast::Linkage::internal : ast::Linkage::external)) return std::nullopt;
     return Snapshot{session.interners().entities.fp(entity->id), object};
   };
 
@@ -4404,10 +4412,8 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, Stri
   const auto first = inspect(warm, "red");
   check(first.has_value(), "emit exact-fit bytes and keep equal-content C array objects in separate storage");
   if (!first) return;
-  if (writable) {
-    payload(warm, "char route[] = {114, 101, 100};\n" + siblings);
-    check(inspect(warm, "red") == first, "a positional list emits the same bytes as the exact-fit string");
-  }
+  payload(warm, type + " route[] = {114, 101, 100};\n" + siblings);
+  check(inspect(warm, "red") == first, "a positional list emits the same bytes as the exact-fit string");
   payload(warm, same_bound);
   const auto changed = inspect(warm, "oak");
   check(changed && changed->identity == first->identity && changed->object != first->object,
@@ -4454,6 +4460,13 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, Stri
     session.set_source(tu, "/c23-fixed-string/control.cpp", std::move(text), "control.o", {}, config);
   };
   pl::Session cpp;
+  if (&target == &ast::x86_64_linux) {
+    cpp_source(cpp, "extern \"C\" { extern const char route[3]; extern const char twin[3]; }\n"
+                    "int main() { return &route[0] == &twin[0] || route[1] != 'e' || twin[2] != 'd'; }\n");
+    const auto& consumer = cpp.get<pl::Tu>({tu}).object;
+    check(consumer && pl::link_executable(std::array{first->object, *consumer}, "const-arrays").has_value(),
+          "a C++ consumer links distinct external C const arrays with and without a prior extern");
+  }
   cpp_source(cpp, "extern const char route[];\nconst char route[3] = \"red\";\n");
   check(cpp.get<pl::TuFront>(tu).has_errors() && !cpp.get<pl::Tu>({tu}).object,
         "C++ rejects an array with room for only the three written characters");
@@ -4639,6 +4652,7 @@ int main() {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       string_array_edits(*target, mode, StringStorage::writable);
       string_array_edits(*target, mode, StringStorage::internal_const);
+      string_array_edits(*target, mode, StringStorage::external_const);
       first_block_extern(*target, mode);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
@@ -4671,10 +4685,8 @@ int main() {
         static_pointer_tables(*target, mode, block);
       }
     }
-  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     record_typedef_edits(*target);
-    string_array_edits(*target, ast::Compatibility::spec, StringStorage::external_const);
-  }
   resident_object_list();
   array_conditional_profiles();
   source_order_of_definitions();
