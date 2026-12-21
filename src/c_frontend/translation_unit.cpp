@@ -448,7 +448,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return element_bytes(element);
   };
   const auto static_array_list = [&](this auto&& parse, FileScopeIntObject& object, u32 name_token, u32& next,
-                                     ast::QualType type, bool nested) -> std::expected<ast::ConstId, TranslationUnitError> {
+                                     ast::QualType type, bool nested, ast::ConstId prior)
+      -> std::expected<ast::ConstId, TranslationUnitError> {
     const bool braced = kind(next) == l_brace;
     if (!braced && !nested) return failure(next, unsupported_static_const_array_initializer);
     const auto open = next;
@@ -458,7 +459,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!nested && object.first_bound && !charge_static_array(in, target, remaining_table_bytes, type, bytes))
       return failure(next, dense_array_initializer_too_large);
     const auto element = ast::without_cv(array.inner);
-    std::vector<ast::ConstId> elements;
+    auto elements = initial_row_values(in, braced, prior);
     // N3096 §6.7.10/17–24. A designator can select an earlier
     // element even when the preceding position was the last one.
     const auto count = object.first_bound ? array.bound : 0;
@@ -471,11 +472,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(next) == r_brace) break;
       }
       const bool designated = kind(next) == l_square;
+      bool chained = false;
       const auto index_at = designated ? next + 1 : open;
       if (designated) {
         const auto limit = count ? count : ast::max_array_bytes(target, compatibility) / element_bytes(element);
         const auto selected = array_designator(in, target, region, source_item, next, u32(tokens.size() - 1),
-            std::nullopt, file_scope, count, limit, IntReturnBodyProblem::dense_static_array_initializer_too_large);
+            std::nullopt, file_scope, count, limit, rows, IntReturnBodyProblem::dense_static_array_initializer_too_large);
         if (!selected) {
           const auto& error = selected.error();
           const auto* problem = std::get_if<IntReturnBodyProblem>(&error.problem);
@@ -492,23 +494,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
           return failure(error.token, expected_array_designator_index);
         }
-        cursor = *selected;
+        cursor = selected->index;
+        chained = selected->chained;
       }
       const auto first = next;
-      if (kind(first) == l_square || kind(first) == period)
+      if ((kind(first) == l_square && !chained) || kind(first) == period)
         return failure(first, unsupported_static_const_array_initializer);
       if (rows) {
         if (cursor == count) return failure(first, excess_array_initializer_elements);
-        if (kind(first) == r_brace) return failure(first, expected_array_initializer_element);
+        if (kind(first) == r_brace || kind(first) == comma) return failure(first, expected_array_initializer_element);
         if (elements.size() <= cursor) elements.resize(cursor + 1, ast::ConstId::none);
-        if (elements[cursor] != ast::ConstId::none) {
-          // A braced replacement resets this row. An elided one needs
-          // to retain the previous unwritten cells, not zero-fill them.
-          if (kind(first) != l_brace) return failure(first, unsupported_static_const_array_initializer);
+        if (braced && elements[cursor] != ast::ConstId::none) {
           if (!charge_static_array(in, target, remaining_table_bytes, array.inner, 0))
             return failure(first, dense_array_initializer_too_large);
         }
-        const auto row = parse(object, name_token, next, array.inner, true);
+        const auto row = parse(object, name_token, next, array.inner, true, elements[cursor]);
         if (!row) return std::unexpected(row.error());
         elements[cursor++] = *row;
         continue;
@@ -1091,7 +1091,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // zero-fill storage as a tentative array of the composite type.
           declared.initializer = FileScopeIntInitializer{name_token, ast::ConstId::none};
         } else if (array) {
-          const auto value = static_array_list(declared, name_token, pos, declared.type, false);
+          const auto value = static_array_list(declared, name_token, pos, declared.type, false, ast::ConstId::none);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         } else {

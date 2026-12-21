@@ -4513,6 +4513,20 @@ void static_array_designators() {
   };
   reject("static int a[] = {[2]={1, 42}, [2]={3}};", "42", File::unsupported_static_const_array_initializer,
          Block::unsupported_local_initializer);
+  reject("static int a[2][2] = {[0] = [1] = 7};", "[1]", File::unsupported_static_const_array_initializer,
+         Block::unsupported_local_initializer);
+  reject("static int a[2][2] = {[0]=, [1]={2}};", ",", File::expected_array_initializer_element,
+         Block::unsupported_local_initializer);
+  reject("static int a[2][2] = {[0][-1]=7};", "-1", File::negative_array_designator,
+         Block::negative_array_designator);
+  reject("static int a[2][2] = {[0][3]=7};", "3]", File::array_designator_out_of_bounds,
+         Block::array_designator_out_of_bounds);
+  reject("static int a[2][2] = {[0][1][0]=7};", "[0]=7", File::expected_array_designator_equal,
+         Block::expected_array_designator_equal);
+  reject("static int a[2][2] = {[0][1] 7};", "7", File::expected_array_designator_equal,
+         Block::expected_array_designator_equal);
+  reject("static int a[2][2] = {[1][1]=7, 8};", "8", File::excess_array_initializer_elements,
+         Block::excess_static_array_initializer_elements);
   reject("static int a[2][2] = {[-1] = {3}};", "-1", File::negative_array_designator,
          Block::negative_array_designator);
   reject("static int a[2][2] = {[1] = {[3] = 9}};", "3]", File::array_designator_out_of_bounds,
@@ -5216,6 +5230,18 @@ void automatic_matrix_objects() {
            std::tuple{"[2][2]", "{[1] = {2}}", "{{}, {2}}"},
            std::tuple{"[3][2]", "{[1] = {[1] = 4}, {6}}", "{{}, {0, 4}, {6}}"},
            std::tuple{"[2][2]", "{[0]={1,2}, [0]={3}}", "{{3}}"},
+           // A braced replacement initializes the whole row. A scalar
+           // replacement leaves any other initialized cells intact.
+           std::tuple{"[2][2]", "{[0]={1,2}, [0]=3}", "{{3, 2}}"},
+           std::tuple{"[2][2]", "{[1][0]=7}", "{{}, {7}}"},
+           std::tuple{"[2][2]", "{[0][1]=7, [0]={3}}", "{{3}}"},
+           std::tuple{"[2][3]", "{[0]={11,12,13}, [0][1]=22}", "{{11,22,13}}"},
+           std::tuple{"[2][3]", "{[0][1]=2, 3, 4}", "{{0,2,3}, {4}}"},
+           std::tuple{"[2][3]", "{[1][2]=9, [0][2]=4, 5}", "{{0,0,4}, {5,0,9}}"},
+           std::tuple{"[2][2]", "{[0][1]=3, {4, 5}}", "{{0,3}, {4,5}}"},
+           std::tuple{"[2][2][2]", "{[0][1][0]=3,4,5}", "{{{}, {3,4}}, {{5}}}"},
+           std::tuple{"[2][2][2]", "{[1][0]={7,8}, [1][0][1]=6, 5}", "{{}, {{7,6}, {5}}}"},
+           std::tuple{"[2][2][2]", "{[1] = {[0][1]=4, 5}}", "{{}, {{0,4}, {5}}}"},
            std::tuple{"[2][2]", "{[1]={6}, [0]={3}, {7}}", "{{3}, {7}}"},
            std::tuple{"[2][2]", "{11, [1] = {22}}", "{{11}, {22}}"},
            std::tuple{"[2][2][2]", "{[1] = {[1] = {[1] = 9}}}", "{{}, {{}, {0, 9}}}"},
@@ -5282,6 +5308,19 @@ void automatic_matrix_objects() {
       return true;
     };
     check(equivalent(a.id, b.id), source);
+    if (std::string_view(written) == "{[0]={11,12,13}, [0][1]=22}") {
+      const auto rows = in.ast.children(in.ast.get<ast::InitList>(a.id).elems);
+      const auto start = source.find(written, source.find("int a["));
+      check(rows.size() == 2 && in.ast.is<ast::ValueInit>(rows[1].id), source);
+      if (rows.size() == 2) {
+        const auto cells = in.ast.children(in.ast.get<ast::InitList>(rows[0].id).elems);
+        const auto base = fn.begin + 1 + a.at + rows[0].at;
+        constexpr std::array sites{"11", "22", "13"};
+        check(cells.size() == sites.size(), source);
+        for (unsigned i = 0; i < sites.size() && i < cells.size(); ++i)
+          check(tokens.region.site(base + cells[i].at).offset == source.find(sites[i], start), source);
+      }
+    }
     if (std::string_view(written) == "{11, [1] = {22}}") {
       const auto rows = in.ast.children(in.ast.get<ast::InitList>(a.id).elems);
       const auto base = fn.begin + 1 + a.at;
@@ -5480,19 +5519,28 @@ void automatic_matrix_objects() {
   reject("const int m[2][3] = {}; int *row = m[1];", "m[1]", unsupported_local_initializer);
   reject("const int m[2][3] = {}; void *p = &m;", "&m", unsupported_local_initializer);
   reject("int m[2][2] = {1, [3] = {2}};", "3]", array_designator_out_of_bounds);
-  reject("int m[2][2] = {[1][0]=7};", "[0]", expected_array_designator_equal);
+  reject("int m[2][2] = {[0] = [1] = 7};", "[1]", unsupported_local_initializer);
+  reject("int m[2][2] = {[0]=, [1]={2}};", ",", unsupported_local_initializer);
+  reject("int m[2][2] = {[0][-1]=7};", "-1", negative_array_designator);
+  reject("int m[2][2] = {[0][3]=7};", "3]", array_designator_out_of_bounds);
+  reject("int m[2][2] = {[0][1][0]=7};", "[0]=7", expected_array_designator_equal);
+  reject("int m[2][2] = {[0][1] 7};", "7", expected_array_designator_equal);
+  reject("int m[2][2] = {[1][1]=7, 8};", "8", excess_local_array_initializer_elements);
   reject("int m[2][2] = {[0] = {[-1] = 2}};", "-1", negative_array_designator);
   // Original storage and overwritten scalar slots have separate
   // limits. All declarations in this body share the replacement limit.
   constexpr std::string_view repeated = "void f(void) { int a[1][4096] = {[0]={1}, [0]={2}}; }";
   const auto repeat = pp::preprocess(repeated, file);
   check(repeat.diags.empty() && analyze(repeat.region), repeated);
+  constexpr std::string_view overlay =
+      "void f(void) { int a[1][1][4096] = {[0][0][0]=1, [0][0][1]=2}; }";
+  const auto nested_overlay = pp::preprocess(overlay, file);
+  check(nested_overlay.diags.empty() && analyze(nested_overlay.region),
+        "a single overlay charges the 4096 scalar slots once across both enclosing arrays");
   reject("int a[1][4096] = {[0]={1}, [0]={2}, [0]={3}};", "{3}", unsupported_local_initializer);
   reject("int a[1][2048] = {[0]={1}, [0]={2}, [0]={3}}; int b[1][2048] = {[0]={4}, [0]={5}};",
          "{5}", unsupported_local_initializer);
-  // A scalar overlay must retain the second cell of the prior row.
-  // Keep this form outside the subset until that merge is supported.
-  reject("int m[2][2] = {[0]={1,2}, [0]=3};", "3}", unsupported_local_initializer);
+  reject("int m[2][2] = {[0][1]=missing, [0][1]=7};", "missing", unsupported_local_initializer);
   reject("int m[2][2] = {[0] = {missing}, [0] = {2}};", "missing", unsupported_local_initializer);
   reject("int m[2][2] = {[0] = {1, 2, 42}, [0] = {3}};", "42", excess_local_array_initializer_elements);
   reject("int m[2][2] = {{1}, 2, 3, 4};", "4}", excess_local_array_initializer_elements);
