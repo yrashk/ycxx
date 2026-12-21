@@ -95,6 +95,13 @@ void resident_null() {
   check(first && restored == first && image(cold) == first, "repair restores the same native image as a cold build");
 }
 
+std::string single_l1(pl::Session& session) {
+  const auto& unit = session.get<pl::TuUnit>(tu);
+  if (unit.functions.size() != 1) return std::string{};
+  const auto& ir = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+  return ir.body && ycxx::ir::verify(*ir.body) ? pl::FunctionIr::show(ir) : std::string{};
+}
+
 // N3096 §6.5.3.2/3. Neither &* nor &[] evaluates the implied
 // indirection. Require the same L1 as the equivalent pointer value.
 void address_cancellation() {
@@ -102,10 +109,7 @@ void address_cancellation() {
   pl::Session session;
   const auto lower = [&](std::string body) {
     source(session, file, "int main(void) { " + body + " }");
-    const auto& unit = session.get<pl::TuUnit>(tu);
-    if (unit.functions.size() != 1) return std::string{};
-    const auto& ir = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
-    return ir.body && ycxx::ir::verify(*ir.body) ? pl::FunctionIr::show(ir) : std::string{};
+    return single_l1(session);
   };
   const auto null = lower("int *p = nullptr; return &*p == 0;");
   check(!null.empty() && null == lower("int *p = nullptr; return p == 0;"),
@@ -113,6 +117,39 @@ void address_cancellation() {
   const auto end = lower("int a[2] = {1, 2}; return &a[2] == a + 2;");
   check(!end.empty() && end == lower("int a[2] = {1, 2}; return a + 2 == a + 2;"),
         "a one-past address computes the pointer without reading an element");
+}
+
+// N3096 §§6.3.2.1, 6.5.1 and 6.5.2.2 (#4321). Parentheses
+// preserve the direct callee while moving the argument's source location.
+void grouped_call_edits() {
+  constexpr auto file = "/c23-address/grouped.c";
+  constexpr auto header = "/c23-address/decl.h";
+  const auto edit = [&](pl::Session& session, std::string declaration) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(declaration));
+  };
+  const auto program = [](std::string_view designator) {
+    return std::format("#include \"decl.h\"\nint relay(int x) {{ return {}(x); }}\n", designator);
+  };
+  constexpr auto declaration = "int fn(int);\n";
+  pl::Session warm, cold;
+  edit(warm, declaration);
+  source(warm, file, program("fn"));
+  const auto direct = single_l1(warm);
+  const auto original = warm.get<pl::Tu>({tu}).object;
+  const auto grouped = program("((fn))");
+  source(warm, file, grouped);
+  check(!direct.empty() && single_l1(warm) == direct && original && warm.get<pl::Tu>({tu}).object == original &&
+        std::ranges::any_of(original->symbols, [](const auto& s) { return !s.defined() && s.name_view() == "fn"; }),
+        "grouping a direct call preserves L1 and the native reference to its declared callee");
+  edit(warm, "int fn(int *);\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset == grouped.rfind('x') &&
+        !warm.get<pl::Tu>({tu}).object, "the edited prototype rejects the argument after both closing parentheses");
+  edit(warm, declaration);
+  edit(cold, declaration);
+  source(cold, file, grouped);
+  check(original && single_l1(warm) == direct && warm.get<pl::Tu>({tu}).object == original &&
+        cold.get<pl::Tu>({tu}).object == original, "repair reproduces the direct object in warm and cold builds");
 }
 
 void resident_address() {
@@ -277,6 +314,12 @@ void value_updates() {
     const auto count = [&](ir::Op op) { return std::ranges::count(generated.body->nodes, op, &ir::Node::op); };
     check(generated.body && ir::verify(*generated.body) && shape(count), text);
   };
+  // N3096 §§6.5.2.2 and 6.5.3.4 (#4321). Neither declaration
+  // needs a definition. The argument's division and object read are unevaluated.
+  verify("int missing(int); extern int n; int main(void) { return sizeof (missing)(1 / 0 + n); }", [](auto count) {
+    return !count(ir::Op::call) && !count(ir::Op::sdiv) && !count(ir::Op::load);
+  });
+  check(image(warm).has_value(), "a grouped call in sizeof links without either external definition");
   verify("int next(void); int f(int *p) { p[next()] = 8; return 1; }", [](auto count) {
     return count(ir::Op::call) == 1 && count(ir::Op::ptr_add) == 1 && count(ir::Op::load) == 1;
   });
@@ -991,6 +1034,7 @@ int main(int argc, char** argv) {
     resident_null();
     resident_null_header();
     address_cancellation();
+    grouped_call_edits();
     resident_address();
     resident_indirect_store();
     discarded_call_results();

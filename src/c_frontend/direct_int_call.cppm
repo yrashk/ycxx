@@ -8,7 +8,7 @@ import ycxx.pp;
 
 export namespace ycxx::c23 {
 
-// The caller supplies a resolved, interned declaration for the ordinary name at `begin`.
+// The caller supplies a resolved, interned declaration for the optionally grouped ordinary name.
 // If supplied, the resolver admits only initialized, nonvolatile plain int body slots.
 // Analyze all of [begin, end) before region EOF and return a draft in the caller's builder.
 // This normalization is for ordinary C bodies with no C++ unwind cleanup.

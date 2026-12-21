@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1109 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 537 rejection and 498 execution) and 144
+The [standalone runner][#3502] discovers 1119 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 541 rejection and 504 execution) and 146
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1107 distinct fixtures to 101 clause entries. These include
-1105 standalone C cases and two multi-source directories,
+The inventory maps 1117 distinct fixtures to 101 clause entries. These include
+1115 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -284,6 +284,16 @@ They check ordered side effects and reject a void expression where an
 argument, arithmetic operand or return must provide an integer (N3096
 §§6.3.2.2, 6.5.4, 6.5.17 and 6.8.3, N3220 §§6.3.2.2, 6.5.5, 6.5.18
 and 6.8.4).
+
+The [grouped call fixtures](../tests/own/c23/grouped-calls) put parentheses
+around function names in nested, recursive and void calls. They check
+suppression of a function-like macro, a call to a C++ provider and a
+call under `sizeof` that needs no definition. Rejections cover a hidden
+function, a later declaration, a missing argument and a void argument.
+C++ controls check macro suppression and argument count (N3096 §§6.2.1–2,
+6.3.2.1, 6.5.1, 6.5.2.2, 6.5.3.4, 6.8.3, 6.9 and 6.10.4, N3220 §§6.2.1–2,
+6.3.2.1, 6.5.2, 6.5.3.3, 6.5.4.4, 6.8.4, 6.9.1 and 6.10.5,
+C++ [cpp.replace], [expr.call] and [dcl.link]).
 
 The [grouped void expression fixtures](../tests/own/c23/group-void)
 check nested parentheses around calls and casts in statements, `for`

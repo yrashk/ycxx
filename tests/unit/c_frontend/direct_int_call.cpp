@@ -356,7 +356,49 @@ int main() {
     check(builder.draft_count() == before, "a rejected call leaves the caller's builder untouched");
   };
   using enum DirectIntCallProblem;
-  reject("(callee)(4,7)", decl, unsupported_designator, 0);
+  // N3096 §§6.3.2.1 and 6.5.1. The grouped designator retains
+  // function type until the one conversion at the call boundary.
+  for (const unsigned levels : {1u, 2u}) {
+    const auto text = "return " + std::string(levels, '(') + "callee" + std::string(levels, ')') + "(4,7);";
+    const auto input = pp::preprocess(session, text, "grouped.c");
+    const auto grouped = analyze(input.region, decl);
+    check(input.diags.empty() && grouped, text);
+    if (!grouped) continue;
+    const ast::Red node(in.ast, builder.commit(*grouped), 1);
+    const auto invocation = node.get<ast::Call>();
+    const auto conversion = in.ast.get<ast::ImplicitConversion>(invocation.callee.id);
+    check(invocation.function == entity && invocation.callee.at == 0 && node.width() == 6 + 2 * levels &&
+          conversion.conversion == ast::ConversionKind::function_to_pointer &&
+          conversion.info.type == callee.info.type && conversion.operand.at == 0, text);
+    auto id = conversion.operand.id;
+    auto at = node.offset();
+    for (unsigned i = 0; i < levels; ++i) {
+      check(in.ast.is<ast::Paren>(id) && in.ast.width(id) == 1 + 2 * (levels - i), text);
+      if (!in.ast.is<ast::Paren>(id)) break;
+      const auto paren = in.ast.get<ast::Paren>(id);
+      check(paren.info.type == fn_type && paren.info.category == designator.info.category &&
+            paren.operand.at == 1 && input.region.site(at).offset == text.find('(') + i, text);
+      id = paren.operand.id;
+      at += paren.operand.at;
+    }
+    check(id == callee.operand.id && input.region.site(at).offset == text.find("callee"),
+          "the same declaration reference is anchored at the grouped name");
+    const auto args = in.ast.children(invocation.args);
+    check(args.size() == 2 && args[0].at == 2 + 2 * levels && args[1].at == 4 + 2 * levels &&
+          input.region.site(node.offset() + args[0].at).offset == text.find('4') &&
+          input.region.site(node.offset() + args[1].at).offset == text.find('7'), text);
+  }
+  const auto depth = [](unsigned count) {
+    return std::string(count, '(') + "callee" + std::string(count, ')') + "()";
+  };
+  const auto limit = pp::preprocess(session, "return " + depth(127) + ";", "depth.c");
+  const auto deepest = analyze(limit.region, no_params);
+  check(limit.diags.empty() && deepest && builder.width(*deepest) == 257, "127 groups and one call fit");
+  reject(depth(128), no_params, unsupported_argument, 0);
+  reject("(callee(4,7)", decl, unsupported_designator, 0);
+  reject("((other))(4,7)", decl, unresolved_function, 2);
+  reject("(callee)(4,)", decl, expected_argument, 6);
+  reject("((callee))(4)", decl, wrong_argument_count, 7);
   reject("other(4,7)", decl, unresolved_function, 0);
   auto unresolved = decl;
   unresolved.entity = ast::EntityId::none;
