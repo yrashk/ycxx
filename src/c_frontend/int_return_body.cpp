@@ -536,14 +536,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto value_type = ast::without_cv(element);
       std::vector<ast::Child> elements;
       const bool braced = kind(pos) == l_brace;
-      auto constants = initial_row_values(in, braced, prior.constant);
-      if (!braced && prior.node != ast::NodeId::none && ast::kind_of(prior.node) == ast::Nodes::index_of<ast::InitList>()) {
-        // Preserve surviving expressions at their original relative sites.
-        // A previously omitted row is ValueInit and has no edges to copy.
-        init = prior.at;
-        const auto old = builder.children(builder.get<ast::InitList>(prior.node).elems);
-        elements.assign(old.begin(), old.end());
-      }
+      std::vector<ast::ConstId> constants;
       const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
         if (is_static) {
           if (!count) type = local.type = types.array(element, constants.size());
@@ -587,14 +580,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool character = destination && sema::ordinary_string_element(*destination);
       const auto string_end = ordinary_string_end(region, begin + pos);
       const auto after = string_end ? kind(*string_end - begin) : eof;
-      if (kind(pos) == string_lit && !ast::is_pointer(in, element) &&
+      if (!rows && kind(pos) == string_lit && !ast::is_pointer(in, element) &&
           (!string_end || is_static || (!braced && !nested) ||
            (character && (after == r_brace || after == comma)))) {
         // N3096 §6.7.10. Initialize independent elements from the decoded
         // run, including embedded zeros. An exact fit omits only the final
         // null, unlike C++ [dcl.init.string].
         const auto start = pos;
-        if (!character || !string_end || (nested && !braced)) return failure(unsupported_local_initializer, pos);
+        if (!character || !string_end) return failure(unsupported_local_initializer, pos);
         const auto& units = region.literal(tokens[pos]).units;
         const auto length = units.size();
         if (!count && is_static) {
@@ -632,6 +625,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       if (!braced && !nested)
         return failure(is_static ? expected_static_array_initializer : unsupported_local_initializer, pos);
+      // A string replaces a whole row, even without braces. Only
+      // positional and designated cells can retain earlier values.
+      constants = initial_row_values(in, braced, prior.constant);
+      if (!braced && prior.node != ast::NodeId::none && ast::kind_of(prior.node) == ast::Nodes::index_of<ast::InitList>()) {
+        // Preserve surviving expressions at their original relative sites.
+        // A previously omitted row is ValueInit and has no edges to copy.
+        init = prior.at;
+        const auto old = builder.children(builder.get<ast::InitList>(prior.node).elems);
+        elements.assign(old.begin(), old.end());
+      }
       // The next positional clause follows the most recent designator,
       // even when it moves backwards. Keep the high-water mark separately
       // in elements.size() for arrays of unknown bound (N3096 §6.7.10).

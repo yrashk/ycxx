@@ -451,11 +451,39 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                      ast::QualType type, bool nested, ast::ConstId prior)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     const bool braced = kind(next) == l_brace;
-    if (!braced && !nested) return failure(next, unsupported_static_const_array_initializer);
     const auto open = next;
     const auto array = types.rec(type);
     const bool rows = types.is_array(array.inner);
     const auto bytes = initializer_bytes(object);
+    const auto base = ast::builtin_of(in, array.inner);
+    if (base && sema::ordinary_string_element(*base) && kind(next + braced) == string_lit) {
+      // N3096 §§6.4.5, 6.7.10/15. A literal initializes the entire
+      // character row. Nested rows already have storage and a bound.
+      if (braced) ++next;
+      const auto end = ordinary_string_end(region, next);
+      if (!end) return failure(next, unsupported_string_array_initializer);
+      const auto& units = region.literal(tokens[next]).units;
+      const auto extent = units.size() + 1;
+      if (!nested && !object.first_bound) {
+        if (extent > ast::max_array_bytes(target, compatibility)) return failure(next, object_array_bound_too_large);
+        infer_extent(object, name_token, extent);
+        type = object.type;
+      }
+      const auto bound = types.rec(type).bound;
+      if (!sema::string_initializer_count(extent, bound, sema::StringTerminator::if_room))
+        return failure(next, string_array_too_short);
+      if (!nested && !charge_dense_initializer(remaining_table_bytes, bound, bytes))
+        return failure(next, dense_array_initializer_too_large);
+      next = *end;
+      if (braced) {
+        if (kind(next) == comma) ++next;
+        if (kind(next) != r_brace) return failure(next, unsupported_string_array_initializer);
+        ++next;
+      }
+      if (!nested && !declarator_end(next)) return failure(next, unsupported_string_array_initializer);
+      return static_string_array(in, target, type, units);
+    }
+    if (!braced && !nested) return failure(next, unsupported_static_const_array_initializer);
     if (!nested && object.first_bound && !charge_static_array(in, target, remaining_table_bytes, type, bytes))
       return failure(next, dense_array_initializer_too_large);
     const auto element = ast::without_cv(array.inner);
@@ -966,7 +994,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto* prior = linked_object(name);
       const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
                                               prior ? prior->linkage : ast::Linkage::external);
-      bool character_array = false;
       if (array) {
         // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
         // magnitude before conversion to size_t or native data allocation.
@@ -981,7 +1008,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
         // element types as block statics, preserving element qualification.
         const bool integer_array = admitted_integer_object(in, element);
-        character_array = integer_array && base && sema::ordinary_string_element(*base);
+        bool character_array = integer_array && base && sema::ordinary_string_element(*base);
         const bool table = integer_array && ast::cv_of(element) == ast::Cv::const_;
         if ((!integer_array && !pointer_array) ||
             (layout_only && (!extern_array || kind(pos + 1) == r_square))) {
@@ -1054,34 +1081,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(name_token, duplicate_initialized_object,
                          ast::Loc{source_item, declared.initializer->definition_token});
         const u32 initializer = ++pos;
-        const bool braced = kind(pos) == l_brace;
-        if (character_array && kind(pos + braced) == string_lit) {
-          if (braced) ++pos;
-          // N3096 §§6.4.5, 6.7.10/15. Only an array still incomplete
-          // after composition takes its bound from the merged literal.
-          const auto end = ordinary_string_end(region, pos);
-          if (!end) return failure(pos, unsupported_string_array_initializer);
-          const auto& units = region.literal(tokens[pos]).units;
-          const auto extent = units.size() + 1;
-          if (!declared.first_bound && extent > ast::max_array_bytes(target, compatibility))
-            return failure(pos, object_array_bound_too_large);
-          const auto bytes = initializer_bytes(declared);
-          infer_extent(declared, name_token, extent);
-          const auto destination = types.rec(declared.type);
-          const auto copied = sema::string_initializer_count(extent, destination.bound, sema::StringTerminator::if_room);
-          if (!copied) return failure(pos, string_array_too_short);
-          if (!charge_dense_initializer(remaining_table_bytes, destination.bound, bytes))
-            return failure(pos, dense_array_initializer_too_large);
-          pos = *end;
-          if (braced) {
-            if (kind(pos) == comma) ++pos;
-            if (kind(pos) != r_brace) return failure(pos, unsupported_string_array_initializer);
-            ++pos;
-          }
-          if (!declarator_end(pos)) return failure(pos, unsupported_string_array_initializer);
-          const auto value = static_string_array(in, target, declared.type, units);
-          declared.initializer = FileScopeIntInitializer{name_token, value};
-        } else if (array && kind(pos) == l_brace && kind(pos + 1) == r_brace) {
+        if (array && kind(pos) == l_brace && kind(pos + 1) == r_brace) {
           // N3096 §6.7.10/4,11 and N3220 §6.7.11. The composite type
           // must be complete here. End-of-TU completion is too late.
           if (!declared.first_bound) return failure(pos, empty_initializer_for_incomplete_array);

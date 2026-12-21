@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1348 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 648 rejection and 622 execution) and 194
+The [standalone runner][#3502] discovers 1357 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 652 rejection and 627 execution) and 196
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1346 distinct fixtures to 102 clause entries. These include
-1344 standalone C cases and two multi-source directories,
+The inventory maps 1355 distinct fixtures to 102 clause entries. These include
+1353 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -811,6 +811,15 @@ zero filling and rejection of writes (N3096 §§6.2.1–2, 6.2.7, 6.3.1.2–3,
 6.3.2.1, 6.4.5, 6.5.16, 6.7.6.2, 6.7.10 and 6.9.2, N3220 §§6.2.1–2,
 6.2.7, 6.3.1.2–3, 6.3.2.1, 6.4.5, 6.5.17.2, 6.7.7.3, 6.7.11 and 6.9.3,
 C++ [dcl.init.aggr], [dcl.init.string], [expr.assign] and [dcl.link]).
+
+The [string row fixtures](../tests/own/c23/string-rows) initialize
+character matrices with bare and braced strings, adjacent literals,
+embedded zeros and character lists. They check designated rows and
+planes, padding and persistent writes. Rejections cover long strings,
+excess rows and a write to a const element. C permits an exact fit
+without a terminator. C++ controls require space for the terminator
+and check padding (N3096 §§6.2.4, 6.4.5, 6.5.16 and 6.7.10, N3220
+§§6.2.4, 6.4.5, 6.5.17.1 and 6.7.11, C++ [dcl.init.string]).
 
 The [chained matrix designators](../tests/own/c23/row-overlay) select
 individual cells and resume positional initialization across row and
