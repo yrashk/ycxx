@@ -170,7 +170,7 @@ private:
     auto type = **base;
     if (in_.types.is<ast::TClass>(in_.canonical(type)))
       return failure(PrototypeProblem::unsupported_parameter_type, begin);
-    if (!pointer_declarator(in_, type, tokens_, pos_))
+    if (!pointer_declarator(in_, type, tokens_, pos_, RowPointers::bind))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token());
 
     // N3096 §§6.7.6.1–3, 6.7.7. In (*p)[n] and (*)[n], bind
@@ -190,6 +190,8 @@ private:
       name = token() - 1;
     }
     if (kind() == Tk::l_square) {
+      if (ast::is_array(in_, **base) && ast::is_pointer(in_, type))
+        return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       const auto element = ast::builtin_of(in_, type);
       if (!element && !(resolve_rows_ && ast::is_array(in_, type)) &&
           (!ast::is_pointer(in_, type) || pointer_depth(in_, type) >= max_pointer_depth))

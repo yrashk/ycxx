@@ -55,8 +55,7 @@ ast::QualType bind_row_pointer(ast::Interners& in, ast::QualType pointer, ast::Q
 // prefix. Return the identifier site, leaving pos on the last token
 // of the direct declarator (before any suffix).
 std::optional<ast::u32> object_name(ast::Interners& in, ast::QualType& type,
-                                     std::span<const lex::Tok> tokens, ast::u32& pos,
-                                     RowPointers rows = RowPointers::reject);
+                                     std::span<const lex::Tok> tokens, ast::u32& pos);
 
 // Stop on the matching ] or the first enclosing declaration boundary.
 bool scan_array_bound(std::span<const lex::Tok> tokens, ast::u32& pos);

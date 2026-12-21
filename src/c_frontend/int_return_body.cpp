@@ -778,11 +778,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       auto type = in.canonical(**resolved);
       const auto declarator = pos;
       const auto base = type;
-      const auto rows = storage == kw_extern ? RowPointers::reject : RowPointers::bind;
-      if (!pointer_declarator(in, type, tokens, pos, rows)) return failure(unsupported_local_declarator, pos);
+      if (!pointer_declarator(in, type, tokens, pos, RowPointers::bind)) return failure(unsupported_local_declarator, pos);
       const auto outer = type;
-      const auto site = object_name(in, type, tokens, pos, rows);
+      const auto site = object_name(in, type, tokens, pos);
       if (!site) return failure(unsupported_local_declarator, pos);
+      if (storage == kw_extern && ast::is_array(in, base) && kind(pos + 1) == l_square)
+        return failure(unsupported_local_declarator, pos + 1);
       if (type != outer && kind(pos + 1) == l_square) {
         // N3096 §§6.7.6.1–2. In (*p)[n] only the grouped stars
         // wrap the completed row. In *p[n] the array owns pointer slots.

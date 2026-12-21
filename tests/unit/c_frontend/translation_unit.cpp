@@ -2283,7 +2283,6 @@ void grouped_object_declarators() {
            std::pair{"int ((broken);", unsupported_declarator},
            std::pair{"int (fn)(void);", unsupported_declarator},
            std::pair{"int ((array[2]));", unsupported_declarator},
-           std::pair{"typedef int ((*Ptr))[2];", unsupported_typedef_declarator},
            std::pair{"typedef int (Row[2]);", unsupported_typedef_declarator}}) {
     const auto bad = pp::preprocess(source, file);
     const auto result = analyze(bad.region);
@@ -2542,6 +2541,8 @@ void block_extern_objects() {
                           "int x; void f(void) { extern int x; int x; }",
                           "int x; void f(void) { extern int x; typedef int x; }"})
     reject(code, "x;", duplicate_local_name);
+  reject("typedef int (*View)[2]; View p; void f(void) { extern int (*p)[3]; }", "p)[3]", unsupported_local_declarator);
+  reject("typedef int Row[2]; Row *p; void f(void) { extern const int (*p)[2]; }", "p)[2]", unsupported_local_declarator);
   reject("int x; void f(void) { extern int x = 1; }", "=", unsupported_local_declarator);
   reject("int x; void f(void) { for (extern int x = 0; ; ) break; }", "=", unsupported_local_declarator);
   reject("int x; void f(void) { extern static int x; }", "static", unsupported_local_declarator);
@@ -6179,6 +6180,48 @@ void fixed_matrix_parameters() {
     return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
                                          ast::ItemId{1}, region, &arena);
   };
+  // N3096 §§6.2.2, 6.7.6.1–3 and 6.7.8. Naming the row or
+  // naming the complete pointer produces the same parameter type.
+  constexpr std::string_view aliases =
+      "typedef int Row[2]; typedef int (*View)[2]; typedef Row *Link; typedef int ((*Ptr))[2]; "
+      "typedef Row *View; int f(Row *p); int f(View); int f(int (*p)[2]); "
+      "int f(const Link p) { return ++p[0][1]; } "
+      "int data[2][2]; static Ptr cursor = data; extern View cursor; "
+      "int use(void) { extern int (*cursor)[2]; return f(cursor); }";
+  const auto alias_input = pp::preprocess(aliases, file);
+  const auto alias_unit = analyze(alias_input.region);
+  check(alias_input.diags.empty() && alias_unit && alias_unit->functions.size() == 5 &&
+        alias_unit->array_aliases.size() == 1 && alias_unit->objects.size() == 2, aliases);
+  if (alias_unit && alias_unit->functions.size() == 5 && alias_unit->objects.size() == 2) {
+    const auto integer = ast::builtin(in, B::int_);
+    const auto row = ast::array_of(in, target, integer, ast::int_value(in, target, target.size_type, 2));
+    const auto pointer = ast::pointer_to(in, row);
+    const auto signature = ast::function_type(in, integer, std::array{pointer}, {.linkage = ast::LangLinkage::c});
+    const auto& functions = alias_unit->functions;
+    for (unsigned i = 0; i < 4; ++i) {
+      const auto& declaration = functions[i].declaration;
+      const auto params = in.seqs.elements(declaration.params);
+      check(declaration.entity == functions[0].declaration.entity && declaration.type == signature &&
+            params.size() == 1 && in.canonical(params.front().type) ==
+                (i == 3 ? ast::with_cv(pointer, ast::Cv::const_) : pointer), aliases);
+    }
+    const auto& cursor = alias_unit->objects[1];
+    check(cursor.linkage == ast::Linkage::internal && in.canonical(cursor.type) == pointer &&
+          cursor.initializer && functions[3].definition && functions[4].definition, aliases);
+    if (functions[4].definition) {
+      const auto& fn = *functions[4].definition;
+      const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
+      const auto args = in.ast.children(call.args);
+      check(in.seqs.elements(fn.body.locals).empty() && call.function == functions[0].declaration.entity &&
+            args.size() == 1, aliases);
+      if (args.size() == 1) {
+        const auto read = in.ast.get<ast::ImplicitConversion>(args.front().id);
+        check(read.conversion == K::lvalue_to_rvalue && in.canonical(read.info.type) == pointer &&
+              in.ast.get<ast::DeclRef>(read.operand.id).entity == cursor.entity, aliases);
+      }
+    }
+  }
+
   // The preceding parameter T hides the char alias in the inner bound.
   const auto verify = [&](std::string_view text) {
     const auto input = pp::preprocess(text, file);
@@ -6255,6 +6298,8 @@ void fixed_matrix_parameters() {
 
   for (const std::string_view source : {"int f(int a[][2]); int f(int a[][3]);",
                                         "int f(int a[][2]); int f(const int a[][2]);",
+                                        "typedef int Row[2]; int f(Row *); int f(int (*)[3]);",
+                                        "typedef int Row[2]; int f(const Row *); int f(int (*)[2]);",
                                         "int f(int (*)[2]); int f(int a[][3]);",
                                         "int f(int a[][2]); int f(const int (*a)[2]);",
                                         "int f(int (*)[2][3]); int f(int (*a)[3][2]);",
@@ -9293,9 +9338,10 @@ int main() {
       return problem == conflicting_typedef_type;
     }, 16);
   }
-  reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(Row *p);", "*", {}, [](auto error) {
-    return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
-  }, 11);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int Row[3]; typedef Row Extra[2];", "Extra", {},
+      [](auto error) { return error == c23::TranslationUnitProblem::unsupported_typedef_declarator; }, 9);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int (*View)[2]; typedef int (*View)[3];", "View", 14,
+      [](auto error) { return error == c23::TranslationUnitProblem::conflicting_typedef_type; }, 14);
   reject.operator()<c23::IntReturnBodyError>(
       "int f(void) { const int m[2][3] = {}; return m[1][2] = 7; }", "=", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::invalid_assignment_target);
