@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1257 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 605 rejection and 574 execution) and 174
+The [standalone runner][#3502] discovers 1266 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 609 rejection and 579 execution) and 176
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1255 distinct fixtures to 102 clause entries. These include
-1253 standalone C cases and two multi-source directories,
+The inventory maps 1264 distinct fixtures to 102 clause entries. These include
+1262 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -427,6 +427,17 @@ itself, along with pointer reads and qualifier loss. C++ controls check
 first-call initialization and qualifier loss (N3096 §§6.2.1–2, 6.2.4,
 6.3.2.1, 6.5.3.2, 6.5.16.1, 6.6 and 6.7.10, N3220 §§6.2.1–2, 6.2.4,
 6.3.2.1, 6.5.4.2, 6.5.17.2, 6.6 and 6.7.11, C++ [stmt.dcl] and [conv.qual]).
+
+The [first block extern declarations](../tests/own/c23/extern-first)
+introduce external integers and pointers before any file declaration.
+Distinct blocks share storage, an inner local hides an external name,
+and a static pointer retains the address of an object defined later
+or supplied by a C++ provider. Rejections check references before and
+after the declaration's scope, a duplicate local and a block initializer.
+C++ controls use namespace scope to check a later definition and an
+early use (N3096 §§6.2.1–2, 6.2.7, 6.7, 6.7.1, 6.7.10 and 6.9.2,
+N3220 §§6.2.1–2, 6.2.7, 6.7.1–2, 6.7.11 and 6.9.3, C++ [basic.link],
+[basic.scope] and [dcl.link]).
 
 The [block-scope extern fixtures](../tests/own/c23/block-extern) check
 that each declarator inherits linkage from its visible file declaration.

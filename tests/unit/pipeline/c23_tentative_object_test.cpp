@@ -1371,6 +1371,76 @@ void nested_global_reads() {
   }
 }
 
+// N3096 §§6.2.1, 6.2.2/4, 6.2.7, 6.7, 6.7.1 and 6.9.2 (#4344).
+// A block can introduce an external object without giving it file scope.
+void first_block_extern(const ast::Target& target, ast::Compatibility mode) {
+  namespace obj = ycxx::obj;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const std::string reader =
+      "int read_pair(void) { extern int amount, *cursor; return amount + *cursor; }\n"
+      "int read_amount(void) { extern int amount; return amount; }\n";
+  const std::string definitions = "int amount;\nint *cursor = &amount;\n";
+  const auto install = [&](pl::Session& session, std::string text) {
+    session.set_source(tu, "/c23-block-extern/read.c", std::move(text), "read.o", {}, config);
+  };
+  const auto inspect = [&](pl::Session& session, bool defined) -> std::optional<obj::object> {
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (sema.has_errors() || sema.unit.variables.size() != (defined ? 2u : 0u) || !object) return std::nullopt;
+    for (const std::string_view name : {"amount", "cursor"}) {
+      const auto& entities = sema.unit.entities;
+      const auto entity = std::ranges::find(entities, name, &pl::Entity::name);
+      if (entity == entities.end() || std::ranges::count(entities, name, &pl::Entity::name) != 1 ||
+          entity->lang != ast::LangLinkage::c || entity->linkage != ast::Linkage::external ||
+          entity->local_function != ast::EntityId::none) return std::nullopt;
+      const auto symbol = std::format("{}{}", target.object_format == ast::ObjectFormat::elf ? "" : "_", name);
+      const auto found = std::ranges::find(object->symbols, symbol, &obj::symbol::name_view);
+      if (found == object->symbols.end() || found->bind != obj::binding::global || found->defined() != defined ||
+          std::ranges::count(object->symbols, symbol, &obj::symbol::name_view) != 1) return std::nullopt;
+    }
+    return object;
+  };
+
+  pl::Session warm, cold;
+  install(warm, reader);
+  const auto external = inspect(warm, false);
+  check(external.has_value(), "separate blocks reference the same external data without allocating storage");
+  if (external && &target == &ast::x86_64_linux) {
+    constexpr pl::TuId peer{1};
+    auto cpp = config;
+    cpp.standard = ycxx::lex::SourceStandard::cxx26;
+    warm.set_source(peer, "/c23-block-extern/provider.cpp",
+                    "extern \"C\" { int amount = 21; int *cursor = &amount; int read_pair(); }\n"
+                    "int main() { return read_pair() != 42; }\n", "provider.o", {}, cpp);
+    const auto& provider = warm.get<pl::Tu>({peer}).object;
+    check(provider && pl::link_executable(std::array{*external, *provider}, "block-extern").has_value(),
+          "a C++ provider with C linkage resolves both block-only object references");
+  }
+
+  install(warm, reader + definitions);
+  install(cold, reader + definitions);
+  const auto local = inspect(warm, true);
+  check(local && local == inspect(cold, true),
+        "later tentative and initialized definitions resolve both objects identically in cold and resident builds");
+  const auto reject = [&](const std::string& text, std::string_view name) {
+    install(warm, text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(name) &&
+          !warm.get<pl::Tu>({tu}).object, text);
+  };
+  reject(reader + "int leak(void) { return amount; }\n", "amount");
+  reject(reader + "int leak(void) { { extern int *cursor; } return *cursor; }\n", "cursor");
+  reject(reader + "extern long amount;\n", "amount");
+  install(warm, reader + "extern int amount, *cursor;\n");
+  check(external && inspect(warm, false) == external,
+        "compatible file declarations restore both unresolved references without supplying storage");
+  install(warm, reader);
+  check(external && inspect(warm, false) == external, "removing the file declarations preserves both references");
+}
+
 void ordinary_namespace_conflicts() {
   for (const std::string_view text : {
            "int count;\nint count(void);\n",
@@ -4541,6 +4611,7 @@ int main() {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       string_array_edits(*target, mode, StringStorage::writable);
       string_array_edits(*target, mode, StringStorage::internal_const);
+      first_block_extern(*target, mode);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
       declaration_only_pointer_arrays(*target, mode);

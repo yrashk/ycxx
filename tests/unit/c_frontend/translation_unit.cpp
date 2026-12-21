@@ -2476,8 +2476,64 @@ void block_extern_objects() {
     check_read(returned_expression(in, other), 2);
   }
 
+  // N3096 §§6.2.1, 6.2.2/4, 6.2.7, 6.7.1 and 6.9.2. The name
+  // leaves scope, but subsequent declarations share the external entity.
+  constexpr std::string_view first =
+      "int read(void) { extern int value, *link; extern int value; return value; } "
+      "int *fetch(void) { extern int *link; return link; } "
+      "int *address(void) { extern int value; static int *saved = &value; return saved; } "
+      "int value = 7, *link; int again(void) { return value; }";
+  const auto source = pp::preprocess(first, file);
+  const auto declarations = analyze(source.region);
+  check(source.diags.empty() && declarations && declarations->objects.size() == 2 &&
+        declarations->functions.size() == 4, first);
+  if (declarations && declarations->objects.size() == 2 && declarations->functions.size() == 4) {
+    const auto& value = declarations->objects[0];
+    const auto& link = declarations->objects[1];
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    check(value.type == integer && value.linkage == ast::Linkage::external && !value.first_tentative &&
+          source.region.site(value.first_token).offset == first.find("value") && value.initializer &&
+          source.region.site(value.initializer->definition_token).offset == first.find("value =") &&
+          value.initializer->value == ast::int_value(in, target, integer, 7), first);
+    check(link.type == ast::pointer_to(in, integer) && link.linkage == ast::Linkage::external &&
+          source.region.site(link.first_token).offset == first.find("link") && !link.initializer &&
+          link.first_tentative && source.region.site(*link.first_tentative).offset == first.rfind("link"), first);
+    for (unsigned i : {0u, 1u, 3u}) {
+      const auto& fn = declarations->functions[i].definition;
+      check(fn && in.seqs.elements(fn->body.locals).empty() && fn->static_locals.empty(), first);
+      if (!fn) continue;
+      const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, *fn));
+      const auto ref = in.ast.get<ast::DeclRef>(read.operand.id);
+      const auto& object = i == 1 ? link : value;
+      check(read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+            ref.entity == object.entity && ref.info.type == object.type, first);
+    }
+    const auto& fn = declarations->functions[2].definition;
+    check(fn && fn->static_locals.size() == 1, first);
+    if (fn) {
+      const auto slots = in.seqs.elements(fn->body.locals);
+      const auto base = in.intern_value(ast::VEntity{value.entity});
+      const auto path = in.intern_seq(std::span<const ast::u32>{});
+      check(slots.size() == 1 && slots[0].type == link.type &&
+            in.ast.get<ast::StaticVar>(slots[0].decl).value == in.intern_value(ast::VLvalue{base, path, 0}), first);
+    }
+  }
+
+  constexpr std::string_view only =
+      "void f(void) { extern int x; } "
+      "int *g(void) { { extern int *ptr; } { extern int *ptr; return ptr; } }";
+  const auto external = pp::preprocess(only, file);
+  const auto imports = analyze(external.region);
+  check(external.diags.empty() && imports && imports->objects.size() == 2 && imports->functions.size() == 2 &&
+        std::ranges::all_of(imports->objects, [](const auto& object) {
+          return object.linkage == ast::Linkage::external && !object.first_tentative && !object.initializer;
+        }) && std::ranges::all_of(imports->functions, [&](const auto& fn) {
+          return fn.definition && in.seqs.elements(fn.definition->body.locals).empty() &&
+                 fn.definition->static_locals.empty();
+        }), only);
+
   using enum c23::IntReturnBodyProblem;
-  const auto reject = [&](std::string_view code, std::string_view marker, c23::IntReturnBodyProblem reason) {
+  const auto reject = [&](std::string_view code, std::string_view marker, auto reason) {
     const auto tokens = pp::preprocess(code, file);
     const auto result = analyze(tokens.region);
     const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
@@ -2493,8 +2549,14 @@ void block_extern_objects() {
   reject("int x; void f(void) { for (extern int x = 0; ; ) break; }", "=", unsupported_local_declarator);
   reject("int x; void f(void) { extern static int x; }", "static", unsupported_local_declarator);
   reject("int x; void f(void) { static extern int x; }", "extern", unsupported_local_declarator);
-  // This subset requires an already visible, compatible file object.
-  for (const auto code : {"void f(void) { extern int x; }",
+  reject("void f(void) { extern int x = 1; }", "=", unsupported_local_declarator);
+  reject("void f(void) { extern int x; } void g(void) { extern long x; }", "x;", unsupported_local_declarator);
+  for (const auto code : {"int f(void) { { extern int x; } return x; }",
+                          "void f(void) { extern int x; } int g(void) { return x; }",
+                          "int f(void) { for (extern int x; x; ) break; return x; }"})
+    reject(code, "x;", c23::IntExpressionProblem::unresolved_identifier);
+  // The subset still excludes hidden linked declarations and incompatible types.
+  for (const auto code : {"void f(int x) { { extern int x; } }",
                           "int x; void f(int x) { { extern int x; } }",
                           "int x; void f(void) { int x; { extern int x; } }",
                           "int x; void f(void) { extern long x; }",
@@ -9039,6 +9101,7 @@ int main() {
   });
   // Mixed linkage is outside the supported subset (N3096 §6.2.2/7).
   for (const std::string_view text : {"extern int value; static int value;",
+                                      "void f(void) { extern int value; } static int value;",
                                       "int value; static int value = 1;",
                                       "extern void *value; static void *value;",
                                       "static int value; extern int value; int value;",
@@ -9052,6 +9115,7 @@ int main() {
     return problem == c23::TranslationUnitProblem::incompatible_object_type;
   });
   for (const std::string_view text : {"int *value; extern const int *value;",
+                                      "void f(void) { extern int *value; } const int *value;",
                                       "int *const value; extern int *value;",
                                       "int **value; extern int *const *value;",
                                       "typedef int *P; P value; void *value;",
