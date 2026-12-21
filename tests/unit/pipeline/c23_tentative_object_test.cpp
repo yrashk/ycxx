@@ -2945,7 +2945,8 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
     bool operator==(const Storage&) const = default;
   };
   const auto stored = [&](pl::Session& session, const std::string& text, S kind, std::vector<std::uint8_t> bytes,
-                          bool cxx = false) -> std::optional<Storage> {
+                          bool file_scope = false)
+      -> std::optional<Storage> {
     edit(session, text);
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto& native = session.get<pl::Tu>({tu}).object;
@@ -2954,8 +2955,10 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
     const auto& variable = unit.variables.front();
     const auto entity = std::ranges::find(unit.entities, variable.entity, &pl::Entity::id);
     // C++ static locals carry the guarded flag even when constant initialization needs no runtime guard.
-    if (variable.dynamic || variable.guarded != cxx || entity == unit.entities.end() || entity->name != "matrix" ||
-        entity->local_function != unit.functions.front().entity) return std::nullopt;
+    if (variable.dynamic || variable.guarded != (&session == &cpp && !file_scope) ||
+        entity == unit.entities.end() || entity->name != "matrix" ||
+        entity->local_function != (file_scope ? ast::EntityId::none : unit.functions.front().entity) ||
+        (file_scope && entity->linkage != ast::Linkage::internal)) return std::nullopt;
     const auto expected = obj::section::standard(kind);
     const auto matches = std::ranges::count_if(native->symbols, [&](const auto& symbol) {
       if (!symbol.section || *symbol.section >= native->sections.size() || symbol.offset != 0 ||
@@ -2974,7 +2977,7 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   const auto partial = table + " = {{11}, {22, 30 + 3}};\n";
   const auto shorter = table + " = {{11, 12}};\n";
   const auto before = stored(warm, partial, S::data, {11, 0, 0, 22, 33, 0});
-  check(before && stored(cpp, partial, S::data, {11, 0, 0, 22, 33, 0}, true),
+  check(before && stored(cpp, partial, S::data, {11, 0, 0, 22, 33, 0}),
         "C and C++ store the same two partially initialized rows without a dynamic guard");
   const auto after = stored(warm, shorter, S::data, {11, 12, 0, 0, 0, 0});
   pl::Session clean;
@@ -2995,6 +2998,42 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
         !warm.get<pl::Tu>({tu}).object, "the first excess element in the second static row invalidates the object");
   check(before && stored(warm, partial, S::data, {11, 0, 0, 22, 33, 0}) == before,
         "repair restores the original local matrix and its native bytes");
+
+  // N3096 §§6.2.2, 6.2.7, 6.7.6.2, 6.7.10 and 6.9.2 (#4329).
+  // The same bytes now belong to an internal file object. A width edit
+  // moves row two even though neither initializer changes.
+  constexpr auto reader = "#include \"rows.h\"\nint score(unsigned r) { return matrix[r][1]; }\n";
+  setup(warm, reader);
+  setup(cpp, "{\n#include \"rows.h\"\nint score(unsigned r) { return matrix[r][1]; }\n}\n", true);
+  const auto writable = stored(warm, partial, S::data, {11, 0, 0, 22, 33, 0}, true);
+  check(writable && before && writable->entity != before->entity &&
+        stored(cpp, partial, S::data, {11, 0, 0, 22, 33, 0}, true),
+        "file and block matrices have distinct identities and C and C++ agree on writable row layout");
+  const auto tentative = stored(warm, table + ";\nextern unsigned char matrix[2][3];\n", S::bss,
+                                std::vector<std::uint8_t>(6), true);
+  check(tentative && writable && tentative->entity == writable->entity,
+        "a following extern inherits internal linkage and leaves one zero-filled tentative matrix");
+  const auto named = [](unsigned width) {
+    return std::format("typedef unsigned char Width[{}];\n"
+                       "static const unsigned char matrix[2][sizeof(Width)] = {{{{11}}, {{22, 33}}}};\n", width);
+  };
+  const auto three = stored(warm, named(3), S::rodata, {11, 0, 0, 22, 33, 0}, true);
+  const auto four = stored(warm, named(4), S::rodata, {11, 0, 0, 0, 22, 33, 0, 0}, true);
+  pl::Session file_cold;
+  setup(file_cold, reader);
+  check(three && four && three->entity == four->entity && three->object != four->object &&
+        four == stored(file_cold, named(4), S::rodata, {11, 0, 0, 0, 22, 33, 0, 0}, true),
+        "a typedef-only edit resizes the read-only rows and matches a cold object");
+  const std::string conflict = "extern const unsigned char matrix[2][3];\n";
+  edit(warm, named(4) + conflict);
+  const auto& incompatible = warm.get<pl::TuFront>(tu);
+  check(incompatible.has_errors() && incompatible.messages.size() == 1 &&
+        incompatible.messages.front().where.ends_with(std::format("rows.h:3:{}", conflict.find("matrix") + 1)) &&
+        incompatible.messages.front().notes.size() == 1 && incompatible.messages.front().notes.front().source &&
+        incompatible.messages.front().notes.front().source->first.line == 2 && !warm.get<pl::Tu>({tu}).object,
+        "incompatible row bounds diagnose the later extern and identify the earlier definition");
+  check(three && stored(warm, named(3), S::rodata, {11, 0, 0, 22, 33, 0}, true) == three,
+        "repair restores the original read-only matrix identity and layout");
 }
 
 // N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1p12 (#4295). YCXX currently

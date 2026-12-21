@@ -4004,6 +4004,117 @@ void static_table_initializers() {
   reject("static const unsigned short a[1] = {1.0};", "1.0", deferred);
 }
 
+// N3096 §§6.2.2, 6.2.7, 6.7.10 and 6.9.2. A later extern
+// inherits internal linkage and the complete type, including every row.
+void internal_file_matrices() {
+  using B = ast::Builtin;
+  constexpr auto file = "/c23-unit/internal-matrices.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "static const unsigned short rows[1 + 1][3]; extern const unsigned short rows[2][3]; "
+      "static const unsigned short rows[2][1 + 2] = {{65537, 3 * 7},}; "
+      "static const void *second = &rows[1]; "
+      "static int bare[3][2], blank[3][2] = {}; extern int bare[3][2], blank[3][2]; "
+      "static int cube[2][3][2] = {{{1}, {2, 3}}, {}};";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->objects.size() == 5, text);
+  if (unit && unit->objects.size() == 5) {
+    const auto array = [&](ast::QualType element, unsigned count) {
+      return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
+    };
+    const auto aggregate = [&](ast::QualType type, std::initializer_list<ast::ConstId> elements) {
+      return in.intern_value(ast::VAggregate{type, in.intern_seq(std::span<const ast::ConstId>(elements))});
+    };
+    const auto row = array(ast::builtin(in, B::unsigned_short, ast::Cv::const_), 3);
+    const auto matrix = array(row, 2);
+    const auto word = [&](unsigned n) { return ast::int_value(in, target, B::unsigned_short, n); };
+    const auto initial = aggregate(row, {word(1), word(21), word(0)});
+    const auto omitted = aggregate(row, {word(0), word(0), word(0)});
+    const auto& objects = unit->objects;
+    const auto& rows = objects[0];
+    check(rows.linkage == ast::Linkage::internal && rows.type == matrix && rows.first_bound == rows.first_token &&
+          rows.first_tentative == rows.first_token && input.region.site(rows.first_token).offset == text.find("rows") &&
+          rows.initializer && input.region.site(rows.initializer->definition_token).offset == text.find("rows[2][1") &&
+          rows.initializer->value == aggregate(matrix, {initial, omitted}), text);
+    const auto base = in.intern_value(ast::VEntity{rows.entity});
+    constexpr std::array<ast::u32, 1> index{1};
+    const auto path = in.intern_seq(std::span<const ast::u32>(index));
+    check(objects[1].initializer && objects[1].initializer->value == in.intern_value(ast::VLvalue{base, path, 6}),
+          "addressing the second row advances by three unsigned shorts");
+
+    const auto pair = array(ast::builtin(in, B::int_), 2);
+    const auto plane = array(pair, 3);
+    const auto& bare = objects[2];
+    const auto& blank = objects[3];
+    check(bare.type == plane && blank.type == plane && bare.entity != blank.entity &&
+          bare.linkage == ast::Linkage::internal && blank.linkage == ast::Linkage::internal &&
+          bare.first_tentative == bare.first_token && !bare.initializer && !blank.first_tentative &&
+          blank.initializer && blank.initializer->value == ast::ConstId::none, text);
+    const auto integer = [&](unsigned n) { return ast::int_value(in, target, B::int_, n); };
+    const auto zero = aggregate(pair, {integer(0), integer(0)});
+    const auto first = aggregate(plane, {aggregate(pair, {integer(1), integer(0)}),
+                                         aggregate(pair, {integer(2), integer(3)}), zero});
+    const auto empty = aggregate(plane, {zero, zero, zero});
+    const auto cube = array(plane, 2);
+    check(objects[4].type == cube && objects[4].initializer &&
+          objects[4].initializer->value == aggregate(cube, {first, empty}), text);
+  }
+
+  using enum c23::TranslationUnitProblem;
+  const auto reject = [&](std::string_view code, std::string_view marker, c23::TranslationUnitProblem expected,
+                          bool conflict = false) {
+    const auto bad = pp::preprocess(code, file);
+    const auto result = analyze(bad.region);
+    const auto* reason = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+    check(bad.diags.empty() && reason && *reason == expected && result.error().at.item == item &&
+          bad.region.site(result.error().at.offset).offset == code.find(marker) &&
+          result.error().previous.has_value() == conflict &&
+          (!conflict || bad.region.site(result.error().previous->offset).offset == code.find("rows")), code);
+  };
+  reject("static int rows[2][3]; extern int rows[3][2];", "rows[3]", incompatible_object_type, true);
+  reject("static int rows[2][3]; static int rows[2][4];", "rows[2][4]", incompatible_object_type, true);
+  reject("static int m[2][1 - 1];", "1 -", invalid_object_array_bound);
+  reject("static int m[2][];", "[]", unsupported_object_array_bound);
+  reject("int m[2][3];", "[3]", unsupported_declarator);
+  reject("static int m[2][2] = {1, 2};", "1,", unsupported_static_const_array_initializer);
+  reject("static int m[2][2] = {[1] = {3}};", "[1]", unsupported_static_const_array_initializer);
+  reject("static int m[2][2] = {{[0] = 3}};", "[0]", unsupported_static_const_array_initializer);
+  reject("static int m[2][1] = {{1, 3}};", "3}", excess_array_initializer_elements);
+  reject("static int m[1][2] = {{1}, {3}};", "{3}", excess_array_initializer_elements);
+  std::string rank = "static int m";
+  for (unsigned i = 0; i < 32; ++i) rank += "[1]";
+  const auto limit = pp::preprocess(rank + ";", file);
+  check(limit.diags.empty() && analyze(limit.region), rank);
+  reject(rank + "[2];", "[2]", unsupported_declarator);
+
+  // Prepay the read-only image once. The initializer adds two copies
+  // of each row handle and each scalar handle, with no second image.
+  const auto reserve = [](ast::u64 n) {
+    return std::format("static const unsigned char space[{}]; static const unsigned short a[2][3]; "
+                       "extern const unsigned short a[2][3]; static const unsigned short a[2][3] = {{{{1}}}};", n);
+  };
+  constexpr auto budget = ast::u64{1} << 28;
+  const auto bytes = 6 * target[B::unsigned_short].size;
+  const auto available = budget - bytes - 2 * sizeof(ast::ConstId) * (2 + 6);
+  const auto exact = pp::preprocess(reserve(available), file);
+  check(exact.diags.empty() && analyze(exact.region), "the prepaid matrix and its dense image fit exactly");
+  reject(reserve(available + 1), "{", dense_array_initializer_too_large);
+  constexpr std::string_view compact =
+      "static const int m[8192][8192]; static const int m[8192][8192] = {}; extern const int m[8192][8192];";
+  const auto full = pp::preprocess(compact, file);
+  const auto result = analyze(full.region);
+  check(full.diags.empty() && result && result->objects.size() == 1 && result->objects.front().initializer &&
+        result->objects.front().initializer->value == ast::ConstId::none, compact);
+  reject(reserve(budget - bytes + 1), "2][3]", static_array_budget_exceeded);
+}
+
 // N3096 §§6.6, 6.7.10/17–22. File and block static arrays share
 // a typed image. Backward designators reset the cursor but preserve extent.
 void static_array_designators() {
@@ -6508,6 +6619,7 @@ int main() {
   block_extern_objects();
   for_storage_declarations();
   static_table_initializers();
+  internal_file_matrices();
   static_array_designators();
   automatic_array_designators();
   fixed_array_addresses();

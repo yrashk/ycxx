@@ -90,6 +90,11 @@ struct IntReturnBodyError {
 // accounted for by the declaration. Check before collecting the prefix.
 bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 image_bytes_per_element);
 
+// A complete static array needs handles at every level, and image
+// bytes only at its leaves. A precharged image contributes zero bytes.
+bool charge_static_array(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
+                         ast::QualType type, ast::u64 leaf_bytes);
+
 // N3096 §§6.6 and 6.7.10. Consume [index] = in region coordinates.
 // Check the typed value before narrowing or growing an inferred extent.
 std::expected<ast::u32, IntReturnBodyError> array_designator(

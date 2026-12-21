@@ -408,32 +408,43 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return sema::scalar_placement(target, types.rec(element))->size;
   };
   const auto initializer_bytes = [&](const FileScopeIntObject& object) -> ast::u64 {
-    const auto element = types.rec(object.type).inner;
+    const auto element = types.innermost_array_element(object.type);
     if (object.first_bound && object.linkage == ast::Linkage::internal && ast::cv_of(element) == ast::Cv::const_)
       return 0;
     return element_bytes(element);
   };
-  const auto static_array_list = [&](FileScopeIntObject& object, u32 name_token, u32& next)
-      -> std::expected<ast::ConstId, TranslationUnitError> {
+  const auto static_array_list = [&](this auto&& parse, FileScopeIntObject& object, u32 name_token, u32& next,
+                                     ast::QualType type, bool nested) -> std::expected<ast::ConstId, TranslationUnitError> {
     if (kind(next) != l_brace) return failure(next, unsupported_static_const_array_initializer);
-    if (kind(next + 1) == r_brace) return failure(next + 1, unsupported_static_const_array_initializer);
     const auto open = next;
-    const auto array = types.rec(object.type);
+    const auto array = types.rec(type);
+    const bool rows = types.is_array(array.inner);
     const auto bytes = initializer_bytes(object);
-    if (object.first_bound && !charge_dense_initializer(remaining_table_bytes, array.bound, bytes))
+    if (!nested && object.first_bound && !charge_static_array(in, target, remaining_table_bytes, type, bytes))
       return failure(next, dense_array_initializer_too_large);
     const auto element = ast::without_cv(array.inner);
     std::vector<ast::ConstId> elements;
     // N3096 §6.7.10/17–24. A designator can select an earlier
     // element even when the preceding position was the last one.
     const auto count = object.first_bound ? array.bound : 0;
-    const auto limit = ast::max_array_bytes(target, compatibility) / element_bytes(element);
     u32 cursor = 0;
     ++next;
-    do {
+    while (kind(next) != r_brace) {
       const bool designated = kind(next) == l_square;
+      if (designated && (nested || rows)) return failure(next, unsupported_static_const_array_initializer);
+      if (rows) {
+        if (cursor == count) return failure(next, excess_array_initializer_elements);
+        const auto row = parse(object, name_token, next, array.inner, true);
+        if (!row) return std::unexpected(row.error());
+        elements.push_back(*row);
+        ++cursor;
+        if (kind(next) == comma) ++next;
+        else if (kind(next) != r_brace) return failure(next, expected_array_initializer_separator);
+        continue;
+      }
       const auto index_at = designated ? next + 1 : open;
       if (designated) {
+        const auto limit = ast::max_array_bytes(target, compatibility) / element_bytes(element);
         const auto selected = array_designator(in, target, region, source_item, next, u32(tokens.size() - 1),
             std::nullopt, file_scope, count, limit, IntReturnBodyProblem::dense_static_array_initializer_too_large);
         if (!selected) {
@@ -469,44 +480,56 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!value) return std::unexpected(value.error());
       elements[cursor++] = *value;
       if (after == comma) ++next;
-    } while (kind(next) != r_brace);
-    if (!declarator_end(++next)) return failure(next, expected_array_initializer_end);
-    infer_extent(object, name_token, elements.size());
-    return complete_static_array(in, target, object.type, elements);
+    }
+    ++next;
+    if (!nested) {
+      if (!declarator_end(next)) return failure(next, expected_array_initializer_end);
+      infer_extent(object, name_token, elements.size());
+      type = object.type;
+    }
+    return complete_static_array(in, target, type, elements);
   };
-  const auto fixed_array = [&](ast::QualType element, u32& next, bool alias)
+  const auto fixed_array = [&](ast::QualType element, u32& next, bool alias, bool rows = false)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
     // binding. Check the original signed value before forming the
     // shared size_t extent. Only objects incur a storage charge.
-    const u32 open = next++;
-    if (kind(next) == r_square) return failure(open, expected_array_typedef_bound);
-    const u32 start = next;
-    if (!scan_array_bound(tokens, next))
-      return failure(next, alias ? expected_array_typedef_close_bracket : unsupported_object_array_bound);
-    // Limit draft nodes as for static assertions. The nesting limit
-    // alone does not bound a wide, balanced expression.
-    if (next - start > ast::max_node_index / 8)
-      return failure(start, alias ? unsupported_array_typedef_bound : unsupported_object_array_bound);
-    const auto bound = evaluate_scalar(std::nullopt, start, next, file_scope);
-    if (!bound) {
-      const auto at = bound.error().token;
-      if (!alias) return failure(at, unsupported_object_array_bound);
-      if (kind(at) == identifier && !typedefs.contains(name_at(at)) && !find_object(name_at(at)) &&
-          !functions.lookup(name_at(at)))
-        return failure(at, undeclared_array_typedef_bound_name);
-      return failure(at, unsupported_array_typedef_bound);
-    }
-    const auto layout = sema::scalar_placement(target, types.rec(element));
-    if (!layout) return failure(open, alias ? unsupported_array_typedef_element : unsupported_declarator);
-    const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
-    if (!count) {
-      if (count.error() == ArrayBoundProblem::nonpositive)
-        return failure(start, alias ? nonpositive_array_typedef_bound : invalid_object_array_bound);
-      return failure(start, alias ? array_typedef_bound_too_large : object_array_bound_too_large);
-    }
-    ++next;
-    return ast::array_of(in, target, element, *bound);
+    std::vector<ast::ConstId> extents;
+    ast::u64 elements = 1;
+    do {
+      if (extents.size() == max_fixed_array_rank) return failure(next, unsupported_declarator);
+      const u32 open = next++;
+      if (kind(next) == r_square) return failure(open, alias ? expected_array_typedef_bound : unsupported_object_array_bound);
+      const u32 start = next;
+      if (!scan_array_bound(tokens, next))
+        return failure(next, alias ? expected_array_typedef_close_bracket : unsupported_object_array_bound);
+      // Limit draft nodes as for static assertions. The nesting limit
+      // alone does not bound a wide, balanced expression.
+      if (next - start > ast::max_node_index / 8)
+        return failure(start, alias ? unsupported_array_typedef_bound : unsupported_object_array_bound);
+      const auto bound = evaluate_scalar(std::nullopt, start, next, file_scope);
+      if (!bound) {
+        const auto at = bound.error().token;
+        if (!alias) return failure(at, unsupported_object_array_bound);
+        if (kind(at) == identifier && !typedefs.contains(name_at(at)) && !find_object(name_at(at)) &&
+            !functions.lookup(name_at(at)))
+          return failure(at, undeclared_array_typedef_bound_name);
+        return failure(at, unsupported_array_typedef_bound);
+      }
+      const auto layout = sema::scalar_placement(target, types.rec(element));
+      if (!layout) return failure(open, alias ? unsupported_array_typedef_element : unsupported_declarator);
+      const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size * elements);
+      if (!count) {
+        if (count.error() == ArrayBoundProblem::nonpositive)
+          return failure(start, alias ? nonpositive_array_typedef_bound : invalid_object_array_bound);
+        return failure(start, alias ? array_typedef_bound_too_large : object_array_bound_too_large);
+      }
+      elements *= *count;
+      extents.push_back(*bound);
+      ++next;
+    } while (rows && kind(next) == l_square);
+    for (auto bound : extents | std::views::reverse) element = ast::array_of(in, target, element, bound);
+    return element;
   };
   // N3096 §§6.7.2.1, 6.7.2.3, 6.7.8. The ordinary typedef name
   // identifies this unnamed definition within the TU across edits. It
@@ -746,18 +769,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } else {
           const auto start = array_alias ? name_token : pos + 1;
           if (!array_alias) {
-            const auto fixed = fixed_array(element, pos, false);
+            const auto fixed = fixed_array(element, pos, false, internal && integer_array);
             if (!fixed) return std::unexpected(fixed.error());
             object_type = *fixed;
+            if (types.is_array(types.rec(object_type).inner)) character_array = false;
           }
           // Read-only data needs real bytes. Charge each definition once,
           // sharing the TU storage budget with initialized block statics.
           if (internal && ast::cv_of(element) == ast::Cv::const_ && !prior) {
-            const auto width = element_bytes(element);
-            const auto count = types.rec(object_type).bound;
-            if (!ast::array_size_fits(width, count, remaining_table_bytes))
-              return failure(start, static_array_budget_exceeded);
-            remaining_table_bytes -= width * count;
+            const auto layout = types.fixed_scalar_placement(object_type);
+            if (!layout || layout->size > remaining_table_bytes) return failure(start, static_array_budget_exceeded);
+            remaining_table_bytes -= layout->size;
           }
         }
         // An initializer would turn even an extern declaration into a definition.
@@ -848,7 +870,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // zero-fill storage as a tentative array of the composite type.
           declared.initializer = FileScopeIntInitializer{name_token, ast::ConstId::none};
         } else if (array) {
-          const auto value = static_array_list(declared, name_token, pos);
+          const auto value = static_array_list(declared, name_token, pos, declared.type, false);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         } else if (braced && kind(pos + 1) == r_brace) {

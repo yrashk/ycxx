@@ -23,6 +23,18 @@ bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 imag
   return true;
 }
 
+bool charge_static_array(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
+                         ast::QualType type, ast::u64 leaf_bytes) {
+  sema::Types types(in, target);
+  ast::u64 slots = 1;
+  for (auto r = types.rec(type); r.kind == sema::TypeKind::array; r = types.rec(r.inner)) {
+    if (!r.bound || !ast::array_size_fits(slots, r.bound, remaining)) return false;
+    slots *= r.bound;
+    if (!charge_dense_initializer(remaining, slots, types.is_array(r.inner) ? 0 : leaf_bytes)) return false;
+  }
+  return true;
+}
+
 ast::ConstId static_scalar_zero(ast::Interners& in, const ast::Target& target, ast::QualType type) {
   type = ast::without_cv(type);
   if (!ast::is_pointer(in, type)) return ast::int_value(in, target, type, 0);
@@ -444,24 +456,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!rows) return std::unexpected(rows.error());
       array_element = *rows;
     }
-    if (is_static && count) {
-      // Pay for row handles at each level and native bytes only at
-      // the leaves. fixed_rows already checked the full byte product.
-      ast::u64 slots = count;
-      for (auto r = types.rec(array_element); r.kind == sema::TypeKind::array; r = types.rec(r.inner)) {
-        if (!charge_dense_initializer(statics->remaining_table_bytes, slots, 0))
-          return failure(dense_static_array_initializer_too_large, bound_at);
-        slots *= r.bound;
-      }
-      if (!charge_dense_initializer(statics->remaining_table_bytes, slots, bytes))
-        return failure(dense_static_array_initializer_too_large, bound_at);
-    }
     // The bound sees any outer typedef until the declarator ends.
     slots.insert_or_assign(local.name, Binding{name_token, index});
     // N3096 §§6.2.1/7, 6.7.10. Within a designator sizeof sees
     // the newly declared array. An inferred bound remains incomplete
     // until the closing brace, even after an earlier designator.
     local.type = count ? types.array(array_element, count) : types.array_unknown(element);
+    if (is_static && count && !charge_static_array(in, target, statics->remaining_table_bytes, local.type, bytes))
+      return failure(dense_static_array_initializer_too_large, bound_at);
     // N3096 §§6.2.4/3, 6.7.10/11. A static array without an
     // initializer has the same constant image as an empty list. The
     // dense storage was charged above, separately from automatic slots.

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1180 C23 cases under `tests/own/c23`
-(13 preprocessing, 64 acceptance, 569 rejection and 534 execution) and 158
+The [standalone runner][#3502] discovers 1191 C23 cases under `tests/own/c23`
+(13 preprocessing, 64 acceptance, 575 rejection and 539 execution) and 160
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1178 distinct fixtures to 102 clause entries. These include
-1176 standalone C cases and two multi-source directories,
+The inventory maps 1189 distinct fixtures to 102 clause entries. These include
+1187 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -697,6 +697,18 @@ zero filling and rejection of writes (N3096 §§6.2.1–2, 6.2.7, 6.3.1.2–3,
 6.3.2.1, 6.4.5, 6.5.16, 6.7.6.2, 6.7.10 and 6.9.2, N3220 §§6.2.1–2,
 6.2.7, 6.3.1.2–3, 6.3.2.1, 6.4.5, 6.5.17.2, 6.7.7.3, 6.7.11 and 6.9.3,
 C++ [dcl.init.aggr], [dcl.init.string], [expr.assign] and [dcl.link]).
+
+The [internal matrix fixtures](../tests/own/c23/internal-matrix)
+check file-scope matrices with two or three dimensions, const elements,
+zero filling and writes. Repeated declarations with `extern` retain
+internal linkage while a C++ provider exports a separate matrix of the
+same name. Rejections cover conflicting ranks and bounds, excess elements
+and rows, a nonconstant initializer and a write to a const element.
+C++ controls check partial initialization and const elements
+(N3096 §§6.2.2, 6.2.4, 6.2.7, 6.5.2.1, 6.5.3.4, 6.5.16, 6.6, 6.7, 6.7.3,
+6.7.6.2, 6.7.10 and 6.9.2, N3220 §§6.2.2, 6.2.4, 6.2.7, 6.5.3.2, 6.5.4.4,
+6.5.17.1, 6.6, 6.7.1, 6.7.4.1, 6.7.7.3, 6.7.11 and 6.9.3,
+C++ [dcl.link], [dcl.init.aggr] and [expr.assign]).
 
 The [internal array fixtures](../tests/own/c23/internal-arrays) check that
 a later `extern` declaration retains internal linkage. A C program writes to
