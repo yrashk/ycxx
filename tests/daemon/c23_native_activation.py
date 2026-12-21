@@ -125,6 +125,67 @@ def check_header_root(world, pid):
         world.same_daemon(f'C23 header root in {profile}', pid)
 
 
+def check_array_conditional(world, pid):
+    # N3096 §§6.5.15, 6.7.3 (#4338). Only the Clang profile falls back to
+    # plain void *. Changing the formal to void * distinguishes that result
+    # from a pointer to a const row, even with the warning disabled.
+    work = world.scope
+    source = work / 'array-choice.c'
+    output = work / 'array-choice'
+    text = """static int take(const void *p, const void *expected) { return p != expected; }
+static int check(int left) {
+    int a[2] = {};
+    const int b[2] = {};
+    return take(left ? &a : &b, &a);
+}
+int main(void) { return check(1) || !check(0); }
+"""
+    call = text.splitlines()[4]
+    question = call.index('?') + 1
+    argument = call.index('left') + 1
+
+    def compare(profile, severity, *flags, loss=False):
+        args = [TARGET, '-nostdinc', '-std=c23', f'-fcompat={profile}', *flags, source.name]
+        for link in (False, True):
+            command = args + (['-o', output.name] if link else ['-fsyntax-only'])
+            results = []
+            for env in (world.cold, world.daemon):
+                output.unlink(missing_ok=True)
+                rc, out, err = world.cxx(command, work, env)
+                assert rc == (severity == 'error') and not out, (command, rc, out, err)
+                if link and not rc:
+                    execute(output, 0)
+                else:
+                    assert not output.exists(), command
+                results.append((err, output.read_bytes() if output.exists() else None))
+            assert results[0] == results[1], (command, results[0][0], results[1][0])
+            if severity is None:
+                assert not err, (command, err)
+                continue
+            site = f'{source.name}:5:{argument if loss else question}: {severity}:'.encode()
+            primary = [line for line in err.splitlines() if b': warning:' in line or b': error:' in line]
+            assert len(primary) == 1 and site in primary[0], (command, err)
+            if not loss:
+                assert b'pointer type mismatch' in primary[0], (command, err)
+
+    source.write_text(text)
+    compare('spec', None)
+    compare('clang', 'warning')
+    compare('clang', 'error', '-pedantic-errors')
+    compare('clang', 'error', '-Werror')
+    compare('clang', None, '-Werror', '-Wno-pointer-type-mismatch')
+    compare('clang', 'warning', '-pedantic-errors', '-Wno-error=pointer-type-mismatch')
+    compare('gcc', None)
+    compare('clang', 'warning')
+    compare('spec', None)
+    source.write_text(text.replace('take(const void *p', 'take(void *p'))
+    compare('clang', None, '-Wno-pointer-type-mismatch')
+    compare('spec', 'error', '-pedantic-errors', loss=True)
+    compare('gcc', 'error', '-pedantic-errors', loss=True)
+    compare('clang', 'warning')
+    world.same_daemon('C23 array conditional', pid)
+
+
 def check_driver(world, pid):
     for profile in ('spec', 'gcc', 'clang'):
         work = world.scope / profile
@@ -185,6 +246,7 @@ if __name__ == '__main__':
         pid = world.pid()
         check_driver(world, pid)
         check_header_root(world, pid)
+        check_array_conditional(world, pid)
     finally:
         world.close()
     sys.exit(bool(failures))

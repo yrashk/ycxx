@@ -290,7 +290,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
     std::optional<BindFileFunction> bind, bool hosted, std::optional<BindFileIntObject> bind_object,
-    std::optional<BindEntity> bind_entity) {
+    std::optional<BindEntity> bind_entity, std::optional<ReportWarning> warn) {
   using ast::u32;
   using enum lex::Tk;
   using enum TranslationUnitProblem;
@@ -367,7 +367,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return ast::DeclRef{{in.canonical(object->type), ast::ValueCategory::lvalue, 0}, object->entity};
   };
   const IntCallContext file_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
-                                   .compatibility = compatibility};
+                                   .compatibility = compatibility, .warn = warn};
   // N3096 §§6.2.1/7, 6.5.3.4, 6.6, 6.7.10/12. Scalars and array
   // elements see the completed declarator, including its type in sizeof.
   // Only the list context needs element-specific syntax diagnostics.
@@ -1047,7 +1047,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
-                                                             remaining_table_bytes, source_item});
+                                                             remaining_table_bytes, source_item, warn});
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos, std::move(static_locals)};
       pos = end;

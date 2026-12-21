@@ -182,7 +182,7 @@ namespace {
 
 // Extension warnings participate in `pedantic` only where their profile behavior is modeled.
 enum class WarningFlag : std::uint8_t {
-  all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
+  all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large, pointer_type_mismatch,
   bit_field_width, overflow, literal_range, unused_variable, unused_label, global_module, pedantic, deprecated, count
 };
 
@@ -205,6 +205,7 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
       {"attributes", WarningFlag::attributes}, {"sized-deallocation", WarningFlag::sized_deallocation},
       {"constant-conversion", WarningFlag::constant_conversion},
       {"enum-too-large", WarningFlag::enum_too_large},
+      {"pointer-type-mismatch", WarningFlag::pointer_type_mismatch},
       {"bitfield-width", WarningFlag::bit_field_width},
       {"overflow", WarningFlag::overflow},
       {"literal-range", WarningFlag::literal_range},
@@ -217,7 +218,7 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
                         flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width ||
                         flag == WarningFlag::unused_variable || flag == WarningFlag::unused_label ||
                         flag == WarningFlag::global_module || flag == WarningFlag::pedantic ||
-                        flag == WarningFlag::deprecated))
+                        flag == WarningFlag::deprecated || flag == WarningFlag::pointer_type_mismatch))
       return WarningSelection{flag, enabled, as_error};
   return std::nullopt;
 }
@@ -256,6 +257,7 @@ class WarningOptions {
     };
     switch (warning) {
       case lex::Warning::enum_too_large: return promoted(WarningFlag::enum_too_large, pedantic_errors_);
+      case lex::Warning::pointer_type_mismatch: return promoted(WarningFlag::pointer_type_mismatch, pedantic_errors_);
       case lex::Warning::bit_field_width: return promoted(WarningFlag::bit_field_width);
       case lex::Warning::overflow: return promoted(WarningFlag::overflow);
       case lex::Warning::literal_range: return promoted(WarningFlag::literal_range);
@@ -284,6 +286,7 @@ class WarningOptions {
       case lex::Warning::sized_deallocation:
         return selected(WarningFlag::sized_deallocation).value_or(selected(WarningFlag::extra).value_or(false));
       case lex::Warning::constant_conversion: return selected(WarningFlag::constant_conversion).value_or(true);
+      case lex::Warning::pointer_type_mismatch: return selected(WarningFlag::pointer_type_mismatch).value_or(true);
       case lex::Warning::enum_too_large: return selected(WarningFlag::enum_too_large).value_or(true);
       case lex::Warning::bit_field_width: return selected(WarningFlag::bit_field_width).value_or(true);
       case lex::Warning::overflow: return selected(WarningFlag::overflow).value_or(true);

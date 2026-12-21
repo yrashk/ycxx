@@ -4731,6 +4731,92 @@ void fixed_array_addresses() {
   }
 }
 
+// N3096 §§6.5.15 and 6.7.3. In the Clang profile a mismatch in
+// array qualification produces void * and a warning at the conditional.
+// Scalar pointees still compose their qualifications in every profile.
+void array_conditional_profiles() {
+  using K = ast::ConversionKind;
+  constexpr auto file = "/c23-unit/array-conditional.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  const auto integer = ast::builtin(in, ast::Builtin::int_);
+  const auto erased = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+  const auto bound = ast::int_value(in, target, target.size_type, 2);
+  HeaderHost host;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    auto mutable_type = integer;
+    auto frozen_type = ast::with_cv(integer, ast::Cv::const_);
+    std::string dimensions;
+    for (unsigned rank = 0; rank <= 3; ++rank) {
+      if (rank) {
+        dimensions += "[2]";
+        mutable_type = ast::array_of(in, target, mutable_type, bound);
+        frozen_type = ast::array_of(in, target, frozen_type, bound);
+      }
+      const auto text = std::format(
+          "void f(int n) {{ int a{0}, b{0}; const int c{0} = {{}}, d{0} = {{}}; "
+          "n ? &a : &c; n ? &c : &a; n ? &a : &b; n ? &c : &d; "
+          "n ? (n ? &b : &d) : nullptr; }}", dimensions);
+      const auto input = pp::preprocess(session, text, file);
+      std::vector<std::size_t> warnings;
+      const auto report = [&](ast::u32 token, lex::Warning warning, std::string_view message) {
+        check(warning == lex::Warning::pointer_type_mismatch && !message.empty() && token < input.region.size(), text);
+        if (token < input.region.size()) warnings.push_back(input.region.site(token).offset);
+      };
+      const auto unit = c23::analyze_translation_unit(in, target, mode, ast::seed(file), ast::ItemId{1},
+          input.region, &arena, {}, false, {}, {}, c23::ReportWarning{report});
+      const bool mismatch = rank && mode == ast::Compatibility::clang;
+      std::vector<std::size_t> expected;
+      if (mismatch) expected = {text.find("? &a : &c"), text.find("? &c : &a"), text.find("? &b : &d")};
+      std::ranges::sort(warnings);
+      check(warnings == expected && input.diags.empty() && unit && unit->functions.size() == 1 &&
+            unit->functions.front().definition, text);
+      if (!unit || unit->functions.size() != 1 || !unit->functions.front().definition) continue;
+      const auto& fn = *unit->functions.front().definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      check(stmts.size() == 7, text);
+      if (stmts.size() != 7) continue;
+      const auto choice = [&](unsigned index) {
+        const auto expr = in.ast.get<ast::ExprStmt>(stmts[index].id).expr;
+        const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
+        check(discard.conversion == K::to_void && in.ast.is<ast::Conditional>(discard.operand.id), text);
+        return in.ast.get<ast::Conditional>(discard.operand.id);
+      };
+      const auto writable = ast::pointer_to(in, mutable_type);
+      const auto frozen = ast::pointer_to(in, frozen_type);
+      const auto common = mismatch ? erased : frozen;
+      for (const auto index : {2u, 3u}) {
+        const auto branch = choice(index);
+        const auto left = index == 2 ? branch.then_ : branch.else_;
+        const auto right = index == 2 ? branch.else_ : branch.then_;
+        const auto conversion = in.ast.get<ast::ImplicitConversion>(left.id);
+        check(branch.info.type == common && branch.info.category == ast::ValueCategory::prvalue &&
+              branch.then_.at == 2 && branch.else_.at == 5 && conversion.info.type == common &&
+              conversion.conversion == (mismatch ? K::pointer : K::qualification) &&
+              in.ast.get<ast::Unary>(conversion.operand.id).info.type == writable, text);
+        if (mismatch) {
+          const auto other = in.ast.get<ast::ImplicitConversion>(right.id);
+          check(other.conversion == K::pointer && other.info.type == erased &&
+                in.ast.get<ast::Unary>(other.operand.id).info.type == frozen, text);
+        } else {
+          check(in.ast.get<ast::Unary>(right.id).info.type == frozen, text);
+        }
+      }
+      check(choice(4).info.type == writable && choice(5).info.type == frozen, text);
+      const auto outer = choice(6);
+      const auto group = in.ast.get<ast::Paren>(outer.then_.id);
+      check(outer.info.type == common && in.ast.get<ast::Conditional>(group.operand.id).info.type == common &&
+            in.ast.get<ast::ImplicitConversion>(outer.else_.id).conversion == K::null_pointer, text);
+    }
+  }
+}
+
 // N3096 §§6.5.2.1, 6.7.6.1–2 and 6.7.8. In (*p)[2] the pointer
 // designates the entire row, including when its type is named by a typedef.
 void local_row_pointers() {
@@ -6719,6 +6805,7 @@ int main() {
   static_array_designators();
   automatic_array_designators();
   fixed_array_addresses();
+  array_conditional_profiles();
   local_row_pointers();
   automatic_matrix_objects();
   computed_automatic_array_bounds();

@@ -5353,14 +5353,14 @@ evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/daemon/c23_nati
 
 [[divergence]]
 id = "c23-array-conditional-qualification"
-status = "recorded"
-mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
-reference = "N3096 §§6.5.15, 6.7.3, #4313"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §§6.5.15, 6.7.3, #4313 and #4338"
 probe = "Declare int a[2] and const int b[2]. Test the type of left ? &a : &b in both arm orders using _Generic under -std=c23."
 spec = "Preserve the bound and combine array element qualifiers. The result points to an array of two const int elements."
 gcc = "Use the same qualified array pointer as spec."
-clang = "YCXX preserves the qualified array pointer. Clang diagnostic and fallback type selection remain pending."
+clang = "Warn at the question mark and select void *. Suppressing -Wpointer-type-mismatch retains that type. -pedantic-errors promotes the warning unless explicitly suppressed or demoted."
 gcc_observed = "GCC 16.2.0 selects const int (*)[2] without a diagnostic on Linux x86-64."
 clang_observed = "Clang 23.1.6 warns with -Wpointer-type-mismatch and selects void * on Linux x86-64. With -pedantic-errors it rejects the conditional."
-limits = "Fixed arrays of the same shape. Pointer associations in _Generic are used only in the peer probe. YCXX checks the resulting conversion and both const-loss directions in unit tests."
-evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/own/c23/array-address/conditional.run.c"]
+limits = "Fixed arrays of the same shape differing only in const qualification. Pointer associations in _Generic are used only in the peer probe. The choice of type is independent of warning settings. GCC command-line rejection of Clang-specific warning switches is outside this semantic comparison."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp", "tests/daemon/c23_native_activation.py", "tests/own/c23/array-address/conditional.run.c"]

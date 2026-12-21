@@ -4344,6 +4344,71 @@ void source_order_of_definitions() {
         "an earlier tentative does not reorder explicit initialized definitions");
 }
 
+// N3096 §§6.5.15 and 6.7.3 (#4338). Inspect the conditional before
+// its conversion to const void *, which accepts either profile's result.
+void array_conditional_profiles() {
+  using enum ast::Compatibility;
+  constexpr auto header = "/c23-choice/pick.h";
+  constexpr auto body =
+      "int pick(int left) {\n#include \"pick.h\"\n"
+      "  return left ? p != &a : p != &b;\n}\n"
+      "int main(void) { return pick(0) || pick(1); }\n";
+  constexpr std::string_view selection = "  const void *p = left ? &a : &b;\n";
+  const auto edit = [&](pl::Session& session, bool mixed) {
+    session.db().set<pp::FileContent>(pp::path_id(header),
+        std::format("{}int a[2] = {{}}; const int b[2] = {{}};\n{}", mixed ? "" : "const ", selection));
+  };
+  const auto setup = [&](pl::Session& session, ast::Compatibility mode, bool cpp = false) {
+    pp::Config config;
+    config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+    config.target = &ast::x86_64_linux;
+    config.compatibility = mode;
+    session.set_source(tu, cpp ? "/c23-choice/pick.cpp" : "/c23-choice/pick.c", body, "pick.o", {}, config);
+  };
+  const auto inspect = [&](pl::Session& session, bool warn) -> std::optional<ycxx::obj::object> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    if (front.has_errors() || front.messages.size() != (warn ? 1u : 0u)) return std::nullopt;
+    if (warn) {
+      const auto& msg = front.messages.front();
+      if (msg.warning != ycxx::lex::Warning::pointer_type_mismatch ||
+          !msg.where.ends_with(std::format("pick.h:2:{}", selection.find('?') + 1))) return std::nullopt;
+    }
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return std::nullopt;
+    auto& in = session.interners();
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 4 || !in.ast.is<ast::LocalVar>(slots[3].decl)) return std::nullopt;
+    auto id = in.ast.get<ast::LocalVar>(slots[3].decl).init.id;
+    if (in.ast.is<ast::ImplicitConversion>(id)) id = in.ast.get<ast::ImplicitConversion>(id).operand.id;
+    const auto expected = ast::pointer_to(in, warn ? ast::builtin(in, ast::Builtin::void_) : slots[2].type);
+    if (!in.ast.is<ast::Conditional>(id) || in.ast.get<ast::Conditional>(id).info.type != expected)
+      return std::nullopt;
+    return session.get<pl::Tu>({tu}).object;
+  };
+  pl::Session warm, cold, cpp;
+  setup(warm, spec);
+  edit(warm, true);
+  const auto common = inspect(warm, false);
+  setup(warm, clang);
+  const auto erased = inspect(warm, true);
+  setup(cold, clang);
+  edit(cold, true);
+  check(erased && erased == inspect(cold, true) && pl::link_executable(std::array{*erased}, "pick").has_value(),
+        "a Clang-only warning on the header question mark permits linking both branch checks");
+  setup(warm, gcc);
+  check(common && inspect(warm, false) == common, "GCC restores the qualified row pointer without a warning");
+  setup(warm, clang);
+  check(erased && inspect(warm, true) == erased, "switching back restores the Clang warning and void pointer");
+  edit(warm, false);
+  check(inspect(warm, false).has_value(), "equal row qualifiers clear the warning without a profile edit");
+  edit(warm, true);
+  check(erased && inspect(warm, true) == erased, "the header repair restores one warning and the original object");
+  setup(cpp, clang, true);
+  edit(cpp, true);
+  check(cpp.get<pl::TuFront>(tu).messages.empty() && cpp.get<pl::Tu>({tu}).object.has_value(),
+        "the same C++ conditional stays warning-free in Clang compatibility mode");
+}
+
 void mixed_declaration_order() {
   pl::Session session;
   source(session, "extern int shared;\nint provider(void) { return 5; }\nint after = 7;\nint shared = 11;\n");
@@ -4423,6 +4488,7 @@ int main() {
     string_array_edits(*target, ast::Compatibility::spec, StringStorage::external_const);
   }
   resident_object_list();
+  array_conditional_profiles();
   source_order_of_definitions();
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");

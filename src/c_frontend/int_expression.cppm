@@ -135,6 +135,9 @@ using LookupReturnFunction = std::function_ref<const ast::DeclSema*(ast::NameId)
 // The translation unit checks calls against definitions after all declarations.
 using NoteFunctionUse = std::function_ref<void(ast::NameId, ast::u32, ast::Linkage)>;
 
+// Report at a region-relative token. Promotion and suppression belong to the driver.
+using ReportWarning = std::function_ref<void(ast::u32, lex::Warning, std::string_view)>;
+
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.
   std::optional<LookupReturnFunction> lookup = std::nullopt;
@@ -147,6 +150,7 @@ struct IntCallContext {
   // Apply assignment conversion to the complete scalar initializer or return operand.
   std::optional<ast::QualType> destination = std::nullopt;
   ast::Compatibility compatibility = ast::Compatibility::spec;
+  std::optional<ReportWarning> warn = std::nullopt;
 };
 
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);

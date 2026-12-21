@@ -128,6 +128,7 @@ struct StaticLocalContext {
   ast::Compatibility compatibility;
   ast::u64& remaining_table_bytes;
   ast::ItemId source_item{};
+  std::optional<ReportWarning> warn = std::nullopt;
 };
 
 // Parameter name offsets in the prototype must refer to identifiers in this region.
