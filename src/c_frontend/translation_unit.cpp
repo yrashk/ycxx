@@ -927,13 +927,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         auto alias_type = **type;
         const auto site = file_name(alias_type, expected_typedef_name);
         if (!site) return std::unexpected(site.error());
-        if (array_alias && (!admitted_call_pointer(in, in.canonical(alias_type)) || kind(pos + 1) == l_square))
+        if (array_alias && (kind(pos + 1) == l_square ||
+                           (alias_type != **type && !admitted_call_pointer(in, in.canonical(alias_type)))))
           return failure(*site, unsupported_typedef_declarator);
         const u32 name_token = *site;
         ++pos;
         const auto name = name_at(name_token);
-        const bool array = kind(pos) == l_square;
-        if (array) {
+        if (kind(pos) == l_square) {
           // Naming a volatile integer array does not access an object.
           const auto element = in.canonical(alias_type);
           if (!admitted_integer_value(in, ast::without_cv(element)) && !admitted_array_element(in, element))
@@ -952,6 +952,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!in.same_type(prior->second.type, alias_type))
             return failure(name_token, conflicting_typedef_type, prior->second.at);
         } else {
+          // A second name for a complete array has no written suffix.
+          const bool array = ast::is_array(in, alias_type);
           const auto entity = array || record_alias ? bind_alias(name, alias_type)
               : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
           const auto alias = in.intern_type(ast::STypedef{alias_type, entity});
