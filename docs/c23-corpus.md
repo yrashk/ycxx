@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1408 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 675 rejection and 655 execution) and 206
+The [standalone runner][#3502] discovers 1418 C23 cases under `tests/own/c23`
+(13 preprocessing, 69 acceptance, 681 rejection and 655 execution) and 208
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1409 distinct fixtures to 103 clause entries. These include
-1407 standalone C cases and two multi-source directories,
+The inventory maps 1419 distinct fixtures to 104 clause entries. These include
+1417 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
 the hosted library in clause 7 and is tracked separately below.
@@ -117,6 +117,12 @@ compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+The [enumerator declarations](../tests/own/c23/enum-constants) check
+implicit successors, explicit signed values, the final `INT_MAX` case
+and ordinary name conflicts (N3096 §§6.2.3, 6.7 and 6.7.2.2).
+The standalone fixtures check declarations. Frontend unit tests compare
+source constant values with the enum’s compatible integer type.
 
 The [structure typedef fixtures](../tests/own/c23/record-typedef) declare
 tagless structures with integer and floating members. Separate structures

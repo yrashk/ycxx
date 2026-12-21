@@ -508,6 +508,10 @@ tests = [
   "declarations/tentative-array/typedef-after-omitted-bound-array.reject.c",
   "declarations/tentative-array/typedef-before-omitted-bound-array.reject.c",
   "declarations/tentative-array/typedef-name-control.accept.c",
+  "enum-constants/object-first.reject.c",
+  "enum-constants/object-last.reject.c",
+  "enum-constants/typedef-first.reject.c",
+  "enum-constants/typedef-last.reject.c",
   "extern-pointer-array/function.reject.c",
   "extern-pointer-array/typedef.reject.c",
   "pointer-typedefs/parameter.reject.c",
@@ -1849,6 +1853,7 @@ scope = "leaf"
 owner = 3421
 tests = [
   "bit-precise/promotions-and-conversions.run.c",
+  "enum-constants/signed.accept.c",
   "expressions/pointer-return-guards/int-result.run.c",
   "expressions/pointer-return-guards/pointer-guards.run.c",
   "expressions/pointer-return-guards/select.run.c",
@@ -2852,6 +2857,12 @@ tests = [
   "declarations/tentative-array/scalar-before-omitted-bound-array.reject.c",
   "declarations/tentative-array/typedef-after-omitted-bound-array.reject.c",
   "declarations/tentative-array/typedef-before-omitted-bound-array.reject.c",
+  "enum-constants/duplicate.reject.c",
+  "enum-constants/object-first.reject.c",
+  "enum-constants/object-last.reject.c",
+  "enum-constants/separate.reject.c",
+  "enum-constants/typedef-first.reject.c",
+  "enum-constants/typedef-last.reject.c",
   "extern-first/duplicate.reject.c",
   "extern-first/imported.run.c",
   "extern-pointer-array/bound.reject.c",
@@ -3019,6 +3030,13 @@ title = "Enumeration specifiers"
 scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
+tests = [
+  "enum-constants/duplicate.reject.c",
+  "enum-constants/implicit.accept.c",
+  "enum-constants/maximum.accept.c",
+  "enum-constants/signed.accept.c",
+  "enum-constants/successor.accept.c",
+]
 
 [[clauses]]
 id = "6.7.3.4"
@@ -3026,6 +3044,7 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "enum-constants/separate.reject.c",
   "record-typedef/distinct.reject.c",
 ]
 
