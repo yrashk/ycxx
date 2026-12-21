@@ -3284,7 +3284,7 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
         "repair restores the original read-only matrix identity and layout");
 }
 
-// N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1p12 (#4295, #4332). A live
+// N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1p12 (#4295, #4332, #4351). A live
 // closing brace permits a discarded result. A written bare return is a constraint violation.
 void if_completion_edits(const ast::Target& target, ast::Compatibility mode) {
   constexpr auto header = "/c23-completion/arms.h";
@@ -3328,10 +3328,13 @@ void if_completion_edits(const ast::Target& target, ast::Compatibility mode) {
   const auto live = image(warm, nested + "\n");
   check(live && live == image(cold, nested + "\n"),
         "a path past the final if compiles identically cold and resident without a synthetic AST return");
+  const auto missing_value = [&](std::string_view where) {
+    const auto& bad = warm.get<pl::TuFront>(tu);
+    return bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.ends_with(where) &&
+           bad.messages.front().text.contains("non-void C function") && !warm.get<pl::Tu>({tu}).object;
+  };
   edit(warm, nested + "\nelse return;\n");
-  const auto& bad = warm.get<pl::TuFront>(tu);
-  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.contains("arms.h:2:") &&
-        !warm.get<pl::Tu>({tu}).object, "an explicit bare return diagnoses the edited arm and drops stale output");
+  check(missing_value("arms.h:2:12"), "a bare integer return diagnoses its semicolon and drops stale output");
   check(live && image(warm, nested + "\n") == live, "removing the invalid return restores the live end");
   const auto fixed = image(warm, repaired);
   pl::Session fresh;
@@ -3371,6 +3374,10 @@ void if_completion_edits(const ast::Target& target, ast::Compatibility mode) {
   check(inspect(false), "C retains the store and returns through the declared pointer ABI");
   const auto object = warm.get<pl::Tu>({tu}).object;
   check(object.has_value(), "emit the C pointer-result function with a live end");
+  warm.set_source(tu, "/c23-completion/touch.c", "int *touch(int *p) { *p = 42;\nreturn; }\n", "touch.o", {}, config);
+  check(missing_value("touch.c:2:7"), "a bare pointer return also requires a value at its semicolon");
+  check(inspect(false) && object && warm.get<pl::Tu>({tu}).object == object,
+        "removing the bare return restores the pointer ABI and native object");
   if (object && &target == &ast::x86_64_linux) {
     constexpr pl::TuId peer{1};
     config.standard = ycxx::lex::SourceStandard::cxx26;

@@ -1250,6 +1250,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*problem) {
       case duplicate_local_name: return "duplicate name in the same C block";
       case self_initializer: return "reading a C object in its own initializer is unsupported";
+      case missing_return_value: return "a return statement in a non-void C function requires a value";
       case value_in_void_return: return "a void C function cannot return a value";
       case missing_local_initializer: return "expected an initializer for this C local";
       case expected_static_array_bound:
