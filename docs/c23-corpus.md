@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1367 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 657 rejection and 632 execution) and 198
+The [standalone runner][#3502] discovers 1377 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 661 rejection and 638 execution) and 200
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1365 distinct fixtures to 102 clause entries. These include
-1363 standalone C cases and two multi-source directories,
+The inventory maps 1375 distinct fixtures to 102 clause entries. These include
+1373 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -857,6 +857,16 @@ subarray zero. Rejections cover excess elements in a flat list, after
 a partially filled braced row and inside a braced plane. C++ controls
 check a partial final row and excess elements (N3096 §§6.2.4 and 6.7.10,
 N3220 §§6.2.4 and 6.7.11, C++ [dcl.init.aggr]).
+
+The [inferred matrix bounds](../tests/own/c23/inferred-rows) check
+outer sizes after braced rows, a partial final row, designated gaps
+and strings. Cases compare incomplete and complete prior declarations
+and check persistent updates in a block-static matrix. Rejections cover
+an empty initializer, an excess element, an invalid column and a later
+conflicting bound. C++ controls check partial rows and excess elements
+(N3096 §§6.2.4, 6.2.7, 6.4.5, 6.5.3.4, 6.7, 6.7.6.2 and 6.7.10,
+N3220 §§6.2.4, 6.2.7, 6.4.5, 6.5.4.4, 6.7.1, 6.7.7.3 and 6.7.11,
+C++ [dcl.array] and [dcl.init.aggr]).
 
 The [matrix typedef fixtures](../tests/own/c23/matrix-alias) use file
 and block aliases for fixed two-dimensional arrays. They check row sizes,

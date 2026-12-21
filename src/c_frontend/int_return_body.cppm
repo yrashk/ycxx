@@ -95,6 +95,12 @@ bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 imag
 bool charge_static_array(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
                          ast::QualType type, ast::u64 leaf_bytes);
 
+// A fixed outer bound prepays all rows. For an inferred bound charge
+// only growth, including holes skipped by the first or later designator.
+bool prepare_static_row(ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility,
+                        std::vector<ast::ConstId>& values, ast::u32 index, ast::u64 count,
+                        ast::u64& remaining, ast::QualType row, ast::u64 leaf_bytes);
+
 // N3096 §§6.6 and 6.7.10. Leave a following designator for the
 // selected row. Only the final index consumes the equals sign.
 struct ArrayDesignator {
