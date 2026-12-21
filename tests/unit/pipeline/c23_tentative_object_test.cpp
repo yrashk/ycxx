@@ -1784,6 +1784,12 @@ void record_extent_edits(const ast::Target& target, bool bytes) {
   check(original && inspect(warm, 2) == original, "a suffix edit preserves canonical field type and all identities");
   edit(warm, "3");
   const auto changed = inspect(warm, 3);
+  {
+    pl::Session fresh;
+    setup(fresh);
+    edit(fresh, "3");
+    check(changed && inspect(fresh, 3) == changed, "edited member type, layout and identities match a cold session");
+  }
   check(original && changed && original->record == changed->record && original->alias == changed->alias &&
         original->tag == changed->tag && original->words != changed->words && original->array != changed->array,
         "changing only the bound refreshes the array type and member identity even when padding hides the change");

@@ -17,6 +17,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   parameter bounds and internal inline definitions. Fixed rows support
   inferred outer bounds, chained designators and string initializers.
   C and C++ share array parameter adjustment and array rank calculation.
+- A file-scope C typedef for an unnamed structure can include fixed arrays
+  of builtin scalars with a single positive integer literal bound (#3507).
+  Record objects and member expressions remain outside this subset.
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
   standalone C expectations in spec and 1,387/1,408 in each peer profile,
   both cold and resident. All 206 C++ controls passed in both modes.
