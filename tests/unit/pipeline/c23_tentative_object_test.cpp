@@ -663,6 +663,28 @@ void inferred_array_initializer(const ast::Target& target, ast::Compatibility mo
   bound(warm, 3);
   check(first && snapshot(warm, aliased, 3, tu) == first,
         "repairing the header alone restores the original array and native storage");
+
+  // N3096 §§6.7 and 6.7.8 (#4388). Introduce two synonyms without
+  // touching the definition. Only the first declaration supplies a bound.
+  const auto chain = [&](pl::Session& session, unsigned n, std::string_view extra = {}) {
+    session.db().set<pp::FileContent>(pp::path_id("/c23-samples/row.h"),
+        std::format("typedef {} Base[{}];\ntypedef Base Pair;\ntypedef Pair Row;\n{}", type, n, extra));
+    return snapshot(session, aliased, n, tu);
+  };
+  check(first && chain(warm, 3) == first,
+        "adding synonyms preserves the entity, definition site, canonical array, aggregate and bytes");
+  pl::Session chained;
+  install(chained, aliased);
+  check(shorter && chain(warm, 2) == shorter && chain(chained, 2) == shorter,
+        "editing the first bound updates the final alias exactly as in a direct cold declaration");
+  const auto redeclaration = "typedef " + type + " Row[4];\n";
+  check(!chain(warm, 2, redeclaration), "a different bound cannot redefine the final typedef");
+  const auto& conflict_alias = warm.get<pl::TuFront>(tu);
+  check(conflict_alias.has_errors() && conflict_alias.messages.size() == 1 &&
+        conflict_alias.messages.front().where.ends_with(std::format("row.h:4:{}", redeclaration.find("Row") + 1)) &&
+        !warm.get<pl::Tu>({tu}).object,
+        "the conflicting alias diagnoses the later name and invalidates the consumer");
+  check(first && chain(warm, 3) == first, "repairing the chain restores the original object and metadata");
 }
 
 void initialized_definition() {
@@ -3300,6 +3322,14 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   const auto before = stored(warm, partial, S::data, {11, 0, 0, 22, 33, 0});
   check(before && stored(cpp, partial, S::data, {11, 0, 0, 22, 33, 0}),
         "C and C++ store the same two partially initialized rows without a dynamic guard");
+  // N3096 §§6.7.3 and 6.7.8 (#4388). A block synonym preserves both
+  // dimensions and the element qualification of the complete matrix.
+  const std::string synonym =
+      "typedef unsigned char Grid[2][3]; typedef const Grid View; typedef View Panel;\n"
+      "static Panel matrix = {{11}, {22, 33}};\n";
+  check(stored(warm, synonym, S::rodata, {11, 0, 0, 22, 33, 0}) &&
+        stored(cpp, synonym, S::rodata, {11, 0, 0, 22, 33, 0}),
+        "C and C++ preserve the read-only shape through successive block typedefs");
   check(before && stored(warm, table + leaves, S::data, {11, 0, 0, 22, 33, 0}) == before &&
         stored(cpp, table + leaves, S::data, {11, 0, 0, 22, 33, 0}),
         "C and C++ scalar braces inside static rows produce the same bytes, including explicit empty cells");

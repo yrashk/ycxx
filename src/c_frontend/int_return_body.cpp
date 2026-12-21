@@ -832,8 +832,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto prior = binding(name);
       const bool same_scope = prior && prior->at >= scope.first;
       if (storage == kw_typedef || storage == kw_extern) {
-        if (!pointer && !admitted_integer_object(in, type)) return failure(unsupported_local_declarator, name_token);
         const bool is_extern = storage == kw_extern;
+        const bool synonym = !is_extern && ast::is_array(in, type);
+        if (!synonym && !pointer && !admitted_integer_object(in, type))
+          return failure(unsupported_local_declarator, name_token);
         // Scope begins after the entire declarator. Evaluate a bound
         // with the previous binding, then publish before the next comma.
         if (!is_extern && kind(pos + 1) == l_square) {

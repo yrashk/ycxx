@@ -5877,6 +5877,52 @@ void automatic_array_aliases() {
     check(in.ast.get<ast::Literal>(result).value == ast::int_value(in, target, target.size_type, 6),
           "sizeof observes the restored block typedef");
   }
+  // N3096 §§6.2.1, 6.7.3 and 6.7.8. Each spelling introduces a
+  // name, but the complete array type and its bound survive the chain.
+  constexpr std::string_view synonyms =
+      "typedef int Row[2]; typedef Row Pair, *Ptr; typedef Pair Copy; typedef Copy Pair; "
+      "typedef const Copy Frozen; typedef int Grid[2][3]; typedef const Grid Board; "
+      "Pair a = {1,2}; extern Copy a; Frozen fixed = {1,2}; "
+      "unsigned long size(void) { typedef Pair Local; typedef const Local Locked; "
+      "static Locked stored = {1,2}; Local plain; "
+      "{ typedef Board Pair; Pair inner = {{7}}; } Pair restored; return sizeof(Board); }";
+  const auto chain = pp::preprocess(session, synonyms, file);
+  const auto unit = analyze(chain.region);
+  constexpr std::array names{"Row", "Pair", "Copy", "Frozen", "Grid", "Board"};
+  check(chain.diags.empty() && unit && unit->array_aliases.size() == names.size() &&
+        unit->objects.size() == 2 && unit->functions.size() == 1 && unit->functions[0].definition, synonyms);
+  if (unit && unit->array_aliases.size() == names.size() && unit->objects.size() == 2 &&
+      unit->functions.size() == 1 && unit->functions[0].definition) {
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto two = ast::int_value(in, target, target.size_type, 2);
+    const auto three = ast::int_value(in, target, target.size_type, 3);
+    const auto pair = ast::array_of(in, target, integer, two);
+    const auto frozen = in.qualified(pair, ast::Cv::const_);
+    const auto matrix = ast::array_of(in, target, ast::array_of(in, target, integer, three), two);
+    const auto board = in.qualified(matrix, ast::Cv::const_);
+    const std::array expected{pair, pair, pair, frozen, matrix, board};
+    std::set<ast::EntityId> entities;
+    for (unsigned i = 0; i < names.size(); ++i) {
+      const auto& alias = unit->array_aliases[i];
+      check(in.names.spelling(alias.name) == names[i] && entities.insert(alias.entity).second &&
+            chain.region.site(alias.first_token).offset == synonyms.find(names[i]) &&
+            in.types.is<ast::STypedef>(alias.type) && in.types.get<ast::STypedef>(alias.type).alias == alias.entity &&
+            in.canonical(alias.type) == expected[i], names[i]);
+    }
+    const auto& a = unit->objects[0];
+    const auto& fixed = unit->objects[1];
+    check(a.type == pair && a.first_bound == a.first_token && a.initializer && fixed.type == frozen &&
+          fixed.initializer && chain.region.site(a.first_token).offset == synonyms.find("a ="), synonyms);
+    const auto& fn = *unit->functions[0].definition;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    check(locals.size() == 4 && fn.static_locals.size() == 1 && locals[0].type == frozen &&
+          locals[1].type == pair && locals[2].type == board && locals[3].type == pair &&
+          fixed.initializer && in.ast.get<ast::StaticVar>(locals[0].decl).value == fixed.initializer->value, synonyms);
+    const auto size = returned_expression(in, fn);
+    check(in.ast.is<ast::Literal>(size) &&
+          in.ast.get<ast::Literal>(size).value == ast::int_value(in, target, target.size_type, 24), synonyms);
+  }
+
   constexpr std::string_view capacity =
       "void f(void) { typedef int Huge[4097], Half[2048]; Half a, b; }";
   const auto fits = pp::preprocess(session, capacity, file);
@@ -5892,6 +5938,11 @@ void automatic_array_aliases() {
     check(bad.diags.empty() && error && has_return_problem(*error, expected) && result.error().at.item == item &&
           bad.region.site(result.error().at.offset).offset == source.rfind(marker), source);
   };
+  reject("typedef int Row[2]; void f(void) { typedef Row A; typedef const Row A; }", "A;", duplicate_local_name);
+  reject("void f(void) { typedef int Row[2]; typedef const Row A; A a = {}; a[0] = 2; }",
+         "[0]", unmodifiable_indexed_target);
+  reject("typedef int Row[4097]; void f(void) { typedef Row Huge; Huge a; }", "a;", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { typedef Row Extra[2]; }", "[2]", unsupported_local_declarator);
   reject("void f(void) { typedef int *A[2], *A[3]; }", "A[3]", duplicate_local_name);
   reject("void f(void) { typedef int *A[2]; const A a = {}; a[0] = 0; }", "[0]", unmodifiable_indexed_target);
   reject("void f(int n) { typedef int *A[n]; }", "n]", unsupported_local_declarator);
@@ -5990,6 +6041,15 @@ void pointer_array_typedefs() {
       }
     }
   }
+
+  constexpr std::string_view synonyms =
+      "typedef int *Slots[2]; typedef const Slots Locked; int read(int *const *); "
+      "int read(Locked p) { return *p[0]; }";
+  const auto synonyms_input = pp::preprocess(synonyms, file);
+  const auto named = analyze(synonyms_input.region);
+  check(synonyms_input.diags.empty() && named && named->array_aliases.size() == 2 &&
+        in.canonical(named->array_aliases[1].type) == frozen && named->functions.size() == 2 &&
+        named->functions[0].declaration.type == named->functions[1].declaration.type, synonyms);
 
   constexpr std::string_view erased =
       "typedef void *Slots[2]; void clear(Slots p) { p[0] = nullptr; } "
@@ -9428,6 +9488,12 @@ int main() {
         "typedef int A[2]; typedef int A[2u]; typedef int A[3];", "A", 12, [](auto problem) {
       return problem == conflicting_typedef_type;
     }, 16);
+  }
+  for (const std::string_view text : {"typedef int Row[2]; typedef Row Pair; typedef int Pair[3];",
+                                      "typedef int Row[2]; typedef Row Pair; typedef const Row Pair;"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "Pair", text.find("Pair"), [](auto problem) {
+      return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+    });
   }
   reject.operator()<c23::TranslationUnitProblem>("typedef int Row[3]; typedef Row Extra[2];", "Extra", {},
       [](auto error) { return error == c23::TranslationUnitProblem::unsupported_typedef_declarator; }, 9);

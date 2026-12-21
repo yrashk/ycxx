@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1377 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 661 rejection and 638 execution) and 200
+The [standalone runner][#3502] discovers 1388 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 666 rejection and 644 execution) and 202
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1375 distinct fixtures to 102 clause entries. These include
-1373 standalone C cases and two multi-source directories,
+The inventory maps 1386 distinct fixtures to 102 clause entries. These include
+1384 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -140,6 +140,17 @@ parentheses, duplicate locals, conflicting bounds and assignment to a
 const pointer. C++ controls check a mixed declaration and conflicting
 bounds (N3096 §§6.2.1, 6.7, 6.7.6 ¶¶1, 6, 6.7.6.1–2 and 6.7.8,
 N3220 §§6.2.1, 6.7.1, 6.7.7.1–3 and 6.7.9, C++ [dcl.meaning] and [dcl.array]).
+
+The [array typedef synonyms](../tests/own/c23/array-synonym) check
+repeated names at file and block scope, shadowing, matrix dimensions
+and const qualification of elements and pointer slots. A C++ caller
+passes an exported C array to a function with an adjusted parameter.
+Rejections cover conflicting bounds and qualifiers, writes to const
+objects and excess initializers. C++ controls check repeated names
+and incompatible bounds (N3096 §§6.2.1, 6.5.3.4, 6.5.16, 6.7, 6.7.3,
+6.7.6.3, 6.7.8 and 6.7.10, N3220 §§6.2.1, 6.5.4.4, 6.5.17.1, 6.7.1,
+6.7.4.1, 6.7.7.4, 6.7.9 and 6.7.11, C++ [dcl.typedef], [dcl.link]
+and [dcl.fct]).
 
 The [fixed array typedef fixtures](../tests/own/c23/array-alias) check
 file-scope declarations with literal and conditional bounds. They verify
