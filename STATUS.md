@@ -17,6 +17,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   parameter bounds and internal inline definitions. Fixed rows support
   inferred outer bounds, chained designators and string initializers.
   C and C++ share array parameter adjustment and array rank calculation.
+- C function pointer typedefs use the direct prototype rules for array
+  adjustment and parameter scope. A declaration can use such a callback
+  parameter. Indirect calls remain separate (#3590).
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
   standalone C expectations in spec and 1,387/1,408 in each peer profile,
   both cold and resident. All 206 C++ controls passed in both modes.

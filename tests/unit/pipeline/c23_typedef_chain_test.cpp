@@ -283,6 +283,84 @@ void edit_pointer_header() {
         "restoring the pointer alias recovers the original signature and native object");
 }
 
+// N3096 §§6.7.6.1, 6.7.6.3/4,6,14 and 6.7.8 (#3590). A grouped-star
+// qualifier affects the typedef but drops out of an adjusted parameter.
+void edit_callback_header(const ast::Target& target, ast::Compatibility mode) {
+  const std::string initial = "typedef void *(*Choose)(void *);\n";
+  const std::string qualified = "typedef void *(*const Choose)(void *);\n";
+  const std::string changed = "typedef void *(*Choose)(const void *);\n";
+  const auto setup = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(consumer, "/c23-alias/callback.c", "#include \"number.h\"\nint inspect(Choose selected);\n",
+                       "inspect.o", {}, config);
+    session.set_source(aliases_only, "/c23-alias/types.c", "#include \"number.h\"\n", "types.o", {}, config);
+    header(session, text);
+  };
+  const auto signature = [](pl::Session& session, ast::Cv cv) -> std::optional<ast::Fp128> {
+    const auto& unit = session.get<pl::TuUnit>(consumer);
+    const auto& object = session.get<pl::Tu>({consumer});
+    const auto& aliases = session.get<pl::Tu>({aliases_only});
+    if (unit.front_failed || unit.entities.size() != 1 || !object.object || !object.object->symbols.empty() ||
+        !aliases.object || !aliases.object->symbols.empty()) return std::nullopt;
+    auto& in = session.interners();
+    const auto type = in.canonical(unit.entities.front().type);
+    const auto args = in.seqs.elements(in.types.get<ast::TFunction>(type).params);
+    if (args.size() != 1 || !ast::is_pointer(in, args.front()) || ast::cv_of(args.front()) != ast::Cv::none ||
+        !ast::is_function(in, ast::pointee_of(in, args.front()))) return std::nullopt;
+    const auto inner = in.types.get<ast::TFunction>(ast::pointee_of(in, args.front()));
+    const auto params = in.seqs.elements(inner.params);
+    if (inner.linkage != ast::LangLinkage::c ||
+        inner.ret != ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_)) ||
+        params.size() != 1 || params[0] != ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, cv)))
+      return std::nullopt;
+    return in.types.fp(type);
+  };
+  pl::Session warm, cold;
+  setup(warm, initial);
+  const auto first = signature(warm, ast::Cv::none);
+  check(first.has_value(), "publish a nested C signature with no native symbols");
+  if (!first) return;
+  const auto entity = warm.get<pl::TuUnit>(consumer).entities.front().id;
+  const auto object = warm.get<pl::Tu>({consumer}).object;
+  header(warm, qualified);
+  check(signature(warm, ast::Cv::none) == first && warm.get<pl::TuUnit>(consumer).entities.front().id == entity &&
+        warm.get<pl::Tu>({consumer}).object == object, "adjusting grouped-star CV keeps the outer declaration and ABI");
+  header(warm, changed);
+  setup(cold, changed);
+  const auto update = signature(warm, ast::Cv::const_);
+  check(update && update != first && update == signature(cold, ast::Cv::const_),
+        "changing the inner pointee updates the outer function type as in a cold compilation");
+  header(warm, initial + qualified);
+  const auto& conflict = warm.get<pl::TuFront>(consumer);
+  check(conflict.has_errors() && conflict.messages.size() == 1 &&
+        conflict.messages.front().where.ends_with("number.h:2:23") && conflict.messages.front().notes.size() == 1 &&
+        conflict.messages.front().notes.front().source &&
+        conflict.messages.front().notes.front().source->first.line == 1 &&
+        conflict.messages.front().notes.front().source->first.column == 17 &&
+        !warm.get<pl::Tu>({consumer}).object && !warm.get<pl::Tu>({aliases_only}).object,
+        "incompatible grouped-star CV identifies both aliases and suppresses both objects");
+  const auto result_cv = initial + "typedef const int (*Metric)(int);\ntypedef int (*Metric)(int);\n";
+  header(warm, result_cv);
+  pl::Session fresh;
+  setup(fresh, result_cv);
+  for (auto* session : {&warm, &fresh}) {
+    if (mode == ast::Compatibility::clang) {
+      const auto& invalid = session->get<pl::TuFront>(consumer);
+      check(invalid.has_errors() && invalid.messages.size() == 1 &&
+            invalid.messages.front().where.ends_with("number.h:3:15") && invalid.messages.front().notes.size() == 1 &&
+            !session->get<pl::Tu>({consumer}).object, "Clang mode preserves top-level callback result CV");
+    } else {
+      check(signature(*session, ast::Cv::none) == first, "spec and GCC ignore top-level callback result CV");
+    }
+  }
+  header(warm, initial);
+  check(signature(warm, ast::Cv::none) == first && warm.get<pl::Tu>({consumer}).object == object,
+        "repair restores the original callback signature and native object");
+}
+
 }  // namespace
 
 int main() {
@@ -293,5 +371,8 @@ int main() {
   equivalent_casts();
   edit_pointer_header();
   edit_narrow_prototype();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+      edit_callback_header(*target, mode);
   return ycxx::unit::result("pipeline.c23_typedef_chain");
 }

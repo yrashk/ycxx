@@ -59,6 +59,7 @@ enum class TranslationUnitProblem {
   unsupported_record_use,
   expected_typedef_name,
   unsupported_typedef_declarator,
+  restricted_function_pointer,
   unsupported_array_typedef_element,
   expected_array_typedef_bound,
   expected_array_typedef_close_bracket,
