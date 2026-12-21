@@ -666,7 +666,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     };
     std::size_t introduced = 0;
     const auto resolve_rows = [&](ast::QualType element, std::span<const ParameterArray> dimensions,
-                                  std::span<const ParameterDeclaration> earlier)
+                                  std::span<const ParameterDeclaration> earlier, ParameterRowForm form)
         -> std::expected<ast::QualType, PrototypeError> {
       using enum PrototypeProblem;
       const auto reject = [](u32 token, PrototypeProblem problem) {
@@ -674,7 +674,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       };
       // Array typedefs contribute their complete shape before the written
       // suffixes. Keep the rank bound shared with automatic arrays.
-      if (dimensions.size() > 1 || types.is_array(element)) {
+      if (form == ParameterRowForm::complete || dimensions.size() > 1 || types.is_array(element)) {
         if (!admitted_integer_object(in, types.innermost_array_element(element)))
           return reject(dimensions.front().open, unsupported_parameter_declarator);
         auto rank = dimensions.size();
@@ -707,9 +707,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
         if (!count) return reject(at, count.error() == ArrayBoundProblem::nonpositive
                                          ? invalid_array_bound : array_bound_too_large);
-        // Check the complete outer extent too, but omit it from the
-        // adjusted type. Only inner dimensions affect row stride.
-        if (dimension.open != dimensions.front().open) element = types.array(element, *count);
+        // Only an adjusted parameter loses its first dimension.
+        if (form == ParameterRowForm::complete || dimension.open != dimensions.front().open)
+          element = types.array(element, *count);
       }
       return element;
     };

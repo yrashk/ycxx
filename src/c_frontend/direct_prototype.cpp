@@ -173,8 +173,22 @@ private:
     if (!pointer_declarator(in_, type, tokens_, pos_))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token());
 
+    // N3096 §§6.7.6.1–3, 6.7.7. In (*p)[n] and (*)[n], bind
+    // the pointer layers after checking the complete row type.
+    std::optional<ast::QualType> grouped;
     std::optional<u32> name;
-    if (take(Tk::identifier)) name = token() - 1;
+    if (resolve_rows_ && kind() == Tk::l_paren && !ast::is_pointer(in_, type)) {
+      const auto open = token();
+      ++pos_;
+      grouped = type;
+      if (kind() != Tk::star || !pointer_declarator(in_, *grouped, tokens_, pos_, RowPointers::bind))
+        return failure(PrototypeProblem::unsupported_parameter_declarator, open);
+      if (take(Tk::identifier)) name = token() - 1;
+      if (!take(Tk::r_paren) || kind() != Tk::l_square)
+        return failure(PrototypeProblem::unsupported_parameter_declarator, open);
+    } else if (take(Tk::identifier)) {
+      name = token() - 1;
+    }
     if (kind() == Tk::l_square) {
       const auto element = ast::builtin_of(in_, type);
       if (!element && !(resolve_rows_ && ast::is_array(in_, type)) &&
@@ -182,12 +196,17 @@ private:
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       if (element == ast::Builtin::void_) return failure(PrototypeProblem::invalid_array_element_type, token());
       ast::Cv qualifiers = ast::Cv::none;
-      const auto array = read_array(qualifiers);
-      if (!array) return std::unexpected(array.error());
+      std::optional<ParameterArray> outer;
+      if (!grouped) {
+        const auto array = read_array(qualifiers);
+        if (!array) return std::unexpected(array.error());
+        outer = *array;
+      }
       if (resolve_rows_) {
         // N3096 §§6.7.6.2–3. Only the outermost brackets may be
         // qualified or omitted. Keep each expression's source range.
-        std::vector<ParameterArray> dimensions{*array};
+        std::vector<ParameterArray> dimensions;
+        if (outer) dimensions.push_back(*outer);
         while (kind() == Tk::l_square) {
           if (dimensions.size() == max_fixed_array_rank)
             return failure(PrototypeProblem::unsupported_parameter_declarator, token());
@@ -203,8 +222,10 @@ private:
             return failure(PrototypeProblem::expected_array_close_bracket, token());
           dimensions.push_back({open, token() - 1, start, std::nullopt});
         }
-        const auto row = (*resolve_rows_)(type, dimensions, earlier);
+        const auto form = grouped ? ParameterRowForm::complete : ParameterRowForm::adjusted;
+        const auto row = (*resolve_rows_)(type, dimensions, earlier, form);
         if (!row) return std::unexpected(row.error());
+        if (grouped) return ParameterDeclaration{bind_row_pointer(in_, *grouped, *row), begin, token(), name};
         type = *row;
       }
       // Only the outer bound disappears in parameter adjustment.
@@ -213,7 +234,7 @@ private:
       // Adjustment uses the canonical array. Keep the written element
       // alias on the parameter object just as for a pointer declarator.
       if (in_.canonical(type) != type) adjusted = ast::pointer_to(in_, type);
-      return ParameterDeclaration{ast::with_cv(adjusted, qualifiers), begin, token(), name, *array};
+      return ParameterDeclaration{ast::with_cv(adjusted, qualifiers), begin, token(), name, outer};
     }
     // N3096 §§6.7.3, 6.7.6.3/6. A typedef can supply the array
     // without written brackets. Canonical adjustment keeps element cv.

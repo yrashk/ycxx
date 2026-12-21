@@ -59,6 +59,52 @@ int main() {
         void_pointer->parameters[0].object_type == pointer_to(in, builtin(in, Builtin::void_)),
         "pointer to void is an ordinary parameter");
 
+  // The same pointer type can be written explicitly or obtained by
+  // adjustment. Only the latter has an outer parameter array.
+  {
+    using ycxx::c23::ParameterArray;
+    using ycxx::c23::ParameterDeclaration;
+    using ycxx::c23::ParameterRowForm;
+    using ycxx::c23::ResolveParameterRows;
+    const auto& target = x86_64_linux;
+    const auto row = array_of(in, target, int_type, int_value(in, target, target.size_type, 3));
+    const auto pointer = pointer_to(in, row);
+    const Tok tokens[] = {{Tk::l_paren}, {Tk::kw_int}, {Tk::l_paren}, {Tk::star}, {Tk::kw_const},
+                          {Tk::identifier, 0, 3}, {Tk::r_paren}, {Tk::l_square}, {Tk::int_lit}, {Tk::r_square},
+                          {Tk::comma}, {Tk::kw_int}, {Tk::l_square}, {Tk::r_square}, {Tk::l_square},
+                          {Tk::int_lit}, {Tk::r_square}, {Tk::r_paren}};
+    unsigned calls = 0;
+    const auto resolve = [&](QualType element, std::span<const ParameterArray> dimensions,
+                             std::span<const ParameterDeclaration> earlier, ParameterRowForm form)
+        -> std::expected<QualType, PrototypeError> {
+      check(element == int_type && earlier.size() == calls, "resolve each row in its own parameter scope");
+      if (calls++ == 0) {
+        check(form == ParameterRowForm::complete && dimensions.size() == 1 && dimensions[0].open == 17 &&
+              dimensions[0].bound_token == 18 && dimensions[0].close == 19, "keep the complete pointee bound");
+      } else {
+        check(form == ParameterRowForm::adjusted && dimensions.size() == 2 && dimensions[0].open == 22 &&
+              dimensions[0].close == 23 && dimensions[1].open == 24 && dimensions[1].close == 26,
+              "pass the omitted outer bound only for adjustment");
+      }
+      return row;
+    };
+    const auto parsed = parse_direct_prototype(in, int_type, Compatibility::spec, tokens, 10, {},
+                                               ResolveParameterRows{resolve});
+    check(parsed && parsed->parameters.size() == 2 && parsed->next_token == 28 && calls == 2,
+          "resolve explicit and adjusted row parameters");
+    if (parsed && parsed->parameters.size() == 2) {
+      const auto& explicit_row = parsed->parameters[0];
+      const auto& adjusted = parsed->parameters[1];
+      check(explicit_row.begin == 11 && explicit_row.end == 20 && explicit_row.name == 15 &&
+            !explicit_row.array && explicit_row.object_type == with_cv(pointer, Cv::const_) &&
+            adjusted.array && adjusted.array->open == 22 && adjusted.object_type == pointer,
+            "only the explicit pointer object is const");
+      const auto params = in.seqs.elements(function(parsed->function_type).params);
+      check(params.size() == 2 && params[0] == pointer && params[1] == pointer,
+            "both forms have the same canonical parameter type");
+    }
+  }
+
   // N3096 §6.7.6.3. Keep the written brackets and any earlier parameter
   // reference even though the adjusted type participates in compatibility.
   const auto count_array = parse({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::comma},
@@ -282,6 +328,9 @@ int main() {
         triple->parameters.front().array->open == 15 &&
         triple->parameters.front().object_type == pointer_to(in, pointer_to(in, chars)),
         "a pointer-to-pointer element adjusts to a triple pointer");
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_paren}, {Tk::star}, {Tk::r_paren},
+                  {Tk::l_square}, {Tk::int_lit}, {Tk::r_square}, {Tk::r_paren}},
+                 PrototypeProblem::unsupported_parameter_declarator, 12);
   expect_failure({{Tk::l_paren}, {Tk::kw_void}, {Tk::identifier, 0, 1}, {Tk::l_paren},
                   {Tk::kw_int}, {Tk::r_paren}, {Tk::r_paren}},
                  PrototypeProblem::unsupported_parameter_declarator, 13);

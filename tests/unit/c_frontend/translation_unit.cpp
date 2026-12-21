@@ -5804,16 +5804,13 @@ void fixed_matrix_parameters() {
                                          ast::ItemId{1}, region, &arena);
   };
   // The preceding parameter T hides the char alias in the inner bound.
-  constexpr std::string_view text =
-      "typedef char T; typedef int Row[3]; "
-      "int read(int, const int [][3]); int read(int n, const Row a[2]); "
-      "int read(int T, const int a[const 2][sizeof(T)-1]) { return a[1][2]; } "
-      "int use(void) { int m[2][3] = {}; return read(0, m); }";
-  const auto input = pp::preprocess(text, file);
-  const auto unit = analyze(input.region);
-  check(input.diags.empty() && unit && unit->functions.size() == 4 && unit->functions[2].definition &&
-        unit->functions[3].definition, text);
-  if (unit && unit->functions.size() == 4 && unit->functions[2].definition && unit->functions[3].definition) {
+  const auto verify = [&](std::string_view text) {
+    const auto input = pp::preprocess(text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->functions.size() == 4 && unit->functions[2].definition &&
+          unit->functions[3].definition, text);
+    if (!unit || unit->functions.size() != 4 || !unit->functions[2].definition || !unit->functions[3].definition)
+      return;
     const auto integer = ast::builtin(in, B::int_);
     const auto element = ast::with_cv(integer, ast::Cv::const_);
     const auto three = ast::int_value(in, target, target.size_type, 3);
@@ -5854,7 +5851,14 @@ void fixed_matrix_parameters() {
             source.conversion == K::array_to_pointer &&
             source.info.type == ast::pointer_to(in, ast::array_of(in, target, integer, three)), text);
     }
-  }
+  };
+  verify("typedef char T; typedef int Row[3]; "
+         "int read(int, const int [][3]); int read(int n, const Row a[2]); "
+         "int read(int T, const int a[const 2][sizeof(T)-1]) { return a[1][2]; } "
+         "int use(void) { int m[2][3] = {}; return read(0, m); }");
+  verify("typedef char T; int read(int, const int (*)[3]); int read(int n, const int a[][3]); "
+         "int read(int T, const int (*const a)[sizeof(T)-1]) { return a[1][2]; } "
+         "int use(void) { int m[2][3] = {}; return read(0, m); }");
 
   constexpr std::string_view writable =
       "typedef int Row[3]; int f(Row a[2]); int f(int a[const 2][3]) { return ++a[1][2]; }";
@@ -5875,6 +5879,9 @@ void fixed_matrix_parameters() {
 
   for (const std::string_view source : {"int f(int a[][2]); int f(int a[][3]);",
                                         "int f(int a[][2]); int f(const int a[][2]);",
+                                        "int f(int (*)[2]); int f(int a[][3]);",
+                                        "int f(int a[][2]); int f(const int (*a)[2]);",
+                                        "int f(int (*)[2][3]); int f(int (*a)[3][2]);",
                                         "int f(int a[][2]); int f(int **a);"}) {
     const auto tokens = pp::preprocess(source, file);
     const auto result = analyze(tokens.region);
@@ -5893,12 +5900,19 @@ void fixed_matrix_parameters() {
   for (const std::string_view bound : {"0", "-1", "2 - 2"}) {
     const auto inner = std::format("int f(int a[][{}]);", bound);
     reject(inner, inner.find(bound), Problem::invalid_array_bound);
+    const auto fixed = std::format("int f(int (*a)[{}]);", bound);
+    reject(fixed, fixed.find(bound), Problem::invalid_array_bound);
     for (const auto ending : {";", " { return 0; }"}) {
       const auto source = std::format("int f(int a[static const {}]){}", bound, ending);
       reject(source, source.find(bound), Problem::invalid_array_bound);
     }
   }
   for (const auto& [source, marker, problem] : std::array{
+           std::tuple{"int f(int (*a)[]);", "]", Problem::unsupported_array_bound},
+           std::tuple{"int f(int (*)[*]);", "*", Problem::unsupported_array_bound},
+           std::tuple{"int f(int (*a)[static 3]);", "static", Problem::unsupported_parameter_declarator},
+           std::tuple{"int f(int (*a)[const 3]);", "const", Problem::unsupported_parameter_declarator},
+           std::tuple{"int f(int (*a)[2][volatile 3]);", "volatile", Problem::unsupported_parameter_declarator},
            std::tuple{"int f(int a[static]);", "]", Problem::expected_static_array_bound},
            std::tuple{"int f(int a[static *]);", "*", Problem::expected_static_array_bound},
            std::tuple{"int f(int a[static const]);", "]", Problem::expected_static_array_bound},
@@ -5906,6 +5920,13 @@ void fixed_matrix_parameters() {
            std::tuple{"int f(int a[][static 3]);", "static", Problem::unsupported_parameter_declarator},
            std::tuple{"int f(int a[static 2][static 3]);", "static", Problem::unsupported_parameter_declarator}})
     reject(source, std::string_view(source).rfind(marker), problem);
+  constexpr std::string_view grouped_variable = "int f(int n, int (*a)[n]) { return 0; }";
+  reject(grouped_variable, grouped_variable.find("n]"), Problem::unsupported_array_bound);
+  std::string explicit_rows = "int f(int (*a)";
+  for (unsigned i = 0; i < 32; ++i) explicit_rows += "[1]";
+  const auto full = pp::preprocess(explicit_rows + ");", file);
+  check(full.diags.empty() && analyze(full.region), "an explicit pointer has no adjusted outer dimension");
+  reject(explicit_rows + "[1]);", explicit_rows.size(), Problem::unsupported_parameter_declarator);
   constexpr std::string_view variable = "int f(int n, int a[][n]) { return 0; }";
   reject(variable, variable.find("n]"), Problem::unsupported_array_bound);
   for (const bool alias : {false, true}) {

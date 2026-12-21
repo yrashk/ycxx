@@ -2627,7 +2627,8 @@ void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
     ycxx::obj::object object;
     bool operator==(const Snapshot&) const = default;
   };
-  const auto snapshot = [&](pl::Session& session, unsigned width) -> std::optional<Snapshot> {
+  const auto snapshot = [&](pl::Session& session, unsigned width, ast::Cv pointer_cv = ast::Cv::const_)
+      -> std::optional<Snapshot> {
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto& object = session.get<pl::Tu>({tu}).object;
     if (unit.front_failed || unit.functions.size() != 1 || unit.entities.size() != 1 || !object) return std::nullopt;
@@ -2637,7 +2638,7 @@ void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
     const auto element = ast::builtin(in, ast::Builtin::int_, ast::Cv::const_);
     const auto pointee = width ? ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, width))
                                : element;
-    const auto pointer = ast::pointer_to(in, pointee, ast::Cv::const_);
+    const auto pointer = ast::pointer_to(in, pointee, pointer_cv);
     if (slots.size() != 1 || slots.front().type != pointer) return std::nullopt;
     return Snapshot{in.entities.fp(fn.entity), in.types.fp(in.canonical(unit.entities.front().type)), *object};
   };
@@ -2722,32 +2723,59 @@ void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
 
   // N3096 §§6.3.2.1, 6.5.2.1, 6.7.3 and 6.7.6.2–3 (#4315).
   // The parameter slot retains bracket const. The row retains element const.
-  const auto matrix_header = [&](pl::Session& session, unsigned width, std::string_view bounds) {
+  const auto matrix_header = [&](pl::Session& session, std::string_view prototype, std::string_view definition) {
     session.db().set<pp::FileContent>(pp::path_id(header),
-        std::format("int third(const int a[][{}]);\n"
-                    "int third(const int a{}) {{ return a[1][1] + sizeof a[0]; }}\n", width, bounds));
+        std::format("int third(const int {});\n"
+                    "int third(const int {}) {{ return a[1][1] + sizeof a[0]; }}\n", prototype, definition));
   };
   setup(warm, true);
-  matrix_header(warm, 3, "[const 2][1 + 2]");
+  matrix_header(warm, "a[][3]", "a[const 2][1 + 2]");
   const auto rows = snapshot(warm, 3);
-  matrix_header(warm, 3, "[const 9][1 + 2]");
+  matrix_header(warm, "a[][3]", "a[const 9][1 + 2]");
   check(rows && rows == snapshot(warm, 3),
         "changing only the adjusted outer bound preserves the row pointer, signature and native code");
-  matrix_header(warm, 4, "[const 9][4]");
+  matrix_header(warm, "a[][4]", "a[const 9][4]");
   const auto wider = snapshot(warm, 4);
   pl::Session baseline;
   setup(baseline, true);
-  matrix_header(baseline, 4, "[const 9][4]");
+  matrix_header(baseline, "a[][4]", "a[const 9][4]");
   check(rows && wider && wider->signature != rows->signature && wider->object != rows->object &&
         wider == snapshot(baseline, 4),
         "editing the inner bound changes the signature, stride and row size as in a cold build");
-  matrix_header(warm, 4, "[const 9][3]");
+  matrix_header(warm, "a[][4]", "a[const 9][3]");
   const auto& bad = warm.get<pl::TuFront>(tu);
   check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().where.contains("third.h:2:") &&
         !warm.get<pl::Tu>({tu}).object, "a mismatched row bound invalidates the definition in the header");
-  matrix_header(warm, 3, "[const 2][1 + 2]");
+  matrix_header(warm, "a[][3]", "a[const 2][1 + 2]");
   const auto repaired = snapshot(warm, 3);
   check(rows && repaired == rows, "restoring both row bounds repairs the original signature and object");
+
+  // N3096 §§6.7.6.1–3 and 6.7.7 (#4363). Parentheses bind the
+  // star to the parameter. Its top-level const affects only the local slot.
+  const auto qualified_access = access(warm, tu);
+  matrix_header(warm, "(*)[3]", "a[][3]");
+  const auto adjusted = access(warm, tu);
+  check(rows && snapshot(warm, 3, ast::Cv::none) == rows,
+        "an abstract pointer prototype agrees with a definition using array adjustment");
+  matrix_header(warm, "a[][3]", "(*a)[3]");
+  check(rows && snapshot(warm, 3, ast::Cv::none) == rows && !adjusted.empty() && access(warm, tu) == adjusted,
+        "an explicit row pointer preserves the adjusted signature, L1 and machine code");
+  matrix_header(warm, "(*)[4]", "(*const a)[4]");
+  pl::Session grouped;
+  setup(grouped, true);
+  matrix_header(grouped, "(*)[4]", "(*const a)[4]");
+  check(wider && snapshot(warm, 4) == wider && snapshot(grouped, 4) == wider,
+        "a wider grouped pointer has the same stride and slot qualification as a cold bracket declaration");
+  matrix_header(warm, "(*)[4]", "(*const a)[3]");
+  const auto& mismatch = warm.get<pl::TuFront>(tu);
+  check(mismatch.has_errors() && mismatch.messages.size() == 1 &&
+        mismatch.messages.front().where.ends_with("third.h:2:5") &&
+        mismatch.messages.front().text == "incompatible declarations of C function" &&
+        !warm.get<pl::Tu>({tu}).object, "a grouped pointer width mismatch invalidates the previous definition");
+  matrix_header(warm, "(*)[3]", "(*const a)[3]");
+  const auto restored = snapshot(warm, 3);
+  check(rows && restored == rows && !qualified_access.empty() && access(warm, tu) == qualified_access,
+        "repair restores the original qualified row access and ABI");
   if (repaired && &target == &ast::x86_64_linux) {
     warm.set_source(peer, "/c23-param/main.cpp",
                     "extern \"C\" int third(const int (*a)[3]);\n"
@@ -2756,6 +2784,8 @@ void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
     const auto& cpp = warm.get<pl::Tu>({peer}).object;
     check(cpp && pl::link_executable(std::array{repaired->object, *cpp}, "row-pointer").has_value(),
           "a C++ caller declaring a pointer to a complete row links to the adjusted C definition");
+    check(cpp && restored && pl::link_executable(std::array{restored->object, *cpp}, "row-pointer").has_value(),
+          "the same C++ caller links to the explicit grouped pointer definition");
   }
 }
 

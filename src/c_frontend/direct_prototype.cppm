@@ -63,10 +63,11 @@ struct PrototypeError {
 using DirectPrototypeError = std::variant<BuiltinSpecifierError, PrototypeError>;
 using LookupPrototypeTypedef = LookupTypedef;
 
-// Resolve complete row types in the surrounding translation unit before
-// adjusting the outer dimension. Only earlier parameters are in scope.
+// N3096 §6.7.6.3/6. Array parameters lose their outer extent, but a
+// pointer to a row keeps all dimensions. Only earlier parameters are in scope.
+enum class ParameterRowForm { adjusted, complete };
 using ResolveParameterRows = std::function_ref<std::expected<ast::QualType, PrototypeError>(
-    ast::QualType, std::span<const ParameterArray>, std::span<const ParameterDeclaration>)>;
+    ast::QualType, std::span<const ParameterArray>, std::span<const ParameterDeclaration>, ParameterRowForm)>;
 
 // The span begins at the opening parenthesis. Locations are region token indices beginning
 // with `first_token`. The declaration parser supplies the outside typedef scope by token.
