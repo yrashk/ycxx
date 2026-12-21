@@ -729,13 +729,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto row = fixed_rows(outer, suffix, layout->size, rank);
         if (!row) return std::unexpected(row.error());
         pos = suffix - 1;
-        std::vector<ast::Cv> layers;
-        while (ast::is_pointer(in, type)) {
-          layers.push_back(ast::cv_of(type));
-          type = ast::pointee_of(in, type);
-        }
-        type = *row;
-        for (auto cv : layers | std::views::reverse) type = ast::with_cv(ast::pointer_to(in, type), cv);
+        type = bind_row_pointer(in, type, *row);
       }
       const bool pointer = admitted_call_pointer(in, type);
       if (type != base && !pointer) return failure(unsupported_local_declarator, declarator);

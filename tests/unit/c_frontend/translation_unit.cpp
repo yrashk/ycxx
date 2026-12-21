@@ -1791,7 +1791,6 @@ void sizeof_typedef_names() {
   reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
-  reject("typedef int Row[3]; int probe(void) { return sizeof(Row *); }", "*", unsupported_sizeof_operand);
   reject("int probe(void) { return sizeof(Row); } typedef int Row[3];", "Row", unresolved_identifier);
   reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "n", unresolved_identifier);
   reject("int f(void) { return sizeof(int[]); }", "]", unsupported_sizeof_operand);
@@ -1801,18 +1800,31 @@ void sizeof_typedef_names() {
   reject("int f(void) { return sizeof(int[1ULL << 62]); }", "1ULL", unsupported_sizeof_operand);
   reject("int f(void) { return sizeof(int[2 + missing]); }", "missing", unresolved_identifier);
 
+  // N3096 §§6.5.3.4, 6.6, 6.7.6.1–2 and 6.7.7. A fixed row
+  // must be well formed even when only its pointer size is requested.
+  reject("int f(void) { return sizeof(int (*)[0]); }", "0", unsupported_sizeof_operand);
+  reject("int f(void) { return sizeof(int (*)[2][-1]); }", "-", unsupported_sizeof_operand);
+  reject("int f(void) { return sizeof(int (*)[1ULL << 62]); }", "1ULL", unsupported_sizeof_operand);
+  reject("int f(void) { return sizeof(int (*)[3); }", ")", unsupported_sizeof_operand, "sizeof(int (*)[3");
+  // Subset guards for incomplete and variably modified rows.
+  reject("int f(void) { return sizeof(int (*)[]); }", "]", unsupported_sizeof_operand);
+  reject("int f(int n) { return sizeof(int (*)[n]); }", "n", unresolved_identifier, "sizeof(int (*)[");
+
   // Dimension count includes the array already supplied by the alias.
   for (const bool alias : {false, true}) {
-    std::string prefix = alias ? "typedef int Row[1]; int f(void) { return sizeof(Row" :
-                                 "int f(void) { return sizeof(int";
-    for (unsigned i = unsigned(alias); i < 32; ++i) prefix += "[1]";
-    const auto limit = pp::preprocess(session, prefix + "); }", file);
-    check(limit.diags.empty() && analyze(limit.region), "allow 32 fixed dimensions including the base type");
-    const auto overflow = pp::preprocess(session, prefix + "[1]); }", file);
-    const auto rejected = analyze(overflow.region);
-    const auto* error = rejected ? nullptr : std::get_if<c23::IntReturnBodyError>(&rejected.error().failure);
-    check(overflow.diags.empty() && error && has_return_problem(*error, unsupported_sizeof_operand) &&
-          overflow.region.site(error->token).offset == prefix.size(), "reject the first surplus dimension");
+    const std::string prefix = alias ? "typedef int Row[1]; int f(void) { return sizeof(Row" :
+                                       "int f(void) { return sizeof(int";
+    for (const auto group : {"", " (*)"}) {
+      auto row = prefix + group;
+      for (unsigned i = unsigned(alias); i < 32; ++i) row += "[1]";
+      const auto limit = pp::preprocess(session, row + "); }", file);
+      check(limit.diags.empty() && analyze(limit.region), "allow 32 fixed dimensions including the base type");
+      const auto overflow = pp::preprocess(session, row + "[1]); }", file);
+      const auto rejected = analyze(overflow.region);
+      const auto* error = rejected ? nullptr : std::get_if<c23::IntReturnBodyError>(&rejected.error().failure);
+      check(overflow.diags.empty() && error && has_return_problem(*error, unsupported_sizeof_operand) &&
+            overflow.region.site(error->token).offset == row.size(), "reject the first surplus dimension");
+    }
   }
   // Nesting a type name in a bound must not reset the expression depth.
   std::string nested = "1";
@@ -5594,6 +5606,17 @@ void fixed_array_typedefs() {
               "sizeof on the adjusted parameter uses the target pointer size");
       }
 
+      constexpr std::string_view rows =
+          "typedef int Row[3]; static_assert(sizeof(Row *) == sizeof(int (*)[3])); "
+          "static_assert(sizeof(int *[3]) == 3 * sizeof(const int (*const)[2][1 + 2])); "
+          "int extent[sizeof(Row *)];";
+      const auto pointers = pp::preprocess(session, rows, file);
+      const auto sizes = analyze(pointers.region);
+      const auto bytes = ast::int_value(in, *target, target->size_type, target->pointer_size);
+      check(pointers.diags.empty() && sizes && sizes->static_assertions.size() == 2 &&
+            sizes->objects.size() == 1 &&
+            sizes->objects[0].type == ast::array_of(in, *target, ast::builtin(in, ast::Builtin::int_), bytes), rows);
+
       // The last representable extent depends on the actual element size.
       const auto bits = target == &ast::wasm32_unknown ? 31 : mode == ast::Compatibility::clang ? 61 : 63;
       const auto last_int = ((ast::u64{1} << bits) - 1) / 4;
@@ -7533,6 +7556,11 @@ int main() {
              SizeCase{"unsigned long f(void) { return sizeof(int[3]); }", 12, 7},
              SizeCase{"unsigned long f(void) { return sizeof(const int[1+2][4]); }", 48, 13},
              SizeCase{"unsigned long f(void) { return sizeof(int *[2][3]); }", 48, 11},
+             SizeCase{"unsigned long f(void) { return sizeof(int (*)[3]); }", 8, 10},
+             SizeCase{"unsigned long f(void) { return sizeof(const int (*const)[2][1+2]); }", 8, 17},
+             SizeCase{"unsigned long f(void) { return sizeof(int *const[3]); }", 24, 9},
+             SizeCase{"typedef int Row[3]; unsigned long f(void) { return sizeof(Row *); }", 8, 5},
+             SizeCase{"unsigned long f(void) { typedef int Row[3]; return sizeof(Row *const); }", 8, 6},
              SizeCase{"unsigned long f(void) { return sizeof(char[sizeof(int[3])]); }", 12, 13},
              SizeCase{"typedef int Row[3]; unsigned long f(void) { return sizeof(Row[2]); }", 24, 7},
              SizeCase{"unsigned long f(void) { typedef short T; return sizeof(T[2+1]); }", 6, 9},

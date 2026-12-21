@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1251 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 603 rejection and 570 execution) and 172
+The [standalone runner][#3502] discovers 1257 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 605 rejection and 574 execution) and 174
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1249 distinct fixtures to 102 clause entries. These include
-1247 standalone C cases and two multi-source directories,
+The inventory maps 1255 distinct fixtures to 102 clause entries. These include
+1253 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -670,6 +670,15 @@ assertion. C++ controls check the bound and reject a void operand
 (N3096 §§6.5.3.4, 6.5.4, 6.5.6, 6.5.17, 6.6, 6.7.6.2, 6.7.11 and
 6.8.4.2, N3220 §§6.5.4.4, 6.5.5, 6.5.7, 6.5.18, 6.6, 6.7.7.3, 6.7.12
 and 6.8.5.3, C++ [expr.sizeof] and [expr.comma]).
+
+The [row pointer size fixtures](../tests/own/c23/sizeof-row-pointer)
+distinguish `sizeof(int (*)[3])` from `sizeof(int *[3])`. They compare
+the pointer size with the size of a whole array's address and cover
+qualified pointers, array aliases, nested dimensions and constant
+bounds. Rejections check zero and negative bounds behind a pointer.
+C++ controls check grouping, aliases and a zero bound (N3096 §§6.5.3.4,
+6.6, 6.7.6.1–2 and 6.7.7–8, N3220 §§6.5.4.4, 6.6, 6.7.7.2–3 and
+6.7.8–9, C++ [expr.sizeof] and [dcl.array]).
 
 The [array type size fixtures](../tests/own/c23/sizeof-arrays) check
 `sizeof` on fixed arrays with multiple dimensions, computed bounds,

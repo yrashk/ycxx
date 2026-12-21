@@ -47,6 +47,10 @@ bool pointer_declarator(ast::Interners& in, ast::QualType& type,
                         std::span<const lex::Tok> tokens, ast::u32& pos,
                         RowPointers rows = RowPointers::reject);
 
+// Apply the grouped stars to a checked fixed row in both named and
+// abstract declarators. The row replaces the original non-pointer base.
+ast::QualType bind_row_pointer(ast::Interners& in, ast::QualType pointer, ast::QualType row);
+
 // Read an identifier or transparent group after any outer pointer
 // prefix. Return the identifier site, leaving pos on the last token
 // of the direct declarator (before any suffix).

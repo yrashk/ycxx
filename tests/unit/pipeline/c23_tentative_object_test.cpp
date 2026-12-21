@@ -997,6 +997,34 @@ void initializer_scope(const ast::Target& target, ast::Compatibility mode, bool 
         "a void final operand invalidates sizeof and clears the previous object");
   comma(warm, "char");
   check(inspect(warm, 1) == narrow && narrow, "restoring the char cast restores the original bytes");
+
+  // N3096 §§6.5.3.4, 6.6, 6.7.6.1–2 and 6.7.7 (#4342). The
+  // parentheses determine whether the outermost type is a pointer or an array.
+  constexpr auto root = "#include \"width.h\"\n";
+  constexpr auto pointer = "int count = sizeof(int (*)[3]);\n";
+  constexpr auto pointers = "int count = sizeof(int *[3]);\n";
+  warm.set_source(tu, path, root, "count.o", {}, config);
+  install(warm, pointer);
+  const auto single = inspect(warm, 8);
+  install(warm, "typedef int Row[3];\nint count = sizeof(Row *);\n");
+  check(inspect(warm, 8) == single && single, "a fixed row typedef and a grouped declarator give the same size");
+  install(warm, "int count = sizeof(const int (*const)[2][1 + 2]);\n");
+  check(inspect(warm, 8) == single && single, "qualification and nested fixed bounds preserve pointer size");
+  install(warm, pointers);
+  const auto triple = inspect(warm, 24);
+  pl::Session baseline;
+  baseline.set_source(tu, path, root, "count.o", {}, config);
+  install(baseline, pointers);
+  check(single && triple && single != triple && triple == inspect(baseline, 24),
+        "removing the grouping stores three pointer widths in both cold and resident objects");
+  const std::string invalid = "int count = sizeof(int (*)[0]);\n";
+  install(warm, invalid);
+  const auto& zero = warm.get<pl::TuFront>(tu);
+  check(zero.has_errors() && !zero.messages.empty() &&
+        zero.messages.front().where.ends_with(std::format("width.h:1:{}", invalid.find('0') + 1)) &&
+        !warm.get<pl::Tu>({tu}).object, "the pointed-to row still requires a positive bound");
+  install(warm, pointer);
+  check(inspect(warm, 8) == single && single, "repairing the row bound restores the original constant and bytes");
 }
 
 // N3096 §§6.2.3 and 6.7.8. The alias contributes no new object or
