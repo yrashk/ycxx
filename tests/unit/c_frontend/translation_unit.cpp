@@ -4375,6 +4375,56 @@ void automatic_matrix_objects() {
     check(in.ast.get<ast::LocalRef>(object).local == 2 && in.ast.width(selected) == 5, text);
   }
 
+  // N3096 §§6.3.2.1, 6.7.3, 6.7.10. The initialized leaf values
+  // are integers. Both array levels retain the qualified element type.
+  constexpr std::string_view qualified =
+      "int inspect(const int a[][3], const int *p, const void *whole); "
+      "int f(void) { typedef int Cell; const Cell m[2][3] = {{11}, {23, 29}}; "
+      "return inspect(m, m[1], &m); }";
+  const auto source = pp::preprocess(qualified, file);
+  const auto parsed = analyze(source.region);
+  check(source.diags.empty() && parsed && parsed->functions.size() == 2 && parsed->functions.back().definition, qualified);
+  if (parsed && parsed->functions.size() == 2 && parsed->functions.back().definition) {
+    using K = ast::ConversionKind;
+    const auto& fn = *parsed->functions.back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto leaf = ast::with_cv(integer, ast::Cv::const_);
+    const auto row = ast::array_of(in, target, leaf, ast::int_value(in, target, target.size_type, 3));
+    const auto matrix = ast::array_of(in, target, row, ast::int_value(in, target, target.size_type, 2));
+    check(slots.size() == 1 && slots.front().type == matrix, qualified);
+    if (slots.size() == 1) {
+      const auto init = in.ast.get<ast::LocalVar>(slots.front().decl).init;
+      const auto list = in.ast.get<ast::InitList>(init.id);
+      const auto rows = in.ast.children(list.elems);
+      check(list.info.type == matrix && rows.size() == 2, qualified);
+      if (rows.size() == 2) {
+        const auto second = in.ast.get<ast::InitList>(rows[1].id);
+        const auto cells = in.ast.children(second.elems);
+        const auto start = fn.begin + in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts)[1].at +
+                           init.at + rows[1].at;
+        check(second.info.type == row && cells.size() == 3 &&
+              in.ast.get<ast::Literal>(cells[1].id).value == ast::int_value(in, target, integer, 29) &&
+              in.ast.get<ast::ValueInit>(cells[2].id).info.type == integer &&
+              source.region.site(start + cells[1].at).offset == qualified.find("29"), qualified);
+      }
+    }
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
+    const auto args = in.ast.children(call.args);
+    check(call.function == parsed->functions.front().declaration.entity && args.size() == 3, qualified);
+    if (args.size() == 3) {
+      const auto outer = in.ast.get<ast::ImplicitConversion>(args[0].id);
+      const auto inner = in.ast.get<ast::ImplicitConversion>(args[1].id);
+      const auto erased = in.ast.get<ast::ImplicitConversion>(args[2].id);
+      const auto address = in.ast.get<ast::Unary>(erased.operand.id);
+      check(outer.conversion == K::array_to_pointer && outer.info.type == ast::pointer_to(in, row) &&
+            inner.conversion == K::array_to_pointer && inner.info.type == ast::pointer_to(in, leaf) &&
+            in.ast.get<ast::Unary>(inner.operand.id).info.type == row && erased.conversion == K::pointer &&
+            erased.info.type == ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, ast::Cv::const_)) &&
+            address.op == ast::UnaryOp::address_of && address.info.type == ast::pointer_to(in, matrix), qualified);
+    }
+  }
+
   for (const auto& [expression, bytes] : std::array{
            std::pair{"sizeof m", 12}, std::pair{"sizeof m[1]", 6},
            std::pair{"sizeof *m", 6}, std::pair{"sizeof m[0][1]", 2}}) {
@@ -4404,6 +4454,9 @@ void automatic_matrix_objects() {
   std::string dimensions;
   for (unsigned i = 0; i < 32; ++i) dimensions += "[1]";
   for (const auto& decl : {std::string{"int m[64][64];"}, "int m" + dimensions + ";",
+                           std::string{"const int m[2][3];"}, std::string{"const int m[64][64];"},
+                           "const unsigned short m" + dimensions + ";",
+                           std::string{"const bool m[2][1][2] = {{{2}}, {{0, 1}}}; bool b = m[1][0][1];"},
                            std::string{"int m[2][2][2] = {{{1, 2}, {}}, {{3}}}; m[1][1][0] = 4;"},
                            std::string{"int m[2][3] = {}; int *row = m[1]; *row = 4;"}}) {
     const auto tokens = pp::preprocess("void f(void) { " + decl + " }", file);
@@ -4413,7 +4466,11 @@ void automatic_matrix_objects() {
   reject("int m[65][64];", "64", unsupported_local_declarator);
   reject("int a[1], m[64][64];", "64", unsupported_local_declarator);
   reject("int m[][2] = {{1,2}};", "[2]", unsupported_local_declarator);
-  reject("const int m[2][3];", "[3]", unsupported_local_declarator);
+  reject("static const int m[2][3];", "[3]", unsupported_local_declarator);
+  reject("const int m" + dimensions + "[1];", "[1]", unsupported_local_declarator);
+  reject("const int m[65][64];", "64", unsupported_local_declarator);
+  reject("const int m[2][3] = {}; int *row = m[1];", "m[1]", unsupported_local_initializer);
+  reject("const int m[2][3] = {}; void *p = &m;", "&m", unsupported_local_initializer);
   reject("int m[2][3] = {1, 2};", "1,", unsupported_local_initializer);
   reject("int m[2][1] = {{1, 2}};", "2}", unsupported_local_initializer);
   reject("int m[1][2] = {{1}, {2}};", "{2}", unsupported_local_initializer);
@@ -7667,6 +7724,14 @@ int main() {
   reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(Row *p);", "*", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
   }, 11);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { const int m[2][3] = {}; return m[1][2] = 7; }", "=", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::invalid_assignment_target);
+  }, 27);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int write(int a[][3]); int f(void) { const int m[2][3] = {}; return write(m); }", "m", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  }, 34);
   reject.operator()<c23::IntReturnBodyError>(
       "int write(int a[][3]); int f(const int a[][3]) { return write(a); }", "a", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1100 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 533 rejection and 493 execution) and 142
+The [standalone runner][#3502] discovers 1109 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 537 rejection and 498 execution) and 144
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1098 distinct fixtures to 101 clause entries. These include
-1096 standalone C cases and two multi-source directories,
+The inventory maps 1107 distinct fixtures to 101 clause entries. These include
+1105 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -453,6 +453,17 @@ elements (N3096 §§6.2.1, 6.3.2.1, 6.5.2.1–2, 6.5.3.4, 6.5.6, 6.5.16,
 6.6, 6.7, 6.7.3 and 6.7.6.2–3, N3220 §§6.2.1, 6.3.2.1, 6.5.3.2–3,
 6.5.4.4, 6.5.7, 6.5.17.1, 6.6, 6.7.1, 6.7.4.1 and 6.7.7.3–4,
 C++ [dcl.fct], [dcl.link] and [expr.assign]).
+
+The [const matrix fixtures](../tests/own/c23/const-matrix) initialize
+automatic two- and three-dimensional arrays with partial and empty
+sublists. They check zero filling, row sizes, address differences and
+calls that pass a whole matrix or a single row. Rejections cover element
+writes and qualifier loss in pointer initializations and arguments.
+C++ controls read const rows and reject an element write (N3096 §§6.3.2.1,
+6.3.2.3, 6.5.2.1–2, 6.5.3.2, 6.5.3.4, 6.5.6, 6.5.16, 6.7.3, 6.7.6.2–3
+and 6.7.10, N3220 §§6.3.2.1, 6.3.2.3, 6.5.3.2–3, 6.5.4.2, 6.5.4.4,
+6.5.7, 6.5.17.1, 6.7.4.1, 6.7.7.3–4 and 6.7.11, C++ [dcl.init.aggr],
+[conv.array] and [expr.assign]).
 
 The [multidimensional array fixtures](../tests/own/c23/matrix) check
 row stride, reversed subscripts, writes through a row passed to a function
