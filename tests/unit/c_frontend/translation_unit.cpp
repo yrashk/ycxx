@@ -3824,7 +3824,8 @@ void static_local_arrays() {
   reject("void f(void) { static int a[1][2] = {{1}, {4}}; }", "{4}", excess_static_array_initializer_elements);
   reject("void f(int n) { static int a[2][2] = {{1}, {n}}; }", "n}", nonconstant_static_array_initializer);
   reject("void f(void) { static int a[16384][16384]; }", "16384", dense_static_array_initializer_too_large);
-  reject("void f(void) { static int a[][2] = {{1}}; }", "][2]", expected_static_array_bound);
+  reject("void f(void) { static int a[][2] = {}; }", "][2]", expected_static_array_bound);
+  reject("void f(void) { static int a[][0] = {{1}}; }", "0]", unsupported_local_declarator);
   reject("void f(void) { static int a[2][]; }", "];", unsupported_local_declarator);
   reject("void f(void) { static int a[2][2] = {1, 2, 3, 4, 5}; }", "5}", excess_static_array_initializer_elements);
   reject("void f(int n) { static int a[2][2] = {{1}, 2, n}; }", "n}", nonconstant_static_array_initializer);
@@ -4334,6 +4335,35 @@ void fixed_file_matrices() {
     }
   }
 
+  constexpr std::string_view composite =
+      "extern int a[][3]; int a[][3] = {{1}, {2}}; extern int b[2][3]; int b[][3] = {{1}, {2}}; "
+      "extern int c[2][3]; int c[][3] = {}; extern int d[][3];";
+  const auto prior = pp::preprocess(composite, file);
+  const auto completed = analyze(prior.region);
+  check(prior.diags.empty() && completed && completed->objects.size() == 4, composite);
+  if (completed && completed->objects.size() == 4) {
+    const auto& objects = completed->objects;
+    check(objects[0].first_bound && objects[0].initializer && objects[1].initializer &&
+          objects[0].first_bound == objects[0].initializer->definition_token &&
+          objects[1].first_bound == objects[1].first_token && objects[0].type == objects[1].type &&
+          objects[0].initializer->value == objects[1].initializer->value && objects[2].type == objects[1].type &&
+          objects[2].initializer && objects[2].initializer->value == ast::ConstId::none &&
+          !objects[3].first_bound && !objects[3].first_tentative && !objects[3].initializer, composite);
+  }
+
+  constexpr std::string_view inherited = "extern int a[4][2]; int a[][2]={{1}};";
+  const auto known = pp::preprocess(inherited, file);
+  const auto retained = analyze(known.region);
+  check(known.diags.empty() && retained && retained->objects.size() == 1, inherited);
+  if (retained && retained->objects.size() == 1) {
+    const auto& object = retained->objects.front();
+    const auto row = ast::array_of(in, target, ast::builtin(in, B::int_), ast::int_value(in, target, target.size_type, 2));
+    const auto four = ast::int_value(in, target, target.size_type, 4);
+    check(object.first_bound == object.first_token && object.type == ast::array_of(in, target, row, four) &&
+          object.initializer && in.seqs.elements(in.values.get<ast::VAggregate>(object.initializer->value).elems).size() == 4,
+          inherited);
+  }
+
   constexpr std::string_view tentative = "int m[2][3]; extern int m[2][3]; extern int imported[2][3];";
   const auto source = pp::preprocess(tentative, file);
   const auto parsed = analyze(source.region);
@@ -4376,7 +4406,11 @@ void fixed_file_matrices() {
   reject("int rows[2][3]; extern const int rows[2][1+2];", "rows[2][1", incompatible_object_type, true);
   reject("extern int rows[6]; int rows[2][3];", "rows[2]", incompatible_object_type, true);
   reject("extern int m[2][0];", "0", invalid_object_array_bound);
-  reject("extern int rows[][3];", "[3]", unsupported_declarator);
+  reject("extern int rows[][3]; int rows[][2] = {{1}};", "rows[][2]", incompatible_object_type, true);
+  reject("static int a[][2];", "[][2]", incomplete_internal_tentative_array);
+  reject("int a[][2] = {};", "{", empty_initializer_for_incomplete_array);
+  reject("int a[][0] = {{1}};", "0]", invalid_object_array_bound);
+  reject("extern int a[1][2]; int a[][2] = {{1}, {7}};", "{7}", excess_array_initializer_elements);
   reject("int m[2][];", "[]", unsupported_object_array_bound);
   reject("const int m[2][1] = {{1, 3}};", "3}", excess_array_initializer_elements);
   reject("static int m[2][2] = {1, 2, 3, 4, 5};", "5}", excess_array_initializer_elements);
@@ -4575,6 +4609,21 @@ void static_array_designators() {
   }
   reject(list, "2] = 1", File::dense_array_initializer_too_large, Block::dense_static_array_initializer_too_large,
          reserve(space + 1));
+
+  // Two rows pay for six scalar values and two row handles.
+  const auto room = (ast::u64{1} << 28) - 6 * target[B::int_].size - 2 * sizeof(ast::ConstId) * (2 + 6);
+  constexpr std::string_view matrix = "static int a[][3] = {[1] = {7}};";
+  for (const auto& text : {std::format("{} {}", reserve(room), matrix),
+                           std::format("{} void f(void) {{ {} }}", reserve(room), matrix)}) {
+    const auto input = pp::preprocess(text, file);
+    check(input.diags.empty() && analyze(input.region), text);
+  }
+  reject(matrix, "1] = {7}", File::dense_array_initializer_too_large, Block::dense_static_array_initializer_too_large,
+         reserve(room + 1));
+  reject("static int a[][3] = {{1}, {7}};", "{7}", File::dense_array_initializer_too_large,
+         Block::dense_static_array_initializer_too_large, reserve(room + 1));
+  reject("static int a[][3] = {[18446744073709551615ULL] = {1}};", "1844",
+         File::dense_array_initializer_too_large, Block::dense_static_array_initializer_too_large);
 }
 
 // N3096 §§6.6, 6.7.10/17–22. The last initializer for a subobject
@@ -5220,6 +5269,42 @@ void automatic_matrix_objects() {
   const auto analyze = [&](const pp::Region& region) {
     return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
   };
+  // N3096 §§6.7.6.2 and 6.7.10. Only the outer extent is
+  // unknown. It follows the greatest row reached, even after a reset.
+  struct Inferred { std::string_view type, inner, written, expanded; unsigned count; };
+  for (const auto& [type, inner, written, expanded, count] : std::array{
+           Inferred{"int", "[2]", "{{1}}", "{{1,0}}", 1},
+           Inferred{"int", "[2]", "{{1,2}}", "{{1,2}}", 1},
+           Inferred{"int", "[2]", "{{1,2},{3,4}}", "{{1,2},{3,4}}", 2},
+           Inferred{"int", "[2]", "{1,2,3,}", "{{1,2},{3,0}}", 2},
+           Inferred{"const int", "[2]", "{[3]={7},[0]={1}}", "{{1,0},{},{},{7,0}}", 4},
+           Inferred{"int", "[2]", "{[3][0]=7,8,[0]={1},2}", "{{1,0},{2,0},{},{7,8}}", 4},
+           Inferred{"int", "[2]", "{[1][1]=5,6}", "{{},{0,5},{6,0}}", 3},
+           Inferred{"int", "[2][2]", "{{{1}},{{2},{3}}}", "{{{1,0},{}},{{2,0},{3,0}}}", 2},
+           Inferred{"char", "[4]", R"({"abc","de"})", "{{97,98,99,0},{100,101,0,0}}", 2}}) {
+    const auto code = std::format(
+        "static {0} reference[{4}]{1} = {3}; {0} actual[]{1} = {2}; "
+        "void f(void) {{ {0} a[]{1} = {2}; static {0} b[]{1} = {2}; }}", type, inner, written, expanded, count);
+    const auto tokens = pp::preprocess(code, file);
+    const auto result = analyze(tokens.region);
+    check(tokens.diags.empty() && result && result->objects.size() == 2 && result->functions.size() == 1 &&
+          result->functions[0].definition, code);
+    if (!result || result->objects.size() != 2 || result->functions.size() != 1 ||
+        !result->functions[0].definition) continue;
+    const auto& reference = result->objects[0];
+    const auto& actual = result->objects[1];
+    const auto slots = in.seqs.elements(result->functions[0].definition->body.locals);
+    check(actual.type == reference.type && actual.first_bound == actual.first_token &&
+          reference.initializer && actual.initializer && reference.initializer->value == actual.initializer->value &&
+          slots.size() == 2 && slots[0].type == reference.type && slots[1].type == reference.type &&
+          in.ast.get<ast::StaticVar>(slots[1].decl).value == reference.initializer->value, code);
+    if (slots.size() == 2) {
+      const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init;
+      const auto list = in.ast.get<ast::InitList>(init.id);
+      check(list.info.type == reference.type && in.ast.children(list.elems).size() == count, code);
+    }
+  }
+
   // N3096 §§6.4.5 and 6.7.10. A string initializes one complete
   // character row, even when a prior initializer filled that row.
   struct Strings { std::string_view type, shape, written, expanded; };
@@ -5574,7 +5659,13 @@ void automatic_matrix_objects() {
   reject("int m" + dimensions + "[1];", "[1]", unsupported_local_declarator);
   reject("int m[65][64];", "64", unsupported_local_declarator);
   reject("int a[1], m[64][64];", "64", unsupported_local_declarator);
-  reject("int m[][2] = {{1,2}};", "[2]", unsupported_local_declarator);
+  reject("int m[][2] = {};", "{", unsupported_local_initializer);
+  reject("int m[][0] = {{1}};", "0]", unsupported_local_declarator);
+  constexpr std::string_view complete = "void f(void) { int m[][2] = {[2047]={1}}; }";
+  const auto bound = pp::preprocess(complete, file);
+  check(bound.diags.empty() && analyze(bound.region), complete);
+  reject("int m[][2] = {[2048]={1}};", "2048", unsupported_local_declarator);
+  reject("int m[][2] = {[2047]={1}, {7}};", "{7}", unsupported_local_declarator);
   reject("const int m" + dimensions + "[1];", "[1]", unsupported_local_declarator);
   reject("const int m[65][64];", "64", unsupported_local_declarator);
   reject("const int m[2][3] = {}; int *row = m[1];", "m[1]", unsupported_local_initializer);

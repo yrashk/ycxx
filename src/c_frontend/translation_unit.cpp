@@ -490,7 +490,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     auto elements = initial_row_values(in, braced, prior);
     // N3096 §6.7.10/17–24. A designator can select an earlier
     // element even when the preceding position was the last one.
-    const auto count = object.first_bound ? array.bound : 0;
+    const auto count = nested || object.first_bound ? array.bound : 0;
     u32 cursor = 0;
     if (braced) ++next;
     while (!array_list_end(kind(next), kind(next + 1), braced, cursor, count)) {
@@ -503,7 +503,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       bool chained = false;
       const auto index_at = designated ? next + 1 : open;
       if (designated) {
-        const auto limit = count ? count : ast::max_array_bytes(target, compatibility) / element_bytes(element);
+        const auto limit = count ? count : ast::max_array_bytes(target, compatibility) / bytes;
         const auto selected = array_designator(in, target, region, source_item, next, u32(tokens.size() - 1),
             std::nullopt, file_scope, count, limit, rows, IntReturnBodyProblem::dense_static_array_initializer_too_large);
         if (!selected) {
@@ -529,9 +529,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if ((kind(first) == l_square && !chained) || kind(first) == period)
         return failure(first, unsupported_static_const_array_initializer);
       if (rows) {
-        if (cursor == count) return failure(first, excess_array_initializer_elements);
+        if (count && cursor == count) return failure(first, excess_array_initializer_elements);
         if (kind(first) == r_brace || kind(first) == comma) return failure(first, expected_array_initializer_element);
-        if (elements.size() <= cursor) elements.resize(cursor + 1, ast::ConstId::none);
+        if (!prepare_static_row(in, target, compatibility, elements, cursor, count, remaining_table_bytes, array.inner, bytes))
+          return failure(designated ? index_at : first, dense_array_initializer_too_large);
         if (braced && elements[cursor] != ast::ConstId::none) {
           if (!charge_static_array(in, target, remaining_table_bytes, array.inner, 0))
             return failure(first, dense_array_initializer_too_large);
@@ -564,7 +565,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     return complete_static_array(in, target, type, elements);
   };
-  const auto fixed_array = [&](ast::QualType element, u32& next, bool alias, bool rows = false)
+  const auto fixed_array = [&](ast::QualType element, u32& next, bool alias, bool rows = false, u32 rank = 0)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
     // binding. Check the original signed value before forming the
@@ -572,7 +573,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::vector<ast::ConstId> extents;
     ast::u64 elements = 1;
     do {
-      if (extents.size() == max_fixed_array_rank)
+      if (rank + extents.size() == max_fixed_array_rank)
         return failure(next, alias ? unsupported_typedef_declarator : unsupported_declarator);
       const u32 open = next++;
       if (kind(next) == r_square) return failure(open, alias ? expected_array_typedef_bound : unsupported_object_array_bound);
@@ -1026,13 +1027,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(pos, unsupported_declarator);
         }
         if (!array_alias && kind(pos + 1) == r_square) {
+          const auto open = pos;
+          pos += 2;
+          auto inner = element;
+          if (kind(pos) == l_square) {
+            if (!integer_array) return failure(pos, unsupported_declarator);
+            const auto row = fixed_array(element, pos, false, true, 1);
+            if (!row) return std::unexpected(row.error());
+            inner = *row;
+            character_array = false;
+          }
           const bool complete = prior && prior->first_bound;
           // N3096 §6.9.2/3. An internal tentative definition needs a
           // complete composite type here, before end-of-TU completion.
-          if (internal && !complete && declarator_end(pos + 2))
-            return failure(pos, incomplete_internal_tentative_array);
-          object_type = types.array_unknown(element);
-          pos += 2;
+          if (internal && !complete && declarator_end(pos))
+            return failure(open, incomplete_internal_tentative_array);
+          object_type = types.array_unknown(inner);
         } else {
           const auto start = array_alias ? name_token : pos + 1;
           if (!array_alias) {

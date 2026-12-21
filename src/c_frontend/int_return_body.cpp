@@ -23,15 +23,35 @@ bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 imag
   return true;
 }
 
-bool charge_static_array(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
-                         ast::QualType type, ast::u64 leaf_bytes) {
+static bool charge_array_slots(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
+                               ast::QualType type, ast::u64 leaf_bytes, ast::u64 slots) {
   sema::Types types(in, target);
-  ast::u64 slots = 1;
   for (auto r = types.rec(type); r.kind == sema::TypeKind::array; r = types.rec(r.inner)) {
     if (!r.bound || !ast::array_size_fits(slots, r.bound, remaining)) return false;
     slots *= r.bound;
     if (!charge_dense_initializer(remaining, slots, types.is_array(r.inner) ? 0 : leaf_bytes)) return false;
   }
+  return true;
+}
+
+bool charge_static_array(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
+                         ast::QualType type, ast::u64 leaf_bytes) {
+  return charge_array_slots(in, target, remaining, type, leaf_bytes, 1);
+}
+
+bool prepare_static_row(ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility,
+                        std::vector<ast::ConstId>& values, ast::u32 index, ast::u64 count,
+                        ast::u64& remaining, ast::QualType row, ast::u64 leaf_bytes) {
+  if (index < values.size()) return true;
+  const auto extent = ast::u64(index) + 1;
+  if (!count) {
+    const auto layout = sema::Types(in, target).fixed_scalar_placement(row);
+    const auto growth = extent - values.size();
+    if (!layout || !ast::array_size_fits(layout->size, extent, ast::max_array_bytes(target, compatibility)) ||
+        !charge_dense_initializer(remaining, growth, 0) ||
+        !charge_array_slots(in, target, remaining, row, leaf_bytes, growth)) return false;
+  }
+  values.resize(extent, ast::ConstId::none);
   return true;
 }
 
@@ -447,13 +467,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     };
     const auto bound_at = alias_bound ? name_token : pos;
     auto fixed_extent = alias_bound;
-    if (!fixed_extent && is_static && kind(pos) == r_square) {
-      // A string or nonempty list completes the declaration at its end.
-      const auto init = pos + 2;
-      const bool list = kind(init) == l_brace && kind(init + 1) != r_brace;
-      if (kind(pos + 1) != equal || (!list && kind(init) != string_lit))
-        return failure(expected_static_array_bound, pos);
-    } else if (!fixed_extent && is_static) {
+    if (!fixed_extent && is_static && kind(pos) != r_square) {
       // Check the original constant before conversion to size_t. Static
       // tables store constant handles without per-element InitList edges.
       pos = initializer_end(tokens, pos, r_square);
@@ -478,6 +492,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!alias_bound) ++pos;
     auto array_element = element;
     u32 scalar_count = count;
+    u32 inferred_stride = 1;
     // An alias supplies already-checked dimensions. Charge automatic
     // storage for every scalar just as for written row suffixes.
     if (alias_bound && !is_static) {
@@ -488,18 +503,24 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
     }
     if (kind(pos) == l_square) {
-      if (!count || !admitted_integer_object(in, element))
-        return failure(unsupported_local_declarator, pos);
-      const auto rows = fixed_rows(element, pos, bytes * count, 1, is_static ? nullptr : &scalar_count);
+      if (!admitted_integer_object(in, element)) return failure(unsupported_local_declarator, pos);
+      auto& slots = count ? scalar_count : inferred_stride;
+      const auto rows = fixed_rows(element, pos, bytes * slots, 1, is_static ? nullptr : &slots);
       if (!rows) return std::unexpected(rows.error());
       array_element = *rows;
+    }
+    if (!count && is_static) {
+      const auto init = pos + 1;
+      const bool list = kind(init) == l_brace && kind(init + 1) != r_brace;
+      if (kind(pos) != equal || (!list && kind(init) != string_lit))
+        return failure(expected_static_array_bound, bound_at);
     }
     // The bound sees any outer typedef until the declarator ends.
     slots.insert_or_assign(local.name, Binding{name_token, index});
     // N3096 §§6.2.1/7, 6.7.10. Within a designator sizeof sees
     // the newly declared array. An inferred bound remains incomplete
     // until the closing brace, even after an earlier designator.
-    local.type = count ? types.array(array_element, count) : types.array_unknown(element);
+    local.type = count ? types.array(array_element, count) : types.array_unknown(array_element);
     if (is_static && count && !charge_static_array(in, target, statics->remaining_table_bytes, local.type, bytes))
       return failure(dense_static_array_initializer_too_large, bound_at);
     // N3096 §§6.2.4/3, 6.7.10/11. A static array without an
@@ -548,7 +569,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           count = u32(elements.size());
           type = local.type = types.array(element, count);
         }
-        if (!nested) remaining_elements -= scalar_count ? scalar_count : count;
+        if (!nested) remaining_elements -= scalar_count ? scalar_count : count * inferred_stride;
         elements.resize(count);
         const bool partial = std::ranges::find(elements, ast::Child{}) != elements.end();
         const bool elided = nested && !braced;
@@ -666,13 +687,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           // brace. Further elided levels are included in that charge.
           Initializer previous{element};
           if (is_static) {
-            if (constants.size() <= next) constants.resize(next + 1, ast::ConstId::none);
+            if (!prepare_static_row(in, target, statics->compatibility, constants, next, count,
+                                    statics->remaining_table_bytes, element, bytes))
+              return failure(dense_static_array_initializer_too_large, index_at);
             previous.constant = constants[next];
             if (braced && previous.constant != ast::ConstId::none) {
               if (!charge_static_array(in, target, statics->remaining_table_bytes, element, 0))
                 return failure(dense_static_array_initializer_too_large, start);
             }
           } else {
+            if (!count && next >= remaining_elements / inferred_stride)
+              return failure(unsupported_local_declarator, index_at);
             if (elements.size() <= next) elements.resize(next + 1);
             previous.node = elements[next].id;
             previous.at = init + elements[next].at;
