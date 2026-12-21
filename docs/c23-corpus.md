@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1292 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 622 rejection and 592 execution) and 182
+The [standalone runner][#3502] discovers 1302 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 627 rejection and 597 execution) and 184
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1290 distinct fixtures to 102 clause entries. These include
-1288 standalone C cases and two multi-source directories,
+The inventory maps 1300 distinct fixtures to 102 clause entries. These include
+1298 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -536,6 +536,17 @@ size after indirection and reject conversion to an element pointer
 6.5.15–16 and 6.7.3, N3220 §§6.3.2.1, 6.3.2.3, 6.5.2.1, 6.5.4.2,
 6.5.4.4, 6.5.7, 6.5.9–10, 6.5.16, 6.5.17.1 and 6.7.4.1,
 C++ [expr.unary.op], [expr.sizeof] and [conv.array]).
+
+The [explicit row pointer parameters](../tests/own/c23/row-param) check
+that an adjusted matrix parameter agrees with a pointer to a fixed row.
+They cover unnamed prototypes, const pointers, const elements, plane
+sizes and stride. A C++ caller observes a change to its second row.
+Rejections check incompatible declarations and arguments, a zero bound
+and assignments to const pointers or elements. C++ controls check
+adjustment and pointer qualification (N3096 §§6.3.2.1, 6.5.2.1–2,
+6.5.3.4, 6.5.6, 6.5.16, 6.7, 6.7.3 and 6.7.6.1–3, N3220 §§6.3.2.1,
+6.5.3.2–3, 6.5.4.4, 6.5.7, 6.5.17.1, 6.7.1, 6.7.4.1 and 6.7.7.2–4,
+C++ [dcl.fct], [dcl.link] and [expr.assign]).
 
 The [matrix parameter fixtures](../tests/own/c23/matrix-parameters)
 check that parameter adjustment preserves every inner bound and the
