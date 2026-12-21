@@ -2944,8 +2944,8 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
     obj::object object;
     bool operator==(const Storage&) const = default;
   };
-  const auto stored = [&](pl::Session& session, const std::string& text, S kind, std::vector<std::uint8_t> bytes)
-      -> std::optional<Storage> {
+  const auto stored = [&](pl::Session& session, const std::string& text, S kind, std::vector<std::uint8_t> bytes,
+                          bool cxx = false) -> std::optional<Storage> {
     edit(session, text);
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto& native = session.get<pl::Tu>({tu}).object;
@@ -2953,7 +2953,8 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
         !unit.functions.front().guards.empty()) return std::nullopt;
     const auto& variable = unit.variables.front();
     const auto entity = std::ranges::find(unit.entities, variable.entity, &pl::Entity::id);
-    if (variable.dynamic || variable.guarded || entity == unit.entities.end() || entity->name != "matrix" ||
+    // C++ static locals carry the guarded flag even when constant initialization needs no runtime guard.
+    if (variable.dynamic || variable.guarded != cxx || entity == unit.entities.end() || entity->name != "matrix" ||
         entity->local_function != unit.functions.front().entity) return std::nullopt;
     const auto expected = obj::section::standard(kind);
     const auto matches = std::ranges::count_if(native->symbols, [&](const auto& symbol) {
@@ -2973,7 +2974,7 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   const auto partial = table + " = {{11}, {22, 30 + 3}};\n";
   const auto shorter = table + " = {{11, 12}};\n";
   const auto before = stored(warm, partial, S::data, {11, 0, 0, 22, 33, 0});
-  check(before && stored(cpp, partial, S::data, {11, 0, 0, 22, 33, 0}),
+  check(before && stored(cpp, partial, S::data, {11, 0, 0, 22, 33, 0}, true),
         "C and C++ store the same two partially initialized rows without a dynamic guard");
   const auto after = stored(warm, shorter, S::data, {11, 12, 0, 0, 0, 0});
   pl::Session clean;
