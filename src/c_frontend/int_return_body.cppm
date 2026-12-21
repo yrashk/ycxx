@@ -65,7 +65,7 @@ enum class IntReturnBodyProblem {
   duplicate_default,
   expected_case_colon,
   unsupported_case_value,
-  unsupported_case_entry,
+  case_entry_too_large,
   expected_do_while,
   misplaced_break,
   misplaced_continue,

@@ -272,11 +272,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     u32 first;
     bool nested;
     std::vector<std::pair<ast::NameId, std::optional<Binding>>> previous;
-    u32 automatic_count = 0;
+    bool switch_entry;
+    u32 automatic_elements = 0;
   };
-  u32 active_automatics = 0;
+  u32 active_elements = 0;
+  // Each direct entry emits fresh storage for each crossed local.
+  // Charge arrays by their scalar count to bound both frame and IR
+  // growth across all dispatch edges, including nested switches.
+  u32 remaining_bypasses = 65536;
   const auto leave_scope = [&](const Scope& scope) {
-    active_automatics -= scope.automatic_count;
+    active_elements -= scope.automatic_elements;
     for (const auto& [name, previous] : scope.previous) {
       if (previous) slots.at(name) = *previous;
       else slots.erase(name);
@@ -770,10 +775,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
       const u32 index = u32(locals.size());
-      if (!is_static) {
-        ++active_automatics;
-        ++scope.automatic_count;
-      }
+      const auto before = remaining_elements;
       if (scope.nested) scope.previous.emplace_back(name, prior);
       if (!array) slots.insert_or_assign(name, Binding{name_token, index});
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
@@ -793,6 +795,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       } else {
         // N3096 §6.7.10/11. Omitting an initializer leaves automatic
         // storage indeterminate, even on a later entry to the same block.
+        // N3096 §§6.2.4, 6.8.4.2. A direct jump may skip even an
+        // explicit initializer. Only fixed-size objects are admitted.
+        if (scope.switch_entry) {
+          local.flags |= ast::local_flag::bypass_indeterminate;
+          const auto cost = array ? before - remaining_elements : 1u;
+          active_elements += cost;
+          scope.automatic_elements += cost;
+        }
         ast::Child initializer;
         if (init->node == ast::NodeId::none) local.flags |= ast::local_flag::indeterminate;
         else initializer = {init->node, init->at - first};
@@ -967,7 +977,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   constexpr u32 max_nesting = 128;
   struct Selection {
     ast::QualType type;
-    u32 entry_locals;
+    u32 entry_elements;
     std::unordered_set<ast::ConstId> values;
     bool has_default = false;
   };
@@ -1016,9 +1026,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       auto* selection = enclosing ? enclosing->selection : nullptr;
       const bool is_case = token == kw_case;
       if (!selection) return failure(is_case ? misplaced_case : misplaced_default, at);
-      // Shared switch lowering only begins bypassed vacuous lifetimes.
-      // Static storage already exists regardless of the entry label.
-      if (active_automatics != selection->entry_locals) return failure(unsupported_case_entry, at);
+      const auto crossed = active_elements - selection->entry_elements;
+      if (crossed > remaining_bypasses) return failure(case_entry_too_large, at);
+      remaining_bypasses -= crossed;
       u32 pos = at + 1;
       ast::ConstId value = ast::ConstId::none;
       if (is_case) {
@@ -1046,7 +1056,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     if (token == l_brace) {
       const bool outer = nesting == 0;
-      Scope scope{outer ? 0u : at, !outer, {}};
+      Scope scope{outer ? 0u : at, !outer, {}, enclosing && enclosing->selection};
       std::vector<ast::Child> children;
       u32 next = at + 1;
       bool final_return = false;
@@ -1081,7 +1091,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto test = analyze_int_expression(in, builder, target, region, begin + at + 2, begin + close,
                                                ResolveIntLocal{resolve}, &calls);
       if (!test) return std::unexpected(expression_error(test.error()));
-      Selection selection{ast::promoted(in, target, test->type), active_automatics, {}};
+      Selection selection{ast::promoted(in, target, test->type), active_elements, {}};
       const auto promoted = convert_int_expression(builder, *test, selection.type);
       Control context{&selection, enclosing && enclosing->in_loop};
       const auto body = parse(close + 1, nesting + 1, &context);
@@ -1100,7 +1110,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // clauses and the body (N3096 §6.8.5.3, N3220 §6.8.6.4). The shared
       // For ends that scope on loop exit and treats an absent test as true.
       if (kind(at + 1) != l_paren) return failure(expected_for_open_paren, at + 1);
-      Scope scope{at, true, {}};
+      Scope scope{at, true, {}, loop_context.selection != nullptr};
       const u32 init_at = at + 2;
       const auto initializer = [&]() -> ParsedNode {
         // N3096 §6.8.5/2, N3220 §6.8.6.1/2. C23 no longer restricts

@@ -3001,8 +3001,89 @@ void static_case_entry() {
   check(lowered.body && ycxx::ir::verify(*lowered.body), "verify both paths through the switch");
   source(session, "int f(int n) { switch(n) { case 1: static int x=7; int y=1; x+=y; break; "
                   "case 2: return x; } return 0; }");
+  check(!session.get<pl::TuFront>(tu).has_errors() && session.get<pl::Tu>({tu}).object,
+        "a case may skip initialization of an automatic local and still read the earlier static");
+
+  // N3096 §§6.2.4 and 6.8.4.2 (#4099), [stmt.dcl]. Direct dispatch
+  // stores 9 before reading x. Only fallthrough carries the result of make.
+  namespace ir = ycxx::ir;
+  const auto program = [](std::string_view declaration) {
+    return std::format("int make(int); int select_value(int n) {{ switch (n) {{ case 1: {} "
+                       "default: if (n != 1) x = 9; return x; }} return 0; }}\n", declaration);
+  };
+  const auto inspect = [](pl::Session& s, ir::Init fill) -> std::optional<ycxx::obj::object> {
+    const auto& u = s.get<pl::TuUnit>(tu);
+    if (u.front_failed || u.functions.size() != 1) return std::nullopt;
+    const auto& result = s.get<pl::FunctionIr>({tu, u.functions.front().entity});
+    if (!result.body || !ir::verify(*result.body)) return std::nullopt;
+    const auto& graph = *result.body;
+    const auto dispatch = graph.terminator(ir::BlockId{0});
+    const auto edges = graph.succs_of(dispatch);
+    if (graph.node(dispatch).op != ir::Op::cond_br || edges.size() != 2 ||
+        std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 1) return std::nullopt;
+    const auto successors = [&](ir::BlockId block) { return graph.succs_of(graph.terminator(block)); };
+    const auto initialized = edges[0].target;
+    const auto otherwise = successors(edges[1].target);
+    if (otherwise.size() != 1 || !std::ranges::any_of(graph.nodes_of(initialized), [&](auto id) {
+          return graph.node(id).op == ir::Op::call;
+        })) return std::nullopt;
+    const auto bypass = otherwise.front().target;
+    const auto fallthrough = successors(initialized);
+    const auto direct = successors(bypass);
+    if (bypass == initialized || fallthrough.size() != 1 || direct.size() != 1 ||
+        fallthrough.front().target != direct.front().target) return std::nullopt;
+    for (const auto id : graph.nodes_of(bypass)) {
+      const auto& node = graph.node(id);
+      if (node.op != ir::Op::obj__begin) continue;
+      // The bypass marker controls C++ constant evaluation only.
+      const bool marked = node.flags & ir::bit(ir::Flag::switch_bypassed_lifetime);
+      if (marked != (fill == ir::Init::erroneous)) return std::nullopt;
+      const auto& address = graph.value(graph.operands_of(id).back());
+      if (address.param) return std::nullopt;
+      const auto alloc = ir::NodeId(address.def);
+      if (graph.node(alloc).op != ir::Op::alloc || graph.imms_of(alloc)[2] != std::to_underlying(fill))
+        return std::nullopt;
+      // Both allocations must describe x (slot 1 after parameter n).
+      const auto& debug = s.get<pl::FunctionDebug>({tu, u.functions.front().entity});
+      const auto x = std::ranges::find(debug.vars, ir::LocalId{1}, &ir::VarDebug::var);
+      if (x == debug.vars.end() || x->nodes.size() != 2 || !std::ranges::contains(x->nodes, alloc) ||
+          !std::ranges::any_of(graph.nodes_of(initialized), [&](auto n) {
+            return graph.node(n).op == ir::Op::alloc && std::ranges::contains(x->nodes, n);
+          })) return std::nullopt;
+      return s.get<pl::Tu>({tu}).object;
+    }
+    return std::nullopt;
+  };
+  const auto initial = program("int x = make(17);");
+  const auto changed = program("int x = make(23);");
+  source(session, initial);
+  const auto first = inspect(session, ir::Init::indeterminate);
+  source(session, changed);
+  const auto edited = inspect(session, ir::Init::indeterminate);
+  pl::Session cold;
+  source(cold, changed);
+  check(first && edited && first != edited && edited == inspect(cold, ir::Init::indeterminate),
+        "only the case path calls make and a C dispatch bypass retains indeterminate storage after an edit");
+  const auto broken = program("int x = make(missing);");
+  source(session, broken);
+  const auto& error = session.get<pl::TuFront>(tu);
+  check(error.has_errors() && !error.messages.empty() && error.messages.front().offset == broken.find("missing") &&
+        !session.get<pl::Tu>({tu}).object, "a bypassable initializer is still checked at its written operand");
+  source(session, initial);
+  check(first && inspect(session, ir::Init::indeterminate) == first, "repair restores the fallthrough object");
+
+  pp::Config cpp;
+  cpp.target = &ast::x86_64_linux;
+  cpp.standard = ycxx::lex::SourceStandard::cxx26;
+  const auto control = [&](const std::string& body) {
+    session.set_source(tu, "cases.cpp", "extern \"C\" { " + body + " }", "cases.o", {}, cpp);
+  };
+  control(program("int x; x = make(17);"));
+  check(inspect(session, ir::Init::erroneous).has_value(),
+        "C++ vacuous initialization uses the same dispatch path with erroneous storage");
+  control(initial);
   check(session.get<pl::TuFront>(tu).has_errors() && !session.get<pl::Tu>({tu}).object,
-        "bypassing an automatic declaration remains outside the supported subset");
+        "C++ still rejects a jump across non-vacuous initialization");
 }
 
 // N3096 §§6.8.5p2 and 6.8.5.3 (#4279). The for scope limits the

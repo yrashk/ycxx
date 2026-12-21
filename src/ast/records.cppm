@@ -219,6 +219,8 @@ inline constexpr u16 binding_reference_member = 32;  // the slot type is also th
 inline constexpr u16 align_shift = 8;         // bits 8..13 store (align_log2 + 1), 0 = natural alignment
 inline constexpr u16 align_mask = u16{0x3fu} << align_shift;
 inline constexpr u16 indeterminate = u16{1} << 14;  // initial storage of an uninitialized automatic object
+// Dispatch can enter the scope without executing even a written initializer.
+inline constexpr u16 bypass_indeterminate = u16{1} << 15;
 constexpr u16 encode_align(u32 align_bytes) {
   if (align_bytes == 0) return 0;
   return u16((u32(std::countr_zero(align_bytes)) + 1u) << align_shift);
