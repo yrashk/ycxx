@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1397 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 670 rejection and 649 execution) and 204
+The [standalone runner][#3502] discovers 1408 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 675 rejection and 655 execution) and 206
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1395 distinct fixtures to 102 clause entries. These include
-1393 standalone C cases and two multi-source directories,
+The inventory maps 1406 distinct fixtures to 102 clause entries. These include
+1404 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -889,6 +889,17 @@ conflicting bound. C++ controls check partial rows and excess elements
 (N3096 §§6.2.4, 6.2.7, 6.4.5, 6.5.3.4, 6.7, 6.7.6.2 and 6.7.10,
 N3220 §§6.2.4, 6.2.7, 6.4.5, 6.5.4.4, 6.7.1, 6.7.7.3 and 6.7.11,
 C++ [dcl.array] and [dcl.init.aggr]).
+
+The [arrays of aliased rows](../tests/own/c23/row-composition) add
+outer dimensions to complete row types in typedefs and object declarations.
+They check dimension order, inferred bounds, qualifiers and persistent
+updates. A C++ observer reads and writes a C matrix through an explicit
+declaration. Rejections cover swapped dimensions, conflicting typedefs,
+zero bounds, excess elements and a write to a const row. C++ controls
+check row counts and incompatible shapes (N3096 §§6.2.4, 6.2.7, 6.5.3.4,
+6.5.16, 6.7, 6.7.3, 6.7.6.2, 6.7.8 and 6.7.10, N3220 §§6.2.4, 6.2.7,
+6.5.4.4, 6.5.17.1, 6.7.1, 6.7.4.1, 6.7.7.3, 6.7.9 and 6.7.11,
+C++ [dcl.typedef], [dcl.array] and [dcl.link]).
 
 The [matrix typedef fixtures](../tests/own/c23/matrix-alias) use file
 and block aliases for fixed two-dimensional arrays. They check row sizes,

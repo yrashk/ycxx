@@ -465,6 +465,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return count && count <= remaining_elements &&
              ast::array_size_fits(bytes, count, ast::ptrdiff_max_bytes(target));
     };
+    const auto rank = types.array_rank(element);
+    if (rank >= max_fixed_array_rank) return failure(unsupported_local_declarator, pos - 1);
+    const auto row_layout = types.fixed_scalar_placement(element);
+    if (!row_layout) return failure(unsupported_local_declarator, name_token);
     const auto bound_at = alias_bound ? name_token : pos;
     auto fixed_extent = alias_bound;
     if (!fixed_extent && is_static && kind(pos) != r_square) {
@@ -476,12 +480,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto bound = evaluate_static(std::nullopt, bound_at, pos);
       if (!bound)
         return std::unexpected(IntReturnBodyError{bound.error().token, expected_static_array_bound, bound.error().detail});
-      const auto size = fixed_array_count(in, target, statics->compatibility, *bound, bytes);
+      const auto size = fixed_array_count(in, target, statics->compatibility, *bound, row_layout->size);
       if (!size) return failure(size.error() == ArrayBoundProblem::nonpositive
                                    ? nonpositive_static_array_bound : static_array_bound_too_large, bound_at);
       fixed_extent = *size;
     } else if (!fixed_extent && kind(pos) != r_square) {
-      const auto size = block_extent(pos, bytes);
+      const auto size = block_extent(pos, row_layout->size);
       if (!size) return std::unexpected(size.error());
       fixed_extent = *size;
     }
@@ -493,19 +497,19 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     auto array_element = element;
     u32 scalar_count = count;
     u32 inferred_stride = 1;
-    // An alias supplies already-checked dimensions. Charge automatic
-    // storage for every scalar just as for written row suffixes.
-    if (alias_bound && !is_static) {
-      for (auto row = types.rec(element); row.kind == sema::TypeKind::array; row = types.rec(row.inner)) {
-        if (!row.bound || row.bound > remaining_elements / scalar_count)
-          return failure(unsupported_local_declarator, name_token);
-        scalar_count *= u32(row.bound);
-      }
+    // N3096 §§6.7.6.2, 6.7.8. Charge even dimensions supplied by a
+    // typedef. An inferred outer extent grows one complete row at a time.
+    auto& scalars = count ? scalar_count : inferred_stride;
+    if (rank && !is_static) {
+      const auto width = row_layout->size / bytes;
+      if (width > remaining_elements / scalars) return failure(unsupported_local_declarator, bound_at);
+      scalars *= u32(width);
     }
     if (kind(pos) == l_square) {
-      if (!admitted_integer_object(in, element)) return failure(unsupported_local_declarator, pos);
-      auto& slots = count ? scalar_count : inferred_stride;
-      const auto rows = fixed_rows(element, pos, bytes * slots, 1, is_static ? nullptr : &slots);
+      if (!admitted_integer_object(in, types.innermost_array_element(element)))
+        return failure(unsupported_local_declarator, pos);
+      const auto span = row_layout->size * (count ? count : 1);
+      const auto rows = fixed_rows(element, pos, span, rank + 1, is_static ? nullptr : &scalars);
       if (!rows) return std::unexpected(rows.error());
       array_element = *rows;
     }
@@ -807,8 +811,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto outer = type;
       const auto site = object_name(in, type, tokens, pos);
       if (!site) return failure(unsupported_local_declarator, pos);
-      if (storage == kw_extern && ast::is_array(in, base) && kind(pos + 1) == l_square)
-        return failure(unsupported_local_declarator, pos + 1);
       if (type != outer && kind(pos + 1) == l_square) {
         // N3096 §§6.7.6.1–2. In (*p)[n] only the grouped stars
         // wrap the completed row. In *p[n] the array owns pointer slots.
@@ -817,10 +819,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           return failure(unsupported_local_declarator, pos + 1);
         const auto layout = types.fixed_scalar_placement(outer);
         if (!layout) return failure(unsupported_local_declarator, pos + 1);
-        u32 rank = 0;
-        for (auto r = types.rec(outer); r.kind == sema::TypeKind::array; r = types.rec(r.inner)) ++rank;
         auto suffix = pos + 1;
-        const auto row = fixed_rows(outer, suffix, layout->size, rank);
+        const auto row = fixed_rows(outer, suffix, layout->size, types.array_rank(outer));
         if (!row) return std::unexpected(row.error());
         pos = suffix - 1;
         type = bind_row_pointer(in, type, *row);
@@ -845,12 +845,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto open = pos + 1;
         const bool omitted = kind(open) == l_square && kind(open + 1) == r_square;
         if (kind(open) == l_square) {
-          if (!admitted_array_element(in, type) || (omitted && !is_extern))
+          const auto rank = types.array_rank(type);
+          if (rank >= max_fixed_array_rank || (omitted && !is_extern) ||
+              (rank ? !admitted_integer_object(in, types.innermost_array_element(type))
+                    : !admitted_array_element(in, type)))
             return failure(unsupported_local_declarator, open);
-          const auto layout = sema::scalar_placement(target, types.rec(type));
+          const auto layout = types.fixed_scalar_placement(type);
           if (!layout) return failure(unsupported_local_declarator, open);
           auto suffix = omitted ? open + 2 : open;
-          const auto array = fixed_rows(type, suffix, layout->size, omitted ? 1 : 0);
+          const auto array = fixed_rows(type, suffix, layout->size, rank + unsigned(omitted));
           if (!array) return std::unexpected(array.error());
           type = omitted ? types.array_unknown(*array) : *array;
           pos = suffix - 1;
@@ -901,15 +904,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // the same element and extent as a written fixed declarator.
       std::optional<ast::u64> alias_bound;
       if (ast::is_array(in, type)) {
-        if (kind(pos) == l_square) return failure(unsupported_local_declarator, pos);
-        const auto shape = sema::Types(in, target).rec(type);
-        alias_bound = shape.bound;
-        type = shape.inner;
+        const sema::Types types(in, target);
+        if (kind(pos) == l_square) {
+          if (!admitted_integer_object(in, types.innermost_array_element(type)))
+            return failure(unsupported_local_declarator, pos);
+        } else {
+          const auto shape = types.rec(type);
+          alias_bound = shape.bound;
+          type = shape.inner;
+        }
       }
       const bool array = alias_bound || kind(pos) == l_square;
       // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level for
       // either storage duration. Each clause converts to one scalar.
-      const auto leaf = alias_bound ? sema::Types(in, target).innermost_array_element(type) : type;
+      const auto leaf = array ? sema::Types(in, target).innermost_array_element(type) : type;
       if (!(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). An automatic

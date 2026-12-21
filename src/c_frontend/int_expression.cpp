@@ -1042,8 +1042,7 @@ private:
     std::vector<SizeBound> bounds;
     if (kind() == Tk::l_square) {
       const sema::Types types(in_, target_);
-      u32 rank = 0;
-      for (auto t = types.rec(operand); t.kind == sema::TypeKind::array; t = types.rec(t.inner)) ++rank;
+      u32 rank = types.array_rank(operand);
       const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
       while (kind() == Tk::l_square) {
         if (++rank > max_fixed_array_rank) return failure(unsupported_sizeof_operand);

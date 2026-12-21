@@ -573,8 +573,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // shared size_t extent. Only objects incur a storage charge.
     std::vector<ast::ConstId> extents;
     ast::u64 elements = 1;
+    // N3096 §§6.7.6.2, 6.7.8. A typedef can supply the complete inner row.
+    rank += types.array_rank(element);
+    const auto layout = types.fixed_scalar_placement(element);
     do {
-      if (rank + extents.size() == max_fixed_array_rank)
+      if (rank + extents.size() >= max_fixed_array_rank)
         return failure(next, alias ? unsupported_typedef_declarator : unsupported_declarator);
       const u32 open = next++;
       if (kind(next) == r_square) return failure(open, alias ? expected_array_typedef_bound : unsupported_object_array_bound);
@@ -594,7 +597,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(at, undeclared_array_typedef_bound_name);
         return failure(at, unsupported_array_typedef_bound);
       }
-      const auto layout = sema::scalar_placement(target, types.rec(element));
       if (!layout) return failure(open, alias ? unsupported_array_typedef_element : unsupported_declarator);
       const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size * elements);
       if (!count) {
@@ -928,15 +930,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         auto alias_type = **type;
         const auto site = file_name(alias_type, expected_typedef_name);
         if (!site) return std::unexpected(site.error());
-        if (array_alias && (kind(pos + 1) == l_square ||
-                           (alias_type != **type && !admitted_call_pointer(in, in.canonical(alias_type)))))
+        if (array_alias && alias_type != **type &&
+            (kind(pos + 1) == l_square || !admitted_call_pointer(in, in.canonical(alias_type))))
           return failure(*site, unsupported_typedef_declarator);
         const u32 name_token = *site;
         ++pos;
         const auto name = name_at(name_token);
         if (kind(pos) == l_square) {
           // Naming a volatile integer array does not access an object.
-          const auto element = in.canonical(alias_type);
+          const auto element = types.innermost_array_element(in.canonical(alias_type));
+          if (array_alias && !admitted_integer_object(in, element))
+            return failure(name_token, unsupported_typedef_declarator);
           if (!admitted_integer_value(in, ast::without_cv(element)) && !admitted_array_element(in, element))
             return failure(pos, unsupported_array_typedef_element);
           const auto fixed = fixed_array(alias_type, pos, true, admitted_integer_object(in, element));
@@ -998,8 +1002,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const u32 name_token = *site;
       const auto name = name_at(name_token);
       ++pos;
-      if (array_alias && kind(pos) == l_square) return failure(name_token, unsupported_declarator);
-      const bool array = ast::is_array(in, object_type) || kind(pos) == l_square;
+      const bool suffix = kind(pos) == l_square;
+      const bool array = ast::is_array(in, object_type) || suffix;
       const auto* prior = linked_object(name);
       const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
                                               prior ? prior->linkage : ast::Linkage::external);
@@ -1017,6 +1021,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
         // element types as block statics, preserving element qualification.
         const bool integer_array = admitted_integer_object(in, element);
+        if (array_alias && suffix && (!integer_array || types.array_rank(object_type) >= max_fixed_array_rank))
+          return failure(pos, unsupported_declarator);
         bool character_array = integer_array && base && sema::ordinary_string_element(*base);
         const bool table = integer_array && ast::cv_of(element) == ast::Cv::const_;
         if ((!integer_array && !pointer_array) ||
@@ -1029,16 +1035,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                            ast::Loc{source_item, prior->first_bound.value_or(prior->first_token)});
           return failure(pos, unsupported_declarator);
         }
-        if (!array_alias && kind(pos + 1) == r_square) {
+        if (suffix && kind(pos + 1) == r_square) {
           // A hidden block declaration constrains compatibility, but
           // cannot supply a visible file-scope extent (N3096 §6.2.7/4).
           if (block_only.contains(name)) return failure(pos, unsupported_declarator);
           const auto open = pos;
           pos += 2;
-          auto inner = element;
+          auto inner = in.canonical(object_type);
+          if (types.is_array(inner)) character_array = false;
           if (kind(pos) == l_square) {
             if (!integer_array) return failure(pos, unsupported_declarator);
-            const auto row = fixed_array(element, pos, false, true, 1);
+            const auto row = fixed_array(inner, pos, false, true, 1);
             if (!row) return std::unexpected(row.error());
             inner = *row;
             character_array = false;
@@ -1050,9 +1057,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             return failure(open, incomplete_internal_tentative_array);
           object_type = types.array_unknown(inner);
         } else {
-          const auto start = array_alias ? name_token : pos + 1;
-          if (!array_alias) {
-            const auto fixed = fixed_array(element, pos, false, integer_array);
+          const auto start = suffix ? pos + 1 : name_token;
+          if (suffix) {
+            const auto fixed = fixed_array(in.canonical(object_type), pos, false, integer_array);
             if (!fixed) return std::unexpected(fixed.error());
             object_type = *fixed;
           }

@@ -435,6 +435,15 @@ public:
     return is_array(a) && is_array(b) && rec(a).inner == rec(b).inner &&
            (rec(a).bound_value == ConstId::none || rec(b).bound_value == ConstId::none);
   }
+  // Include dimensions contributed by type aliases.
+  u32 array_rank(QualType type) const {
+    u32 rank = 0;
+    while (is_array(type)) {
+      ++rank;
+      type = canonical(rec(type).inner);
+    }
+    return rank;
+  }
   // Peel every array extent. A non-array type is returned as given.
   QualType innermost_array_element(QualType q) const {
     while (is_array(q)) q = canonical(rec(q).inner);

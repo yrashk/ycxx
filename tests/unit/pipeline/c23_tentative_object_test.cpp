@@ -3188,9 +3188,11 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   const auto edit = [&](pl::Session& session, std::string text) {
     session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
   };
-  const auto inspect = [&](pl::Session& session, unsigned width, int last) -> std::optional<ycxx::obj::object> {
-    const auto text = std::format("int matrix[2][{}] = {{{{11}}, {{22, {}}}}};\n", width, last);
-    edit(session, text);
+  const auto inspect = [&](pl::Session& session, unsigned width, int last, bool inferred = false)
+      -> std::optional<ycxx::obj::object> {
+    const auto declaration = inferred ? std::format("typedef int Row[{}];\nRow matrix[]", width)
+                                      : std::format("int matrix[2][{}]", width);
+    edit(session, declaration + std::format(" = {{{{11}}, {{22, {}}}}};\n", last));
     const auto& unit = session.get<pl::TuUnit>(tu);
     if (unit.front_failed || !unit.variables.empty() || unit.functions.size() != 1) return std::nullopt;
     const auto& fn = unit.functions.front();
@@ -3243,6 +3245,21 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
         bad.messages.front().where.ends_with(std::format("rows.h:1:{}", excess.find("47") + 1)) &&
         !warm.get<pl::Tu>({tu}).object, "the second row overflows despite space in the first row");
   check(initial && inspect(warm, 3, 33) == initial, "repair restores the original nested lists and object");
+  // N3096 §§6.7.6.2, 6.7.8 and 6.7.10 (#4393). Only the added outer
+  // dimension is inferred. The typedef fixes the stride of each row.
+  check(changed && inspect(warm, 3, 47, true) == changed,
+        "an inferred array of Row has the direct matrix type, cell lists and native accesses");
+  pl::Session inferred_cold;
+  setup(inferred_cold, mutable_rows);
+  check(wider && inspect(warm, 4, 47, true) == wider && inspect(inferred_cold, 4, 47, true) == wider,
+        "changing the typedef width updates both row tails and sizeof as in a cold build");
+  const std::string composed = "Row matrix[] = {{11}, {22, 47}};\n";
+  edit(warm, "typedef int Row[1];\n" + composed);
+  const auto& short_row = warm.get<pl::TuFront>(tu);
+  check(short_row.has_errors() && !short_row.messages.empty() &&
+        short_row.messages.front().where.ends_with(std::format("rows.h:2:{}", composed.find("47") + 1)) &&
+        !warm.get<pl::Tu>({tu}).object, "a short typedef row diagnoses the excess cell despite the unknown outer bound");
+  check(changed && inspect(warm, 3, 47, true) == changed, "restoring Row repairs the inferred matrix");
   // N3096 §6.7.10 (#4333). Keep both row boundaries explicit.
   const std::string leaves = " = {{{11,}, {}}, {{22}, {33}}};\n";
   edit(warm, "int matrix[2][3]" + leaves);
@@ -3388,6 +3405,12 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   check(stored(warm, synonym, S::rodata, {11, 0, 0, 22, 33, 0}) &&
         stored(cpp, synonym, S::rodata, {11, 0, 0, 22, 33, 0}),
         "C and C++ preserve the read-only shape through successive block typedefs");
+  const std::string panel =
+      "typedef unsigned char Row[3]; typedef const Row Panel[2];\n"
+      "static Panel matrix = {{11}, {22, 33}};\n";
+  check(stored(warm, panel, S::rodata, {11, 0, 0, 22, 33, 0}) &&
+        stored(cpp, panel, S::rodata, {11, 0, 0, 22, 33, 0}),
+        "adding a dimension to a qualified row produces the same read-only block storage in C and C++");
   check(before && stored(warm, table + leaves, S::data, {11, 0, 0, 22, 33, 0}) == before &&
         stored(cpp, table + leaves, S::data, {11, 0, 0, 22, 33, 0}),
         "C and C++ scalar braces inside static rows produce the same bytes, including explicit empty cells");
@@ -3470,7 +3493,11 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
           !warm.get<pl::Tu>({tu}).object, "a conflicting external row width invalidates the provider");
     check(exported && stored(warm, definition, kind, {11, 0, 0, 22, 33, 0}, Scope::external) == exported,
           "repair restores the external symbol, exact row bytes and reader");
-    if (!exported || &target != &ast::x86_64_linux) continue;
+    const auto rows = "typedef " + element + " Row[3];\nRow matrix[2] = {{11}, {22, 33}};\n" + redeclaration;
+    const auto provider = stored(warm, rows, kind, {11, 0, 0, 22, 33, 0}, Scope::external);
+    check(provider && provider == exported,
+          "an added file dimension and a direct extern retain the original matrix identity and object");
+    if (!provider || &target != &ast::x86_64_linux) continue;
     for (const bool cxx : {false, true}) {
       pl::Session consumer;
       pp::Config config;
@@ -3483,7 +3510,7 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
           imports + "int main(void) { return matrix[0][0] != 11 || matrix[1][2] || score(1) != matrix[1][1]; }\n",
           "observe.o", {}, config);
       const auto& observer = consumer.get<pl::Tu>({tu}).object;
-      check(observer && pl::link_executable(std::array{exported->object, *observer}, "rows").has_value(),
+      check(observer && pl::link_executable(std::array{provider->object, *observer}, "rows").has_value(),
             "a separately compiled C or C++ observer links the matrix and its C reader");
     }
   }
