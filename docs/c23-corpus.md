@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1411 C23 cases under `tests/own/c23`
-(13 preprocessing, 67 acceptance, 676 rejection and 655 execution) and 207
+The [standalone runner][#3502] discovers 1418 C23 cases under `tests/own/c23`
+(13 preprocessing, 70 acceptance, 680 rejection and 655 execution) and 209
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1412 distinct fixtures to 103 clause entries. These include
-1410 standalone C cases and two multi-source directories,
+The inventory maps 1419 distinct fixtures to 103 clause entries. These include
+1417 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
 the hosted library in clause 7 and is tracked separately below.
@@ -117,6 +117,12 @@ compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+The [file-scope tag cases](../tests/own/c23/file-tags) check the separate
+tag namespace and repeated definitions in the same scope (N3096 §§6.2.3,
+6.2.7 and 6.7.2.3). C23 accepts a matching second definition. The C++
+control rejects it. Missing, renamed, reordered or differently typed
+members invalidate the later C definition.
 
 The [fixed array field fixtures](../tests/own/c23/record-fields) check a
 one-element array, several arrays of different scalar types in one

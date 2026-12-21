@@ -6230,7 +6230,7 @@ void pointer_array_typedefs() {
 
 // N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3. Each untagged definition
 // introduces a distinct type and a separate member name space.
-void anonymous_record_typedefs() {
+void record_definitions() {
   constexpr auto file = "/c23-unit/record-typedefs.c";
   constexpr ast::ItemId item{1};
   constexpr std::string_view source =
@@ -6331,6 +6331,44 @@ void anonymous_record_typedefs() {
           "a malformed octal member extent keeps its preprocessing diagnostic and source token");
   }
 
+  // N3096 §§6.2.3 and 6.7.2.3/1,4 (#3521). A repeated definition
+  // has one tag and does not reserve the spelling in ordinary scope.
+  for (const std::string_view text : {
+           "int Stamp; struct Stamp { int Stamp[2]; }; struct Stamp { int Stamp[2U]; };",
+           "struct Stamp { int Stamp[2]; }; typedef int Stamp; struct Stamp { int Stamp[02]; }; Stamp object;"}) {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 1 && unit->objects.size() == 1, text);
+    if (!unit || unit->records.size() != 1 || unit->objects.size() != 1) continue;
+    const auto& tag = unit->records.front();
+    const auto keyword = text.find("struct");
+    const auto name = text.find("Stamp", keyword);
+    check(tag.alias == ast::EntityId::none && input.region.site(tag.struct_token).offset == keyword &&
+          input.region.site(tag.name_token).offset == name && tag.members.size() == 1 &&
+          input.region.site(tag.members.front().name_token).offset == text.find("Stamp", name + 1) &&
+          in.types.is<ast::TClass>(tag.type) &&
+          in.canonical(unit->objects.front().type) == ast::builtin(in, ast::Builtin::int_),
+          "the canonical tag keeps its first source anchors and is independent of the ordinary object type");
+  }
+
+  {
+    constexpr std::string_view text =
+        "struct Tag { int value; }; typedef struct { int value; } Tag; struct Tag { int value; };";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 2 && unit->records[0].alias == ast::EntityId::none &&
+          unit->records[1].alias != ast::EntityId::none && !in.same_type(unit->records[0].type, unit->records[1].type),
+          "a tag and an equally spelled typedef for a tagless record denote distinct types");
+  }
+
   using enum c23::TranslationUnitProblem;
   const auto reject = [&](std::string_view text, std::string_view token, c23::TranslationUnitProblem expected,
                           bool note = false) {
@@ -6362,6 +6400,16 @@ void anonymous_record_typedefs() {
   reject("typedef struct { int x[2][3]; } Pair;", "[3]", unsupported_member_array_rank);
   reject("typedef struct { int x[2; } Pair;", "; }", expected_member_array_close);
 
+  // Matching byte layout alone does not establish compatible definitions.
+  for (const std::string_view later : {"int y; int x;", "int x; int z;", "int x;", "int x; unsigned int y;",
+                                       "int x; const int y;"})
+    reject(std::format("struct Key {{ int x; int y; }}; struct Key {{ {} }};", later),
+           "Key", incompatible_struct_definition, true);
+  reject("struct Key { char x[2]; int y; }; struct Key { char x[3]; int y; };",
+         "Key", incompatible_struct_definition, true);
+  reject("struct Key { int x; }; struct Key { int x; }; struct Key { short x; };",
+         "Key", incompatible_struct_definition, true);
+
   // The Clang profile has a stricter record limit than its array limit.
   const auto check_limit = [&](std::string_view text, c23::TranslationUnitProblem expected) {
     pp::Session session(host, config);
@@ -6376,7 +6424,7 @@ void anonymous_record_typedefs() {
   check_limit("typedef struct { char x[1152921504606846976]; } Big;", unsupported_record_layout);
   check_limit("typedef struct { char x[2305843009213693952]; } Big;", object_array_bound_too_large);
 
-  // These valid declarations are outside the typedef-only subset.
+  // These valid declarations are outside the definition-only subset.
   reject("typedef struct { int x; } Pair; Pair object;", "Pair", unsupported_record_use);
   reject("typedef struct { int x; } Pair; Pair *object;", "Pair", unsupported_record_use);
   reject("typedef struct { int x; } Pair; Pair make(void);", "Pair", unsupported_record_use);
@@ -7960,7 +8008,7 @@ int main() {
   computed_automatic_array_bounds();
   automatic_array_aliases();
   pointer_array_typedefs();
-  anonymous_record_typedefs();
+  record_definitions();
   fixed_array_typedefs();
   fixed_parameter_array_limits();
   fixed_matrix_parameters();

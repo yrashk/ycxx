@@ -61,6 +61,7 @@ enum class TranslationUnitProblem {
   duplicate_member,
   unsupported_record_layout,
   unsupported_record_use,
+  incompatible_struct_definition,
   expected_typedef_name,
   unsupported_typedef_declarator,
   unsupported_array_typedef_element,
@@ -161,6 +162,8 @@ struct RecordMember {
 struct FileScopeRecord {
   ast::QualType type;
   ast::EntityId alias;
+  // name_token identifies the tag for a standalone definition (alias
+  // is none), or the ordinary alias for a tagless typedef.
   ast::u32 struct_token, name_token;
   std::vector<RecordMember> members;
 };

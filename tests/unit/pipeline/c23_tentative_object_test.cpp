@@ -20,30 +20,38 @@ using ycxx::unit::check;
 
 namespace c23_tentative_object_test {
 
-// Adapt the a2a84274f probe to read the canonical alias through the active target's layout queries.
+// Read the declared tag or canonical alias through the active target's layout queries.
 struct RecordLayoutProbe {
   using Key = pl::TuId;
   using Value = std::vector<std::uint64_t>;
 
   static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
     const auto& front = co_await cx.fetch<pl::TuFront>(tu);
-    if (front.has_errors() || front.declared.size() != 4) co_return Value{};
+    if (front.has_errors() || front.declared.empty()) co_return Value{};
     const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
     const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
     const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
     const auto& target = *source.config.target;
     auto& world = *pl::universe().world_for(target);
-    const auto* alias = world.entities.find(front.declared.back().first);
-    if (!alias || alias->kind != ycxx::sema::EntityKind::type_alias || shapes.classes.size() != 1)
-      co_return Value{};
+    if (shapes.classes.size() != 1) co_return Value{};
     const auto& record = shapes.classes.front();
-    const auto type = world.ins.canonical(alias->type);
-    if (record.fields.size() != 2 || type != world.ins.intern_type(ast::TClass{record.entity})) co_return Value{};
+    const auto* entity = world.entities.find(record.entity);
+    if (!entity || entity->kind != ycxx::sema::EntityKind::class_ || front.declared.front().first != record.entity)
+      co_return Value{};
+    const auto type = world.ins.intern_type(ast::TClass{record.entity});
+    if (world.ins.names.spelling(entity->name).empty()) {
+      const auto* alias = world.entities.find(front.declared.back().first);
+      if (front.declared.size() != record.fields.size() + 2 || !alias ||
+          alias->kind != ycxx::sema::EntityKind::type_alias || world.ins.canonical(alias->type) != type)
+        co_return Value{};
+    } else if (front.declared.size() != record.fields.size() + 1) {
+      co_return Value{};
+    }
     pl::QueryLayout layout(cx, shapes, index, target, source.config.compatibility);
     const auto size = layout.type(type);
     if (size.kind != ycxx::ir::TypeKind::record) co_return Value{};
     Value result{size.size, size.align};
-    for (std::uint32_t i = 0; i != 2; ++i)
+    for (std::uint32_t i = 0; i != record.fields.size(); ++i)
       result.push_back(layout.step(type, {ycxx::ir::Step::field, i}).offset);
     co_return result;
   }
@@ -1805,6 +1813,71 @@ void record_extent_edits(const ast::Target& target, bool bytes) {
         "repair restores cold field types, identities and layout");
   check(!warm.get<pl::TuSema>(sibling).has_errors() && warm.db().runs<pl::TuSema>(sibling) == runs,
         "extent edits and recovery do not reanalyze an unrelated translation unit");
+}
+
+// N3096 §§6.2.3, 6.7.2.3 (#3521). Adapt the a5baf8a99 tag edits to
+// the same layout query as the tagless typedefs.
+void named_record_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId sibling{1};
+  const std::string initial = "struct Stamp { char flags; int stamp; char end; };\n";
+  const std::string changed = "\nstruct Stamp { char flags; long long stamp; char end; };\n";
+  const auto install = [&](pl::Session& session, pl::TuId id, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(id, std::format("stamp-{}.c", id.n), std::move(text),
+                       std::format("stamp-{}.o", id.n), {}, config);
+  };
+  const auto inspect = [&](pl::Session& session, pl::TuId id, const std::string& text,
+                           const Probe::Value& expected) -> std::optional<ast::Fp128> {
+    const auto& front = session.get<pl::TuFront>(id);
+    const auto& native = session.get<pl::Tu>({id});
+    if (front.has_errors() || front.declared.size() != 4 || !native.object || !native.errors.empty() ||
+        !native.object->symbols.empty() || session.get<Probe>(id) != expected) return std::nullopt;
+    const std::array offsets{text.find("Stamp"), text.find("flags"), text.find("stamp"), text.find("end")};
+    for (std::size_t i = 0; i < offsets.size(); ++i)
+      if (session.byte_offset(id, front.declared[i].second) != offsets[i]) return std::nullopt;
+    return session.interners().entities.fp(front.declared.front().first);
+  };
+  const Probe::Value narrow{12, 4, 0, 4, 8}, wide{24, 8, 0, 8, 16};
+  pl::Session warm, cold;
+  install(warm, tu, initial);
+  install(warm, sibling, initial);
+  const auto first = inspect(warm, tu, initial, narrow);
+  const auto other = inspect(warm, sibling, initial, narrow);
+  check(first && other && first != other, "a tag is local to its translation unit and emits no symbol");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  install(warm, tu, initial + initial);
+  check(first && inspect(warm, tu, initial, narrow) == first,
+        "compatible repeats publish one shape and the first definition's source anchors");
+  for (const auto& text : {initial + initial + "int Stamp(void) { return 33; }\n",
+                                 std::string{"struct Stamp { int words[2]; }; struct Stamp { int words[2U]; }; "
+                                             "typedef int Stamp; Stamp get(void) { return 12; }\n"}}) {
+    install(warm, tu, text);
+    const auto& sema = warm.get<pl::TuSema>(tu);
+    check(first && !sema.has_errors() && sema.shapes.classes.size() == 1 &&
+          warm.interners().entities.fp(sema.shapes.classes.front().entity) == *first && sema.unit.functions.size() == 1,
+          "a compatible repeat keeps one tag alongside a function or typedef of the same name");
+  }
+  install(warm, tu, initial + changed);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().where.ends_with(":3:8") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes[0].source && bad.messages.front().notes[0].source->first.line == 1 &&
+        bad.messages.front().notes[0].source->first.column == 8 && warm.get<Probe>(tu).empty() &&
+        !warm.get<pl::Tu>({tu}).object, "incompatible definitions identify both tags and withdraw stale layout");
+  install(warm, tu, changed);
+  install(cold, tu, changed);
+  check(first && inspect(warm, tu, changed, wide) == first && inspect(cold, tu, changed, wide) == first,
+        "repair preserves tag identity and publishes the cold layout after a field edit");
+  install(warm, tu, "typedef int Stamp;\n");
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::UnitShapes>(tu).classes.empty(),
+        "an ordinary typedef alone does not preserve a removed tag");
+  install(warm, tu, initial);
+  check(first && inspect(warm, tu, initial, narrow) == first && other &&
+        inspect(warm, sibling, initial, narrow) == other && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "restoring the tag leaves the independent unit cached");
 }
 
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
@@ -4956,6 +5029,7 @@ int main() {
     }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_edits(*target);
+    named_record_edits(*target);
     record_extent_edits(*target, false);
     record_extent_edits(*target, true);
   }
