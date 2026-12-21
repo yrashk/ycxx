@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1283 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 617 rejection and 588 execution) and 180
+The [standalone runner][#3502] discovers 1292 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 622 rejection and 592 execution) and 182
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1281 distinct fixtures to 102 clause entries. These include
-1279 standalone C cases and two multi-source directories,
+The inventory maps 1290 distinct fixtures to 102 clause entries. These include
+1288 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -788,6 +788,17 @@ zero filling and rejection of writes (N3096 §§6.2.1–2, 6.2.7, 6.3.1.2–3,
 6.3.2.1, 6.4.5, 6.5.16, 6.7.6.2, 6.7.10 and 6.9.2, N3220 §§6.2.1–2,
 6.2.7, 6.3.1.2–3, 6.3.2.1, 6.4.5, 6.5.17.2, 6.7.7.3, 6.7.11 and 6.9.3,
 C++ [dcl.init.aggr], [dcl.init.string], [expr.assign] and [dcl.link]).
+
+The [external matrix fixtures](../tests/own/c23/external-rows) cover
+fixed two- and three-dimensional objects, compatible redeclarations,
+tentative definitions, row sizes and partial initialization. C and C++
+read each other's matrices and observe updates across translation units.
+Rejections check conflicting shapes and qualifiers, excess elements
+and rows, and writes to const elements. C++ controls check declarations,
+partial initialization and const writes (N3096 §§6.2.2, 6.2.7, 6.5.2.1,
+6.5.3.4, 6.5.16, 6.7, 6.7.3, 6.7.6.2, 6.7.10 and 6.9.2, N3220 §§6.2.2,
+6.2.7, 6.5.3.2, 6.5.4.4, 6.5.17.1, 6.7.1, 6.7.4.1, 6.7.7.3, 6.7.11
+and 6.9.3, C++ [basic.link], [dcl.link], [dcl.init.aggr] and [expr.assign]).
 
 The [internal matrix fixtures](../tests/own/c23/internal-matrix)
 check file-scope matrices with two or three dimensions, const elements,

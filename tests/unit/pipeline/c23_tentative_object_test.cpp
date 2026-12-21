@@ -3226,8 +3226,9 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
     obj::object object;
     bool operator==(const Storage&) const = default;
   };
+  enum class Scope { block, internal, external };
   const auto stored = [&](pl::Session& session, const std::string& text, S kind, std::vector<std::uint8_t> bytes,
-                          bool file_scope = false)
+                          Scope scope = Scope::block)
       -> std::optional<Storage> {
     edit(session, text);
     const auto& unit = session.get<pl::TuUnit>(tu);
@@ -3236,13 +3237,18 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
         !unit.functions.front().guards.empty()) return std::nullopt;
     const auto& variable = unit.variables.front();
     const auto entity = std::ranges::find(unit.entities, variable.entity, &pl::Entity::id);
-    if (variable.dynamic || variable.guarded || entity == unit.entities.end() || entity->name != "matrix" ||
+    const bool file_scope = scope != Scope::block;
+    const bool external = scope == Scope::external;
+    // C++ static locals carry the guarded flag even when constant initialization needs no runtime guard.
+    if (variable.dynamic || variable.guarded != (&session == &cpp && !file_scope) ||
+        entity == unit.entities.end() || entity->name != "matrix" ||
         entity->local_function != (file_scope ? ast::EntityId::none : unit.functions.front().entity) ||
-        (file_scope && entity->linkage != ast::Linkage::internal)) return std::nullopt;
+        (file_scope && entity->linkage != (external ? ast::Linkage::external : ast::Linkage::internal))) return std::nullopt;
     const auto expected = obj::section::standard(kind);
     const auto matches = std::ranges::count_if(native->symbols, [&](const auto& symbol) {
       if (!symbol.section || *symbol.section >= native->sections.size() || symbol.offset != 0 ||
-          symbol.bind != obj::binding::local || symbol.weak ||
+          symbol.bind != (external ? obj::binding::global : obj::binding::local) || symbol.weak ||
+          (external && symbol.name_view() != (target.object_format == ast::ObjectFormat::elf ? "matrix" : "_matrix")) ||
           (target.object_format == ast::ObjectFormat::elf && symbol.object_size != bytes.size())) return false;
       const auto& section = native->sections[*symbol.section];
       return section.segment == expected.segment && section.name == expected.name && section.relocs.empty() &&
@@ -3288,24 +3294,24 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   constexpr auto reader = "#include \"rows.h\"\nint score(unsigned r) { return matrix[r][1]; }\n";
   setup(warm, reader);
   setup(cpp, "{\n#include \"rows.h\"\nint score(unsigned r) { return matrix[r][1]; }\n}\n", true);
-  const auto writable = stored(warm, partial, S::data, {11, 0, 0, 22, 33, 0}, true);
+  const auto writable = stored(warm, partial, S::data, {11, 0, 0, 22, 33, 0}, Scope::internal);
   check(writable && before && writable->entity != before->entity &&
-        stored(cpp, partial, S::data, {11, 0, 0, 22, 33, 0}, true),
+        stored(cpp, partial, S::data, {11, 0, 0, 22, 33, 0}, Scope::internal),
         "file and block matrices have distinct identities and C and C++ agree on writable row layout");
   const auto tentative = stored(warm, table + ";\nextern unsigned char matrix[2][3];\n", S::bss,
-                                std::vector<std::uint8_t>(6), true);
+                                std::vector<std::uint8_t>(6), Scope::internal);
   check(tentative && writable && tentative->entity == writable->entity,
         "a following extern inherits internal linkage and leaves one zero-filled tentative matrix");
   const auto named = [](unsigned width) {
     return std::format("typedef unsigned char Width[{}];\n"
                        "static const unsigned char matrix[2][sizeof(Width)] = {{{{11}}, {{22, 33}}}};\n", width);
   };
-  const auto three = stored(warm, named(3), S::rodata, {11, 0, 0, 22, 33, 0}, true);
-  const auto four = stored(warm, named(4), S::rodata, {11, 0, 0, 0, 22, 33, 0, 0}, true);
+  const auto three = stored(warm, named(3), S::rodata, {11, 0, 0, 22, 33, 0}, Scope::internal);
+  const auto four = stored(warm, named(4), S::rodata, {11, 0, 0, 0, 22, 33, 0, 0}, Scope::internal);
   pl::Session file_cold;
   setup(file_cold, reader);
   check(three && four && three->entity == four->entity && three->object != four->object &&
-        four == stored(file_cold, named(4), S::rodata, {11, 0, 0, 0, 22, 33, 0, 0}, true),
+        four == stored(file_cold, named(4), S::rodata, {11, 0, 0, 0, 22, 33, 0, 0}, Scope::internal),
         "a typedef-only edit resizes the read-only rows and matches a cold object");
   const std::string conflict = "extern const unsigned char matrix[2][3];\n";
   edit(warm, named(4) + conflict);
@@ -3315,8 +3321,49 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
         incompatible.messages.front().notes.size() == 1 && incompatible.messages.front().notes.front().source &&
         incompatible.messages.front().notes.front().source->first.line == 2 && !warm.get<pl::Tu>({tu}).object,
         "incompatible row bounds diagnose the later extern and identify the earlier definition");
-  check(three && stored(warm, named(3), S::rodata, {11, 0, 0, 22, 33, 0}, true) == three,
+  check(three && stored(warm, named(3), S::rodata, {11, 0, 0, 22, 33, 0}, Scope::internal) == three,
         "repair restores the original read-only matrix identity and layout");
+
+  // N3096 §§6.2.2, 6.2.7, 6.7.6.2 and 6.9.2 (#4359). Removing
+  // static exports the same row layout, including for a const definition.
+  for (const bool frozen : {false, true}) {
+    const std::string element = frozen ? "const unsigned char" : "unsigned char";
+    const auto declaration = element + " matrix[2][3]";
+    const auto definition = declaration + " = {{11}, {22, 33}};\n";
+    const auto kind = frozen ? S::rodata : S::data;
+    const auto exported = stored(warm, definition, kind, {11, 0, 0, 22, 33, 0}, Scope::external);
+    const auto expanded = element + " matrix[2][4] = {{11}, {22, 33}};\n";
+    const auto resized = stored(warm, expanded, kind, {11, 0, 0, 0, 22, 33, 0, 0}, Scope::external);
+    pl::Session external_cold;
+    setup(external_cold, reader);
+    check(exported && resized && exported->entity == resized->entity && exported->object != resized->object &&
+          resized == stored(external_cold, expanded, kind, {11, 0, 0, 0, 22, 33, 0, 0}, Scope::external),
+          "an external matrix width edit changes row stride and preserves identity as in a cold build");
+    const auto redeclaration = "extern " + declaration + ";\n";
+    edit(warm, expanded + redeclaration);
+    const auto& wrong_width = warm.get<pl::TuFront>(tu);
+    check(wrong_width.has_errors() && wrong_width.messages.size() == 1 &&
+          wrong_width.messages.front().where.ends_with(std::format("rows.h:2:{}", redeclaration.find("matrix") + 1)) &&
+          !warm.get<pl::Tu>({tu}).object, "a conflicting external row width invalidates the provider");
+    check(exported && stored(warm, definition, kind, {11, 0, 0, 22, 33, 0}, Scope::external) == exported,
+          "repair restores the external symbol, exact row bytes and reader");
+    if (!exported || &target != &ast::x86_64_linux) continue;
+    for (const bool cxx : {false, true}) {
+      pl::Session consumer;
+      pp::Config config;
+      config.standard = cxx ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      config.compatibility = mode;
+      config.target = &target;
+      const auto prototypes = redeclaration + "int score(unsigned);\n";
+      const auto imports = cxx ? "extern \"C\" {\n" + prototypes + "}\n" : prototypes;
+      consumer.set_source(tu, cxx ? "observe.cpp" : "observe.c",
+          imports + "int main(void) { return matrix[0][0] != 11 || matrix[1][2] || score(1) != matrix[1][1]; }\n",
+          "observe.o", {}, config);
+      const auto& observer = consumer.get<pl::Tu>({tu}).object;
+      check(observer && pl::link_executable(std::array{exported->object, *observer}, "rows").has_value(),
+            "a separately compiled C or C++ observer links the matrix and its C reader");
+    }
+  }
 }
 
 // N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1p12 (#4295, #4332, #4351). A live
