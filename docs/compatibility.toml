@@ -355,7 +355,7 @@ clang = "Retain top-level result qualification in the function type and diagnose
 gcc_observed = "GCC 16.2.0 accepts both declarations in -std=c23 -pedantic-errors on Linux x86-64 and AArch64."
 clang_observed = "Clang 23.1.6 reports conflicting typedefs at the second name with a prior source note on Linux x86-64, AArch64 and arm64 Darwin."
 limits = "This is the supported direct function-pointer typedef shape. CV on the grouped pointer and result pointee is determined separately."
-evidence = ["tests/unit/c_frontend/translation_unit.cpp"]
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_typedef_chain_test.cpp"]
 
 [[divergence]]
 id = "iterating-expansion-statements"

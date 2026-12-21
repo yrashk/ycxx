@@ -675,11 +675,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   u32 pos = 0;
 
+  // The object-expression subset cannot yet represent a function
+  // designator reached through one or more pointer layers (§6.5.3.2).
+  const auto points_to_function = [&](ast::QualType type) {
+    while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
+    return ast::is_function(in, type);
+  };
   const auto parse_prototype = [&](ast::QualType return_type) -> std::expected<DirectPrototype, TranslationUnitError> {
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
     // hide outer names. Their adjusted types are available to sizeof.
     std::vector<ast::LocalRec> bound_locals;
-    std::unordered_map<ast::NameId, u32> slots;
+    std::unordered_map<ast::NameId, std::optional<u32>> slots;
     const auto find_slot = [&](ast::NameId name) -> std::optional<u32> {
       const auto it = slots.find(name);
       if (it == slots.end()) return std::nullopt;
@@ -721,6 +727,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto& parameter = earlier[introduced];
           if (!parameter.name) continue;
           const auto id = name_at(*parameter.name);
+          // Keep the parameter in scope even when its type cannot
+          // participate in an expression, including inside sizeof.
+          if (points_to_function(parameter.object_type)) {
+            slots.emplace(id, std::nullopt);
+            continue;
+          }
           slots.emplace(id, static_cast<u32>(bound_locals.size()));
           bound_locals.push_back({id, parameter.object_type, ast::EntityId::none, ast::NodeId::none, 0});
         }
@@ -1049,7 +1061,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
         // layout, not a load. Preserve cv on the element separately
         // from cv on its pointee. Decay adds one pointer level.
-        const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth;
+        const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth &&
+                                   !points_to_function(element);
         const bool layout_only = pointer_array && !admitted_call_pointer(in, element);
         // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
         // element types as block statics, preserving element qualification.

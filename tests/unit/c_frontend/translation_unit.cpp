@@ -6199,6 +6199,30 @@ void function_pointer_typedefs() {
   const auto call = pp::preprocess(session, null_callback, file);
   check(call.diags.empty() && analyze(call.region).has_value(), null_callback);
 
+  // N3096 §§6.2.1, 6.5.2.1, 6.5.3.4, 6.5.6 and 6.5.8.
+  // Unevaluated operands still require valid types. The earlier parameter
+  // must also hide the ordinary object of the same name in file scope.
+  for (const auto& [parameter, operand] : std::array{
+           std::pair{"F cb", "cb + 1"}, std::pair{"F cb", "1 + cb"}, std::pair{"F cb", "cb - cb"},
+           std::pair{"F cb", "(*cb) + 1"}, std::pair{"F cb", "cb < cb"}, std::pair{"F cb", "cb[0]"},
+           std::pair{"F *pp", "(**pp) + 1"}, std::pair{"F *pp", "(*pp) + 1"},
+           // These two valid pointer expressions are deferred in the callback subset.
+           std::pair{"F cb", "cb"}, std::pair{"F *pp", "*pp"}}) {
+    const auto suffix = std::format(" int cb; int reg({}, int a[sizeof({})]);", parameter, operand);
+    const auto ordinary = "typedef int *F;" + suffix;
+    const auto control = pp::preprocess(session, ordinary, file);
+    check(control.diags.empty() && analyze(control.region).has_value(), ordinary);
+    const auto callback = "typedef int (*F)(int);" + suffix;
+    const auto invalid = pp::preprocess(session, callback, file);
+    const auto result = analyze(invalid.region);
+    const auto* error = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
+    check(invalid.diags.empty() && error && error->problem == c23::PrototypeProblem::unsupported_array_bound &&
+          invalid.region.site(result.error().at.offset).offset == callback.find("sizeof"), callback);
+  }
+  constexpr std::string_view later = "typedef int (*F)(int); int reg(F cb, int n, int a[sizeof(n)]);";
+  const auto later_input = pp::preprocess(session, later, file);
+  check(later_input.diags.empty() && analyze(later_input.region).has_value(), later);
+
   constexpr std::string_view cv = "typedef const int (*Metric)(int); typedef int (*Metric)(int);";
   const auto spelling = pp::preprocess(session, cv, file);
   const auto clang = analyze(spelling.region, ast::Compatibility::clang);
@@ -9787,6 +9811,10 @@ int main() {
       return error == c23::TranslationUnitProblem::conflicting_typedef_type;
     });
   }
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int (*F)(int); extern F slots[2];", "[", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_declarator;
+      });
   reject.operator()<c23::TranslationUnitProblem>("typedef void (**Method)(void);", "(", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
   }, 2);
