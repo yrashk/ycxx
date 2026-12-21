@@ -13,6 +13,9 @@ struct ParameterArray {
   ast::u32 bound_token;  // after bracket qualifiers, at ] when omitted
   // The declaration token of the earlier parameter used as a bound, if named.
   std::optional<ast::u32> bound_parameter;
+  // N3096 §6.7.6.3/6. A minimum on each argument, outside the
+  // adjusted pointer type and the function signature.
+  std::optional<ast::u32> static_token = std::nullopt;
 };
 
 struct ParameterDeclaration {
@@ -41,6 +44,7 @@ enum class PrototypeProblem {
   array_bound_too_large,
   unknown_array_bound_parameter,
   unsupported_array_bound_parameter_type,
+  expected_static_array_bound,
   expected_array_close_bracket,
   unsupported_array_parameter_definition,
   star_array_parameter_definition,

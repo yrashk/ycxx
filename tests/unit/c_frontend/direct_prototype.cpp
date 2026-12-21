@@ -126,7 +126,8 @@ int main() {
     if (!result || result->parameters.size() != 1) return;
     const auto& parameter = result->parameters.front();
     check(parameter.array && parameter.array->open == 13 && parameter.array->bound_token == bound &&
-          !parameter.array->bound_parameter && parameter.object_type == with_cv(pointer_to(in, int_type), Cv::const_),
+          !parameter.array->bound_parameter && !parameter.array->static_token &&
+          parameter.object_type == with_cv(pointer_to(in, int_type), Cv::const_),
           "locate the closing bracket or first bound token immediately after the bracket qualifiers");
   };
   check_bound(qualified_omitted, 15);
@@ -135,6 +136,25 @@ int main() {
   check(qualified_expression && qualified_expression->parameters.size() == 1 &&
         qualified_expression->parameters.front().name == 12 && qualified_expression->parameters.front().end == 21 &&
         qualified_expression->next_token == 22, "a grouped bound ends at its bracket, beyond the inner parenthesis");
+
+  // N3096 §6.7.6.3/6. The minimum and bracket qualifier have
+  // distinct sites, neither of which belongs to the function type.
+  const auto plain = parse({{Tk::l_paren}, {Tk::kw_const}, {Tk::kw_int}, {Tk::star}, {Tk::r_paren}});
+  for (const bool first : {false, true}) {
+    const auto minimum = parse({{Tk::l_paren}, {Tk::kw_const}, {Tk::kw_int}, {Tk::identifier, 0, 1},
+        {Tk::l_square}, {first ? Tk::kw_static : Tk::kw_const}, {first ? Tk::kw_const : Tk::kw_static},
+        {Tk::int_lit}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
+    check(minimum && plain && minimum->parameters.size() == 1 && minimum->next_token == 20 &&
+          minimum->function_type == plain->function_type, "both orders preserve pointer compatibility");
+    if (!minimum || minimum->parameters.size() != 1) continue;
+    const auto& param = minimum->parameters.front();
+    const auto pointer = pointer_to(in, with_cv(int_type, Cv::const_));
+    check(param.begin == 11 && param.name == 13 && param.end == 19 &&
+          param.object_type == with_cv(pointer, Cv::const_) && param.array &&
+          param.array->open == 14 && param.array->static_token == (first ? 15u : 16u) &&
+          param.array->bound_token == 17 && param.array->close == 18 && !param.array->bound_parameter,
+          "locate static separately from the minimum while preserving both const qualifications");
+  }
 
   const auto pointer_array = parse({{Tk::l_paren}, {Tk::kw_const}, {Tk::kw_char}, {Tk::star},
       {Tk::kw_const}, {Tk::identifier, 0, 4}, {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}, {Tk::l_brace}});
@@ -230,15 +250,23 @@ int main() {
                  PrototypeProblem::unsupported_array_bound_parameter_type, 16, 12);
   expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::r_paren}},
                  PrototypeProblem::expected_array_close_bracket, 13);
-  for (const auto token : {Tk::kw_static, Tk::kw_restrict, Tk::kw_volatile})
+  for (const auto token : {Tk::kw_restrict, Tk::kw_volatile})
     expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::kw_const}, {token},
                     {Tk::int_lit}, {Tk::r_square}, {Tk::r_paren}},
                    PrototypeProblem::unsupported_parameter_declarator, 14);
   expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::kw_const}, {Tk::r_square},
                   {Tk::l_square}, {Tk::int_lit}, {Tk::r_square}, {Tk::r_paren}},
                  PrototypeProblem::unsupported_parameter_declarator, 15);
+  // A parameter-dependent minimum is outside the fixed-bound subset.
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::identifier, 0, 3}, {Tk::comma}, {Tk::kw_int},
+                  {Tk::l_square}, {Tk::kw_static}, {Tk::identifier, 0, 3}, {Tk::r_square}, {Tk::r_paren}},
+                 PrototypeProblem::unsupported_array_bound, 17);
   expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::kw_static}, {Tk::r_square}, {Tk::r_paren}},
-                 PrototypeProblem::unsupported_parameter_declarator, 13);
+                 PrototypeProblem::expected_static_array_bound, 14);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::kw_const}, {Tk::kw_static},
+                  {Tk::star}, {Tk::r_square}, {Tk::r_paren}}, PrototypeProblem::expected_static_array_bound, 15);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::kw_static}, {Tk::kw_static},
+                  {Tk::int_lit}, {Tk::r_square}, {Tk::r_paren}}, PrototypeProblem::unsupported_parameter_declarator, 14);
   expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::l_square}, {Tk::star}, {Tk::r_square},
                   {Tk::l_square}, {Tk::r_square}, {Tk::r_paren}},
                  PrototypeProblem::unsupported_parameter_declarator, 15);

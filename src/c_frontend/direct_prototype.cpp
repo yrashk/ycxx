@@ -116,7 +116,15 @@ private:
     ++pos_;  // [
     // N3096 §§6.7.3, 6.7.6.3/6. Bracket qualifiers apply to the
     // adjusted pointer object, independently of its element type.
+    // One qualifier list can precede or follow static (N3096
+    // §6.7.6.2). The bound still goes through normal extent checks.
+    std::optional<u32> minimum;
+    if (take(Tk::kw_static)) minimum = token() - 1;
     while (take(Tk::kw_const)) qualifiers = ast::Cv::const_;
+    if (!minimum && take(Tk::kw_static)) minimum = token() - 1;
+    if (minimum && (kind() == Tk::r_square ||
+                    (kind() == Tk::star && pos_ + 1 < tokens_.size() && tokens_[pos_ + 1].kind == Tk::r_square)))
+      return failure(PrototypeProblem::expected_static_array_bound, token());
     const auto bound_token = token();
     std::optional<u32> bound;
     if (kind() == Tk::identifier) {
@@ -124,18 +132,20 @@ private:
       // (N3096 and N3220 §6.2.1/4,7).
       const auto prior = names_.find(tokens_[pos_].payload);
       if (prior == names_.end()) return failure(PrototypeProblem::unknown_array_bound_parameter, token());
+      if (minimum) return failure(PrototypeProblem::unsupported_array_bound, token());
       if (in_.canonical(prior->second.type) != ast::builtin(in_, ast::Builtin::int_))
         return failure(PrototypeProblem::unsupported_array_bound_parameter_type, token(), prior->second.token);
       bound = prior->second.token;
       ++pos_;
-    } else if (kind() == Tk::kw_static || kind() == Tk::kw_volatile || restrict_qualifier(kind())) {
+    } else if (kind() == Tk::kw_static || kind() == Tk::kw_const || kind() == Tk::kw_volatile ||
+               restrict_qualifier(kind())) {
       return failure(PrototypeProblem::unsupported_parameter_declarator, token());
     } else {
       // Keep the whole expression for target-aware constant evaluation.
       if (!take(Tk::star) && !scan_array_bound(tokens_, pos_))
         return failure(PrototypeProblem::expected_array_close_bracket, token());
     }
-    if (take(Tk::r_square)) return ParameterArray{open, token() - 1, bound_token, bound};
+    if (take(Tk::r_square)) return ParameterArray{open, token() - 1, bound_token, bound, minimum};
     if (kind() == Tk::eof || kind() == Tk::r_paren || kind() == Tk::comma || kind() == Tk::semi)
       return failure(PrototypeProblem::expected_array_close_bracket, token());
     return failure(PrototypeProblem::unsupported_array_bound, token());

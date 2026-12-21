@@ -2479,7 +2479,7 @@ void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
   const auto reject = [&](std::string_view param) {
     edit(warm, param);
     const auto& front = warm.get<pl::TuFront>(tu);
-    const auto column = std::string_view("int third(const int a[const ").size() + 1;
+    const auto column = std::string_view("int third(const int ").size() + param.find_first_of("0123456789") + 1;
     if (!front.has_errors() || front.messages.size() != 1 ||
         !front.messages.front().where.ends_with(std::format("third.h:1:{}", column)) ||
         warm.get<pl::Tu>({tu}).object) return std::string{};
@@ -2493,6 +2493,54 @@ void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
   setup(fresh);
   check(direct && inspect(warm, "a[const 1 + 2]") == direct && inspect(fresh, "a[const 1 + 2]") == direct,
         "repair restores the pointer-equivalent definition");
+
+  // N3096 §§6.7.6.2, 6.7.6.3p6,14 and 6.9.1 (#4331). The
+  // minimum belongs to the declaration. Only the pointer crosses the ABI.
+  const auto access = [](pl::Session& session, pl::TuId id) {
+    namespace ir = ycxx::ir;
+    const auto& unit = session.get<pl::TuUnit>(id);
+    if (unit.front_failed || unit.functions.size() != 1) return std::string{};
+    const auto& result = session.get<pl::FunctionIr>({id, unit.functions.front().entity});
+    if (!result.body || !ir::verify(*result.body)) return std::string{};
+    const auto& graph = *result.body;
+    const auto entry = ir::BlockId{0};
+    if (graph.blocks.size() != 1 || graph.params_of(entry).size() != 2 ||
+        graph.node(graph.terminator(entry)).op != ir::Op::ret ||
+        std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 0) return std::string{};
+    return pl::FunctionIr::show(result);
+  };
+  const auto plain = access(warm, tu);
+  const auto minimum = inspect(warm, "a[static const 2]");
+  check(direct && minimum == direct && !plain.empty() && access(warm, tu) == plain,
+        "a static minimum keeps the ordinary pointer signature, unguarded L1 and object");
+  const auto raised = inspect(warm, "a[static const 3]");
+  pl::Session minimum_cold;
+  setup(minimum_cold);
+  check(raised && raised == minimum && access(warm, tu) == plain &&
+        inspect(minimum_cold, "a[static const 3]") == raised && inspect(warm, "a[const static 3]") == raised,
+        "a minimum-only edit preserves the cold pointer ABI in both bracket qualifier orders");
+  check(!zero.empty() && reject("a[const static 0]") == zero && reject("a[static const 2 - 2]") == zero,
+        "a zero minimum diagnoses the first bound token and invalidates the prior object");
+  check(raised && inspect(warm, "a[static const 3]") == raised && access(warm, tu) == plain,
+        "repair restores the unguarded access");
+
+  constexpr pl::TuId peer{1};
+  pp::Config cpp_config;
+  cpp_config.standard = ycxx::lex::SourceStandard::cxx26;
+  cpp_config.target = &target;
+  cpp_config.compatibility = mode;
+  warm.set_source(peer, "/c23-param/control.cpp", "extern \"C\" int third(const int *const a) { return a[2]; }\n",
+                  "control.o", {}, cpp_config);
+  check(!plain.empty() && access(warm, peer) == plain, "C and C++ lower the same single-pointer access");
+  if (raised && &target == &ast::x86_64_linux) {
+    warm.set_source(peer, "/c23-param/control.cpp",
+                    "extern \"C\" int third(const int *);\n"
+                    "int main() { const int a[3] = {11, 22, 42}; return third(a) != 42; }\n",
+                    "control.o", {}, cpp_config);
+    const auto& caller = warm.get<pl::Tu>({peer}).object;
+    check(caller && pl::link_executable(std::array{raised->object, *caller}, "minimum").has_value(),
+          "a C++ pointer caller supplies all three elements required by the C definition");
+  }
 
   // N3096 §§6.3.2.1, 6.5.2.1, 6.7.3 and 6.7.6.2–3 (#4315).
   // The parameter slot retains bracket const. The row retains element const.
@@ -2523,15 +2571,10 @@ void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
   const auto repaired = snapshot(warm, 3);
   check(rows && repaired == rows, "restoring both row bounds repairs the original signature and object");
   if (repaired && &target == &ast::x86_64_linux) {
-    constexpr pl::TuId peer{1};
-    pp::Config config;
-    config.standard = ycxx::lex::SourceStandard::cxx26;
-    config.target = &target;
-    config.compatibility = mode;
     warm.set_source(peer, "/c23-param/main.cpp",
                     "extern \"C\" int third(const int (*a)[3]);\n"
                     "int main() { const int m[2][3] = {{1, 2, 3}, {4, 30, 6}}; return third(m) != 42; }\n",
-                    "main.o", {}, config);
+                    "main.o", {}, cpp_config);
     const auto& cpp = warm.get<pl::Tu>({peer}).object;
     check(cpp && pl::link_executable(std::array{repaired->object, *cpp}, "row-pointer").has_value(),
           "a C++ caller declaring a pointer to a complete row links to the adjusted C definition");
