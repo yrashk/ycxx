@@ -266,7 +266,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return (*lookup_object)(name);
     };
     IntCallContext scope{.lookup_typedef = visible_typedef, .lookup_object = visible_object,
-                         .compatibility = statics->compatibility};
+                         .compatibility = statics->compatibility, .warn = statics->warn};
     // N3096 §§6.5.3.4, 6.6. Even an address offset may use sizeof
     // on a local. No runtime resolver is supplied for evaluated reads.
     scope.locals = locals;
@@ -278,7 +278,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto call_context = [&] {
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, lookup_object, std::nullopt,
-                          statics ? statics->compatibility : ast::Compatibility::spec};
+                          statics ? statics->compatibility : ast::Compatibility::spec,
+                          statics ? statics->warn : std::nullopt};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call};

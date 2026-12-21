@@ -1381,6 +1381,24 @@ private:
     return result;
   }
 
+  ast::QualType conditional_pointer(ast::QualType left, ast::QualType right, u32 question) {
+    // N3096 §§6.5.15, 6.7.3. Clang 23.1.6 diagnoses different array
+    // qualifications and recovers with void * (#4338). Equality and
+    // scalar pointer operands retain the ordinary composite type.
+    if (calls_ && calls_->compatibility == ast::Compatibility::clang && left != right) {
+      const auto a = ast::pointee_of(in_, left);
+      const auto b = ast::pointee_of(in_, right);
+      sema::Types types(in_, target_);
+      if (types.is_array(a) && types.is_array(b) && types.object_cv(a) != types.object_cv(b)) {
+        if (calls_->warn)
+          (*calls_->warn)(question, lex::Warning::pointer_type_mismatch,
+                          "pointer type mismatch in conditional expression between differently qualified arrays");
+        return types.pointer(ast::builtin(in_, ast::Builtin::void_));
+      }
+    }
+    return common_pointer(left, right);
+  }
+
   // N3096 §6.5.15, N3220 §6.5.16. Both arms are analyzed. The shared
   // Conditional evaluates the truth conversion before only the selected
   // arm, including its lvalue conversion. C produces a value even for
@@ -1414,7 +1432,7 @@ private:
       return failure_at(question, unsupported_infix_operator);
     }
     const auto type = no_value ? ast::builtin(in_, ast::Builtin::void_)
-                    : pointers ? common_pointer(then_expr->type, else_expr->type)
+                    : pointers ? conditional_pointer(then_expr->type, else_expr->type, question)
                                : *ast::usual_arithmetic(in_, target_, then_expr->type, else_expr->type);
     const auto arm = [&](IntExpression value) {
       if (no_value) return value.node;

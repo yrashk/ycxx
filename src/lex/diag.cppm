@@ -20,7 +20,7 @@ enum class Severity : u8 { error, warning };
 // Diagnostic categories the driver can select. A diagnostic without a category is always shown.
 enum class Warning : u8 {
   uncontrolled, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large, bit_field_width,
-  overflow, literal_range, unused_variable, unused_label, global_module, pedantic, c_macro_name_spacing
+  overflow, literal_range, unused_variable, unused_label, global_module, pedantic, c_macro_name_spacing, pointer_type_mismatch
 };
 
 struct message {

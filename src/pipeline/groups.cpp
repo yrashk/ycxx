@@ -612,9 +612,14 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   const auto bind_entity = [&](sema::EntityRec record) {
     return world.entities.entity(std::move(record));
   };
+  const auto warn = [&](std::uint32_t token, lex::Warning warning, std::string_view text) {
+    SemaMessage message{false, std::string(text), token, warning};
+    message.details.code = "c23.semantic";
+    out.messages.push_back(std::move(message));
+  };
   auto analyzed = c23::analyze_translation_unit(in, world.target, source.config.compatibility, owner,
       unit_item, region, &arena, c23::BindFileFunction(bind), hosted, c23::BindFileIntObject(bind_object),
-      c23::BindEntity(bind_entity));
+      c23::BindEntity(bind_entity), warn);
   if (!analyzed) {
     const auto& problem = analyzed.error();
     error(problem.at.offset, c23::describe(problem.failure), problem.previous);
@@ -760,7 +765,10 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   out.lex_errors = co_await cx.fetch<LexErrors>(file);
   if (lex::source_language(unit_source.config.standard) == lex::SourceLanguage::c) {
     if (out.lex_errors) co_return out;
-    co_return analyze_c23_unit(world, unit_source, region, items, file, src.name);
+    // Nested conditional expressions can report the inner operator first.
+    auto analyzed = analyze_c23_unit(world, unit_source, region, items, file, src.name);
+    std::ranges::stable_sort(analyzed.messages, {}, &SemaMessage::token);
+    co_return analyzed;
   }
   const bool target_is_linux = unit_source.config.target->triple == ast::x86_64_linux.triple;
   // What one Program says of the items [first, end): where each entity is first declared and the

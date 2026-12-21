@@ -186,7 +186,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
     std::optional<BindFileFunction> bind = std::nullopt, bool hosted = false,
     std::optional<BindFileIntObject> bind_object = std::nullopt,
-    std::optional<BindEntity> bind_entity = std::nullopt);
+    std::optional<BindEntity> bind_entity = std::nullopt,
+    std::optional<ReportWarning> warn = std::nullopt);
 
 std::string describe(const TranslationUnitFailure& failure);
 
