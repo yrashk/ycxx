@@ -2997,7 +2997,9 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
         !unit.functions.front().guards.empty()) return std::nullopt;
     const auto& variable = unit.variables.front();
     const auto entity = std::ranges::find(unit.entities, variable.entity, &pl::Entity::id);
-    if (variable.dynamic || variable.guarded || entity == unit.entities.end() || entity->name != "matrix" ||
+    // C++ static locals carry the guarded flag even when constant initialization needs no runtime guard.
+    if (variable.dynamic || variable.guarded != (&session == &cpp && !file_scope) ||
+        entity == unit.entities.end() || entity->name != "matrix" ||
         entity->local_function != (file_scope ? ast::EntityId::none : unit.functions.front().entity) ||
         (file_scope && entity->linkage != ast::Linkage::internal)) return std::nullopt;
     const auto expected = obj::section::standard(kind);
