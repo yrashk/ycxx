@@ -980,7 +980,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } else {
           const auto start = array_alias ? name_token : pos + 1;
           if (!array_alias) {
-            const auto fixed = fixed_array(element, pos, false, internal && integer_array);
+            const auto fixed = fixed_array(element, pos, false, integer_array);
             if (!fixed) return std::unexpected(fixed.error());
             object_type = *fixed;
             if (types.is_array(types.rec(object_type).inner)) character_array = false;

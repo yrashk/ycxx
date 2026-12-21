@@ -4173,9 +4173,9 @@ void static_table_initializers() {
 
 // N3096 §§6.2.2, 6.2.7, 6.7.10 and 6.9.2. A later extern
 // inherits internal linkage and the complete type, including every row.
-void internal_file_matrices() {
+void fixed_file_matrices() {
   using B = ast::Builtin;
-  constexpr auto file = "/c23-unit/internal-matrices.c";
+  constexpr auto file = "/c23-unit/file-matrices.c";
   constexpr ast::ItemId item{1};
   const auto& target = ast::x86_64_linux;
   ast::Interners in;
@@ -4183,16 +4183,11 @@ void internal_file_matrices() {
   const auto analyze = [&](const pp::Region& region) {
     return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
   };
-  constexpr std::string_view text =
-      "static const unsigned short rows[1 + 1][3]; extern const unsigned short rows[2][3]; "
-      "static const unsigned short rows[2][1 + 2] = {{65537, 3 * 7},}; "
-      "static const void *second = &rows[1]; "
-      "static int bare[3][2], blank[3][2] = {}; extern int bare[3][2], blank[3][2]; "
-      "static int cube[2][3][2] = {{{{1,}, {}}, {{2}, 3}}, {}};";
-  const auto input = pp::preprocess(text, file);
-  const auto unit = analyze(input.region);
-  check(input.diags.empty() && unit && unit->objects.size() == 5, text);
-  if (unit && unit->objects.size() == 5) {
+  const auto verify = [&](std::string_view text, ast::Linkage linkage) {
+    const auto input = pp::preprocess(text, file);
+    const auto unit = analyze(input.region);
+    check(input.diags.empty() && unit && unit->objects.size() == 5, text);
+    if (!unit || unit->objects.size() != 5) return;
     const auto array = [&](ast::QualType element, unsigned count) {
       return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
     };
@@ -4206,7 +4201,7 @@ void internal_file_matrices() {
     const auto omitted = aggregate(row, {word(0), word(0), word(0)});
     const auto& objects = unit->objects;
     const auto& rows = objects[0];
-    check(rows.linkage == ast::Linkage::internal && rows.type == matrix && rows.first_bound == rows.first_token &&
+    check(rows.linkage == linkage && rows.type == matrix && rows.first_bound == rows.first_token &&
           rows.first_tentative == rows.first_token && input.region.site(rows.first_token).offset == text.find("rows") &&
           rows.initializer && input.region.site(rows.initializer->definition_token).offset == text.find("rows[2][1") &&
           rows.initializer->value == aggregate(matrix, {initial, omitted}), text);
@@ -4221,7 +4216,7 @@ void internal_file_matrices() {
     const auto& bare = objects[2];
     const auto& blank = objects[3];
     check(bare.type == plane && blank.type == plane && bare.entity != blank.entity &&
-          bare.linkage == ast::Linkage::internal && blank.linkage == ast::Linkage::internal &&
+          bare.linkage == linkage && blank.linkage == linkage &&
           bare.first_tentative == bare.first_token && !bare.initializer && !blank.first_tentative &&
           blank.initializer && blank.initializer->value == ast::ConstId::none, text);
     const auto integer = [&](unsigned n) { return ast::int_value(in, target, B::int_, n); };
@@ -4230,9 +4225,28 @@ void internal_file_matrices() {
                                          aggregate(pair, {integer(2), integer(3)}), zero});
     const auto empty = aggregate(plane, {zero, zero, zero});
     const auto cube = array(plane, 2);
-    check(objects[4].type == cube && objects[4].initializer &&
+    check(objects[4].linkage == linkage && objects[4].type == cube && objects[4].initializer &&
           objects[4].initializer->value == aggregate(cube, {first, empty}), text);
-  }
+  };
+  verify("static const unsigned short rows[1 + 1][3]; extern const unsigned short rows[2][3]; "
+         "static const unsigned short rows[2][1 + 2] = {{65537, 3 * 7},}; "
+         "static const void *second = &rows[1]; "
+         "static int bare[3][2], blank[3][2] = {}; extern int bare[3][2], blank[3][2]; "
+         "static int cube[2][3][2] = {{{{1,}, {}}, {{2}, 3}}, {}};", ast::Linkage::internal);
+  verify("const unsigned short rows[1 + 1][3]; extern const unsigned short rows[2][3]; "
+         "const unsigned short rows[2][1 + 2] = {{65537, 3 * 7},}; "
+         "const void *second = &rows[1]; "
+         "int bare[3][2], blank[3][2] = {}; extern int bare[3][2], blank[3][2]; "
+         "int cube[2][3][2] = {{{{1,}, {}}, {{2}, 3}}, {}};", ast::Linkage::external);
+
+  constexpr std::string_view tentative = "int m[2][3]; extern int m[2][3]; extern int imported[2][3];";
+  const auto source = pp::preprocess(tentative, file);
+  const auto parsed = analyze(source.region);
+  check(source.diags.empty() && parsed && parsed->objects.size() == 2 &&
+        parsed->objects[0].type == parsed->objects[1].type &&
+        parsed->objects[0].first_tentative == parsed->objects[0].first_token &&
+        !parsed->objects[0].initializer && !parsed->objects[1].first_tentative && !parsed->objects[1].initializer,
+        tentative);
 
   using enum c23::TranslationUnitProblem;
   const auto reject = [&](std::string_view code, std::string_view marker, c23::TranslationUnitProblem expected,
@@ -4249,7 +4263,14 @@ void internal_file_matrices() {
   reject("static int rows[2][3]; static int rows[2][4];", "rows[2][4]", incompatible_object_type, true);
   reject("static int m[2][1 - 1];", "1 -", invalid_object_array_bound);
   reject("static int m[2][];", "[]", unsupported_object_array_bound);
-  reject("int m[2][3];", "[3]", unsupported_declarator);
+  reject("extern int rows[2][3]; int rows[3][2];", "rows[3]", incompatible_object_type, true);
+  reject("extern const int rows[2][3]; const int rows[2][4] = {};", "rows[2][4]", incompatible_object_type, true);
+  reject("int rows[2][3]; extern const int rows[2][1+2];", "rows[2][1", incompatible_object_type, true);
+  reject("extern int rows[6]; int rows[2][3];", "rows[2]", incompatible_object_type, true);
+  reject("extern int m[2][0];", "0", invalid_object_array_bound);
+  reject("extern int rows[][3];", "[3]", unsupported_declarator);
+  reject("int m[2][];", "[]", unsupported_object_array_bound);
+  reject("const int m[2][1] = {{1, 3}};", "3}", excess_array_initializer_elements);
   reject("static int m[2][2] = {1, 2};", "1,", unsupported_static_const_array_initializer);
   reject("static int m[2][2] = {[1] = {3}};", "[1]", unsupported_static_const_array_initializer);
   reject("static int m[2][2] = {{[0] = 3}};", "[0]", unsupported_static_const_array_initializer);
@@ -4280,6 +4301,22 @@ void internal_file_matrices() {
   check(full.diags.empty() && result && result->objects.size() == 1 && result->objects.front().initializer &&
         result->objects.front().initializer->value == ast::ConstId::none, compact);
   reject(reserve(budget - bytes + 1), "2][3]", static_array_budget_exceeded);
+
+  // A declaration alone needs no image. The later compact definition
+  // pays for all six elements, without any dense aggregate handles.
+  const auto external = [](ast::u64 n, std::string_view init = "{}") {
+    return std::format("static const unsigned char space[{}]; extern const unsigned short a[2][3]; "
+                       "const unsigned short a[2][3] = {};", n, init);
+  };
+  const auto fits = pp::preprocess(external(budget - bytes), file);
+  const auto paid = analyze(fits.region);
+  check(fits.diags.empty() && paid && paid->objects.size() == 2 && paid->objects[1].initializer &&
+        paid->objects[1].initializer->value == ast::ConstId::none && !paid->objects[1].first_tentative,
+        "the first external definition charges exactly twelve bytes");
+  reject(external(budget - bytes + 1), "a[2][3];", static_array_budget_exceeded);
+  const auto dense = pp::preprocess(external(available, "{{1}}"), file);
+  check(dense.diags.empty() && analyze(dense.region), "external dense rows share the internal image budget");
+  reject(external(available + 1, "{{1}}"), "{", dense_array_initializer_too_large);
 }
 
 // N3096 §§6.6, 6.7.10/17–22. File and block static arrays share
@@ -7115,7 +7152,7 @@ int main() {
   block_extern_objects();
   for_storage_declarations();
   static_table_initializers();
-  internal_file_matrices();
+  fixed_file_matrices();
   static_array_designators();
   automatic_array_designators();
   fixed_array_addresses();
