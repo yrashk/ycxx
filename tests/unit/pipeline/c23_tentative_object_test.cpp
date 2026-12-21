@@ -67,28 +67,29 @@ struct RecordLayoutProbe {
     // The last record may depend on earlier completed tags (#3530).
     if (shapes.classes.empty()) co_return Value{};
     const auto& record = shapes.classes.back();
-    auto declarations = std::span(front.declared);
-    for (const auto& prior : std::span(shapes.classes).first(shapes.classes.size() - 1)) {
-      if (declarations.size() <= prior.fields.size() || declarations.front().first != prior.entity) co_return Value{};
-      declarations = declarations.subspan(prior.fields.size() + 1);
+    // Forward and implicit pointee tags can precede the record or
+    // interleave its members. Inspect the record's own declarations.
+    std::vector<ast::EntityId> declarations;
+    for (const auto& declaration : front.declared) {
+      const auto id = declaration.first;
+      const auto* entry = world.entities.find(id);
+      if (!entry) co_return Value{};
+      if (id == record.entity || (entry->kind == ycxx::sema::EntityKind::data_member && entry->scope == record.entity))
+        declarations.push_back(id);
     }
-    if (declarations.empty()) co_return Value{};
+    if (declarations.size() != record.fields.size() + 1 || declarations.front() != record.entity) co_return Value{};
     const auto* entity = world.entities.find(record.entity);
-    if (!entity || entity->kind != ycxx::sema::EntityKind::class_ || declarations.front().first != record.entity)
-      co_return Value{};
+    if (!entity || entity->kind != ycxx::sema::EntityKind::class_) co_return Value{};
     const auto type = world.ins.intern_type(ast::TClass{record.entity});
     if (world.ins.names.spelling(entity->name).empty()) {
-      const auto* alias = world.entities.find(declarations.back().first);
-      if (declarations.size() != record.fields.size() + 2 || !alias ||
-          alias->kind != ycxx::sema::EntityKind::type_alias || world.ins.canonical(alias->type) != type)
+      const auto* alias = world.entities.find(front.declared.back().first);
+      if (!alias || alias->kind != ycxx::sema::EntityKind::type_alias || world.ins.canonical(alias->type) != type)
         co_return Value{};
-    } else if (declarations.size() != record.fields.size() + 1) {
-      co_return Value{};
     }
     // Stable entity identities depend on the canonical field type. Only
     // the per-revision shape may retain a written synonym (#3526).
     for (std::size_t i = 0; i < record.fields.size(); ++i) {
-      const auto* field = world.entities.find(declarations[i + 1].first);
+      const auto* field = world.entities.find(declarations[i + 1]);
       if (!field || field->kind != ycxx::sema::EntityKind::data_member || field->scope != record.entity ||
           field->type != world.ins.canonical(record.fields[i])) co_return Value{};
     }
@@ -2272,6 +2273,115 @@ void forward_struct_tags(const ast::Target& target) {
   check(outer && inspect(warm, completed) == outer && warm.get<pl::Tu>({tu}).object == object &&
         other && incomplete(sibling) == other && warm.db().runs<pl::TuSema>(sibling) == runs,
         "restoring completion recovers the original object and leaves the sibling untouched");
+}
+
+// N3096 §§6.2.1, 6.7.2.1, 6.7.2.3, 6.7.6.1–2 (#3538, #3542).
+// Adapt 8de1402e5 and 95de895aa to the same placement and identity probes.
+void pointer_array_member_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const auto install = [&](pl::Session& session, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "registry.c", std::move(text), "registry.o", {}, config);
+  };
+  struct Snapshot {
+    ast::Fp128 tag, member, type, unchanged;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text, bool named, ast::Cv cv,
+                           unsigned count, const Probe::Value& expected) -> std::optional<Snapshot> {
+    install(session, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (front.has_errors() || front.shapes.classes.empty() || !native.object || !native.object->symbols.empty() ||
+        !native.errors.empty() || session.get<Probe>(tu) != expected) return std::nullopt;
+    const auto& shape = session.get<pl::UnitShapes>(tu).classes.back();
+    if (shape.fields.size() != 4) return std::nullopt;
+    auto& in = session.interners();
+    const auto find = [&](std::string_view name) {
+      for (const auto& [entity, at] : front.declared)
+        if (session.byte_offset(tu, at) == text.find(name)) return entity;
+      return ast::EntityId::none;
+    };
+    const auto member = find("slots");
+    const auto next = find("next");
+    if (member == ast::EntityId::none || next == ast::EntityId::none) return std::nullopt;
+    const auto array = [&](ast::QualType element, unsigned size) {
+      return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, size));
+    };
+    auto base = ast::builtin(in, ast::Builtin::char_);
+    if (named) {
+      const auto pointee = find(text.contains("Alternate") ? "Alternate" : "Entry");
+      if (pointee == ast::EntityId::none) return std::nullopt;
+      base = in.intern_type(ast::TClass{pointee});
+    }
+    const auto pointer = ast::with_cv(ast::pointer_to(in, in.qualified(base, ast::Cv::const_)), cv);
+    const auto tail = named ? ast::pointer_to(in, in.intern_type(ast::TClass{shape.entity}))
+                            : array(ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_)), 2);
+    if (shape.fields[1] != array(pointer, count) || shape.fields[2] != tail) return std::nullopt;
+    return Snapshot{in.entities.fp(shape.entity), in.entities.fp(member), in.types.fp(shape.fields[1]),
+                    in.entities.fp(next)};
+  };
+  const auto run = [&](const std::string& text, bool named, ast::Cv cv, unsigned count,
+                       const Probe::Value& expected, pl::Session& warm) {
+    auto current = inspect(warm, text, named, cv, count, expected);
+    pl::Session cold;
+    check(current && current == inspect(cold, text, named, cv, count, expected),
+          "pointer array identity, qualifiers, offsets and object publication match cold");
+    return current;
+  };
+  const auto changed = [](const auto& a, const auto& b) {
+    return a && b && a->tag == b->tag && a->unchanged == b->unchanged && a->member != b->member && a->type != b->type;
+  };
+  using enum ast::Cv;
+  pl::Session warm;
+  const Probe::Value registry{48, 8, 0, 8, 32, 40};
+  const std::string body =
+      "struct Registry { int head; const struct Entry *volatile slots[3]; struct Registry *next; char end; };\n";
+  const auto before = run("struct Entry;\n" + body, true, volatile_, 3, registry, warm);
+  const auto complete = run("struct Entry { double bits; char tail; };\n" + body, true, volatile_, 3, registry, warm);
+  const auto implicit = run(body, true, volatile_, 3, registry, warm);
+  check(before && before == complete && complete == implicit,
+        "explicit, complete and implicit pointees give the same field identities and geometry");
+  auto alternate = body;
+  alternate.replace(alternate.find("Entry"), 5, "Alternate");
+  check(changed(implicit, run(alternate, true, volatile_, 3, registry, warm)),
+        "changing a pointee tag alone refreshes just the array field at the same offsets");
+
+  const std::string completed = body + "struct Sibling { struct Entry *value; };\nstruct Entry { int data; };\n";
+  install(warm, completed);
+  const auto& front = warm.get<pl::TuFront>(tu);
+  if (front.has_errors() || front.shapes.classes.size() != 3 || front.declared.size() != 9) {
+    check(false, "the implicit tag is reused by a sibling record and by its completion");
+  } else {
+    const auto entry = front.shapes.classes[2].entity;
+    const auto& fields = front.shapes.classes[1].fields;
+    auto& in = warm.interners();
+    check(front.declared[2].first == entry &&
+          warm.byte_offset(tu, front.declared[2].second) == completed.find("Entry") &&
+          std::ranges::is_sorted(front.declared, {}, [&](const auto& d) { return warm.byte_offset(tu, d.second); }) &&
+          fields.size() == 1 && fields[0] == ast::pointer_to(in, in.intern_type(ast::TClass{entry})),
+          "the first tag anchor precedes its field and later uses denote the same nominal type");
+  }
+  install(warm, "struct Registry { struct Entry *slots[2]; struct Entry invalid; };\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && bad.declared.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().notes.size() == 1 && !warm.get<pl::Tu>({tu}).object,
+        "the implicit tag remains incomplete for by-value use and no stale record survives");
+  check(implicit && inspect(warm, body, true, volatile_, 3, registry) == implicit,
+        "repair restores the pointer array with the original implicit tag");
+
+  const auto strings = [](std::string_view cv, unsigned count) {
+    return std::format("struct Strings {{ char head; const char *{} slots[{}]; void *next[2]; char end; }};\n",
+                       cv, count);
+  };
+  const Probe::Value short_table{56, 8, 0, 8, 32, 48};
+  const auto original = run(strings("volatile", 3), false, volatile_, 3, short_table, warm);
+  const auto qualified = run(strings("const", 3), false, const_, 3, short_table, warm);
+  const auto extended = run(strings("const", 5), false, const_, 5, {72, 8, 0, 8, 48, 64}, warm);
+  check(changed(original, qualified) && changed(qualified, extended),
+        "pointer CV alone changes the member type while only the extent edit moves the following void pointer array");
 }
 
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
@@ -5503,6 +5613,7 @@ int main() {
     record_layout_depth_limit(*target);
     nested_record_edits(*target);
     forward_struct_tags(*target);
+    pointer_array_member_edits(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
       nested_tag_mismatch(*target, mode);
     record_extent_edits(*target, false);

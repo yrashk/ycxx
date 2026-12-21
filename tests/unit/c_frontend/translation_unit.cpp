@@ -6585,7 +6585,12 @@ void record_definitions() {
   reject("struct Box { int x; }; struct Box { struct Box self; };",
          "Box {", incompatible_struct_definition, true);
   reject("struct Box { struct Inner { int x; } value; };", "struct Inner", unsupported_record_member);
-  reject("struct Item { int x; }; struct Box { struct Item *value; };", "*", unsupported_member_declarator);
+  reject("struct Item { int x; }; struct Box { struct Item **value; };", "**", unsupported_member_declarator);
+  reject("struct Item { struct Item *links[0]; };", "0", invalid_object_array_bound);
+  reject("struct Box { struct Item *value; struct Item copy; };",
+         "struct Item copy", incomplete_record_member, true, "Item *value");
+  reject("struct Box { struct Item *slots[2]; }; struct Box { struct Other *slots[2]; };",
+         "Box", incompatible_struct_definition, true);
   reject("struct Item { int x; }; struct Box { struct Item value[2]; };", "[", unsupported_member_declarator);
   reject("struct A { int x; }; struct B { int x; }; struct Box { struct A x; }; struct Box { struct B x; };",
          "Box", incompatible_struct_definition, true);
@@ -6605,6 +6610,10 @@ void record_definitions() {
                                                     item, input.region, &arena);
     check(input.diags.empty() && unit && unit->records.size() == 65,
           "two independent paths of 64 complete records fit the supported nesting depth");
+    const auto pointer = pp::preprocess(session, chain + "struct Link { struct Boundary *nodes[2]; };", file);
+    check(pointer.diags.empty() && c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                                item, pointer.region, &arena),
+          "an array of pointers does not extend the by-value path of a completed pointee");
     reject(chain + "struct TooDeep { struct R1 first; const struct Boundary extra; };",
            "struct Boundary extra", record_nesting_too_deep);
     reject(chain + "typedef struct { struct Sibling extra; } TooDeep;",
@@ -6612,7 +6621,12 @@ void record_definitions() {
   }
   reject("typedef struct { void context; } Pair;", "context", unsupported_record_member);
   reject("typedef struct { int **x; } Pair;", "**", unsupported_member_declarator);
-  reject("struct R { void *x[2]; };", "[", unsupported_member_declarator);
+  // N3096 §§6.7.2.1, 6.7.6.1–2 (#3542). The pointer is the
+  // complete array element even if its pointee has no size.
+  reject("struct R { int n; void *x[]; };", "[", unsupported_flexible_member);
+  reject("struct R { void *x[0]; };", "0", invalid_object_array_bound);
+  reject("struct R { void *x[n]; };", "n]", unsupported_member_array_bound);
+  reject("struct R { void *x[1152921504606846976ULL]; };", "1152", object_array_bound_too_large);
   reject("struct R { int (*x)[2]; };", "(*", unsupported_member_declarator);
   reject("struct R { int (*x)(void); };", "(*", unsupported_member_declarator);
   reject("struct Key { const int *x; }; struct Key { int *x; };", "Key", incompatible_struct_definition, true);
