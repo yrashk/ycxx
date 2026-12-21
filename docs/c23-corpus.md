@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1127 C23 cases under `tests/own/c23`
-(13 preprocessing, 64 acceptance, 545 rejection and 505 execution) and 148
+The [standalone runner][#3502] discovers 1137 C23 cases under `tests/own/c23`
+(13 preprocessing, 64 acceptance, 550 rejection and 510 execution) and 150
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1125 distinct fixtures to 102 clause entries. These include
-1123 standalone C cases and two multi-source directories,
+The inventory maps 1135 distinct fixtures to 102 clause entries. These include
+1133 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -305,6 +305,16 @@ C++ controls check macro suppression and argument count (N3096 §§6.2.1–2,
 6.3.2.1, 6.5.1, 6.5.2.2, 6.5.3.4, 6.8.3, 6.9 and 6.10.4, N3220 §§6.2.1–2,
 6.3.2.1, 6.5.2, 6.5.3.3, 6.5.4.4, 6.8.4, 6.9.1 and 6.10.5,
 C++ [cpp.replace], [expr.call] and [dcl.link]).
+
+The [void conditional fixtures](../tests/own/c23/void-conditional)
+check that a conditional with two void arms evaluates its condition once
+and executes only the selected arm. They cover nested choices, grouped
+calls, repeated casts to `void` and a comma inside a call argument.
+Rejections cover mixed arms in either order, a void condition and a
+void result used as an integer argument or return value. C++ controls
+check selection and mixed arms (N3096 §§6.3.2.2, 6.5.1, 6.5.2.2, 6.5.4,
+6.5.15, 6.5.17, 6.8.3 and 6.8.6.4, N3220 §§6.3.2.2, 6.5.2, 6.5.3.3,
+6.5.5, 6.5.16, 6.5.18, 6.8.4 and 6.8.7.5, C++ [expr.cond]).
 
 The [grouped void expression fixtures](../tests/own/c23/group-void)
 check nested parentheses around calls and casts in statements, `for`

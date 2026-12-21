@@ -465,6 +465,69 @@ void void_definitions() {
         "a bare return restores the ordered calls and agrees with a cold native build");
 }
 
+// N3096 §§6.3.2.2, 6.5.15, 6.8.3 and [expr.cond] (#4324).
+// Only the selected call runs. Neither arm supplies a scalar to the join.
+void conditional_void_calls() {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-address/route.c";
+  constexpr auto header = "/c23-address/actions.h";
+  const std::string declarations = "void left(void); void right(void);\n";
+  const std::string body = "void route(int flag) { flag ? left() : right(); }\n";
+  const auto text = "#include \"actions.h\"\n" + body;
+  const auto edit = [&](pl::Session& session, std::string contents) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(contents));
+  };
+  const auto verify = [](pl::Session& session) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& result = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!result.body || !ir::verify(*result.body)) return false;
+    const auto& graph = *result.body;
+    const auto branch = graph.terminator(ir::BlockId{0});
+    const auto edges = graph.succs_of(branch);
+    if (graph.node(branch).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target ||
+        std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 2) return false;
+    const auto arm = [&](ir::BlockId block, std::string_view name) {
+      const auto callee = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (callee == unit.entities.end()) return false;
+      for (const auto id : graph.nodes_of(block)) {
+        if (graph.node(id).op != ir::Op::call) continue;
+        const auto results = graph.results_of(id);
+        const auto exits = graph.succs_of(graph.terminator(block));
+        return results.size() == 1 && graph.value(results.front()).type == ir::Ty::state() &&
+               !graph.imms_of(id).empty() && graph.imms_of(id).front() == std::to_underlying(callee->id) &&
+               exits.size() == 1 && std::ranges::equal(graph.args_of(exits.front()), results);
+      }
+      return false;
+    };
+    const auto yes = graph.succs_of(graph.terminator(edges[0].target));
+    const auto no = graph.succs_of(graph.terminator(edges[1].target));
+    return arm(edges[0].target, "left") && arm(edges[1].target, "right") &&
+           yes.size() == 1 && no.size() == 1 && yes.front().target == no.front().target;
+  };
+  pl::Session warm, cold, cpp;
+  source(warm, file, text);
+  edit(warm, declarations);
+  const auto first = warm.get<pl::Tu>({tu}).object;
+  check(first && verify(warm), "the true and false edges each call only their own state-only action");
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  config.target = &ycxx::ast::x86_64_linux;
+  cpp.set_source(tu, "/c23-address/route.cpp", "extern \"C\" { " + declarations + body + " }",
+                 "local-address.o", {}, config);
+  check(verify(cpp) && cpp.get<pl::Tu>({tu}).object, "C++ uses the same branch and void call shape");
+
+  edit(warm, "void left(void); int right(void);\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset == text.find('?') &&
+        !warm.get<pl::Tu>({tu}).object, "changing one result type diagnoses mixed arms at the question mark");
+  edit(warm, declarations);
+  source(cold, file, text);
+  edit(cold, declarations);
+  check(first && verify(warm) && verify(cold) && warm.get<pl::Tu>({tu}).object == first &&
+        cold.get<pl::Tu>({tu}).object == first, "repair restores the cold conditional and its native object");
+}
+
 // N3096 §§6.3.1.1, 6.5.2.1, 6.5.15 and [conv.prom], [expr.sub], [expr.cond].
 // Both languages evaluate the byte load only on the selected path. Its
 // unsigned extension is independent of the target's plain-char signedness.
@@ -1041,6 +1104,7 @@ int main(int argc, char** argv) {
     assignment_arguments();
     value_updates();
     void_definitions();
+    conditional_void_calls();
     conditional_byte_load();
     integer_casts();
     narrow_locals();
