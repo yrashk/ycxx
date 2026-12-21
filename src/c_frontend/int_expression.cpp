@@ -443,7 +443,7 @@ private:
     return IntExpression{convert_pointer(pointer_value(value), type), type};
   }
 
-  // N3096 §§6.5.1, 6.5.2.2. Parentheses preserve a function designator.
+  // N3096 §§6.5.1, 6.5.2.2. Parentheses preserve a designator.
   // Recognize only a balanced group around a single name. In particular
   // (f(x)) is an ordinary grouped expression, not a grouped designator.
   struct DirectName { u32 token, after; };
@@ -738,9 +738,12 @@ private:
             // never decay an automatic array into an address constant.
             if (ast::is_array(in_, type) && (unevaluated_ || (resolve_ && local.decl != ast::NodeId::none)))
               return array_identifier(int_local_designator(builder_, type, *slot).node, type);
-            // A scalar is in scope in its own initializer. sizeof needs
-            // its type even where an evaluated read would be rejected.
-            if (unevaluated_ && (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type))) {
+            // N3096 §§6.2.1/7, 6.3.2.1/2. Neither sizeof nor direct
+            // address formation reads the scalar being initialized.
+            const bool address = address_name_ == pos_ && local.decl == ast::NodeId::none &&
+                                 admitted_scalar_object(in_, type);
+            if (address || (unevaluated_ &&
+                            (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type)))) {
               ++pos_;
               return int_local_designator(builder_, type, *slot);
             }
@@ -1135,12 +1138,24 @@ private:
     const auto void_cast_before = [&](u32 token) {
       return !casts.empty() && casts.back().operand == token && ast::is_void(in_, casts.back().type);
     };
+    // N3096 §§6.5.1/6, 6.5.3.2. Only the name in &x or &((x))
+    // designates the object directly. In &x[i], x itself is read.
+    // Keep normal grouping, source locations and depth checks.
+    const auto saved_name = address_name_;
+    const bool addressing = at != begin && region_.tokens[at - 1].kind == Tk::amp;
+    if (addressing && resolve_ && !constant_) {
+      if (const auto name = direct_name()) {
+        const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
+        if (next != Tk::l_square && next != Tk::l_paren && !step(next)) address_name_ = name->token;
+      }
+    }
     const auto primary_operand = [&] {
       return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs) : postfix(depth);
     };
     auto operand = void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
     unevaluated_ = saved;
-    if (!operand && operand.error().token == at && at != begin && region_.tokens[at - 1].kind == Tk::amp &&
+    address_name_ = saved_name;
+    if (!operand && operand.error().token == at && addressing &&
         operand.error().problem == IntExpressionProblem::unresolved_identifier)
       return failure_at(operand.error().token, IntExpressionProblem::unsupported_address_operand);
     if (!operand) return operand;
@@ -1560,6 +1575,7 @@ private:
   u32 effects_ = 0;
   u32 frames_ = 0;
   u32 root_ = 0;
+  std::optional<u32> address_name_;
   std::optional<u32> discarded_root_;
   std::optional<VoidContext> void_context_;
 };
