@@ -71,8 +71,9 @@ The [standalone runner][#3502] discovers 1408 C23 cases under `tests/own/c23`
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1409 distinct fixtures to 103 clause entries. These include
-1407 standalone C cases and two multi-source directories,
+The inventory maps 1418 distinct fixtures to 105 clause entries. These include
+1407 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
+and two other multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
 the hosted library in clause 7 and is tracked separately below.
@@ -1426,6 +1427,36 @@ profiles, each run cold and resident. A failed build remains in the results.
 These runs count as 11 distinct fixtures in the inventory.
 
 [#4082]: https://github.com/yrashk/ycxx/issues/4082
+
+## Structure and callback workloads
+
+[Milestone 3](https://github.com/yrashk/ycxx/issues/4401) exercises an
+intrusive list, binary tree, open-addressed hash table, record ring buffer,
+tagged union evaluator, callback state machine, comparator sort and
+[two C providers with a C++ caller](../tests/own/c23/structures/mixed).
+The caller supplies a callback and checks the returned structure.
+Each program checks its own results and returns zero on success.
+The ninth inventory entry, `probe.c`, tests changes to the language and
+compatibility profile without changing the source. It is part of the mixed
+edit sequence. These inputs are separate from the standalone test counts.
+
+Run these commands on x86-64 Linux with the pinned GCC and Clang drivers
+configured as for the procedural workloads.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures.py build/bin/ycxx
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_edits.py build/bin/ycxx
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py build/bin/ycxx
+```
+
+The runners emit JSON lines and fail if any expected row fails. The first
+requires 48 executions across three profiles, cold and resident. The second
+requires 24 edit sequences with trace, worker-count, repair, watch and
+restoration checks. The mixed case also varies the record layout and
+callback signature. The third requires 32 peer runs, four larger record
+controls and 96 mixed ABI runs. Use `--peers-only` in place of the YCXX
+path to check just the 36 controls at `-O0` and `-O2`. A passing peer
+control provides no evidence of YCXX support.
 
 ## Atomic, initialization and advanced integer cases
 
