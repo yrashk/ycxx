@@ -63,10 +63,13 @@ six restorations, a private consumer header changes the expected successful
 exit from 0 to 43 and back. Each build checks the engine JSON trace and
 runs the short case. The driver records wall seconds per row, cumulative
 maximum RSS among finished child processes and the resident daemon's peak
-RSS from Linux procfs in KiB. These measurements include harness overhead
+RSS from Linux procfs in KiB. Separate warmup and memory rows check that
+the same daemon served the resident builds. Missing memory data fails the
+measurement while retaining the cross-decode rows. These measurements include harness overhead
 and do not isolate memory use by individual compiler phases.
 
 The third command separately measures cold stock preprocessing, syntax and
-object generation, 12 rows per stage across all three YCXX profiles including
+object generation. Preprocessing requires nonempty output and reports its
+byte count and SHA-256. There are 12 rows per stage across all three YCXX profiles including
 `miniz_zip.c` without the two exclusions. Other targets and the historical
 36-row per-stage comparison remain tracked in #3427.

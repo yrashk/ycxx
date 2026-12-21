@@ -96,14 +96,14 @@ def matrix(work, args, world):
             command = [exe, row['opt'], *flags]
             row['command'] = command
             result = subprocess.run(command, cwd=work, capture_output=True, timeout=90)
-            rc, err = result.returncode, result.stderr
+            rc, out, err = result.returncode, result.stdout, result.stderr
         else:
             env = world.cold if row['mode'] == 'cold' else world.daemon
             command = ['--target=' + TARGET, '-fcompat=' + row['profile'], *flags]
             if traced:
                 command.insert(0, '--trace-engine=json')
             row['command'] = command
-            rc, _, err = world.cxx(command, work, env, timeout=90)
+            rc, out, err = world.cxx(command, work, env, timeout=90)
         row['exit'] = rc
         if err:
             row['diagnostic'] = err[:1200].decode(errors='replace')
@@ -111,6 +111,10 @@ def matrix(work, args, world):
             trace([json.loads(line) for line in err.splitlines()], rc, row)
         if rc:
             raise ValueError('build failed')
+        if row['stage'] == 'stock-preprocess':
+            row.update(bytes=len(out), sha256=hashlib.sha256(out).hexdigest())
+            if not out.strip():
+                raise ValueError('empty preprocessing output')
         if output:
             row['sha256'] = digest(work / output)
 
@@ -154,14 +158,22 @@ def codecs(work, world, attempt, compile_one):
     for profile, mode, opt in peers + native:
         family = 'peer' if mode == 'peer' else 'native'
         fields = dict(profile=profile, mode=mode, opt=opt)
+        if mode == 'resident' and profile == PROFILES[0]:
+            def warmup(row):
+                nonlocal pid
+                (work / 'warmup.c').write_text('int main(void) { return 0; }\n')
+                compile_one(row, ['-std=c23', '-nostdinc', '-fsyntax-only', 'warmup.c'])
+                pid = row['pid'] = world.pid()
+                if pid is None:
+                    raise ValueError('no daemon after warmup')
+
+            attempt('daemon-warmup', warmup, **fields)
         objects = []
         for root in ROOTS:
             obj = root + '.o'
             command = ['-std=c23', *CODEC, '-c', 'src/' + root, '-o', obj]
             if attempt(family + '-object', lambda r: compile_one(r, command, obj), root=root, **fields):
                 objects.append(obj)
-        if mode == 'resident' and pid is None:
-            pid = world.pid()
         for lang in LANGS:
             name = '-'.join(filter(None, (profile, mode, opt, lang)))
             if mode == 'peer':
@@ -206,12 +218,19 @@ def codecs(work, world, attempt, compile_one):
                 attempt('edit', rebuild, expected=43, case='short', **fields)
                 programs[name] = attempt('restore', rebuild, expected=0, case='short', **fields)
 
-    if pid is not None:
-        world.same_daemon('Miniz codecs', pid)
-        if not failures:
+    if world:
+        def measure_daemon(row):
+            row['pid'] = pid
+            if pid is None or world.pid() != pid:
+                raise ValueError('daemon unavailable or changed during codec builds')
             status = Path(f'/proc/{pid}/status').read_text().splitlines()
-            peak = next(int(line.split()[1]) for line in status if line.startswith('VmHWM:'))
-            print(json.dumps(dict(daemon_peak_kib=peak)))
+            values, = [line.split() for line in status if line.startswith('VmHWM:')]
+            _, peak, unit = values
+            if unit != 'kB' or int(peak) <= 0:
+                raise ValueError('invalid VmHWM')
+            row['daemon_peak_kib'] = int(peak)
+
+        attempt('daemon-memory', measure_daemon)
 
     for producer, decoder in itertools.permutations(programs, 2):
         both_peers = producer in peer_names and decoder in peer_names
