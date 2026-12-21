@@ -371,8 +371,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §§6.2.1/7, 6.5.3.4, 6.6, 6.7.10/12. Scalars and array
   // elements see the completed declarator, including its type in sizeof.
   // Only the list context needs element-specific syntax diagnostics.
-  const auto file_scalar = [&](ast::QualType type, u32 first, u32 end, bool element)
+  const auto file_scalar = [&](ast::QualType type, ScalarInitializerRange range, bool element)
       -> std::expected<ast::ConstId, TranslationUnitError> {
+    if (range.empty_braces()) return static_scalar_zero(in, target, type);
+    const auto first = range.begin;
+    const auto end = range.end;
     if (end - first > ast::max_node_index / 8) return failure(first, unsupported_object_initializer);
     auto value = evaluate_scalar(type, first, end, file_scope);
     if (value) return *value;
@@ -466,17 +469,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         cursor = *selected;
       }
       const auto first = next;
-      if (kind(first) == l_square || kind(first) == period || kind(first) == l_brace)
+      if (kind(first) == l_square || kind(first) == period)
         return failure(first, unsupported_static_const_array_initializer);
-      next = initializer_end(tokens, first, r_brace);
-      if (first == next || (first + 1 == next && (kind(first) == plus || kind(first) == minus)))
-        return failure(next, expected_array_initializer_element);
+      const auto range = scalar_initializer_range(tokens, first);
+      if (!range) return failure(range.error(), unsupported_static_const_array_initializer);
+      next = range->next;
+      if (first == next || (range->begin + 1 == range->end &&
+                            (kind(range->begin) == plus || kind(range->begin) == minus)))
+        return failure(range->end, expected_array_initializer_element);
       const auto after = kind(next);
       if (after != comma && after != r_brace) return failure(next, expected_array_initializer_separator);
       if (count && cursor == count) return failure(first, excess_array_initializer_elements);
       if (!prepare_static_element(elements, cursor, count, remaining_table_bytes, bytes))
         return failure(index_at, dense_array_initializer_too_large);
-      const auto value = file_scalar(element, first, next, true);
+      const auto value = file_scalar(element, *range, true);
       if (!value) return std::unexpected(value.error());
       elements[cursor++] = *value;
       if (after == comma) ++next;
@@ -873,16 +879,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto value = static_array_list(declared, name_token, pos, declared.type, false);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
-        } else if (braced && kind(pos + 1) == r_brace) {
-          pos += 2;
-          if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
-          declared.initializer = FileScopeIntInitializer{name_token, static_scalar_zero(in, target, canonical)};
         } else {
           const auto range = scalar_initializer_range(tokens, initializer);
           if (!range) return failure(range.error(), unsupported_object_initializer);
           pos = range->next;
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
-          const auto value = file_scalar(canonical, range->begin, range->end, false);
+          const auto value = file_scalar(canonical, *range, false);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         }

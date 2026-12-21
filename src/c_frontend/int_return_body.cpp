@@ -373,8 +373,19 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     for (auto extent : extents | std::views::reverse) element = types.array(element, extent);
     return element;
   };
-  const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, u32 init, u32 pos)
+  const auto static_initializer = [&](ast::QualType type, ScalarInitializerRange range)
+      -> std::expected<ast::ConstId, IntReturnBodyError> {
+    if (range.empty_braces()) return static_scalar_zero(in, target, type);
+    return evaluate_static(type, range.begin, range.end);
+  };
+  const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, ScalarInitializerRange range)
       -> std::expected<Initializer, IntReturnBodyError> {
+    if (range.empty_braces()) {
+      const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
+      return Initializer{type, builder.add(ast::ValueInit{info}, 2), range.begin - 1};
+    }
+    const auto init = range.begin;
+    const auto pos = range.end;
     bool self = false;
     const auto read = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
       if (operand == name) {
@@ -583,7 +594,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // in elements.size() for arrays of unknown bound (N3096 §6.7.10).
       u32 next = 0;
       while (kind(pos) != r_brace) {
-        if (is_static && (nested || rows) && kind(pos) == l_square)
+        if ((nested || rows) && kind(pos) == l_square)
           return failure(unsupported_local_initializer, pos);
         const bool designated = !nested && !rows && kind(pos) == l_square;
         const auto index_at = pos + unsigned(designated);
@@ -608,27 +619,30 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           if (is_static) constants.push_back(value->constant);
           else elements.push_back({value->node, start - init});
           ++next;
-        } else if (is_static) {
-          if (!prepare_static_element(constants, next, count, statics->remaining_table_bytes, bytes))
-            return failure(dense_static_array_initializer_too_large, index_at);
-          pos = initializer_end(tokens, pos, r_square);
-          if (start == pos) return failure(unsupported_local_initializer, pos);
-          const auto value = evaluate_static(value_type, start, pos);
-          if (!value && ast::is_pointer(in, value_type)) return std::unexpected(value.error());
-          if (!value)
-            return std::unexpected(IntReturnBodyError{value.error().token, nonconstant_static_array_initializer,
-                                                       value.error().detail});
-          constants[next++] = *value;
         } else {
-          if (!fits(next + 1)) return failure(unsupported_local_declarator, pos);
-          pos = initializer_end(tokens, pos, r_square);
-          if (start == pos) return failure(unsupported_local_initializer, pos);
-          const auto value = automatic_initializer(local.name, value_type, start, pos);
-          if (!value) return std::unexpected(value.error());
-          // Check every clause before replacing the slot. C permits
-          // omitting the entire evaluation of an overridden initializer.
-          if (elements.size() <= next) elements.resize(next + 1);
-          elements[next++] = {value->node, start - init};
+          if (is_static) {
+            if (!prepare_static_element(constants, next, count, statics->remaining_table_bytes, bytes))
+              return failure(dense_static_array_initializer_too_large, index_at);
+          } else if (!fits(next + 1)) return failure(unsupported_local_declarator, pos);
+          const auto range = scalar_initializer_range(tokens, pos);
+          if (!range) return failure(unsupported_local_initializer, range.error());
+          if (start == range->next) return failure(unsupported_local_initializer, pos);
+          pos = range->next;
+          if (is_static) {
+            const auto value = static_initializer(value_type, *range);
+            if (!value && ast::is_pointer(in, value_type)) return std::unexpected(value.error());
+            if (!value)
+              return std::unexpected(IntReturnBodyError{value.error().token, nonconstant_static_array_initializer,
+                                                         value.error().detail});
+            constants[next++] = *value;
+          } else {
+            const auto value = automatic_initializer(local.name, value_type, *range);
+            if (!value) return std::unexpected(value.error());
+            // Check every clause before replacing the slot. C permits
+            // omitting the entire evaluation of an overridden initializer.
+            if (elements.size() <= next) elements.resize(next + 1);
+            elements[next++] = {value->node, value->at - init};
+          }
         }
         if (kind(pos) == r_brace) break;
         if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
@@ -647,22 +661,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(pos) == eof || kind(pos) == r_brace) return failure(expected_semicolon, pos);
     if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
     const u32 init = ++pos;
-    if (kind(pos) == l_brace && kind(pos + 1) == r_brace) {
-      // Empty initialization supplies arithmetic zero or a null pointer
-      // (N3096 §6.7.10/11, N3220 §6.7.11/11).
-      pos += 2;
-      if (is_static) return zero();
-      const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
-      return Initializer{type, builder.add(ast::ValueInit{info}, 2), init};
-    }
     const auto range = scalar_initializer_range(tokens, init);
     if (!range) return failure(unsupported_local_initializer, range.error());
-    if (range->begin == range->end) return failure(missing_local_initializer, init);
+    if (range->next == init) return failure(missing_local_initializer, init);
     pos = range->next;
     if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
 
     if (is_static) {
-      const auto constant = evaluate_static(type, range->begin, range->end);
+      const auto constant = static_initializer(type, *range);
       if (!constant) {
         const auto& error = constant.error();
         if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem)) {
@@ -676,7 +682,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{.type = type, .constant = *constant};
     }
 
-    return automatic_initializer(name, type, range->begin, range->end);
+    return automatic_initializer(name, type, *range);
   };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {

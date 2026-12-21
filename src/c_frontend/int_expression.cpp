@@ -55,7 +55,7 @@ std::expected<ScalarInitializerRange, ast::u32> scalar_initializer_range(
   const auto end = initializer_end(tokens, begin, r_brace);
   auto next = end;
   if (braced) {
-    if (begin == end) return std::unexpected(begin);
+    if (begin == end && kind(end) != r_brace) return std::unexpected(begin);
     if (kind(next) == comma) ++next;
     if (kind(next) != r_brace) return std::unexpected(next);
     ++next;

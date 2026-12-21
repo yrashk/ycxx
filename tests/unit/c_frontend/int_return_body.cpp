@@ -472,6 +472,42 @@ int main() {
     }
   }
 
+  // N3096 §6.7.10. Scalar braces neither introduce an array
+  // dimension nor change the position of a surviving expression.
+  {
+    constexpr std::string_view text =
+        "int f(void) { int n=3; int a[] = {[2]={n++,}, [0]={}, {9},}; "
+        "int *p[] = {{&n,}, {}}; return *p[0] + a[2]; }";
+    const auto input = pp::preprocess(text, "braced-elements.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto slots = in.seqs.elements(body->locals);
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      check(slots.size() == 3 && stmts.size() == 4, text);
+      if (slots.size() == 3 && stmts.size() == 4) {
+        const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+        const auto cells = in.ast.children(in.ast.get<ast::InitList>(init.id).elems);
+        const auto base = body_begin(input.region) + stmts[1].at + init.at;
+        check(cells.size() == 3 && in.ast.is<ast::ValueInit>(cells[0].id) && in.ast.width(cells[0].id) == 2 &&
+              in.ast.get<ast::ValueInit>(cells[0].id).info.type == int_type &&
+              input.region.site(base + cells[0].at).offset == text.find("{}") &&
+              in.ast.get<ast::Literal>(cells[1].id).value == ast::int_value(in, target, int_type, 9) &&
+              input.region.site(base + cells[1].at).offset == text.find('9') &&
+              in.ast.get<ast::Unary>(cells[2].id).op == ast::UnaryOp::post_inc &&
+              input.region.site(base + cells[2].at).offset == text.find("n++"), text);
+        const auto pointers = in.ast.get<ast::LocalVar>(slots[2].decl).init;
+        const auto entries = in.ast.children(in.ast.get<ast::InitList>(pointers.id).elems);
+        const auto pointer = ast::pointer_to(in, int_type);
+        check(entries.size() == 2 && in.ast.get<ast::Unary>(entries[0].id).op == ast::UnaryOp::address_of &&
+              in.ast.get<ast::Unary>(entries[0].id).info.type == pointer &&
+              in.ast.get<ast::ValueInit>(entries[1].id).info.type == pointer, text);
+      }
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body), text);
+    }
+  }
+
   // N3096 and N3220 §6.2.1: the parameter and earlier locals remain in scope
   // as the block grows. Each pair of declarations reads the same earlier slot.
   auto check_many_locals = [&] {
