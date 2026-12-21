@@ -1496,6 +1496,64 @@ void first_block_extern(const ast::Target& target, ast::Compatibility mode) {
         "compatible file declarations restore both unresolved references without supplying storage");
   install(warm, reader);
   check(external && inspect(warm, false) == external, "removing the file declarations preserves both references");
+
+  // N3096 §§6.2.1, 6.2.2, 6.2.7, 6.7.6.2 and 6.9.2 (#4389).
+  // A visible static supplies internal linkage. Otherwise the block
+  // introduces the external array that the later file declaration defines.
+  const std::string read_cells =
+      "int read_cells(void) {\n#include \"cells.h\"\nreturn cells[1] + sizeof cells;\n}\n";
+  const std::string definition = "int cells[2] = {11, 34};\n";
+  const auto header = pp::path_id("/c23-block-extern/cells.h");
+  for (const bool internal : {false, true}) {
+    const auto root = internal ? "static " + definition + read_cells : read_cells + definition;
+    install(warm, root);
+    pl::Session baseline;
+    install(baseline, root);
+    const auto array = [&](pl::Session& session, std::string text) -> std::optional<obj::object> {
+      session.db().set<pp::FileContent>(header, std::move(text));
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      const auto& object = session.get<pl::Tu>({tu}).object;
+      auto& in = session.interners();
+      if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 1 || !object ||
+          !in.seqs.elements(unit.functions.front().body.locals).empty()) return std::nullopt;
+      const auto entity = std::ranges::find(unit.entities, std::string_view("cells"), &pl::Entity::name);
+      const auto expected = ast::array_of(in, target, ast::builtin(in, ast::Builtin::int_),
+                                          ast::int_value(in, target, target.size_type, 2));
+      if (entity == unit.entities.end() || entity->id != unit.variables.front().entity ||
+          entity->linkage != (internal ? ast::Linkage::internal : ast::Linkage::external) ||
+          in.canonical(entity->type) != expected) return std::nullopt;
+      const auto name = target.object_format == ast::ObjectFormat::elf ? "cells" : "_cells";
+      const auto sym = std::ranges::find(object->symbols, std::string_view(name), &obj::symbol::name_view);
+      if (sym == object->symbols.end() || !sym->defined() ||
+          sym->bind != (internal ? obj::binding::local : obj::binding::global)) return std::nullopt;
+      return object;
+    };
+    constexpr auto fixed = "extern int cells[2];\n";
+    const auto first = array(warm, fixed);
+    check(first && first == array(baseline, fixed), "one linked array supplies the block use in both declaration orders");
+    if (internal)
+      check(first && array(warm, "extern int cells[];\n") == first,
+            "the omitted bound inherits the visible complete type even for sizeof");
+    check(first && array(warm, "typedef int Pair[2]; extern Pair cells;\n") == first,
+          "a block typedef preserves the bound, linkage and native reference");
+    warm.db().set<pp::FileContent>(header, std::string{"extern int cells[3];\n"});
+    const auto& bad = warm.get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 &&
+          bad.messages.front().where.ends_with(internal ? "cells.h:1:12" : "read.c:5:5") &&
+          !warm.get<pl::Tu>({tu}).object, "a conflicting extent diagnoses the later name and drops stale output");
+    check(first && array(warm, fixed) == first, "restoring the block declaration repairs the native array access");
+    if (!internal && first && &target == &ast::x86_64_linux) {
+      constexpr pl::TuId peer{1};
+      auto cpp = config;
+      cpp.standard = ycxx::lex::SourceStandard::cxx26;
+      warm.set_source(peer, "/c23-block-extern/observer.cpp",
+                      "extern \"C\" { extern int cells[2]; int read_cells(); }\n"
+                      "int main() { cells[1] = 7; return read_cells() != 15; }\n", "observer.o", {}, cpp);
+      const auto& observer = warm.get<pl::Tu>({peer}).object;
+      check(observer && pl::link_executable(std::array{*first, *observer}, "block-array").has_value(),
+            "a C++ caller links the later definition and the reader that first declared it");
+    }
+  }
 }
 
 void ordinary_namespace_conflicts() {

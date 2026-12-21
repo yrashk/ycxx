@@ -365,7 +365,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto declare_extern = [&](ast::NameId name, ast::QualType type, u32 token) -> std::optional<ast::DeclRef> {
     if (functions.lookup(name)) return std::nullopt;
     if (!linked_object(name)) block_only.insert(name);
-    const auto& object = declare_object(name, type, ast::Linkage::external, token);
+    auto& object = declare_object(name, type, ast::Linkage::external, token);
+    if (object.first_token == token && types.is_array(type)) object.first_bound = token;
     return ast::DeclRef{{in.canonical(object.type), ast::ValueCategory::lvalue, 0}, object.entity};
   };
   const auto register_entity = [&](sema::EntityRec record) {
@@ -1029,6 +1030,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(pos, unsupported_declarator);
         }
         if (!array_alias && kind(pos + 1) == r_square) {
+          // A hidden block declaration constrains compatibility, but
+          // cannot supply a visible file-scope extent (N3096 §6.2.7/4).
+          if (block_only.contains(name)) return failure(pos, unsupported_declarator);
           const auto open = pos;
           pos += 2;
           auto inner = element;

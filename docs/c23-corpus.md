@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1388 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 666 rejection and 644 execution) and 202
+The [standalone runner][#3502] discovers 1397 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 670 rejection and 649 execution) and 204
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1386 distinct fixtures to 102 clause entries. These include
-1384 standalone C cases and two multi-source directories,
+The inventory maps 1395 distinct fixtures to 102 clause entries. These include
+1393 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -449,6 +449,17 @@ C++ controls use namespace scope to check a later definition and an
 early use (N3096 §§6.2.1–2, 6.2.7, 6.7, 6.7.1, 6.7.10 and 6.9.2,
 N3220 §§6.2.1–2, 6.2.7, 6.7.1–2, 6.7.11 and 6.9.3, C++ [basic.link],
 [basic.scope] and [dcl.link]).
+
+The [block extern arrays](../tests/own/c23/block-array) check fixed
+bounds, a bound inherited from a complete declaration, array synonyms,
+const elements and a later file definition. A C++ observer checks shared
+storage and independent internal storage. Rejections cover conflicting
+bounds in one block, an expired name, a const write and a block initializer.
+C++ controls use namespace scope to check internal linkage and conflicting
+bounds (N3096 §§6.2.1–2, 6.2.7, 6.5.3.4, 6.5.16, 6.7, 6.7.3, 6.7.6.2,
+6.7.8, 6.7.10 and 6.9.2, N3220 §§6.2.1–2, 6.2.7, 6.5.4.4, 6.5.17.1,
+6.7.1, 6.7.4.1, 6.7.7.3, 6.7.9, 6.7.11 and 6.9.3, C++ [basic.link],
+[dcl.array] and [dcl.link]).
 
 The [block-scope extern fixtures](../tests/own/c23/block-extern) check
 that each declarator inherits linkage from its visible file declaration.

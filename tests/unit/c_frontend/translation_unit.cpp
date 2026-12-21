@@ -2528,6 +2528,65 @@ void block_extern_objects() {
                  fn.definition->static_locals.empty();
         }), only);
 
+  // N3096 §§6.2.1–2, 6.2.7, 6.7.6.2 and 6.9.2. Array declarations
+  // share the linked entity but introduce no local storage.
+  constexpr std::string_view arrays =
+      "typedef int Pair[2]; static int hidden[2]; "
+      "int *first(void) { extern int hidden[1+1]; extern int hidden[]; return hidden; } "
+      "int *second(void) { extern int later[2]; return later; } "
+      "int *third(void) { extern Pair later; return later; } "
+      "int later[2] = {3,4}; "
+      "unsigned long bytes(void) { extern int later[]; return sizeof later; }";
+  const auto array_input = pp::preprocess(arrays, file);
+  const auto linked = analyze(array_input.region);
+  check(array_input.diags.empty() && linked && linked->objects.size() == 2 && linked->functions.size() == 4, arrays);
+  if (linked && linked->objects.size() == 2 && linked->functions.size() == 4) {
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pair = ast::array_of(in, target, integer, ast::int_value(in, target, target.size_type, 2));
+    const auto& hidden = linked->objects[0];
+    const auto& later = linked->objects[1];
+    check(hidden.type == pair && hidden.linkage == ast::Linkage::internal &&
+          hidden.first_tentative == hidden.first_token && later.type == pair &&
+          later.linkage == ast::Linkage::external && later.entity != hidden.entity &&
+          later.first_bound == later.first_token && !later.first_tentative && later.initializer &&
+          array_input.region.site(later.first_token).offset == arrays.find("later[2]") &&
+          array_input.region.site(later.initializer->definition_token).offset == arrays.find("later[2] ="), arrays);
+    for (unsigned i = 0; i < linked->functions.size(); ++i) {
+      const auto& fn = linked->functions[i].definition;
+      check(fn && in.seqs.elements(fn->body.locals).empty() && fn->static_locals.empty(), arrays);
+      if (!fn) continue;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn->body.tree).stmts);
+      check(!stmts.empty() && in.ast.is<ast::DeclStmt>(stmts.front().id) &&
+            in.ast.children(in.ast.get<ast::DeclStmt>(stmts.front().id).decls).empty(), arrays);
+      const auto id = returned_expression(in, *fn);
+      if (i == 3) {
+        check(in.ast.is<ast::Literal>(id) &&
+              in.ast.get<ast::Literal>(id).value == ast::int_value(in, target, target.size_type, 8), arrays);
+        continue;
+      }
+      const auto decay = in.ast.get<ast::ImplicitConversion>(id);
+      const auto ref = in.ast.get<ast::DeclRef>(decay.operand.id);
+      check(decay.conversion == ast::ConversionKind::array_to_pointer &&
+            decay.info.type == ast::pointer_to(in, integer) && in.canonical(ref.info.type) == pair &&
+            ref.entity == (i == 0 ? hidden.entity : later.entity), arrays);
+    }
+  }
+
+  constexpr std::string_view rows =
+      "int m[3][2]; unsigned long probe(void) { "
+      "extern int m[][2]; extern int imported[4097]; return sizeof m; }";
+  const auto row_input = pp::preprocess(rows, file);
+  const auto matrix = analyze(row_input.region);
+  check(row_input.diags.empty() && matrix && matrix->objects.size() == 2 &&
+        !matrix->objects[1].first_tentative && !matrix->objects[1].initializer &&
+        matrix->functions.size() == 1 && matrix->functions.front().definition, rows);
+  if (matrix && matrix->functions.size() == 1 && matrix->functions.front().definition) {
+    const auto& fn = *matrix->functions.front().definition;
+    const auto size = returned_expression(in, fn);
+    check(in.seqs.elements(fn.body.locals).empty() && in.ast.is<ast::Literal>(size) &&
+          in.ast.get<ast::Literal>(size).value == ast::int_value(in, target, target.size_type, 24), rows);
+  }
+
   using enum c23::IntReturnBodyProblem;
   const auto reject = [&](std::string_view code, std::string_view marker, auto reason) {
     const auto tokens = pp::preprocess(code, file);
@@ -2541,6 +2600,15 @@ void block_extern_objects() {
                           "int x; void f(void) { extern int x; int x; }",
                           "int x; void f(void) { extern int x; typedef int x; }"})
     reject(code, "x;", duplicate_local_name);
+  reject("void f(void) { extern int a[2]; extern int a[3]; }", "a[3]", unsupported_local_declarator);
+  reject("int a[2]; void f(void) { extern const int a[2]; }", "a[2]", unsupported_local_declarator);
+  reject("typedef int Pair[2]; int a[3]; void f(void) { extern Pair a; }", "a;", unsupported_local_declarator);
+  reject("void f(void) { extern int a[2] = {1}; }", "=", unsupported_local_declarator);
+  reject("void f(void) { extern int a[0]; }", "0]", unsupported_local_declarator);
+  reject("void f(int n) { extern int a[n]; }", "n]", unsupported_local_declarator);
+  reject("int f(void) { { extern int a[2]; } return a[0]; }", "a[0]", c23::IntExpressionProblem::unresolved_identifier);
+  reject("void f(void) { extern int a[]; }", "[]", unsupported_local_declarator);
+  reject("void f(void) { extern int a[2]; } void g(void) { extern int a[]; }", "[]", unsupported_local_declarator);
   reject("typedef int (*View)[2]; View p; void f(void) { extern int (*p)[3]; }", "p)[3]", unsupported_local_declarator);
   reject("typedef int Row[2]; Row *p; void f(void) { extern const int (*p)[2]; }", "p)[2]", unsupported_local_declarator);
   reject("int x; void f(void) { extern int x = 1; }", "=", unsupported_local_declarator);
@@ -9835,8 +9903,13 @@ int main() {
       "static long value; extern unsigned long value;", "value", 12, [](auto problem) {
     return problem == c23::TranslationUnitProblem::incompatible_object_type;
   });
+  // A block-only declaration cannot supply a visible bound at file scope.
+  reject.operator()<c23::TranslationUnitProblem>("void f(void) { extern int a[2]; } int a[];", "[", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_declarator;
+  }, 16);
   for (const std::string_view text : {"int *value; extern const int *value;",
                                       "void f(void) { extern int *value; } const int *value;",
+                                      "void f(void) { extern int value[2]; } int value[3];",
                                       "int *const value; extern int *value;",
                                       "int **value; extern int *const *value;",
                                       "typedef int *P; P value; void *value;",
