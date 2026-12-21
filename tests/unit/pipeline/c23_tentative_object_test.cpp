@@ -2023,6 +2023,22 @@ void member_typedef_edits(const ast::Target& target) {
   check(warm.get<Probe>(tu) == Probe::Value{16, 8, 0, 8}, "the pointer and array keep their distinct placements");
 }
 
+// #3530. Ask for the outer layout first in a fresh session. Each
+// enclosing record adds a byte and three bytes of tail padding.
+void record_layout_depth_limit(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  std::string chain = "struct R1 { int value; };\n";
+  for (unsigned i = 2; i <= 64; ++i)
+    chain += std::format("struct R{} {{ struct R{} child; char tail; }};\n", i, i - 1);
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  pl::Session fresh;
+  fresh.set_source(tu, "deep.c", std::move(chain), "deep.o", {}, config);
+  check(fresh.get<Probe>(tu) == Probe::Value{256, 4, 0, 252},
+        "the cold outer layout includes all 64 levels of the by-value chain");
+}
+
 // N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3 (#3530). Adapt ef8cdc7a9
 // to two kinds of header changes: layout alone and nominal type alone.
 void nested_record_edits(const ast::Target& target) {
@@ -5293,6 +5309,7 @@ int main() {
     named_record_edits(*target);
     pointer_member_edits(*target);
     member_typedef_edits(*target);
+    record_layout_depth_limit(*target);
     nested_record_edits(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
       nested_tag_mismatch(*target, mode);
