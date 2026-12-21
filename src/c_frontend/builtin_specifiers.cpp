@@ -52,9 +52,10 @@ ast::u32 pointer_depth(const ast::Interners& in, ast::QualType type) {
 }
 
 bool pointer_declarator(ast::Interners& in, ast::QualType& type,
-                        std::span<const lex::Tok> tokens, ast::u32& pos) {
+                        std::span<const lex::Tok> tokens, ast::u32& pos,
+                        RowPointers rows) {
   if (pos >= tokens.size() || tokens[pos].kind != Tk::star) return true;
-  if (ast::is_array(in, type)) return false;
+  if (rows == RowPointers::reject && ast::is_array(in, type)) return false;
   auto depth = pointer_depth(in, type);
   do {
     if (depth >= max_pointer_depth) return false;
@@ -74,7 +75,8 @@ bool pointer_declarator(ast::Interners& in, ast::QualType& type,
 }
 
 std::optional<ast::u32> object_name(ast::Interners& in, ast::QualType& type,
-                                     std::span<const lex::Tok> tokens, ast::u32& pos) {
+                                     std::span<const lex::Tok> tokens, ast::u32& pos,
+                                     RowPointers rows) {
   // N3096 §6.7.6/6. Parentheses around an identifier or a pointer
   // declarator do not create a type. Consume them without recursion.
   const auto kind = [&](ast::u32 at) { return at < tokens.size() ? tokens[at].kind : Tk::eof; };
@@ -85,7 +87,7 @@ std::optional<ast::u32> object_name(ast::Interners& in, ast::QualType& type,
   while (kind(next) == Tk::l_paren) {
     ++groups;
     ++next;
-    if (!pointer_declarator(in, type, tokens, next)) return std::nullopt;
+    if (!pointer_declarator(in, type, tokens, next, rows)) return std::nullopt;
   }
   if (kind(next) != Tk::identifier) return std::nullopt;
   const auto name = next++;
@@ -93,7 +95,8 @@ std::optional<ast::u32> object_name(ast::Interners& in, ast::QualType& type,
     if (kind(next++) != Tk::r_paren) return std::nullopt;
   // Never flatten (*p)[n] into *p[n], or (*f)() into a function.
   // A suffix on a bare grouped name, (a)[n], still declares an array.
-  if (kind(next) == Tk::l_paren || (kind(next) == Tk::l_square && type != outer)) return std::nullopt;
+  if (kind(next) == Tk::l_paren ||
+      (kind(next) == Tk::l_square && type != outer && rows == RowPointers::reject)) return std::nullopt;
   pos = next - 1;
   return name;
 }

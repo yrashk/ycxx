@@ -327,6 +327,29 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!size) return failure(unsupported_local_declarator, at);
     return *size;
   };
+  // N3096 §§6.2.1/7, 6.7.6.2. Check dimensions in source order
+  // before binding the name, then form array types from the inside out.
+  // Only materialized arrays draw on the automatic element budget.
+  const auto fixed_rows = [&](ast::QualType element, u32& pos, ast::u64 bytes, u32 rank,
+                              u32* materialized = nullptr) -> std::expected<ast::QualType, IntReturnBodyError> {
+    std::vector<ast::u64> extents;
+    while (kind(pos) == l_square) {
+      if (rank++ >= max_fixed_array_rank) return failure(unsupported_local_declarator, pos);
+      const auto at = ++pos;
+      const auto size = block_extent(pos, bytes);
+      if (!size) return std::unexpected(size.error());
+      if (materialized) {
+        if (*size > remaining_elements / *materialized) return failure(unsupported_local_declarator, at);
+        *materialized *= u32(*size);
+      }
+      bytes *= *size;
+      extents.push_back(*size);
+      ++pos;
+    }
+    sema::Types types(in, target);
+    for (auto extent : extents | std::views::reverse) element = types.array(element, extent);
+    return element;
+  };
   const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, u32 init, u32 pos)
       -> std::expected<Initializer, IntReturnBodyError> {
     bool self = false;
@@ -409,28 +432,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     u32 count = u32(fixed_extent.value_or(0));
     if (!alias_bound) ++pos;
-    // N3096 §§6.2.1/7, 6.7.6.2. Read dimensions in source order
-    // before binding the name. Form array types from the inside out.
-    // The scalar budget covers uninitialized storage too. A separate
-    // rank limit bounds recursion and edges even for extents of one.
     auto array_element = element;
     u32 scalar_count = count;
     if (kind(pos) == l_square) {
       if (!count || is_static || !admitted_integer_object(in, element))
         return failure(unsupported_local_declarator, pos);
-      std::vector<u32> extents;
-      while (kind(pos) == l_square) {
-        if (extents.size() == max_fixed_array_rank - 1) return failure(unsupported_local_declarator, pos);
-        const auto at = ++pos;
-        const auto size = block_extent(pos, bytes * scalar_count);
-        if (!size) return std::unexpected(size.error());
-        if (*size > remaining_elements / scalar_count)
-          return failure(unsupported_local_declarator, at);
-        scalar_count *= u32(*size);
-        extents.push_back(u32(*size));
-        ++pos;
-      }
-      for (auto extent : extents | std::views::reverse) array_element = types.array(array_element, extent);
+      const auto rows = fixed_rows(element, pos, bytes * count, 1, &scalar_count);
+      if (!rows) return std::unexpected(rows.error());
+      array_element = *rows;
     }
     // The bound sees any outer typedef until the declarator ends.
     slots.insert_or_assign(local.name, Binding{name_token, index});
@@ -666,9 +675,33 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       auto type = in.canonical(**resolved);
       const auto declarator = pos;
       const auto base = type;
-      if (!pointer_declarator(in, type, tokens, pos)) return failure(unsupported_local_declarator, pos);
-      const auto site = object_name(in, type, tokens, pos);
+      const auto rows = storage == kw_extern ? RowPointers::reject : RowPointers::bind;
+      if (!pointer_declarator(in, type, tokens, pos, rows)) return failure(unsupported_local_declarator, pos);
+      const auto outer = type;
+      const auto site = object_name(in, type, tokens, pos, rows);
       if (!site) return failure(unsupported_local_declarator, pos);
+      if (type != outer && kind(pos + 1) == l_square) {
+        // N3096 §§6.7.6.1–2. In (*p)[n] only the grouped stars
+        // wrap the completed row. In *p[n] the array owns pointer slots.
+        sema::Types types(in, target);
+        if (!admitted_integer_object(in, types.innermost_array_element(outer)))
+          return failure(unsupported_local_declarator, pos + 1);
+        const auto layout = types.fixed_scalar_placement(outer);
+        if (!layout) return failure(unsupported_local_declarator, pos + 1);
+        u32 rank = 0;
+        for (auto r = types.rec(outer); r.kind == sema::TypeKind::array; r = types.rec(r.inner)) ++rank;
+        auto suffix = pos + 1;
+        const auto row = fixed_rows(outer, suffix, layout->size, rank);
+        if (!row) return std::unexpected(row.error());
+        pos = suffix - 1;
+        std::vector<ast::Cv> layers;
+        while (ast::is_pointer(in, type)) {
+          layers.push_back(ast::cv_of(type));
+          type = ast::pointee_of(in, type);
+        }
+        type = *row;
+        for (auto cv : layers | std::views::reverse) type = ast::with_cv(ast::pointer_to(in, type), cv);
+      }
       const bool pointer = admitted_call_pointer(in, type);
       if (type != base && !pointer) return failure(unsupported_local_declarator, declarator);
       const auto name_token = *site;

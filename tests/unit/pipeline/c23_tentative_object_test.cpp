@@ -1116,7 +1116,7 @@ void grouped_object_edits(const ast::Target& target, ast::Compatibility mode, bo
     const auto& bad = warm.get<pl::TuFront>(tu);
     check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().source &&
           bad.messages.front().source->file == header && bad.messages.front().source->first.line == 2 &&
-          !warm.get<pl::Tu>({tu}).object, "reject a pointer-to-array or unclosed group on the edited line");
+          !warm.get<pl::Tu>({tu}).object, "reject an array list for a pointer or an unclosed group on the edited line");
   }
   check(first && inspect(warm, grouped) == first, "repair restores the grouped declarations and object");
 
@@ -2785,12 +2785,13 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   constexpr auto mutable_rows =
       "unsigned long score(unsigned row) {\n#include \"rows.h\"\n"
       "  return matrix[row][1] + matrix[0][1] + sizeof matrix + sizeof matrix[0];\n}\n";
-  const auto setup = [&](pl::Session& session, const char* body) {
+  const auto setup = [&](pl::Session& session, const char* body, bool cpp = false) {
     pp::Config config;
-    config.standard = ycxx::lex::SourceStandard::c23;
+    config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
     config.target = &target;
     config.compatibility = mode;
-    session.set_source(tu, "/c23-matrix/read.c", body, "read.o", {}, config);
+    session.set_source(tu, cpp ? "/c23-matrix/read.cpp" : "/c23-matrix/read.c",
+                       cpp ? std::string("extern \"C\" ") + body : body, "read.o", {}, config);
   };
   const auto edit = [&](pl::Session& session, std::string text) {
     session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
@@ -2886,6 +2887,53 @@ void matrix_edits(const ast::Target& target, ast::Compatibility mode) {
   check(loss.has_errors() && !loss.messages.empty() && loss.messages.front().where.ends_with("read.c:4:17") &&
         !warm.get<pl::Tu>({tu}).object, "dropping const in the header invalidates the matrix argument at the call");
   check(original && qualified(warm) == original, "restoring the qualified row parameter recovers native output");
+
+  // N3096 §§6.3.2.1, 6.5.2.1, 6.5.6 and 6.7.6.1–2 (#4327).
+  // Compare L1 element types, since local initialization policy differs by language.
+  constexpr auto indirect =
+      "int score(unsigned r, unsigned c) {\n#include \"rows.h\"\n"
+      "  return q[r][c] + sizeof *q;\n}\n";
+  const auto declarations = [](unsigned width, unsigned stride) {
+    return std::format("int m[2][{}] = {{{{11}}, {{22, 33}}}}, (*q)[{}] = m;\n", width, stride);
+  };
+  const auto through_pointer = [&](pl::Session& session, unsigned width) -> std::optional<ycxx::obj::object> {
+    edit(session, declarations(width, width));
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return std::nullopt;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto row = ast::array_of(in, target, integer, ast::int_value(in, target, target.size_type, width));
+    const auto matrix = ast::array_of(in, target, row, ast::int_value(in, target, target.size_type, 2));
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 4 || slots[2].type != matrix || slots[3].type != ast::pointer_to(in, row))
+      return std::nullopt;
+    const auto& result = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!result.body || !ycxx::ir::verify(*result.body)) return std::nullopt;
+    const auto& graph = *result.body;
+    std::vector<ast::QualType> strides;
+    for (const auto node : graph.nodes_of(ycxx::ir::BlockId{0}))
+      if (graph.node(node).op == ycxx::ir::Op::ptr_add)
+        strides.push_back(static_cast<ast::QualType>(graph.imms_of(node).front()));
+    if (strides.size() < 2 || strides[strides.size() - 2] != row || strides.back() != integer) return std::nullopt;
+    return session.get<pl::Tu>({tu}).object;
+  };
+  pl::Session cpp, baseline;
+  setup(warm, indirect);
+  setup(cpp, indirect, true);
+  setup(baseline, indirect);
+  const auto narrow = through_pointer(warm, 3);
+  check(narrow && through_pointer(cpp, 3), "C and C++ index a complete row before stepping by a single int");
+  const auto wide = through_pointer(warm, 4);
+  check(narrow && wide && narrow != wide && wide == through_pointer(baseline, 4),
+        "a header-only width edit updates the row pointer, stride and native object as in a cold build");
+  const auto mismatch = declarations(4, 3);
+  edit(warm, mismatch);
+  const auto& wrong = warm.get<pl::TuFront>(tu);
+  check(wrong.has_errors() && !wrong.messages.empty() &&
+        wrong.messages.front().where.ends_with(std::format("rows.h:1:{}", mismatch.rfind('m') + 1)) &&
+        !warm.get<pl::Tu>({tu}).object, "a pointer to a shorter row rejects the matrix at its initializer");
+  check(narrow && through_pointer(warm, 3) == narrow, "restoring both bounds recovers the original pointer access");
 }
 
 // N3096 §§6.8.4.1, 6.8.6.4 and 6.9.1p12 (#4295). YCXX currently

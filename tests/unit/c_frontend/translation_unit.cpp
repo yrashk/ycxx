@@ -2234,7 +2234,7 @@ void grouped_object_declarators() {
     check(bad.diags.empty() && error && *error == reason &&
           bad.region.site(result.error().at.offset).offset == std::string_view(source).find('('), source);
   }
-  for (const std::string_view source : {"void f(void) { int ((broken); }", "void f(void) { int (*ptr)[2]; }",
+  for (const std::string_view source : {"void f(void) { int ((broken); }", "void f(void) { int (*ptr[2]); }",
                                         "void f(void) { int (items[2]); }", "void f(void) { typedef int (*Fn)(int); }"}) {
     const auto bad = pp::preprocess(source, file);
     const auto result = analyze(bad.region);
@@ -4475,6 +4475,105 @@ void fixed_array_addresses() {
   }
 }
 
+// N3096 §§6.5.2.1, 6.7.6.1–2 and 6.7.8. In (*p)[2] the pointer
+// designates the entire row, including when its type is named by a typedef.
+void local_row_pointers() {
+  constexpr auto file = "/c23-unit/row-pointer.c";
+  constexpr ast::ItemId item{1};
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef int Row[2]; int f(int i) { int a[2] = {1, 2}, (*p)[2] = &a; "
+      "typedef int (*Handle)[1 + 1]; Handle h = p; Row *q = h; int (**link)[2] = &p; "
+      "int m[3][2] = {}; int (*whole)[3][2] = &m; "
+      "const int (*const view)[2] = m; return view[i][1]; }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  const auto integer = ast::builtin(in, ast::Builtin::int_);
+  const auto leaf = ast::with_cv(integer, ast::Cv::const_);
+  const auto array = [&](ast::QualType element, unsigned count) {
+    return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
+  };
+  const auto row = array(integer, 2);
+  const auto pointer = ast::pointer_to(in, row);
+  const auto matrix = array(row, 3);
+  const auto frozen = array(leaf, 2);
+  const auto view = ast::pointer_to(in, frozen);
+  check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
+  if (unit && unit->functions.size() == 1 && unit->functions.front().definition) {
+    const auto& fn = *unit->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const std::array expected{integer, row, pointer, pointer, pointer, ast::pointer_to(in, pointer),
+                              matrix, ast::pointer_to(in, matrix), ast::with_cv(view, ast::Cv::const_)};
+    check(slots.size() == expected.size(), text);
+    if (slots.size() == expected.size()) {
+      for (unsigned i = 0; i < slots.size(); ++i) check(in.canonical(slots[i].type) == expected[i], text);
+      const auto init = in.ast.get<ast::LocalVar>(slots[2].decl).init;
+      const auto address = in.ast.get<ast::Unary>(init.id);
+      check(address.op == ast::UnaryOp::address_of && address.info.type == pointer &&
+            in.ast.get<ast::LocalRef>(address.operand.id).local == 1, text);
+      const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, fn));
+      const auto cell = in.ast.get<ast::Unary>(read.operand.id);
+      const auto column = in.ast.get<ast::Binary>(cell.operand.id);
+      const auto decay = in.ast.get<ast::ImplicitConversion>(column.lhs.id);
+      const auto selected = in.ast.get<ast::Unary>(decay.operand.id);
+      const auto advance = in.ast.get<ast::Binary>(selected.operand.id);
+      const auto load = in.ast.get<ast::ImplicitConversion>(advance.lhs.id);
+      check(load.conversion == ast::ConversionKind::lvalue_to_rvalue && load.info.type == view &&
+            in.ast.get<ast::LocalRef>(load.operand.id).local == 8 &&
+            advance.op == ast::BinaryOp::add && advance.info.type == view && selected.info.type == frozen &&
+            decay.conversion == ast::ConversionKind::array_to_pointer && decay.info.type == ast::pointer_to(in, leaf) &&
+            column.info.type == decay.info.type && cell.info.type == leaf && read.info.type == integer, text);
+    }
+  }
+  constexpr std::string_view size =
+      "unsigned long f(void) { typedef int Row[2]; static Row *p; static int (*q)[2]; return sizeof *p; }";
+  const auto tokens = pp::preprocess(size, file);
+  const auto parsed = analyze(tokens.region);
+  check(tokens.diags.empty() && parsed && parsed->functions.size() == 1 && parsed->functions.front().definition, size);
+  if (parsed && parsed->functions.size() == 1 && parsed->functions.front().definition) {
+    const auto& fn = *parsed->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 2 && fn.static_locals.size() == 2 && in.canonical(slots[0].type) == pointer &&
+          slots[1].type == pointer && in.ast.get<ast::Literal>(returned_expression(in, fn)).value ==
+              ast::int_value(in, target, target.size_type, 8), size);
+  }
+
+  using enum c23::IntReturnBodyProblem;
+  const auto reject = [&](std::string_view code, std::string_view marker, auto reason) {
+    const auto bad = pp::preprocess(code, file);
+    const auto result = analyze(bad.region);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(bad.diags.empty() && error && has_return_problem(*error, reason) && result.error().at.item == item &&
+          bad.region.site(result.error().at.offset).offset == code.rfind(marker), code);
+  };
+  reject("void f(void) { int a[2], (*p)[3] = &a; }", "&a", unsupported_local_initializer);
+  reject("void f(void) { const int a[2] = {}; int (*p)[2] = &a; }", "&a", unsupported_local_initializer);
+  reject("int f(void) { const int (*p)[2] = 0; return p[0][1] = 3; }", "=",
+         c23::IntExpressionProblem::invalid_assignment_target);
+  reject("void f(void) { int (*const p)[2] = 0; p = 0; }", "p =", unsupported_while_assignment_target);
+  reject("void f(void) { int (*p)[]; }", "]", unsupported_local_declarator);
+  reject("void f(int n) { int (*p)[n]; }", "n]", unsupported_local_declarator);
+  reject("void f(void) { typedef int (*P)[2][3 - 3]; }", "3 -", unsupported_local_declarator);
+  reject("void f(void) { int (*p)[-1]; }", "-", unsupported_local_declarator);
+  std::string rank;
+  for (unsigned i = 0; i < 32; ++i) rank += "[1]";
+  const auto stars = std::string(128, '*');
+  const auto limit = "void f(void) { int (*ptr)[2]; int (*large)[4097]; int (" + stars + "p)" + rank + "; }";
+  const auto valid = pp::preprocess(limit, file);
+  check(valid.diags.empty() && analyze(valid.region), limit);
+  const auto via_alias = "void f(void) { typedef int (*P)" + rank + "; P " + stars.substr(1) + "p; }";
+  const auto alias = pp::preprocess(via_alias, file);
+  check(alias.diags.empty() && analyze(alias.region), via_alias);
+  reject("void f(void) { typedef int (*P)[2]; P " + stars + "p; }", "*p", unsupported_local_declarator);
+  reject("void f(void) { int (*p)" + rank + "[1]; }", "[1]", unsupported_local_declarator);
+  reject("void f(void) { int (" + stars + "*p)[2]; }", "(*", unsupported_local_declarator);
+}
+
 // N3096 §§6.3.2.1, 6.5.2.1, 6.5.3.4, 6.7.6.2 and 6.7.10.
 // Each subscript decays just its own array and designates one element.
 void automatic_matrix_objects() {
@@ -4854,8 +4953,6 @@ void automatic_array_aliases() {
   reject("typedef int Huge[4097]; void f(void) { Huge a; }", "a;", unsupported_local_declarator);
   reject("typedef int Half[2048]; void f(void) { int a[1]; Half b, c = {}; }", "c =", unsupported_local_declarator);
   reject("typedef int Row[2]; void f(void) { Row a[3]; }", "[", unsupported_local_declarator);
-  reject("typedef int Row[2]; void f(void) { Row *p; }", "*", unsupported_local_declarator);
-  reject("typedef int Row[2]; void f(void) { static Row *p; }", "*", unsupported_local_declarator);
   reject("typedef int Row[2]; void f(void) { Row a = {1,2,3}; }", "3", excess_local_array_initializer_elements);
   reject("typedef int Row[2]; void f(void) { Row a = {[2]=3}; }", "2]", array_designator_out_of_bounds);
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
@@ -6343,6 +6440,7 @@ int main() {
   static_array_designators();
   automatic_array_designators();
   fixed_array_addresses();
+  local_row_pointers();
   automatic_matrix_objects();
   computed_automatic_array_bounds();
   automatic_array_aliases();
