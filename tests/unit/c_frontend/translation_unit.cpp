@@ -2191,7 +2191,7 @@ void block_scalar_typedefs() {
     reject(source, "T", duplicate_local_name);
   reject("void f(int *q) { typedef const int *P; P p = q; p[0] = 1; }", "[", unmodifiable_indexed_target);
   reject("typedef int *P; void f(int *q) { const P p = q; p = q; }", "p", unsupported_while_assignment_target);
-  reject("void f(void) { typedef int A[2][3]; }", "[3]", unsupported_local_declarator);
+  reject("void f(void) { typedef int A[2][0]; }", "0", unsupported_local_declarator);
   reject("void f(void) { typedef int T = 2; }", "=", unsupported_local_declarator);
   reject("int value; int f(void) { typedef short value; return value; }", "value",
          c23::IntExpressionProblem::unsupported_identifier_operand);
@@ -3855,6 +3855,15 @@ void static_local_arrays() {
   const auto full = pp::preprocess(alias_limit(available), file);
   check(full.diags.empty() && analyze(full.region), "a static alias fits beside a full automatic frame");
   reject(alias_limit(available + 1), "table", dense_static_array_initializer_too_large);
+  const auto matrix_space = (ast::u64{1} << 28) - 6 * target[B::int_].size - 2 * sizeof(ast::ConstId) * (2 + 6);
+  const auto matrix_limit = [](ast::u64 bytes) {
+    return std::format("static const unsigned char space[{}]; void f(void) {{ typedef int Grid[2][3]; "
+                       "static Grid table; }}", bytes);
+  };
+  const auto matrix_input = pp::preprocess(matrix_limit(matrix_space), file);
+  check(matrix_input.diags.empty() && analyze(matrix_input.region), "a static alias pays for both rows and leaves");
+  reject(matrix_limit(matrix_space + 1), "table", dense_static_array_initializer_too_large);
+
 
   const auto remaining = (ast::u64{1} << 28) - 3 * (target[B::unsigned_char].size + 2 * sizeof(ast::ConstId));
   const auto inferred = [](ast::u64 bytes) {
@@ -4273,6 +4282,47 @@ void fixed_file_matrices() {
     }
   }
 
+  // N3096 §§6.7.6.2 and 6.7.8. The alias names the entire matrix.
+  // Qualifying it reaches the integer elements through both dimensions.
+  constexpr std::string_view grids =
+      "typedef int Grid[2][2]; typedef int Grid[1+1][2]; "
+      "Grid a = {{1},{2}}; extern int a[2][2]; static const Grid fixed = {{1},{2}}; "
+      "int f(void) { typedef int A[2][3]; A scratch; typedef int B, Local[2][2]; "
+      "static const Local saved = {{1},{2}}; Grid temp = {{1},{2}}; return temp[1][0]; }";
+  const auto grid_source = pp::preprocess(grids, file);
+  const auto grid_unit = analyze(grid_source.region);
+  check(grid_source.diags.empty() && grid_unit && grid_unit->array_aliases.size() == 1 &&
+        grid_unit->objects.size() == 2 && grid_unit->functions.size() == 1 && grid_unit->functions[0].definition, grids);
+  if (grid_unit && grid_unit->array_aliases.size() == 1 && grid_unit->objects.size() == 2 &&
+      grid_unit->functions.size() == 1 && grid_unit->functions[0].definition) {
+    const auto two = ast::int_value(in, target, target.size_type, 2);
+    const auto row = ast::array_of(in, target, ast::builtin(in, B::int_), two);
+    const auto grid = ast::array_of(in, target, row, two);
+    const auto frozen = in.qualified(grid, ast::Cv::const_);
+    const auto& a = grid_unit->objects[0];
+    const auto& fixed = grid_unit->objects[1];
+    check(in.canonical(grid_unit->array_aliases[0].type) == grid && a.type == grid && a.first_bound == a.first_token &&
+          a.initializer && a.linkage == ast::Linkage::external && fixed.type == frozen && fixed.initializer &&
+          fixed.linkage == ast::Linkage::internal, grids);
+    const auto& fn = *grid_unit->functions[0].definition;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    check(locals.size() == 3 && fn.static_locals.size() == 1, grids);
+    if (locals.size() == 3 && fixed.initializer) {
+      const auto saved = in.ast.get<ast::StaticVar>(locals[1].decl);
+      check(locals[1].type == frozen && saved.value == fixed.initializer->value &&
+            in.values.get<ast::VAggregate>(saved.value).type == frozen, grids);
+      const auto temp = in.ast.get<ast::LocalVar>(locals[2].decl);
+      const auto list = in.ast.get<ast::InitList>(temp.init.id);
+      const auto rows = in.ast.children(list.elems);
+      check(locals[2].type == grid && list.info.type == grid && rows.size() == 2, grids);
+      for (const auto child : rows) {
+        const auto cells = in.ast.get<ast::InitList>(child.id);
+        const auto pair = in.ast.children(cells.elems);
+        check(cells.info.type == row && pair.size() == 2 && in.ast.is<ast::ValueInit>(pair[1].id), grids);
+      }
+    }
+  }
+
   constexpr std::string_view tentative = "int m[2][3]; extern int m[2][3]; extern int imported[2][3];";
   const auto source = pp::preprocess(tentative, file);
   const auto parsed = analyze(source.region);
@@ -4302,6 +4352,10 @@ void fixed_file_matrices() {
   reject("extern int (*p)[2][0];", "0", invalid_object_array_bound);
   reject("int (*p)[2 - 2];", "2 -", invalid_object_array_bound);
   reject("int (*p)[missing];", "missing", unsupported_object_array_bound);
+  reject("typedef int Grid[2][2]; Grid rows; extern int rows[2][3];", "rows[2]", incompatible_object_type, true);
+  reject("typedef int rows[2][2]; typedef int rows[2][3];", "rows[2][3]", conflicting_typedef_type, true);
+  reject("typedef int Grid[2][2]; Grid extra[3];", "extra", unsupported_declarator);
+  reject("typedef int Grid[2147483648ULL][2147483649ULL];", "2147483649ULL", array_typedef_bound_too_large);
   reject("static int rows[2][3]; extern int rows[3][2];", "rows[3]", incompatible_object_type, true);
   reject("static int rows[2][3]; static int rows[2][4];", "rows[2][4]", incompatible_object_type, true);
   reject("static int m[2][1 - 1];", "1 -", invalid_object_array_bound);
@@ -4324,6 +4378,14 @@ void fixed_file_matrices() {
   const auto limit = pp::preprocess(rank + ";", file);
   check(limit.diags.empty() && analyze(limit.region), rank);
   reject(rank + "[2];", "[2]", unsupported_declarator);
+  const auto alias_rank = "typedef int Grid" + rank.substr(rank.find('['));
+  const auto list_alias = pp::preprocess("typedef int A[2][3]; typedef int B, A[2][3];", file);
+  const auto repeated = analyze(list_alias.region);
+  check(list_alias.diags.empty() && repeated && repeated->array_aliases.size() == 1 && repeated->objects.empty(),
+        "the equivalent matrix in a typedef list retains its original binding");
+  const auto max_alias = pp::preprocess(alias_rank + ";", file);
+  check(max_alias.diags.empty() && analyze(max_alias.region), alias_rank);
+  reject(alias_rank + "[2];", "[2]", unsupported_typedef_declarator);
 
   // Prepay the read-only image once. The initializer adds two copies
   // of each row handle and each scalar handle, with no second image.
@@ -4346,6 +4408,13 @@ void fixed_file_matrices() {
   check(full.diags.empty() && result && result->objects.size() == 1 && result->objects.front().initializer &&
         result->objects.front().initializer->value == ast::ConstId::none, compact);
   reject(reserve(budget - bytes + 1), "2][3]", static_array_budget_exceeded);
+  const auto alias_storage = [](ast::u64 n) {
+    return std::format("typedef unsigned short Grid[2][3]; static const unsigned char space[{}]; "
+                       "const Grid table = {{}}; extern const unsigned short table[2][3];", n);
+  };
+  const auto alias_fit = pp::preprocess(alias_storage(budget - bytes), file);
+  check(alias_fit.diags.empty() && analyze(alias_fit.region), "the alias reserves no image before the definition");
+  reject(alias_storage(budget - bytes + 1), "table", static_array_budget_exceeded);
 
   // A declaration alone needs no image. The later compact definition
   // pays for all six elements, without any dense aggregate handles.
@@ -5476,6 +5545,18 @@ void automatic_array_aliases() {
   reject("void f(void) { typedef int *A[2], *A[3]; }", "A[3]", duplicate_local_name);
   reject("void f(void) { typedef int *A[2]; const A a = {}; a[0] = 0; }", "[0]", unmodifiable_indexed_target);
   reject("void f(int n) { typedef int *A[n]; }", "n]", unsupported_local_declarator);
+  constexpr std::string_view grid_fit = "void f(void) { typedef int Grid[32][64]; Grid a, b; }";
+  const auto grid = pp::preprocess(session, grid_fit, file);
+  check(grid.diags.empty() && analyze(grid.region), grid_fit);
+  reject("void f(void) { int x[1]; typedef int Grid[32][64]; Grid a, b; }", "b;", unsupported_local_declarator);
+  reject("typedef int Grid[64][65]; void f(void) { Grid a; }", "a;", unsupported_local_declarator);
+  reject("void f(void) { typedef int Grid[2][3]; typedef int Grid[3][2]; }", "Grid[3]", duplicate_local_name);
+  reject("void f(void) { typedef int Grid[2][3]; Grid a[4]; }", "[4]", unsupported_local_declarator);
+  std::string grid_rank = "void f(void) { typedef int Grid";
+  for (unsigned i = 0; i < 32; ++i) grid_rank += "[1]";
+  const auto limit_grid = pp::preprocess(session, grid_rank + "; }", file);
+  check(limit_grid.diags.empty() && analyze(limit_grid.region), grid_rank);
+  reject(grid_rank + "[2]; }", "[2]", unsupported_local_declarator);
   reject("void f(void) { typedef int Huge[4097]; Huge a; }", "a;", unsupported_local_declarator);
   reject("void f(void) { typedef int A[2], B[3 - 3]; }", "3 -", unsupported_local_declarator);
   reject("void f(int n) { typedef int A[n]; }", "n]", unsupported_local_declarator);
@@ -8938,10 +9019,10 @@ int main() {
                         undeclared_array_typedef_bound_name},
              std::tuple{"typedef int A[];", "[", 3u, expected_array_typedef_bound},
              std::tuple{"typedef float A[2];", "[", 3u, unsupported_array_typedef_element},
-             std::tuple{"typedef int A[2][3];", "[", 6u, unsupported_typedef_declarator},
+             std::tuple{"typedef int A[2][];", "[", 6u, expected_array_typedef_bound},
              std::tuple{"typedef int A[2], ;", ";", 7u, expected_typedef_name},
              std::tuple{"typedef int B, A[0];", "0", 6u, nonpositive_array_typedef_bound},
-             std::tuple{"typedef int B, A[2][3];", "[", 8u, unsupported_typedef_declarator}}) {
+             std::tuple{"typedef int B, A[2][0];", "0", 9u, nonpositive_array_typedef_bound}}) {
       reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [problem](auto actual) {
         return actual == problem;
       }, index);
