@@ -2650,12 +2650,12 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
       "  *entries[0] = sizeof entries;\n"
       "  return observe(entries) + sizeof entries[0];\n"
       "}\n";
-  const auto setup = [&](pl::Session& session, const char* program) {
+  const auto setup = [&](pl::Session& session, std::string program) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
     config.target = &target;
     config.compatibility = mode;
-    session.set_source(tu, "/c23-nested/relay.c", program, "relay.o", {}, config);
+    session.set_source(tu, "/c23-nested/relay.c", std::move(program), "relay.o", {}, config);
     if (&target != &ast::x86_64_linux) return;
     config.standard = ycxx::lex::SourceStandard::cxx26;
     session.set_source(peer, "/c23-nested/peer.cpp",
@@ -2733,6 +2733,60 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
         invalid.messages.front().where.ends_with("alias.h:1:26") && !warm.get<pl::Tu>({tu}).object,
         "a nonzero integer in a pointer slot diagnoses the header element and drops stale output");
   check(three && inspect(warm, positional, 3) == three, "repair restores the automatic pointer array and call");
+
+  // N3096 §§6.7.6.2–3, 6.7.8 and 6.7.10 (#4339). The same alias
+  // adjusts in the parameter but retains its full extent in both objects.
+  constexpr auto tables =
+      "#include \"alias.h\"\n"
+      "static Slots saved = {nullptr};\n"
+      "int observe(int **p);\nint relay(int **slot);\n"
+      "int relay(Slots slot) {\n"
+      "  Slots entries = {*slot};\n";
+  constexpr auto direct =
+      "static int *saved[2] = {nullptr};\n"
+      "int observe(int **p);\nint relay(int **slot);\n"
+      "int relay(int *slot[2]) {\n"
+      "  int *entries[2] = {*slot};\n";
+  constexpr auto use =
+      "  saved[0] = entries[0];\n"
+      "  *saved[0] = sizeof entries + sizeof saved;\n"
+      "  return observe(saved) + sizeof saved[0];\n}\n";
+  const auto table = [&](pl::Session& session, unsigned count) -> std::optional<ycxx::obj::object> {
+    edit(session, std::format("typedef int *Slots[{}];\n", count));
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 1) return std::nullopt;
+    auto& in = session.interners();
+    const auto element = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_));
+    const auto array = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    const auto& saved = unit.variables.front();
+    if (slots.size() != 2 || in.canonical(slots[0].type) != ast::pointer_to(in, element) ||
+        in.canonical(slots[1].type) != array || in.canonical(saved.type) != array || saved.dynamic ||
+        saved.guarded || saved.init == ast::ConstId::none || !in.values.is<ast::VAggregate>(saved.init) ||
+        in.seqs.size(in.values.get<ast::VAggregate>(saved.init).elems) != count) return std::nullopt;
+    return session.get<pl::Tu>({tu}).object;
+  };
+  pl::Session spelled, baseline;
+  setup(spelled, std::string(direct) + use);
+  const auto program = std::string(tables) + use;
+  setup(warm, program);
+  setup(baseline, program);
+  const auto pair = table(warm, 2);
+  check(pair && pair == spelled.get<pl::Tu>({tu}).object,
+        "direct and aliased pointer tables produce identical objects with an int ** parameter");
+  const auto larger = table(warm, 4);
+  check(pair && larger && pair != larger && larger == table(baseline, 4),
+        "editing only Slots grows both objects without changing the adjusted ABI");
+  if (larger && &target == &ast::x86_64_linux) {
+    const auto& cpp = warm.get<pl::Tu>({peer}).object;
+    check(cpp && pl::link_executable(std::array{*larger, *cpp}, "aliased-table").has_value(),
+          "C++ supplies int ** and observes the resized C table through the same ABI");
+  }
+  edit(warm, "typedef int *Slots[0];\n");
+  const auto& zero = warm.get<pl::TuFront>(tu);
+  check(zero.has_errors() && !zero.messages.empty() && zero.messages.front().where.ends_with("alias.h:1:20") &&
+        !warm.get<pl::Tu>({tu}).object, "a zero bound invalidates the alias before parameter adjustment");
+  check(pair && table(warm, 2) == pair, "restoring Slots recovers the original storage and function");
 }
 
 // N3096 §§6.3.2.3p7, 6.5p6–7, 6.5.4 and [expr.reinterpret.cast]

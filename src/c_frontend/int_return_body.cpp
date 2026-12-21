@@ -749,7 +749,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         // Scope begins after the entire declarator. Evaluate a bound
         // with the previous binding, then publish before the next comma.
         if (!is_extern && kind(pos + 1) == l_square) {
-          if (pointer || kind(pos + 2) == r_square) return failure(unsupported_local_declarator, pos + 1);
+          if (!admitted_array_element(in, type) || kind(pos + 2) == r_square)
+            return failure(unsupported_local_declarator, pos + 1);
           sema::Types types(in, target);
           const auto layout = sema::scalar_placement(target, types.rec(type));
           if (!layout) return failure(unsupported_local_declarator, pos + 1);
@@ -799,8 +800,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool array = alias_bound || kind(pos) == l_square;
       // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level for
       // either storage duration. Each clause converts to one scalar.
-      if (!admitted_scalar_object(in, type) ||
-          (array && ast::is_pointer(in, type) && pointer_depth(in, type) >= max_pointer_depth))
+      if (!(array ? admitted_array_element(in, type) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.

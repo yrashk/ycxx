@@ -5287,6 +5287,9 @@ void automatic_array_aliases() {
     check(bad.diags.empty() && error && has_return_problem(*error, expected) && result.error().at.item == item &&
           bad.region.site(result.error().at.offset).offset == source.rfind(marker), source);
   };
+  reject("void f(void) { typedef int *A[2], *A[3]; }", "A[3]", duplicate_local_name);
+  reject("void f(void) { typedef int *A[2]; const A a = {}; a[0] = 0; }", "[0]", unmodifiable_indexed_target);
+  reject("void f(int n) { typedef int *A[n]; }", "n]", unsupported_local_declarator);
   reject("void f(void) { typedef int Huge[4097]; Huge a; }", "a;", unsupported_local_declarator);
   reject("void f(void) { typedef int A[2], B[3 - 3]; }", "3 -", unsupported_local_declarator);
   reject("void f(int n) { typedef int A[n]; }", "n]", unsupported_local_declarator);
@@ -5299,6 +5302,103 @@ void automatic_array_aliases() {
   reject("typedef int Row[2]; void f(void) { Row a = {1,2,3}; }", "3", excess_local_array_initializer_elements);
   reject("typedef int Row[2]; void f(void) { Row a = {[2]=3}; }", "2]", array_designator_out_of_bounds);
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
+}
+
+// N3096 §§6.7.3, 6.7.6.2–3 and 6.7.8. Qualifying the array
+// synonym qualifies each pointer slot, independently of its pointee.
+void pointer_array_typedefs() {
+  constexpr auto file = "/c23-unit/pointer-array-typedefs.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef int *Alias[2]; typedef int *P, *const Frozen[2], **Chain[1]; typedef P Alias[1 + 1]; "
+      "int value; static const Alias saved = {&value}; "
+      "int read(int *const *); int read(const Alias p) { return *p[0]; } "
+      "int use(void) { typedef int *Block[2], **Links[1]; typedef P Block[2]; "
+      "static const Block local = {&value}; Block a = {&value}, b = {}; Links links = {a}; "
+      "{ typedef const int *Alias[3]; Alias inner = {}; inner[1] = &value; } "
+      "const Alias after = {&value}; *after[0] = 7; return read(after); }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->array_aliases.size() == 3 && unit->objects.size() == 2 &&
+        unit->functions.size() == 3 && unit->functions[1].definition && unit->functions[2].definition, text);
+  const auto integer = ast::builtin(in, ast::Builtin::int_);
+  const auto pointer = ast::pointer_to(in, integer);
+  const auto fixed = ast::with_cv(pointer, ast::Cv::const_);
+  const auto adjusted = ast::pointer_to(in, fixed);
+  const auto array = [&](ast::QualType element, unsigned count) {
+    return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
+  };
+  const auto slots = array(pointer, 2);
+  const auto frozen = array(fixed, 2);
+  const auto chain = array(ast::pointer_to(in, pointer), 1);
+  if (unit && unit->array_aliases.size() == 3 && unit->objects.size() == 2 && unit->functions.size() == 3 &&
+      unit->functions[1].definition && unit->functions[2].definition) {
+    const std::array types{slots, frozen, chain};
+    constexpr std::array names{"Alias", "Frozen", "Chain"};
+    for (unsigned i = 0; i < types.size(); ++i) {
+      const auto& alias = unit->array_aliases[i];
+      check(in.canonical(alias.type) == types[i] && in.names.spelling(alias.name) == names[i] &&
+            input.region.site(alias.first_token).offset == text.find(names[i]), text);
+    }
+    const auto& read = unit->functions[1];
+    const auto params = in.seqs.elements(read.definition->body.locals);
+    check(read.declaration.type == unit->functions[0].declaration.type &&
+          read.declaration.entity == unit->functions[0].declaration.entity && params.size() == 1 &&
+          in.canonical(params[0].type) == adjusted, text);
+    const auto& fn = *unit->functions[2].definition;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    const auto inner = array(ast::pointer_to(in, ast::with_cv(integer, ast::Cv::const_)), 3);
+    const std::array expected{frozen, slots, slots, chain, inner, frozen};
+    check(locals.size() == expected.size() && fn.static_locals.size() == 1, text);
+    if (locals.size() == expected.size()) {
+      for (unsigned i = 0; i < expected.size(); ++i) check(in.canonical(locals[i].type) == expected[i], text);
+      const auto& saved = unit->objects[1];
+      const auto local = in.ast.get<ast::StaticVar>(locals[0].decl);
+      check(in.canonical(saved.type) == frozen && saved.initializer && saved.entity != locals[0].entity &&
+            local.init.id == ast::NodeId::none && local.value == saved.initializer->value &&
+            in.values.is<ast::VAggregate>(local.value), text);
+      const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
+      const auto args = in.ast.children(call.args);
+      check(call.function == read.declaration.entity && args.size() == 1, text);
+      if (args.size() == 1) {
+        const auto decay = in.ast.get<ast::ImplicitConversion>(args[0].id);
+        check(decay.conversion == ast::ConversionKind::array_to_pointer && decay.info.type == adjusted &&
+              in.ast.get<ast::LocalRef>(decay.operand.id).local == 5, text);
+      }
+    }
+  }
+
+  constexpr std::string_view erased =
+      "typedef void *Slots[2]; void clear(Slots p) { p[0] = nullptr; } "
+      "void use(void) { typedef void *Local[2]; Local a = {}; clear(a); }";
+  const auto erased_input = pp::preprocess(erased, file);
+  check(erased_input.diags.empty() && analyze(erased_input.region), erased);
+
+  // Adjustment reserves one level, including any stars hidden in P.
+  const auto stars = std::string(127, '*');
+  for (const bool block : {false, true}) {
+    const auto source = [&](unsigned count) {
+      const auto alias = "typedef int *P; typedef P " + stars.substr(0, count) + "Table[1];";
+      return block ? "void f(void) { " + alias + " Table local; }" : alias + " int f(Table);";
+    };
+    const auto limit = pp::preprocess(source(126), file);
+    check(limit.diags.empty() && analyze(limit.region), "127 pointer levels leave room for decay");
+    const auto code = source(127);
+    const auto bad = pp::preprocess(code, file);
+    const auto result = analyze(bad.region);
+    const auto* body = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    const auto* problem = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+    check(bad.diags.empty() &&
+          (block ? body && has_return_problem(*body, c23::IntReturnBodyProblem::unsupported_local_declarator)
+                 : problem && *problem == c23::TranslationUnitProblem::unsupported_array_typedef_element) &&
+          bad.region.site(result.error().at.offset).offset == code.find('['), code);
+  }
 }
 
 // N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3. Each untagged definition
@@ -5468,6 +5568,15 @@ void fixed_array_typedefs() {
         verify(tu->array_aliases[4], "Last", ast::Builtin::int_, 3, 12);
         check(tu->array_aliases[0].entity != tu->array_aliases[1].entity, "each array name owns its type synonym");
       }
+
+      constexpr std::string_view named = "typedef volatile int A[3];";
+      const auto declaration = pp::preprocess(session, named, file);
+      const auto alias_only = analyze(declaration.region);
+      const auto element = ast::with_cv(ast::builtin(in, ast::Builtin::int_), ast::Cv::volatile_);
+      const auto three = ast::int_value(in, *target, target->size_type, 3);
+      check(declaration.diags.empty() && alias_only && alias_only->objects.empty() &&
+            alias_only->array_aliases.size() == 1 && in.names.spelling(alias_only->array_aliases[0].name) == "A" &&
+            in.canonical(alias_only->array_aliases[0].type) == ast::array_of(in, *target, element, three), named);
 
       const auto layout_text = std::format(
           "typedef long Row[3]; static_assert(sizeof(const Row) == {}); "
@@ -6810,6 +6919,7 @@ int main() {
   automatic_matrix_objects();
   computed_automatic_array_bounds();
   automatic_array_aliases();
+  pointer_array_typedefs();
   anonymous_record_typedefs();
   fixed_array_typedefs();
   fixed_parameter_array_limits();
@@ -8539,9 +8649,8 @@ int main() {
       return problem == c23::TranslationUnitProblem::unsupported_declarator;
     }, 8);
   }
-  reject.operator()<c23::TranslationUnitProblem>("typedef int *Alias[2];", "[", {}, [](auto problem) {
-    return problem == c23::TranslationUnitProblem::unsupported_array_typedef_element;
-  }, 4);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *A[2]; typedef int *const A[2];", "A", 13,
+      [](auto problem) { return problem == c23::TranslationUnitProblem::conflicting_typedef_type; }, 12);
   reject.operator()<c23::TranslationUnitProblem>("typedef int (*Alias)(int);", "(", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
   }, 2);

@@ -669,7 +669,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto name = name_at(name_token);
         const bool array = kind(pos) == l_square;
         if (array) {
-          if (!admitted_integer_value(in, ast::without_cv(in.canonical(alias_type))))
+          // Naming a volatile integer array does not access an object.
+          const auto element = in.canonical(alias_type);
+          if (!admitted_integer_value(in, ast::without_cv(element)) && !admitted_array_element(in, element))
             return failure(pos, unsupported_array_typedef_element);
           const auto fixed = fixed_array(alias_type, pos, true);
           if (!fixed) return std::unexpected(fixed.error());
@@ -1119,7 +1121,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_record_use: return "C struct types are supported only in typedef declarations";
       case expected_typedef_name: return "expected a C typedef name";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
-      case unsupported_array_typedef_element: return "C array typedef currently requires an ordinary integer element type";
+      case unsupported_array_typedef_element: return "C array typedef requires a supported integer or pointer element type";
       case expected_array_typedef_bound: return "C array typedef currently requires a written fixed bound";
       case expected_array_typedef_close_bracket: return "expected ']' after C array typedef bound";
       case unsupported_array_typedef_bound: return "C array typedef bound needs a supported integer constant expression";
