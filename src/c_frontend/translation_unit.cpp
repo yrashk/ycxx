@@ -701,9 +701,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                            ast::max_record_bytes(target, compatibility)).overflow)
       return failure(keyword, unsupported_record_layout);
     const auto type = types.class_type(entity);
+    // The immutable entity key uses the canonical type. A spelling-only
+    // edit changes the revision's field type but must not retain a stale alias.
     for (auto& member : members)
       member.entity = register_entity({.kind = sema::EntityKind::data_member, .name = member.name,
-          .type = member.type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
+          .type = in.canonical(member.type), .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
     auto alias = ast::EntityId::none;
     if (!tagged) {
       alias = bind_alias(name, type);

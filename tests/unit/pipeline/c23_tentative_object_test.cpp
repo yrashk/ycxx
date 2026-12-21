@@ -47,6 +47,13 @@ struct RecordLayoutProbe {
     } else if (front.declared.size() != record.fields.size() + 1) {
       co_return Value{};
     }
+    // Stable entity identities depend on the canonical field type. Only
+    // the per-revision shape may retain a written synonym (#3526).
+    for (std::size_t i = 0; i < record.fields.size(); ++i) {
+      const auto* field = world.entities.find(front.declared[i + 1].first);
+      if (!field || field->kind != ycxx::sema::EntityKind::data_member || field->scope != record.entity ||
+          field->type != world.ins.canonical(record.fields[i])) co_return Value{};
+    }
     pl::QueryLayout layout(cx, shapes, index, target, source.config.compatibility);
     const auto size = layout.type(type);
     if (size.kind != ycxx::ir::TypeKind::record) co_return Value{};
@@ -1987,6 +1994,22 @@ void member_typedef_edits(const ast::Target& target) {
   pp::Config config;
   config.standard = ycxx::lex::SourceStandard::c23;
   config.target = &target;
+  const auto spelling = [&](pl::Session& session, bool alias) -> std::optional<ast::Fp128> {
+    session.set_source(tu, "/c23-member/read.c",
+                       std::format("typedef int A; struct Label {{ {} value; }};\n", alias ? "A" : "int"),
+                       "read.o", {}, config);
+    if (session.get<Probe>(tu) != Probe::Value{4, 4, 0}) return std::nullopt;
+    const auto& shape = session.get<pl::UnitShapes>(tu).classes.front();
+    auto& in = session.interners();
+    if (in.types.is<ast::STypedef>(shape.fields.front()) != alias ||
+        in.canonical(shape.fields.front()) != ast::builtin(in, ast::Builtin::int_)) return std::nullopt;
+    return in.entities.fp(session.get<pl::TuFront>(tu).declared[1].first);
+  };
+  const auto field = spelling(warm, true);
+  pl::Session direct, aliased;
+  check(field && spelling(warm, false) == field && spelling(direct, false) == field &&
+        spelling(warm, true) == field && spelling(aliased, true) == field,
+        "alias-only edits preserve the canonical member entity and reproduce the current cold spelling");
   warm.set_source(tu, "/c23-member/read.c",
                   "typedef char Byte; struct Mark { const Byte *volatile cell; Byte payload[2]; };\n",
                   "read.o", {}, config);
