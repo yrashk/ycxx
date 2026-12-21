@@ -1786,6 +1786,8 @@ void sizeof_typedef_names() {
          "sizeof((Capacity)");
   reject("int probe(void) { return sizeof(void); }", "void", incomplete_sizeof_type);
   reject("int probe(void) { return sizeof((void)0); }", "(", incomplete_sizeof_type);
+  reject("int probe(void) { return sizeof((void)0) + 1; }", "(", incomplete_sizeof_type);
+  reject("int probe(int *p) { return sizeof((void)0)[p]; }", "(", unsupported_token);
   reject("int probe(void) { return sizeof((void)0 + 1); }", "void", unsupported_body_int_cast_type);
   reject("int probe(void) { return sizeof((void)missing, (char)1); }", "missing", unresolved_identifier);
   reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
