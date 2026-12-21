@@ -185,10 +185,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // lookup index so reads and redeclarations need no scan of earlier declarations.
   // A block typedef occupies the same ordinary namespace without
   // consuming a runtime local. Compare source offsets for both kinds.
-  struct FileBinding {};
   struct Binding {
     u32 at;
-    std::variant<u32, ast::QualType, FileBinding> value;
+    std::variant<u32, ast::QualType, ast::DeclRef> value;
   };
   std::unordered_map<ast::NameId, Binding> slots;
   slots.reserve(params.size());
@@ -225,7 +224,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto hides_file_object = [&](ast::NameId name) {
     const auto current = binding(name);
-    return current && !std::holds_alternative<FileBinding>(current->value);
+    return current && !std::holds_alternative<ast::DeclRef>(current->value);
   };
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
@@ -237,9 +236,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     return std::unexpected(IntExpressionProblem::unresolved_identifier);
   };
-  const auto file_object = [&](ast::NameId name) {
-    return lookup_object && (*lookup_object)(name).has_value();
+  const auto visible_linked_object = [&](ast::NameId name) -> std::optional<ast::DeclRef> {
+    if (const auto current = binding(name)) {
+      if (const auto* object = std::get_if<ast::DeclRef>(&current->value)) return *object;
+      return std::nullopt;
+    }
+    return lookup_object ? (*lookup_object)(name) : std::nullopt;
   };
+  const auto file_object = [&](ast::NameId name) { return visible_linked_object(name).has_value(); };
   const auto hidden = [&](ast::NameId name) { return slots.contains(name) || file_object(name); };
   const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     // Parameters and in-scope locals hide file-scope typedefs, including
@@ -255,15 +259,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto evaluate_static = [&](std::optional<ast::QualType> destination, u32 first, u32 end) {
     // N3096 §§6.2.1/7, 6.2.4, 6.6. Only a completed block static
     // has a storage entity here. Other local bindings still hide outer
-    // objects. A block extern refers to the visible file declaration.
+    // objects. A block extern retains its linked object.
     const auto visible_object = [&](ast::NameId name) -> std::optional<ast::DeclRef> {
       if (const auto index = find_local(name)) {
         const auto& local = locals[*index];
         if (local.entity == ast::EntityId::none) return std::nullopt;
         return ast::DeclRef{{in.canonical(local.type), ast::ValueCategory::lvalue, 0}, local.entity};
       }
-      if (hides_file_object(name) || !lookup_object) return std::nullopt;
-      return (*lookup_object)(name);
+      return visible_linked_object(name);
     };
     IntCallContext scope{.lookup_typedef = visible_typedef, .lookup_object = visible_object,
                          .compatibility = statics->compatibility, .warn = statics->warn};
@@ -277,7 +280,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // the duration of one expression.
   const auto call_context = [&] {
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
-                          LookupTypedef{visible_typedef}, lookup_object, std::nullopt,
+                          LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt};
   };
@@ -753,13 +756,18 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           if (!size) return std::unexpected(size.error());
           type = types.array(type, *size);
         }
+        std::optional<ast::DeclRef> object;
         if (is_extern) {
-          // N3096 §§6.2.2/4, 6.2.7. Inherit the visible declaration's
-          // entity, including internal linkage. First declarations in
-          // a block require separate publication and are not handled here.
-          if (prior && !std::holds_alternative<FileBinding>(prior->value))
+          // N3096 §§6.2.2/4, 6.2.7. Inherit visible linkage. Otherwise
+          // introduce an external object with only block visibility.
+          if (prior && !std::holds_alternative<ast::DeclRef>(prior->value))
             return failure(same_scope ? duplicate_local_name : unsupported_local_declarator, name_token);
-          const auto object = lookup_object ? (*lookup_object)(name) : std::nullopt;
+          object = visible_linked_object(name);
+          if (!object && statics && statics->declare_extern) {
+            if (kind(pos + 1) != comma && kind(pos + 1) != semi)
+              return failure(unsupported_local_declarator, pos + 1);
+            object = (*statics->declare_extern)(name, type, begin + name_token);
+          }
           if (!object || !in.same_type(object->info.type, type))
             return failure(unsupported_local_declarator, name_token);
         } else if (same_scope) {
@@ -770,7 +778,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         }
         if (!same_scope) {
           if (scope.nested) scope.previous.emplace_back(name, prior);
-          slots.insert_or_assign(name, is_extern ? Binding{name_token, FileBinding{}} : Binding{name_token, type});
+          slots.insert_or_assign(name, object ? Binding{name_token, *object} : Binding{name_token, type});
         }
         if (kind(++pos) == semi) {
           ++pos;

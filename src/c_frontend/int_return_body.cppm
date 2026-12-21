@@ -129,6 +129,9 @@ struct StaticLocalContext {
   ast::u64& remaining_table_bytes;
   ast::ItemId source_item{};
   std::optional<ReportWarning> warn = std::nullopt;
+  // First block declarations have linkage but allocate no local storage.
+  using DeclareExtern = std::function_ref<std::optional<ast::DeclRef>(ast::NameId, ast::QualType, ast::u32 token)>;
+  std::optional<DeclareExtern> declare_extern = std::nullopt;
 };
 
 // Parameter name offsets in the prototype must refer to identifiers in this region.

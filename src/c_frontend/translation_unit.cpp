@@ -338,10 +338,35 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   FileScopeDeclarations result;
   std::unordered_map<ast::NameId, std::size_t> object_names;
-  // Bodies see only preceding declarations (N3096 §6.2.1/7).
-  const auto find_object = [&](ast::NameId name) -> const FileScopeIntObject* {
+  // N3096 §§6.2.1, 6.2.2/4. An external object can have an identity
+  // before any file-scope declaration makes its name visible here.
+  std::unordered_set<ast::NameId> block_only;
+  const auto linked_object = [&](ast::NameId name) -> const FileScopeIntObject* {
     const auto object = object_names.find(name);
     return object == object_names.end() ? nullptr : &result.objects[object->second];
+  };
+  const auto find_object = [&](ast::NameId name) {
+    return block_only.contains(name) ? nullptr : linked_object(name);
+  };
+  const auto declare_object = [&](ast::NameId name, ast::QualType object_type, ast::Linkage linkage,
+                                  u32 name_token) -> FileScopeIntObject& {
+    const auto [object, fresh] = object_names.emplace(name, result.objects.size());
+    if (fresh) {
+      const auto canonical = in.canonical(object_type);
+      const auto scope = linkage == ast::Linkage::internal
+          ? ast::mix(ast::seed("ycxx.c23.ordinary.internal_int_object"), owner)
+          : ast::seed("ycxx.c23.ordinary.external_int_object");
+      const auto entity = bind_object ? (*bind_object)(name, canonical, linkage)
+          : in.entities.add<ast::EntityId>(ast::mix(scope, in.names.fp(name)));
+      result.objects.push_back({name, entity, linkage, object_type, name_token, std::nullopt, std::nullopt});
+    }
+    return result.objects[object->second];
+  };
+  const auto declare_extern = [&](ast::NameId name, ast::QualType type, u32 token) -> std::optional<ast::DeclRef> {
+    if (functions.lookup(name)) return std::nullopt;
+    if (!linked_object(name)) block_only.insert(name);
+    const auto& object = declare_object(name, type, ast::Linkage::external, token);
+    return ast::DeclRef{{in.canonical(object.type), ast::ValueCategory::lvalue, 0}, object.entity};
   };
   const auto register_entity = [&](sema::EntityRec record) {
     if (bind_entity) return (*bind_entity)(std::move(record));
@@ -611,7 +636,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(inline_tokens.front(), hosted_inline_main);
     const u32 name_token = pos++;
     const auto name = name_at(name_token);
-    if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
+    if (const auto* object = linked_object(name))
+      return failure(name_token, object_name_conflict, ast::Loc{source_item, object->first_token});
     if (const auto alias = typedefs.find(name); alias != typedefs.end())
       return failure(name_token, ordinary_name_conflict, alias->second.at);
 
@@ -760,7 +786,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
-                                                             remaining_table_bytes, source_item, warn});
+                                                             remaining_table_bytes, source_item, warn, declare_extern});
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos, std::move(static_locals)};
       pos = end;
@@ -907,7 +933,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++pos;
       if (array_alias && kind(pos) == l_square) return failure(name_token, unsupported_declarator);
       const bool array = array_alias || kind(pos) == l_square;
-      const auto* prior = find_object(name);
+      const auto* prior = linked_object(name);
       const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
                                               prior ? prior->linkage : ast::Linkage::external);
       bool external_string = false;
@@ -991,16 +1017,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(name_token, object_name_conflict, alias->second.at);
       if (const auto function = functions.lookup(name))
         return failure(name_token, object_name_conflict, function->first.at);
-      const auto [object, fresh] = object_names.emplace(name, result.objects.size());
-      if (fresh) {
-        const auto scope = linkage == ast::Linkage::internal
-            ? ast::mix(ast::seed("ycxx.c23.ordinary.internal_int_object"), owner)
-            : ast::seed("ycxx.c23.ordinary.external_int_object");
-        const auto entity = bind_object ? (*bind_object)(name, canonical, linkage)
-            : in.entities.add<ast::EntityId>(ast::mix(scope, in.names.fp(name)));
-        result.objects.push_back({name, entity, linkage, object_type, name_token, std::nullopt, std::nullopt});
-      }
-      auto& declared = result.objects[object->second];
+      auto& declared = declare_object(name, object_type, linkage, name_token);
+      block_only.erase(name);
       // The composite type keeps the first visible bound in either order
       // (N3096 §6.2.7/3–4, N3220 §6.2.7/3,5). Earlier uses keep their type.
       if (array && !declared.first_bound && types.rec(canonical).bound_value != ast::ConstId::none) {
