@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1312 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 632 rejection and 602 execution) and 186
+The [standalone runner][#3502] discovers 1322 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 637 rejection and 607 execution) and 188
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1310 distinct fixtures to 102 clause entries. These include
-1308 standalone C cases and two multi-source directories,
+The inventory maps 1320 distinct fixtures to 102 clause entries. These include
+1318 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -811,6 +811,17 @@ zero filling and rejection of writes (N3096 §§6.2.1–2, 6.2.7, 6.3.1.2–3,
 6.3.2.1, 6.4.5, 6.5.16, 6.7.6.2, 6.7.10 and 6.9.2, N3220 §§6.2.1–2,
 6.2.7, 6.3.1.2–3, 6.3.2.1, 6.4.5, 6.5.17.2, 6.7.7.3, 6.7.11 and 6.9.3,
 C++ [dcl.init.aggr], [dcl.init.string], [expr.assign] and [dcl.link]).
+
+The [matrix typedef fixtures](../tests/own/c23/matrix-alias) use file
+and block aliases for fixed two-dimensional arrays. They check row sizes,
+partial initialization, persistent updates, const elements and repeated
+declarations with equivalent bounds. Rejections cover conflicting widths,
+a zero bound, an excess element and a write to a const matrix. C++ controls
+check partial rows and element qualification (N3096 §§6.2.4, 6.2.7, 6.3.2.1,
+6.5.2.1, 6.5.3.4, 6.5.16, 6.7, 6.7.3, 6.7.6.2, 6.7.8 and 6.7.10,
+N3220 §§6.2.4, 6.2.7, 6.3.2.1, 6.5.3.2, 6.5.4.4, 6.5.17.1, 6.7.1,
+6.7.4.1, 6.7.7.3, 6.7.9 and 6.7.11, C++ [dcl.typedef], [dcl.init.aggr]
+and [expr.assign]).
 
 The [external matrix fixtures](../tests/own/c23/external-rows) cover
 fixed two- and three-dimensional objects, compatible redeclarations,

@@ -534,7 +534,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::vector<ast::ConstId> extents;
     ast::u64 elements = 1;
     do {
-      if (extents.size() == max_fixed_array_rank) return failure(next, unsupported_declarator);
+      if (extents.size() == max_fixed_array_rank)
+        return failure(next, alias ? unsupported_typedef_declarator : unsupported_declarator);
       const u32 open = next++;
       if (kind(next) == r_square) return failure(open, alias ? expected_array_typedef_bound : unsupported_object_array_bound);
       const u32 start = next;
@@ -875,7 +876,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto element = in.canonical(alias_type);
           if (!admitted_integer_value(in, ast::without_cv(element)) && !admitted_array_element(in, element))
             return failure(pos, unsupported_array_typedef_element);
-          const auto fixed = fixed_array(alias_type, pos, true);
+          const auto fixed = fixed_array(alias_type, pos, true, admitted_integer_object(in, element));
           if (!fixed) return std::unexpected(fixed.error());
           alias_type = *fixed;
         }
@@ -960,7 +961,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
         // magnitude before conversion to size_t or native data allocation.
         const bool internal = linkage == ast::Linkage::internal;
-        const auto element = array_alias ? types.rec(object_type).inner : in.canonical(object_type);
+        const auto element = array_alias ? types.innermost_array_element(object_type) : in.canonical(object_type);
         const auto base = ast::builtin_of(in, element);
         // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
         // layout, not a load. Preserve cv on the element separately
@@ -996,8 +997,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             const auto fixed = fixed_array(element, pos, false, integer_array);
             if (!fixed) return std::unexpected(fixed.error());
             object_type = *fixed;
-            if (types.is_array(types.rec(object_type).inner)) character_array = false;
           }
+          if (types.is_array(types.rec(object_type).inner)) character_array = false;
           // Read-only data needs real bytes. Charge each definition once,
           // sharing the TU storage budget with initialized block statics.
           if (internal && ast::cv_of(element) == ast::Cv::const_ && !prior && !charge_image(object_type))

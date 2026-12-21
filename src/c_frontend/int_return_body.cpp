@@ -360,8 +360,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto fixed_rows = [&](ast::QualType element, u32& pos, ast::u64 bytes, u32 rank,
                               u32* materialized = nullptr) -> std::expected<ast::QualType, IntReturnBodyError> {
     std::vector<ast::u64> extents;
+    // Pointer slots are supported only in one-dimensional arrays.
+    const auto limit = ast::is_pointer(in, element) ? 1u : max_fixed_array_rank;
     while (kind(pos) == l_square) {
-      if (rank++ >= max_fixed_array_rank) return failure(unsupported_local_declarator, pos);
+      if (rank++ >= limit) return failure(unsupported_local_declarator, pos);
       const auto at = ++pos;
       const auto size = block_extent(pos, bytes);
       if (!size) return std::unexpected(size.error());
@@ -424,7 +426,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // before materializing elements, including a large unwritten tail.
     if (!alias_bound) ++pos;
     sema::Types types(in, target);
-    const auto layout = sema::scalar_placement(target, types.rec(element));
+    const auto layout = sema::scalar_placement(target, types.rec(types.innermost_array_element(element)));
     if (!layout) return failure(unsupported_local_declarator, name_token);
     const auto bytes = layout->size;
     const auto fits = [&](ast::u64 count) {
@@ -464,6 +466,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!alias_bound) ++pos;
     auto array_element = element;
     u32 scalar_count = count;
+    // An alias supplies already-checked dimensions. Charge automatic
+    // storage for every scalar just as for written row suffixes.
+    if (alias_bound && !is_static) {
+      for (auto row = types.rec(element); row.kind == sema::TypeKind::array; row = types.rec(row.inner)) {
+        if (!row.bound || row.bound > remaining_elements / scalar_count)
+          return failure(unsupported_local_declarator, name_token);
+        scalar_count *= u32(row.bound);
+      }
+    }
     if (kind(pos) == l_square) {
       if (!count || !admitted_integer_object(in, element))
         return failure(unsupported_local_declarator, pos);
@@ -751,10 +762,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           sema::Types types(in, target);
           const auto layout = sema::scalar_placement(target, types.rec(type));
           if (!layout) return failure(unsupported_local_declarator, pos + 1);
-          pos += 2;
-          const auto size = block_extent(pos, layout->size);
-          if (!size) return std::unexpected(size.error());
-          type = types.array(type, *size);
+          auto suffix = pos + 1;
+          const auto array = fixed_rows(type, suffix, layout->size, 0);
+          if (!array) return std::unexpected(array.error());
+          type = *array;
+          pos = suffix - 1;
         }
         std::optional<ast::DeclRef> object;
         if (is_extern) {
@@ -802,7 +814,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool array = alias_bound || kind(pos) == l_square;
       // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level for
       // either storage duration. Each clause converts to one scalar.
-      if (!(array ? admitted_array_element(in, type) : admitted_scalar_object(in, type)))
+      const auto leaf = alias_bound ? sema::Types(in, target).innermost_array_element(type) : type;
+      if (!(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). An automatic
       // scalar already has storage for &name. Reads remain unsupported here.
