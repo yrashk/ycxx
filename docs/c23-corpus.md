@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1091 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 529 rejection and 488 execution) and 140
+The [standalone runner][#3502] discovers 1100 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 533 rejection and 493 execution) and 142
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1089 distinct fixtures to 100 clause entries. These include
-1087 standalone C cases and two multi-source directories,
+The inventory maps 1098 distinct fixtures to 101 clause entries. These include
+1096 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -498,6 +498,18 @@ lvalues (N3096 §§6.2.4, 6.3.2.3, 6.5.3.2, 6.5.3.4, 6.5.4, 6.5.6, 6.5.15–16,
 6.5.16.1, 6.7.6.1, 6.7.6.3 and 6.7.8, N3220 §§6.2.4, 6.3.2.3, 6.5.4.2,
 6.5.4.4, 6.5.5, 6.5.7, 6.5.16, 6.5.17.1–2, 6.7.7.2, 6.7.7.4 and 6.7.9,
 C++ [conv.qual]).
+
+The [character pointer cast fixtures](../tests/own/c23/character-casts)
+access integer representations through plain, signed and unsigned character
+pointers. They check the last byte, copy a representation in address order
+and reload typed values after clearing every byte. Other cases exercise
+typedefs, explicit qualifier changes and single evaluation of a call.
+Rejections cover implicit pointer conversions, qualifier loss and a write
+through a pointer to const. C++ controls use an unsigned character pointer
+and reject implicit conversion (N3096 §§6.2.6.1, 6.3.2.3, 6.5, 6.5.2.1–2,
+6.5.4, 6.5.16, 6.5.16.1, 6.7.8 and 6.7.10, N3220 §§6.2.6.1, 6.3.2.3,
+6.5.1, 6.5.3.2–3, 6.5.5, 6.5.17.1–2, 6.7.9 and 6.7.11, C++ [basic.lval],
+[expr.reinterpret.cast] and [conv.ptr]).
 
 The [typed pointer cast fixtures](../tests/own/c23/typed-pointer-casts)
 restore pointers to integer objects from void pointers, including through

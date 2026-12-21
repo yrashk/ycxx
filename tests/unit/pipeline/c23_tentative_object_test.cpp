@@ -2479,6 +2479,78 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
   check(three && inspect(warm, positional, 3) == three, "repair restores the automatic pointer array and call");
 }
 
+// N3096 §§6.3.2.3p7, 6.5p6–7, 6.5.4 and [expr.reinterpret.cast]
+// (#4317). Change a byte, then read the original object through its int lvalue.
+void character_cast_edits(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  constexpr pl::TuId cpp{1}, caller{2};
+  constexpr auto header = "/c23-bytes/store.h";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.target = &target;
+    config.compatibility = mode;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    session.set_source(tu, "/c23-bytes/patch.c",
+        "int patch(int *p) { *p = 0;\n#include \"store.h\"\nreturn *p; }\n", "patch.o", {}, config);
+    if (&target == &ast::x86_64_linux) {
+      // Check the byte by its address. Either byte order gives a nonzero int.
+      session.set_source(caller, "/c23-bytes/main.c",
+          "int patch(int *p);\nint main(void) { int x = 7; int result = patch(&x);\n"
+          "return !x || result != x || ((const unsigned char *)&x)[1] != 1; }\n", "main.o", {}, config);
+    }
+    config.standard = ycxx::lex::SourceStandard::cxx26;
+    session.set_source(cpp, "/c23-bytes/patch.cpp",
+        "extern \"C\" int patch(int *p) { *p = 0; *reinterpret_cast<unsigned char *>(p) = 1; return *p; }\n",
+        "peer.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto lowered = [](pl::Session& session, pl::TuId id) {
+    const auto& unit = session.get<pl::TuUnit>(id);
+    if (unit.front_failed || unit.functions.size() != 1) return std::string{};
+    const auto& value = session.get<pl::FunctionIr>({id, unit.functions.front().entity});
+    if (!value.body || !ir::verify(*value.body) ||
+        std::ranges::count(value.body->nodes, ir::Op::store, &ir::Node::op) < 2 ||
+        std::ranges::count(value.body->nodes, ir::Op::load, &ir::Node::op) < 1) return std::string{};
+    return pl::FunctionIr::show(value);
+  };
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  constexpr auto first_byte = "*(unsigned char *)p = 1;\n";
+  constexpr auto next_byte = "((unsigned char *)p)[1] = 1;\n";
+  edit(warm, first_byte);
+  const auto first = warm.get<pl::Tu>({tu}).object;
+  const auto c = lowered(warm, tu);
+  check(first && !c.empty() && c == lowered(warm, cpp),
+        "explicit C and C++ character pointer casts share the byte store and typed reload");
+  edit(warm, next_byte);
+  edit(cold, next_byte);
+  const auto second = warm.get<pl::Tu>({tu}).object;
+  const auto moved = lowered(warm, tu);
+  check(first && second && first != second && second == cold.get<pl::Tu>({tu}).object &&
+        !moved.empty() && moved != c && moved == lowered(cold, tu),
+        "moving the byte store in a header updates the resident IR and object like a cold build");
+  if (second && &target == &ast::x86_64_linux) {
+    const auto& main = warm.get<pl::Tu>({caller}).object;
+    check(main && pl::link_executable(std::array{*second, *main}, "byte-alias").has_value(),
+          "link a caller checking the modified byte, the typed reload and the caller's int");
+  }
+  for (const auto spelling : {"char", "signed char"}) {
+    edit(warm, std::format("typedef {} Byte; ((Byte *)p)[1] = 1;\n", spelling));
+    check(!lowered(warm, tu).empty() && warm.get<pl::Tu>({tu}).object.has_value(),
+          "a typedef of either remaining C character type also admits representation access");
+  }
+  edit(warm, "unsigned char *bytes = p;\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().where.contains("store.h:1:") &&
+        !warm.get<pl::Tu>({tu}).object, "an implicit conversion in the header invalidates the byte store");
+  edit(warm, first_byte);
+  check(first && warm.get<pl::Tu>({tu}).object == first && lowered(warm, tu) == c,
+        "restoring the explicit cast recovers the original IR and native object");
+}
+
 // N3096 §§6.3.2.1p3, 6.4.5, 6.5.2.1 and 6.7.10 (#4304).
 // The tokens after the adjacent strings determine whether the initializer
 // supplies the whole array or just one element.
@@ -3754,6 +3826,7 @@ int main() {
       static_pointer_initializers(*target, mode);
       parameter_bound_edits(*target, mode);
       nested_pointer_edits(*target, mode);
+      character_cast_edits(*target, mode);
       matrix_edits(*target, mode);
       string_element_edits(*target, mode);
       if_completion_edits(*target, mode);

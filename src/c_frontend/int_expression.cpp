@@ -1102,9 +1102,20 @@ private:
         // qualifiers. Only integer constant zero cast to unqualified void *
         // remains a null pointer constant for a subsequent conversion.
         if (ast::is_pointer(in_, operand->type)) {
-          if (!matching_pointees(ast::pointee_of(in_, operand->type), ast::pointee_of(in_, type)))
-            return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
-          operand = IntExpression{convert_pointer(*operand, type, operand_at - at), type};
+          const auto to = ast::pointee_of(in_, type);
+          if (matching_pointees(ast::pointee_of(in_, operand->type), to)) {
+            operand = IntExpression{convert_pointer(*operand, type, operand_at - at), type};
+          } else {
+            // N3096 §§6.3.2.3/7, 6.5/7. A character pointer can inspect
+            // the object representation starting at its lowest address.
+            // Only an explicit cast permits this change of access type.
+            const auto character = ast::builtin_of(in_, to);
+            if (!character || !sema::ordinary_string_element(*character))
+              return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
+            const auto node = scalar_conversion(builder_, *operand, type, ast::ConversionKind::reinterpret,
+                                                operand_at - at);
+            operand = IntExpression{node, type};
+          }
         } else if (auto converted = null_pointer(*operand, type, operand_at - at)) {
           if (admitted_integer_value(in_, operand->type) &&
               ast::pointee_of(in_, type) == ast::builtin(in_, ast::Builtin::void_))
