@@ -908,12 +908,25 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       auto object_type = array_alias ? in.canonical(**type) : **type;
       const auto declarator = pos;
       const auto base_type = object_type;
-      if (!pointer_declarator(in, object_type, tokens, pos) || kind(pos) == l_square)
+      if (!pointer_declarator(in, object_type, tokens, pos, RowPointers::bind) || kind(pos) == l_square)
         return failure(pos, unsupported_declarator);
-      const auto site = object_name(in, object_type, tokens, pos);
+      const auto outer = object_type;
+      const auto site = object_name(in, object_type, tokens, pos, RowPointers::bind);
       if (!site) {
         if (pos != declarator || kind(pos) == l_paren) return failure(pos, unsupported_declarator);
         return failure(pos, declarator == first ? expected_function_name : expected_object_declarator);
+      }
+      if (object_type != outer && kind(pos + 1) == l_square) {
+        // N3096 §§6.7.6.1–2. Only the grouped stars wrap a completed
+        // row. Reuse the file-scope bound checks before publishing the
+        // name, then handle the result as an ordinary scalar pointer.
+        if (!admitted_integer_object(in, in.canonical(outer))) return failure(pos + 1, unsupported_declarator);
+        auto suffix = pos + 1;
+        const auto row = fixed_array(in.canonical(outer), suffix, false, true);
+        if (!row) return std::unexpected(row.error());
+        if (!declarator_end(suffix) && kind(suffix) != equal) return failure(suffix, unsupported_declarator);
+        object_type = bind_row_pointer(in, object_type, *row);
+        pos = suffix - 1;
       }
       const bool is_function = kind(pos + 1) == l_paren;
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
@@ -938,7 +951,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto name = name_at(name_token);
       ++pos;
       if (array_alias && kind(pos) == l_square) return failure(name_token, unsupported_declarator);
-      const bool array = array_alias || kind(pos) == l_square;
+      const bool array = ast::is_array(in, object_type) || kind(pos) == l_square;
       const auto* prior = linked_object(name);
       const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
                                               prior ? prior->linkage : ast::Linkage::external);
