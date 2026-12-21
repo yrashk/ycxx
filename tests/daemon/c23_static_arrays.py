@@ -149,7 +149,7 @@ def static_array_errors():
     explicit = 'C block static array requires an explicit integer constant bound'
     positive = 'C block static array bound must be positive'
     for fragment, written, token, message in (
-        (f'{prefix}[] = {{17U}};', 'table[]', ']', explicit),
+        (f'{prefix}[] = {{}};', 'table[]', ']', explicit),
         (f'{prefix}[0] = {{17U}};', 'table[0]', '0', positive),
         (f'{prefix}[-1] = {{17U}};', 'table[-1]', '-1', positive),
         (f'{prefix}[18446744073709551615UL] = {{17U}};', '[18446744073709551615UL]', '18446744073709551615UL',
@@ -319,7 +319,8 @@ def check_static_arrays(world):
     cxx = source.with_suffix('.cpp')
     original = (FIXTURES / 'static-uint-array/lookups.h').read_text()
     control = re.sub(r'^unsigned long ', 'extern "C" unsigned long ', original, flags=re.M)
-    edited = '\n' + original.replace('3U + 4U', '3U + 5U')
+    # N3096 §6.7.10. Infer the same five slots from the last designator.
+    edited = '\n' + original.replace('table[2 + 3]', 'table[]').replace('3U + 4U', '3U + 5U, [4] = 0U')
     markers = ('return table', 'return (table', 'total = total + table')
     original_positions = marker_positions(original, markers, line_start=True)
     edited_positions = marker_positions(edited, markers, line_start=True)
