@@ -1194,6 +1194,7 @@ tests = [
   "preprocess/identifiers/macro-identifier-equivalence.pp.c",
   "preprocess/phase3/digraph-boundary.pp.c",
   "preprocess/phase3/literal-boundaries.pp.c",
+  "preprocess/phase3/number-character-boundary.pp.c",
   "preprocess/phase3/scope-punctuator.pp.c",
 ]
 
@@ -1373,6 +1374,9 @@ id = "6.4.8"
 title = "Preprocessing numbers"
 scope = "leaf"
 owner = 3418
+tests = [
+  "preprocess/phase3/number-character-boundary.pp.c",
+]
 
 [[clauses]]
 id = "6.4.9"
@@ -2839,6 +2843,7 @@ tests = [
   "block-typedefs/repeat.accept.c",
   "declarations/fixed-tentative-array/conflict-after-omission.reject.c",
   "declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c",
+  "declarations/plain-char-tentative/compatible-char-tentative.accept.c",
   "declarations/short-tables/bound.reject.c",
   "declarations/short-tables/qualifier.reject.c",
   "declarations/tentative-array/function-after-omitted-bound-array.reject.c",
@@ -4801,6 +4806,7 @@ tests = [
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
   "declarations/fixed-tentative-array/shared.run.c",
+  "declarations/plain-char-tentative/compatible-char-tentative.accept.c",
   "declarations/short-tables/aliases.accept.c",
   "declarations/short-tables/direct.accept.c",
   "declarations/short-tables/incomplete.reject.c",
@@ -4903,6 +4909,7 @@ scope = "leaf"
 owner = 3418
 tags = ["implementation-defined"]
 tests = [
+  "preprocess/embed-limit/nested-embed-limit.pp.c",
   "preprocess/embed/status.pp.c",
   "preprocess/predefined-language.pp.c",
 ]
@@ -4925,6 +4932,7 @@ scope = "leaf"
 owner = 3418
 tags = ["implementation-defined"]
 tests = [
+  "preprocess/embed-limit/nested-embed-limit.pp.c",
   "preprocess/embed/missing-resource.reject.c",
   "preprocess/embed/resource-bytes.pp.c",
   "preprocess/embed/status.pp.c",
@@ -4936,6 +4944,7 @@ title = "limit parameter"
 scope = "leaf"
 owner = 3418
 tests = [
+  "preprocess/embed-limit/nested-embed-limit.pp.c",
   "preprocess/embed/resource-bytes.pp.c",
   "preprocess/embed/status.pp.c",
 ]
@@ -4978,6 +4987,7 @@ tests = [
   "preprocess/phase2/adjacent.pp.c",
   "preprocess/phase3/digraph-boundary.pp.c",
   "preprocess/phase3/literal-boundaries.pp.c",
+  "preprocess/phase3/number-character-boundary.pp.c",
   "preprocess/phase3/operator-word-macros.pp.c",
 ]
 

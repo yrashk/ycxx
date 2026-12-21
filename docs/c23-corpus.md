@@ -71,13 +71,20 @@ The [standalone runner][#3502] discovers 1408 C23 cases under `tests/own/c23`
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1406 distinct fixtures to 102 clause entries. These include
-1404 standalone C cases and two multi-source directories,
+The inventory maps 1409 distinct fixtures to 103 clause entries. These include
+1407 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
-The other four standalone cases are the hosted atomic library test tracked
-below and three cases awaiting clause mapping under
-[#3425](https://github.com/yrashk/ycxx/issues/3425) for plain `char` tentative
-definitions, nested `#embed` limits and number/character token boundaries.
+The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
+the hosted library in clause 7 and is tracked separately below.
+
+The [plain char declarations](../tests/own/c23/declarations/plain-char-tentative/compatible-char-tentative.accept.c)
+check compatible tentative definitions (N3220 §§6.7.1 and 6.9.3).
+The [nested resource limits](../tests/own/c23/preprocess/embed-limit/nested-embed-limit.pp.c)
+check conditional resource queries inside limit expressions and the
+resulting embedded byte (N3220 §§6.10.2 and 6.10.4.1–2).
+The [number and character boundaries](../tests/own/c23/preprocess/phase3/number-character-boundary.pp.c)
+check that macro expansion preserves separate tokens where an apostrophe
+could extend a preprocessing number (N3220 §§6.4, 6.4.8 and 6.10.5).
 
 The [integer limit fixtures](../tests/own/c23/library/limits/README.md)
 check `<limits.h>` macro values in preprocessing conditions and ordinary
