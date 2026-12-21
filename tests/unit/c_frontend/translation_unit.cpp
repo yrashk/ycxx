@@ -4339,6 +4339,11 @@ void fixed_array_addresses() {
   const auto& target = ast::x86_64_linux;
   constexpr auto file = "/c23-unit/array-address.c";
   ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
   std::pmr::monotonic_buffer_resource arena;
   const auto analyze = [&](const pp::Region& region) {
     return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
@@ -4352,7 +4357,7 @@ void fixed_array_addresses() {
   constexpr std::string_view text =
       "int f(int n) { int a[3]; const int b[3] = {}; "
       "const void *p = n ? &_Generic(n++, int: (a)) : &((b)); return &b == &a; }";
-  const auto input = pp::preprocess(text, file);
+  const auto input = pp::preprocess(session, text, file);
   const auto unit = analyze(input.region);
   check(input.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition, text);
   if (unit && unit->functions.size() == 1 && unit->functions.front().definition) {
@@ -4391,7 +4396,7 @@ void fixed_array_addresses() {
   }
 
   constexpr std::string_view stride = "long f(int i) { int m[2][3]; return &m[i++] - m; }";
-  const auto rows = pp::preprocess(stride, file);
+  const auto rows = pp::preprocess(session, stride, file);
   const auto body = analyze(rows.region);
   check(rows.diags.empty() && body && body->functions.size() == 1 && body->functions.front().definition, stride);
   if (body && body->functions.size() == 1 && body->functions.front().definition) {
@@ -4411,7 +4416,7 @@ void fixed_array_addresses() {
   }
 
   constexpr std::string_view storage = "int a[3]; static void *p = &a + 1;";
-  const auto tokens = pp::preprocess(storage, file);
+  const auto tokens = pp::preprocess(session, storage, file);
   const auto objects = analyze(tokens.region);
   check(tokens.diags.empty() && objects && objects->objects.size() == 2, storage);
   if (objects && objects->objects.size() == 2) {
