@@ -271,10 +271,18 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
 
 }  // namespace
 
-// Zero-parameter entry form (N3096 §5.1.2.2.1/1, N3220 §5.1.2.3.2/1).
-bool supported_main_signature(ast::Interners& in, const ast::TFunction& function) {
-  return !function.variadic && in.seqs.size(function.params) == 0 &&
-         in.canonical(function.ret) == ast::builtin(in, ast::Builtin::int_);
+// Hosted entry signatures (N3096 §5.1.2.2.1/1, N3220 §5.1.2.3.2/1).
+bool supported_main_signature(ast::Interners& in, const ast::TFunction& function, bool hosted) {
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  if (function.linkage != ast::LangLinkage::c || function.variadic || in.canonical(function.ret) != int_type)
+    return false;
+  const auto parameters = in.seqs.elements(function.params);
+  if (parameters.empty()) return true;
+  if (!hosted || parameters.size() != 2 || parameters[0] != int_type) return false;
+  // The written array spelling in N3096 §5.1.2.2.1/1 (N3220 §5.1.2.3.2/1)
+  // adjusts to the same char ** type.
+  const auto char_pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_));
+  return parameters[1] == ast::pointer_to(in, char_pointer);
 }
 
 std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_unit(
@@ -935,7 +943,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (definition) {
       const u32 end = body_end(tokens, pos);
       const bool hosted_main = hosted && group->linkage == ast::Linkage::external &&
-                               in.names.spelling(name) == "main" && supported_main_signature(in, function);
+                               in.names.spelling(name) == "main" && supported_main_signature(in, function, hosted);
       std::vector<std::pair<u32, u32>> static_locals;
       std::unordered_map<ast::NameId, u32> ordinals;
       const auto bind_static = [&](ast::NameId local, ast::QualType type, u32 index, u32 token) {

@@ -218,6 +218,13 @@ void resident(const std::optional<std::filesystem::path>& output) {
   }
 }
 
+std::string entry_ir(pl::Session& warm, pl::TuId id) {
+  const auto& entry = warm.get<pl::TuUnit>(id);
+  if (entry.functions.size() != 1) return std::string{};
+  const auto& ir = warm.get<pl::FunctionIr>({id, entry.functions.front().entity});
+  return ir.body && !ir.error ? pl::FunctionIr::show(ir) : std::string{};
+}
+
 // N3096 §§5.1.2.2.3, 6.8.6.4 and [basic.start.main]. The written
 // compound stays empty. Shared entry-point lowering supplies the zero.
 void hosted_main_fallthrough() {
@@ -233,21 +240,15 @@ void hosted_main_fallthrough() {
   check(unit.functions.size() == 1 && unit.main == unit.functions.front().entity &&
         in.ast.get<ycxx::ast::Compound>(unit.functions.front().body.tree).stmts.size == 0,
         "hosted fallthrough does not synthesize a C return statement");
-  const auto entry_ir = [&](pl::TuId id) {
-    const auto& entry = warm.get<pl::TuUnit>(id);
-    if (entry.functions.size() != 1) return std::string{};
-    const auto& ir = warm.get<pl::FunctionIr>({id, entry.functions.front().entity});
-    return ir.body && !ir.error ? pl::FunctionIr::show(ir) : std::string{};
-  };
-  const auto c = entry_ir(tu);
+  const auto c = entry_ir(warm, tu);
   pp::Config cpp;
   cpp.standard = ycxx::lex::SourceStandard::cxx26;
   cpp.target = &ycxx::ast::x86_64_linux;
   constexpr pl::TuId peer{1};
   warm.set_source(peer, "/c23-while/main.cpp", "int main() {}\n", "peer.o", {}, cpp);
-  check(!c.empty() && c == entry_ir(peer), "empty C and C++ main share the same L1 return path");
+  check(!c.empty() && c == entry_ir(warm, peer), "empty C and C++ main share the same L1 return path");
   source(warm, file, "int main(void) { return 0; }\n");
-  check(!c.empty() && c == entry_ir(tu), "hosted fallthrough lowers like an explicit C return of zero");
+  check(!c.empty() && c == entry_ir(warm, tu), "hosted fallthrough lowers like an explicit C return of zero");
   source(warm, file, implicit);
   const auto first = image(warm);
   source(warm, file, explicit_return);
@@ -269,6 +270,64 @@ void hosted_main_fallthrough() {
     source(warm, file, invalid);
     check(warm.get<pl::TuFront>(tu).has_errors() && !image(warm), "fallthrough stays limited to supported hosted main");
   }
+}
+
+// N3096 §§5.1.2.2.1, 5.1.2.2.3 and 6.7.6.3 (#3571, #3580).
+// The hosted entry uses the ordinary adjusted parameter slots and shared startup.
+void hosted_main_arguments() {
+  namespace ast = ycxx::ast;
+  constexpr auto file = "/c23-while/arguments.c";
+  const std::string pointer = "int main(int argc, char **argv) { return argc; }\n";
+  const std::string array = "int main(int argc, char *argv[]) { return argc; }\n";
+  pl::Session warm, cold;
+  const auto compile = [&](pl::Session& session, const std::string& text) {
+    source(session, file, text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    auto& in = session.interners();
+    const auto vector = ast::pointer_to(in, ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_)));
+    check(!unit.front_failed && unit.functions.size() == 1 && unit.main == unit.functions.front().entity, text);
+    if (unit.functions.size() == 1) {
+      const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+      check(slots.size() == 2 && slots[0].type == ast::builtin(in, ast::Builtin::int_) &&
+            slots[1].type == vector && in.names.spelling(slots[0].name) == "argc" &&
+            in.names.spelling(slots[1].name) == "argv", "bind argc and adjusted argv in startup order");
+    }
+    return image(session);
+  };
+  const auto first = compile(warm, pointer);
+  const auto ir = entry_ir(warm, tu);
+  const auto adjusted = compile(warm, array);
+  check(first && adjusted == first && adjusted == compile(cold, array) && !ir.empty() && ir == entry_ir(warm, tu),
+        "changing only the argv spelling preserves lowered entry code and the cold native executable");
+  constexpr pl::TuId peer{1};
+  pp::Config cpp;
+  cpp.standard = ycxx::lex::SourceStandard::cxx26;
+  cpp.target = &ast::x86_64_linux;
+  warm.set_source(peer, "/c23-while/arguments.cpp", pointer, "peer.o", {}, cpp);
+  check(!ir.empty() && ir == entry_ir(warm, peer), "C and C++ main read the same startup argument through shared L1");
+  for (const auto& text : {array, pointer}) {
+    source(warm, file, text, true);
+    check(warm.get<pl::TuFront>(tu).has_errors() && !image(warm),
+          "freestanding retains its zero-parameter entry restriction for both vector spellings");
+  }
+  check(first && compile(warm, array) == first, "switching back to hosted restores the original executable");
+
+  const std::string implicit = "int main(int argc, char *argv[]) { while (argc) --argc; }\n";
+  const auto updated = compile(warm, implicit);
+  pl::Session fresh;
+  check(first && updated && first != updated && updated == compile(fresh, implicit),
+        "two-parameter hosted fallthrough matches cold native startup and lowering");
+  for (const auto& text : {pointer, array}) {
+    auto broken = text;
+    broken.replace(broken.rfind("argc"), 4, "missing");
+    source(warm, file, broken);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == broken.find("missing") &&
+          !image(warm), "changing the declarator moves the diagnostic on the unchanged return operand");
+  }
+  source(warm, file, "int main(int argc, int **argv) { return argc; }\n");
+  check(warm.get<pl::TuFront>(tu).has_errors() && !image(warm), "the hosted vector must point to character pointers");
+  check(first && compile(warm, pointer) == first, "repair restores the original argument-aware image");
 }
 
 void write_fixture(const char* input, const char* output) {
@@ -329,6 +388,7 @@ int main(int argc, char** argv) {
     resident_cases();
     automatic_storage();
     hosted_main_fallthrough();
+    hosted_main_arguments();
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
   }
   return ycxx::unit::result("pipeline.c23_while_assignment");

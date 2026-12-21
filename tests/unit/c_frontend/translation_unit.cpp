@@ -5795,11 +5795,106 @@ void internal_inline_declarations() {
   }
 }
 
+// N3096 §§5.1.2.2.1, 5.1.2.2.3 and 6.7.6.3. Entry selection
+// uses the adjusted signature. The body retains both written parameter objects.
+void hosted_main_arguments() {
+  constexpr auto file = "/c23-unit/hosted-arguments.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region, bool hosted) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena, std::nullopt, hosted);
+  };
+  const auto integer = ast::builtin(in, ast::Builtin::int_);
+  const auto string = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_));
+  const auto vector = ast::pointer_to(in, string);
+  const auto signature = ast::function_type(in, integer, std::array{integer, vector}, {.linkage = ast::LangLinkage::c});
+  for (const auto& [parameters, frozen] : std::array{
+           std::pair{"int argc, char **argv", false},
+           std::pair{"int argc, char *argv[]", false},
+           std::pair{"Count argc, Word argv[]", false},
+           std::pair{"const Count argc, char **const argv", true},
+           std::pair{"const int argc, Word argv[const]", true}}) {
+    const auto text = std::format("typedef int Count; typedef char *Word; int main(int, char **); "
+                                  "int main({}) {{ return argc; }}", parameters);
+    const auto input = pp::preprocess(text, file);
+    const auto unit = analyze(input.region, true);
+    check(input.diags.empty() && unit && unit->functions.size() == 2 && unit->functions.back().definition, text);
+    if (!unit || unit->functions.size() != 2 || !unit->functions.back().definition) continue;
+    const auto& entry = unit->functions.back();
+    const auto& function = in.types.get<ast::TFunction>(entry.declaration.type);
+    check(entry.declaration.entity == unit->functions.front().declaration.entity &&
+          entry.declaration.type == signature && c23::supported_main_signature(in, function, true) &&
+          !c23::supported_main_signature(in, function, false), text);
+    const auto slots = in.seqs.elements(entry.definition->body.locals);
+    const auto written = in.seqs.elements(entry.declaration.params);
+    const auto cv = frozen ? ast::Cv::const_ : ast::Cv::none;
+    check(slots.size() == 2 && written.size() == 2 && slots[0].type == ast::with_cv(integer, cv) &&
+          slots[1].type == ast::with_cv(vector, cv) && slots[0].name == written[0].name &&
+          slots[1].name == written[1].name && in.names.spelling(slots[0].name) == "argc" &&
+          in.names.spelling(slots[1].name) == "argv" && slots[0].flags == sema::local_flag::parameter &&
+          slots[1].flags == sema::local_flag::parameter, text);
+    const auto read = in.ast.get<ast::ImplicitConversion>(returned_expression(in, *entry.definition));
+    check(read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == integer &&
+          in.ast.get<ast::LocalRef>(read.operand.id).local == 0, text);
+  }
+
+  constexpr std::string_view sentinel = "int main(int argc, char *argv[]) { return argv[argc] != 0; }";
+  const auto tokens = pp::preprocess(sentinel, file);
+  const auto accessed = analyze(tokens.region, true);
+  check(tokens.diags.empty() && accessed && accessed->functions.size() == 1 &&
+        accessed->functions.front().definition, sentinel);
+  if (accessed && accessed->functions.size() == 1 && accessed->functions.front().definition) {
+    const auto result = returned_expression(in, *accessed->functions.front().definition);
+    const auto predicate = in.ast.get<ast::ImplicitConversion>(result);
+    const auto compare = in.ast.get<ast::Binary>(predicate.operand.id);
+    const auto load = in.ast.get<ast::ImplicitConversion>(compare.lhs.id);
+    const auto deref = in.ast.get<ast::Unary>(load.operand.id);
+    const auto add = in.ast.get<ast::Binary>(deref.operand.id);
+    const auto base = in.ast.get<ast::ImplicitConversion>(add.lhs.id);
+    const auto index = in.ast.get<ast::ImplicitConversion>(add.rhs.id);
+    check(load.info.type == string && deref.op == ast::UnaryOp::deref &&
+          add.op == ast::BinaryOp::add && add.info.type == vector &&
+          in.ast.get<ast::LocalRef>(base.operand.id).local == 1 &&
+          in.ast.get<ast::LocalRef>(index.operand.id).local == 0, sentinel);
+  }
+
+  constexpr std::string_view body = "int main(int count, char *arguments[]) {}";
+  const auto input = pp::preprocess(body, file);
+  const auto hosted = analyze(input.region, true);
+  check(input.diags.empty() && hosted && hosted->functions.size() == 1 && hosted->functions.front().definition &&
+        in.ast.get<ast::Compound>(hosted->functions.front().definition->body.tree).stmts.size == 0,
+        "hosted entry fallthrough retains the empty source body");
+  const auto freestanding = analyze(input.region, false);
+  const auto* failure = freestanding ? nullptr : std::get_if<c23::IntReturnBodyError>(&freestanding.error().failure);
+  check(failure && has_return_problem(*failure, c23::IntReturnBodyProblem::unsupported_statement) &&
+        input.region.site(failure->token).offset == body.find('}'),
+        "the same name and parameters do not grant freestanding fallthrough");
+
+  const auto candidates = pp::preprocess(
+      "int empty(void); long result(int, char **); int one(int); int count(unsigned, char **); "
+      "int single(int, char *); int deep(int, char ***); int bytes(int, unsigned char **); "
+      "int frozen(int, const char **); int fixed(int, char *const *); "
+      "int extra(int, char **, char **); int variable(int, char **, ...);", file);
+  const auto types = analyze(candidates.region, true);
+  check(candidates.diags.empty() && types && types->functions.size() == 11, "parse candidate entry signatures");
+  if (types) {
+    for (const auto& entry : types->functions) {
+      const auto& function = in.types.get<ast::TFunction>(entry.declaration.type);
+      const auto name = in.names.spelling(entry.name);
+      check(c23::supported_main_signature(in, function, true) == (name == "empty") &&
+            c23::supported_main_signature(in, function, false) == (name == "empty"), name);
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
   file_scope_assertions();
   internal_inline_declarations();
+  hosted_main_arguments();
   direct_call_statements();
   sizeof_typedef_names();
   integer_typedef_casts();

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1083 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 526 rejection and 483 execution) and 138
+The [standalone runner][#3502] discovers 1091 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 529 rejection and 488 execution) and 140
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1081 distinct fixtures to 100 clause entries. These include
-1079 standalone C cases and two multi-source directories,
+The inventory maps 1089 distinct fixtures to 100 clause entries. These include
+1087 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -845,6 +845,17 @@ consumers to test zero initialization, compatible repeated declarations
 and the effect of a single initializer. A second external definition
 violates N3096 §6.9p5. Its rejection is a YCXX diagnostic check and
 does not count as a required C23 diagnostic.
+
+The [hosted argument fixtures](../tests/own/c23/hosted-args) use
+`char **argv`, `char *argv[]` and equivalent typedef names. They check the
+null pointer at `argv[argc]`, modify the parameters and restore the first
+byte of the program name after a write when the count is positive.
+Both parameter spellings exercise explicit return and fallthrough.
+Rejections cover a bare return and incompatible pointer types. C++ controls
+check the null pointer, fallthrough and a bare return (N3096 §§5.1.2.2.1,
+5.1.2.2.3, 6.5.2.1–2, 6.5.6, 6.7.6.3, 6.7.8, 6.7.10 and 6.8.6.4,
+N3220 §§5.1.2.3.2, 5.1.2.3.4, 6.5.3.2–3, 6.5.7, 6.7.7.4, 6.7.9,
+6.7.11 and 6.8.7.5, C++ [basic.start.main] and [stmt.return]).
 
 The hosted return group (#3556) exercises an empty `main`, statements
 before the closing brace and both outcomes of a conditional return. A
