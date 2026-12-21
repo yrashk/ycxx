@@ -4511,6 +4511,12 @@ void static_array_designators() {
             input.region.site(unit.error().at.offset).offset == text.find(marker), text);
     }
   };
+  reject(R"(static char a[2][2] = {"ok", "abc"};)", R"("abc")", File::string_array_too_short,
+         Block::unsupported_local_initializer);
+  reject(R"(static signed char a[1][2] = {[0]={"a" "bc"}, [0]="x"};)", R"("a")", File::string_array_too_short,
+         Block::unsupported_local_initializer);
+  reject(R"(static char a[1][4] = {{"ab", 7}};)", "7", File::unsupported_string_array_initializer,
+         Block::unsupported_local_initializer);
   reject("static int a[] = {[2]={1, 42}, [2]={3}};", "42", File::unsupported_static_const_array_initializer,
          Block::unsupported_local_initializer);
   reject("static int a[2][2] = {[0] = [1] = 7};", "[1]", File::unsupported_static_const_array_initializer,
@@ -5220,6 +5226,67 @@ void automatic_matrix_objects() {
   const auto analyze = [&](const pp::Region& region) {
     return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
   };
+  // N3096 §§6.4.5 and 6.7.10. A string initializes one complete
+  // character row, even when a prior initializer filled that row.
+  struct Strings { std::string_view type, shape, written, expanded; };
+  for (const auto& [type, shape, written, expanded] : std::array{
+           Strings{"char", "[2][4]", R"({"abc", "de"})", "{{97,98,99,0},{100,101,0,0}}"},
+           Strings{"char", "[2][4]", R"({{"a\0" "b",}, "de"})", "{{97,0,98,0},{100,101,0,0}}"},
+           Strings{"signed char", "[2][2]", R"({"\377x", {1,2}})", "{{-1,120},{1,2}}"},
+           Strings{"const unsigned char", "[2][2]", R"({{1,2}, {"\377x"}})", "{{1,2},{255,120}}"},
+           Strings{"char", "[2][4]", R"({[0]="abcd", [0]="x", "y"})", "{{120,0,0,0},{121,0,0,0}}"},
+           Strings{"char", "[2][3]", R"({[1]="abc", [1][1]=90})", "{{},{97,90,99}}"},
+           Strings{"char", "[2][2][3]", R"({{"ab","c"}, [1][1]="def"})", "{{{97,98,0},{99,0,0}},{{},{100,101,102}}}"}}) {
+    const auto code = std::format(
+        "static {0} reference{1} = {3}; {0} names{1} = {2}; "
+        "void f(void) {{ {0} local{1} = {2}; static {0} saved{1} = {2}; }}", type, shape, written, expanded);
+    const auto tokens = pp::preprocess(code, file);
+    const auto parsed = analyze(tokens.region);
+    check(tokens.diags.empty() && parsed && parsed->objects.size() == 2 && parsed->functions.size() == 1 &&
+          parsed->functions[0].definition, code);
+    if (!parsed || parsed->objects.size() != 2 || parsed->functions.size() != 1 ||
+        !parsed->functions[0].definition) continue;
+    const auto& fn = *parsed->functions[0].definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto& ref = parsed->objects[0];
+    const auto& names = parsed->objects[1];
+    check(slots.size() == 2 && slots[0].type == ref.type && slots[1].type == ref.type && names.type == ref.type &&
+          ref.initializer && names.initializer && ref.initializer->value == names.initializer->value &&
+          in.ast.get<ast::StaticVar>(slots[1].decl).value == ref.initializer->value, code);
+    if (slots.size() != 2 || shape != "[2][4]") continue;
+    const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init;
+    const auto rows = in.ast.children(in.ast.get<ast::InitList>(init.id).elems);
+    check(rows.size() == 2, code);
+    if (rows.size() != 2) continue;
+    const auto start = code.find(written, code.find("local["));
+    const auto check_row = [&](unsigned i, std::string_view marker, unsigned width, std::initializer_list<int> bytes) {
+      const auto row = in.ast.get<ast::InitList>(rows[i].id);
+      const auto cells = in.ast.children(row.elems);
+      check(cells.size() == 4, code);
+      for (unsigned j = 0; j < cells.size(); ++j) {
+        const auto id = cells[j].id;
+        if (j >= bytes.size()) {
+          check(in.ast.is<ast::ValueInit>(id), code);
+          continue;
+        }
+        const auto byte = in.ast.get<ast::Literal>(id);
+        check(byte.info.type == ast::builtin(in, ast::Builtin::char_) &&
+              byte.value == ast::int_value(in, target, ast::Builtin::char_, bytes.begin()[j]) &&
+              in.ast.width(id) == width &&
+              tokens.region.site(fn.begin + 1 + init.at + rows[i].at + cells[j].at).offset == code.find(marker, start),
+              code);
+      }
+    };
+    if (written.contains("[0]")) {
+      check_row(0, R"("x")", 1, {'x', 0});
+      check_row(1, R"("y")", 1, {'y', 0});
+    } else {
+      if (written.contains(R"("a\0")")) check_row(0, R"("a\0")", 2, {'a', 0, 'b', 0});
+      else check_row(0, R"("abc")", 1, {'a', 'b', 'c', 0});
+      check_row(1, R"("de")", 1, {'d', 'e', 0});
+    }
+  }
+
   // N3096 §6.7.10. An unbraced subarray consumes only enough
   // clauses for its own elements. Explicit braces finish it early.
   for (const auto& [shape, written, expanded] : std::array{
@@ -5518,6 +5585,9 @@ void automatic_matrix_objects() {
   reject("const int m[65][64];", "64", unsupported_local_declarator);
   reject("const int m[2][3] = {}; int *row = m[1];", "m[1]", unsupported_local_initializer);
   reject("const int m[2][3] = {}; void *p = &m;", "&m", unsupported_local_initializer);
+  reject(R"(char names[2][2] = {"ok", "abc"};)", R"("abc")", unsupported_local_initializer);
+  reject(R"(unsigned char names[1][2] = {{"a" "bc"}};)", R"("a")", unsupported_local_initializer);
+  reject(R"(char names[1][4] = {{"ab", 7}};)", "7", unsupported_local_initializer);
   reject("int m[2][2] = {1, [3] = {2}};", "3]", array_designator_out_of_bounds);
   reject("int m[2][2] = {[0] = [1] = 7};", "[1]", unsupported_local_initializer);
   reject("int m[2][2] = {[0]=, [1]={2}};", ",", unsupported_local_initializer);

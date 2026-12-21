@@ -567,6 +567,7 @@ tests = [
   "static-slot/pointer.run.c",
   "static-strings/distinct.run.c",
   "static-strings/exact.run.c",
+  "string-rows/persistent.run.c",
   "switch-entry/array.run.c",
   "switch-entry/for.run.c",
   "switch-entry/scalar.run.c",
@@ -1314,6 +1315,13 @@ tests = [
   "string-length/mutable-copies.run.c",
   "string-length/plain-char-byte.run.c",
   "string-length/too-short.reject.c",
+  "string-rows/bytes.run.c",
+  "string-rows/joined.reject.c",
+  "string-rows/mixed.run.c",
+  "string-rows/names.run.c",
+  "string-rows/persistent.run.c",
+  "string-rows/planes.run.c",
+  "string-rows/short.reject.c",
 ]
 
 [[clauses]]
@@ -2399,6 +2407,7 @@ tests = [
   "static-rows/write.reject.c",
   "static-strings/const.reject.c",
   "string-compare/const-byte-store.reject.c",
+  "string-rows/write.reject.c",
   "typedef-chain/const-parameter-store.reject.c",
 ]
 
@@ -4096,6 +4105,15 @@ tests = [
   "string-length/mutable-copies.run.c",
   "string-length/plain-char-byte.run.c",
   "string-length/too-short.reject.c",
+  "string-rows/bytes.run.c",
+  "string-rows/excess.reject.c",
+  "string-rows/joined.reject.c",
+  "string-rows/mixed.run.c",
+  "string-rows/names.run.c",
+  "string-rows/persistent.run.c",
+  "string-rows/planes.run.c",
+  "string-rows/short.reject.c",
+  "string-rows/write.reject.c",
   "switch-entry/array.run.c",
   "switch-entry/for.run.c",
   "switch-entry/scalar.run.c",
