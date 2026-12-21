@@ -325,6 +325,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            (kind(at) == identifier && object_alias(at));
   };
   u32 remaining_elements = max_array_elements;
+  // Replacing a row leaves its old edges in the draft builder.
+  u32 remaining_replaced_elements = max_array_elements;
   // Charge decoded string bytes and implicit rows without brace tokens
   // separately from the per-token allowance.
   auto remaining_expansion_nodes = ast::max_node_index - 8 * tokens.size();
@@ -619,9 +621,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // in elements.size() for arrays of unknown bound (N3096 §6.7.10).
       u32 next = 0;
       while (kind(pos) != r_brace) {
-        if (is_static && (nested || rows) && kind(pos) == l_square)
-          return failure(unsupported_local_initializer, pos);
-        const bool designated = !nested && !rows && kind(pos) == l_square;
+        const bool designated = braced && kind(pos) == l_square;
         const auto index_at = pos + unsigned(designated);
         if (designated) {
           auto absolute = begin + pos;
@@ -639,10 +639,27 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (count && next == count)
           return failure(is_static ? excess_static_array_initializer_elements : excess_local_array_initializer_elements, pos);
         if (rows) {
+          if (kind(start) == r_brace || kind(start) == l_square) return failure(unsupported_local_initializer, start);
+          if (is_static) {
+            if (constants.size() <= next) constants.resize(next + 1, ast::ConstId::none);
+            if (constants[next] != ast::ConstId::none) {
+              if (kind(start) != l_brace) return failure(unsupported_local_initializer, start);
+              if (!charge_static_array(in, target, statics->remaining_table_bytes, element, 0))
+                return failure(dense_static_array_initializer_too_large, start);
+            }
+          } else {
+            if (elements.size() <= next) elements.resize(next + 1);
+            if (elements[next] != ast::Child{}) {
+              const auto row = types.fixed_scalar_placement(element);
+              if (kind(start) != l_brace || !row || row->size / bytes > remaining_replaced_elements)
+                return failure(unsupported_local_initializer, start);
+              remaining_replaced_elements -= u32(row->size / bytes);
+            }
+          }
           const auto value = parse(element, true);
           if (!value) return std::unexpected(value.error());
-          if (is_static) constants.push_back(value->constant);
-          else elements.push_back({value->node, start - init});
+          if (is_static) constants[next] = value->constant;
+          else elements[next] = {value->node, start - init};
           ++next;
         } else {
           if (is_static) {
@@ -669,7 +686,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             elements[next++] = {value->node, value->at - init};
           }
         }
-        if (array_list_end(kind(pos), braced, next, count)) break;
+        if (array_list_end(kind(pos), kind(pos + 1), braced, next, count)) break;
         if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
         ++pos;
       }

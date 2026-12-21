@@ -464,25 +464,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto count = object.first_bound ? array.bound : 0;
     u32 cursor = 0;
     if (braced) ++next;
-    while (!array_list_end(kind(next), braced, cursor, count)) {
+    while (!array_list_end(kind(next), kind(next + 1), braced, cursor, count)) {
       if (cursor) {
         if (kind(next) != comma) return failure(next, expected_array_initializer_separator);
         ++next;
         if (kind(next) == r_brace) break;
       }
       const bool designated = kind(next) == l_square;
-      if (designated && (nested || rows)) return failure(next, unsupported_static_const_array_initializer);
-      if (rows) {
-        if (cursor == count) return failure(next, excess_array_initializer_elements);
-        const auto row = parse(object, name_token, next, array.inner, true);
-        if (!row) return std::unexpected(row.error());
-        elements.push_back(*row);
-        ++cursor;
-        continue;
-      }
       const auto index_at = designated ? next + 1 : open;
       if (designated) {
-        const auto limit = ast::max_array_bytes(target, compatibility) / element_bytes(element);
+        const auto limit = count ? count : ast::max_array_bytes(target, compatibility) / element_bytes(element);
         const auto selected = array_designator(in, target, region, source_item, next, u32(tokens.size() - 1),
             std::nullopt, file_scope, count, limit, IntReturnBodyProblem::dense_static_array_initializer_too_large);
         if (!selected) {
@@ -506,6 +497,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto first = next;
       if (kind(first) == l_square || kind(first) == period)
         return failure(first, unsupported_static_const_array_initializer);
+      if (rows) {
+        if (cursor == count) return failure(first, excess_array_initializer_elements);
+        if (kind(first) == r_brace) return failure(first, expected_array_initializer_element);
+        if (elements.size() <= cursor) elements.resize(cursor + 1, ast::ConstId::none);
+        if (elements[cursor] != ast::ConstId::none) {
+          // A braced replacement resets this row. An elided one needs
+          // to retain the previous unwritten cells, not zero-fill them.
+          if (kind(first) != l_brace) return failure(first, unsupported_static_const_array_initializer);
+          if (!charge_static_array(in, target, remaining_table_bytes, array.inner, 0))
+            return failure(first, dense_array_initializer_too_large);
+        }
+        const auto row = parse(object, name_token, next, array.inner, true);
+        if (!row) return std::unexpected(row.error());
+        elements[cursor++] = *row;
+        continue;
+      }
       const auto range = scalar_initializer_range(tokens, first);
       if (!range) return failure(range.error(), unsupported_static_const_array_initializer);
       next = range->next;

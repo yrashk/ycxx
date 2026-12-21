@@ -3827,8 +3827,7 @@ void static_local_arrays() {
   reject("void f(void) { static int a[2][]; }", "];", unsupported_local_declarator);
   reject("void f(void) { static int a[2][2] = {1, 2, 3, 4, 5}; }", "5}", excess_static_array_initializer_elements);
   reject("void f(int n) { static int a[2][2] = {{1}, 2, n}; }", "n}", nonconstant_static_array_initializer);
-  reject("void f(void) { static int a[2][2] = {[1] = {2}}; }", "[1]", unsupported_local_initializer);
-  reject("void f(void) { static int a[2][2] = {{[0] = 1}}; }", "[0]", unsupported_local_initializer);
+  reject("void f(int n) { static int a[2][2] = {[0]={n}, [0]={3}}; }", "n}", nonconstant_static_array_initializer);
   reject("void f(void) { static const int a[2][2]; int *p = a[1]; }", "a[1]", unsupported_local_initializer);
   reject("int f(void) { static const int a[2][2]; return a[1][0] = 4; }", "=",
          c23::IntExpressionProblem::invalid_assignment_target);
@@ -3864,6 +3863,16 @@ void static_local_arrays() {
   const auto matrix_input = pp::preprocess(matrix_limit(matrix_space), file);
   check(matrix_input.diags.empty() && analyze(matrix_input.region), "a static alias pays for both rows and leaves");
   reject(matrix_limit(matrix_space + 1), "table", dense_static_array_initializer_too_large);
+
+  // Rebuilding one row needs two more constant handles per cell.
+  const auto repeat_space = matrix_space - 3 * 2 * sizeof(ast::ConstId);
+  const auto repeat_limit = [](ast::u64 bytes) {
+    return std::format("static const unsigned char space[{}]; ", bytes) +
+           "void f(void) { static int a[2][3] = {[0]={1}, [0]={2}}; }";
+  };
+  const auto repeat = pp::preprocess(repeat_limit(repeat_space), file);
+  check(repeat.diags.empty() && analyze(repeat.region), "a single replacement row fits exactly");
+  reject(repeat_limit(repeat_space + 1), "{2}", dense_static_array_initializer_too_large);
 
 
   const auto remaining = (ast::u64{1} << 28) - 3 * (target[B::unsigned_char].size + 2 * sizeof(ast::ConstId));
@@ -4371,8 +4380,6 @@ void fixed_file_matrices() {
   reject("const int m[2][1] = {{1, 3}};", "3}", excess_array_initializer_elements);
   reject("static int m[2][2] = {1, 2, 3, 4, 5};", "5}", excess_array_initializer_elements);
   reject("int m[2][2] = {1, 2, {3, 4, 5}};", "5}", excess_array_initializer_elements);
-  reject("static int m[2][2] = {[1] = {3}};", "[1]", unsupported_static_const_array_initializer);
-  reject("static int m[2][2] = {{[0] = 3}};", "[0]", unsupported_static_const_array_initializer);
   reject("static int m[2][1] = {{1, 3}};", "3}", excess_array_initializer_elements);
   reject("static int m[1][2] = {{1}, {3}};", "{3}", excess_array_initializer_elements);
   std::string rank = "static int m";
@@ -4504,6 +4511,14 @@ void static_array_designators() {
   };
   reject("static int a[] = {[2]={1, 42}, [2]={3}};", "42", File::unsupported_static_const_array_initializer,
          Block::unsupported_local_initializer);
+  reject("static int a[2][2] = {[-1] = {3}};", "-1", File::negative_array_designator,
+         Block::negative_array_designator);
+  reject("static int a[2][2] = {[1] = {[3] = 9}};", "3]", File::array_designator_out_of_bounds,
+         Block::array_designator_out_of_bounds);
+  reject("static int a[2][2] = {[0] = {1, 2, 42}, [0] = {3}};", "42", File::excess_array_initializer_elements,
+         Block::excess_static_array_initializer_elements);
+  reject("static int a[2][2] = {1, [3] = {2}};", "3]", File::array_designator_out_of_bounds,
+         Block::array_designator_out_of_bounds);
   reject("static int a[2][2] = {{{1, 42}}};", "42", File::unsupported_static_const_array_initializer,
          Block::unsupported_local_initializer);
   reject("static int *p[] = {{nullptr, 0}};", "0}", File::unsupported_static_const_array_initializer,
@@ -5187,6 +5202,17 @@ void automatic_matrix_objects() {
   // N3096 §6.7.10. An unbraced subarray consumes only enough
   // clauses for its own elements. Explicit braces finish it early.
   for (const auto& [shape, written, expanded] : std::array{
+           std::tuple{"[2][2]", "{{[0] = 1}}", "{{1}}"},
+           std::tuple{"[2][2]", "{{[1] = {3}}}", "{{0, 3}}"},
+           std::tuple{"[2][2]", "{[1] = {3}}", "{{}, {3}}"},
+           std::tuple{"[2][2]", "{[1]=7,8}", "{{}, {7, 8}}"},
+           std::tuple{"[2][2]", "{[1] = {2}}", "{{}, {2}}"},
+           std::tuple{"[3][2]", "{[1] = {[1] = 4}, {6}}", "{{}, {0, 4}, {6}}"},
+           std::tuple{"[2][2]", "{[0]={1,2}, [0]={3}}", "{{3}}"},
+           std::tuple{"[2][2]", "{[1]={6}, [0]={3}, {7}}", "{{3}, {7}}"},
+           std::tuple{"[2][2]", "{11, [1] = {22}}", "{{11}, {22}}"},
+           std::tuple{"[2][2][2]", "{[1] = {[1] = {[1] = 9}}}", "{{}, {{}, {0, 9}}}"},
+           std::tuple{"[2][2][2]", "{1, [1] = {{4}, 5, 6}}", "{{{1}}, {{4}, {5, 6}}}"},
            std::tuple{"[2][2]", "{1, 2}", "{{1, 2}}"},
            std::tuple{"[2][3]", "{1, 2}", "{{1, 2}}"},
            std::tuple{"[2][2]", "{11, 12, 13,}", "{{11, 12}, {13}}"},
@@ -5215,7 +5241,22 @@ void automatic_matrix_objects() {
     const auto b = in.ast.get<ast::LocalVar>(slots[1].decl).init;
     // Source widths differ, but nested lists, typed zero tails and
     // written scalar values must have the same shape and order.
+    // A skipped row has a single ValueInit. Its explicit counterpart
+    // may spell out the aggregate or individual zero-valued leaves.
+    const auto zero = [&](this auto&& self, ast::NodeId id) -> bool {
+      if (in.ast.is<ast::ValueInit>(id)) return true;
+      if (in.ast.is<ast::Literal>(id))
+        return in.ast.get<ast::Literal>(id).value == ast::int_value(in, target, ast::Builtin::int_, 0);
+      if (!in.ast.is<ast::InitList>(id)) return false;
+      for (const auto child : in.ast.children(in.ast.get<ast::InitList>(id).elems))
+        if (!self(child.id)) return false;
+      return true;
+    };
     const auto equivalent = [&](this auto&& self, ast::NodeId x, ast::NodeId y) -> bool {
+      if (in.ast.is<ast::ValueInit>(x) && in.ast.is<ast::InitList>(y))
+        return in.ast.get<ast::ValueInit>(x).info.type == in.ast.get<ast::InitList>(y).info.type && zero(y);
+      if (in.ast.is<ast::ValueInit>(x) && in.ast.is<ast::Literal>(y))
+        return in.ast.get<ast::ValueInit>(x).info.type == in.ast.get<ast::Literal>(y).info.type && zero(y);
       if (in.ast.is<ast::Literal>(x) && in.ast.is<ast::Literal>(y)) {
         const auto left = in.ast.get<ast::Literal>(x);
         const auto right = in.ast.get<ast::Literal>(y);
@@ -5234,6 +5275,21 @@ void automatic_matrix_objects() {
       return true;
     };
     check(equivalent(a.id, b.id), source);
+    if (std::string_view(written) == "{11, [1] = {22}}") {
+      const auto rows = in.ast.children(in.ast.get<ast::InitList>(a.id).elems);
+      const auto base = fn.begin + 1 + a.at;
+      const auto start = source.find(written, source.find("int a["));
+      check(rows.size() == 2, source);
+      if (rows.size() == 2) {
+        const auto first = in.ast.children(in.ast.get<ast::InitList>(rows[0].id).elems);
+        const auto last = in.ast.children(in.ast.get<ast::InitList>(rows[1].id).elems);
+        check(first.size() == 2 && last.size() == 2 && in.ast.is<ast::ValueInit>(first[1].id) &&
+              in.ast.width(first[1].id) == 0 &&
+              tokens.region.site(base + rows[0].at + first[1].at).offset == source.find(", [1]", start) &&
+              tokens.region.site(base + rows[1].at).offset == source.find("{22", start) &&
+              tokens.region.site(base + rows[1].at + last[0].at).offset == source.find("22", start), source);
+      }
+    }
     if (std::string_view(written) == "{11, 12, 13,}") {
       const auto rows = in.ast.children(in.ast.get<ast::InitList>(a.id).elems);
       const auto base = fn.begin + 1 + a.at;
@@ -5416,7 +5472,22 @@ void automatic_matrix_objects() {
   reject("const int m[65][64];", "64", unsupported_local_declarator);
   reject("const int m[2][3] = {}; int *row = m[1];", "m[1]", unsupported_local_initializer);
   reject("const int m[2][3] = {}; void *p = &m;", "&m", unsupported_local_initializer);
-  reject("int m[2][2] = {{[1] = {3}}};", "[1]", unsupported_local_initializer);
+  reject("int m[2][2] = {1, [3] = {2}};", "3]", array_designator_out_of_bounds);
+  reject("int m[2][2] = {[1][0]=7};", "[0]", expected_array_designator_equal);
+  reject("int m[2][2] = {[0] = {[-1] = 2}};", "-1", negative_array_designator);
+  // Original storage and overwritten scalar slots have separate
+  // limits. All declarations in this body share the replacement limit.
+  constexpr std::string_view repeated = "void f(void) { int a[1][4096] = {[0]={1}, [0]={2}}; }";
+  const auto repeat = pp::preprocess(repeated, file);
+  check(repeat.diags.empty() && analyze(repeat.region), repeated);
+  reject("int a[1][4096] = {[0]={1}, [0]={2}, [0]={3}};", "{3}", unsupported_local_initializer);
+  reject("int a[1][2048] = {[0]={1}, [0]={2}, [0]={3}}; int b[1][2048] = {[0]={4}, [0]={5}};",
+         "{5}", unsupported_local_initializer);
+  // A scalar overlay must retain the second cell of the prior row.
+  // Keep this form outside the subset until that merge is supported.
+  reject("int m[2][2] = {[0]={1,2}, [0]=3};", "3}", unsupported_local_initializer);
+  reject("int m[2][2] = {[0] = {missing}, [0] = {2}};", "missing", unsupported_local_initializer);
+  reject("int m[2][2] = {[0] = {1, 2, 42}, [0] = {3}};", "42", excess_local_array_initializer_elements);
   reject("int m[2][2] = {{1}, 2, 3, 4};", "4}", excess_local_array_initializer_elements);
   reject("int m[2][2] = {1, 2, {3, 4, 5}};", "5}", excess_local_array_initializer_elements);
   reject("int m[2][1] = {{1, 2}};", "2}", excess_local_array_initializer_elements);
