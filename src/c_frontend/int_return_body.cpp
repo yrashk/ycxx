@@ -833,21 +833,26 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool same_scope = prior && prior->at >= scope.first;
       if (storage == kw_typedef || storage == kw_extern) {
         const bool is_extern = storage == kw_extern;
-        const bool synonym = !is_extern && ast::is_array(in, type);
-        if (!synonym && !pointer && !admitted_integer_object(in, type))
+        sema::Types types(in, target);
+        if (types.is_array(type)) {
+          if (is_extern && !admitted_array_element(in, types.innermost_array_element(type)))
+            return failure(unsupported_local_declarator, name_token);
+        } else if (!pointer && !admitted_integer_object(in, type)) {
           return failure(unsupported_local_declarator, name_token);
+        }
         // Scope begins after the entire declarator. Evaluate a bound
         // with the previous binding, then publish before the next comma.
-        if (!is_extern && kind(pos + 1) == l_square) {
-          if (!admitted_array_element(in, type) || kind(pos + 2) == r_square)
-            return failure(unsupported_local_declarator, pos + 1);
-          sema::Types types(in, target);
+        const auto open = pos + 1;
+        const bool omitted = kind(open) == l_square && kind(open + 1) == r_square;
+        if (kind(open) == l_square) {
+          if (!admitted_array_element(in, type) || (omitted && !is_extern))
+            return failure(unsupported_local_declarator, open);
           const auto layout = sema::scalar_placement(target, types.rec(type));
-          if (!layout) return failure(unsupported_local_declarator, pos + 1);
-          auto suffix = pos + 1;
-          const auto array = fixed_rows(type, suffix, layout->size, 0);
+          if (!layout) return failure(unsupported_local_declarator, open);
+          auto suffix = omitted ? open + 2 : open;
+          const auto array = fixed_rows(type, suffix, layout->size, omitted ? 1 : 0);
           if (!array) return std::unexpected(array.error());
-          type = *array;
+          type = omitted ? types.array_unknown(*array) : *array;
           pos = suffix - 1;
         }
         std::optional<ast::DeclRef> object;
@@ -857,6 +862,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           if (prior && !std::holds_alternative<ast::DeclRef>(prior->value))
             return failure(same_scope ? duplicate_local_name : unsupported_local_declarator, name_token);
           object = visible_linked_object(name);
+          // Only a visible complete declaration can supply a missing
+          // outer bound. Compare the full inner type, including cv.
+          if (omitted) {
+            if (!object || !types.differs_only_by_missing_array_bound(type, object->info.type) ||
+                types.rec(object->info.type).bound_value == ast::ConstId::none)
+              return failure(unsupported_local_declarator, open);
+            type = object->info.type;
+          }
           if (!object && statics && statics->declare_extern) {
             if (kind(pos + 1) != comma && kind(pos + 1) != semi)
               return failure(unsupported_local_declarator, pos + 1);
