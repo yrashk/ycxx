@@ -34,6 +34,7 @@ enum class IntReturnBodyProblem {
   dense_static_array_initializer_too_large,
   expected_static_array_initializer,
   nonconstant_static_array_initializer,
+  excess_local_array_initializer_elements,
   excess_static_array_initializer_elements,
   self_initializer,
   unsupported_statement,

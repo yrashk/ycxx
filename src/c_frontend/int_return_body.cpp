@@ -564,8 +564,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           next = *selected;
         }
         const u32 start = pos;
+        if (count && next == count)
+          return failure(is_static ? excess_static_array_initializer_elements : excess_local_array_initializer_elements, pos);
         if (is_static) {
-          if (count && next == count) return failure(excess_static_array_initializer_elements, pos);
           if (!prepare_static_element(constants, next, count, statics->remaining_table_bytes, bytes))
             return failure(dense_static_array_initializer_too_large, index_at);
           pos = initializer_end(tokens, pos, r_square);
@@ -577,7 +578,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                        value.error().detail});
           constants[next++] = *value;
         } else {
-          if (count && next == count) return failure(unsupported_local_initializer, pos);
           if (!fits(next + 1)) return failure(unsupported_local_declarator, pos);
           if (!rows) pos = initializer_end(tokens, pos, r_square);
           if (!rows && start == pos) return failure(unsupported_local_initializer, pos);

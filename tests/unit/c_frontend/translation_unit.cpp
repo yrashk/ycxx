@@ -4285,7 +4285,7 @@ void automatic_array_designators() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) && unit.error().at.item == item &&
           error->token == unit.error().at.offset && input.region.site(error->token).offset == text.rfind(marker), text);
   };
-  reject(R"(char a[1] = {"ab"[0], 9};)", "9", unsupported_local_initializer);
+  reject(R"(char a[1] = {"ab"[0], 9};)", "9", excess_local_array_initializer_elements);
   reject(R"(int a[] = {"ab"[missing]};)", "missing", unsupported_local_initializer);
   reject(R"(static int a[1] = {"ab"[0]};)", "\"ab\"", unsupported_local_initializer);
   reject("int *a[] = {1};", "1", c23::IntExpressionProblem::nonzero_pointer_assignment);
@@ -4296,7 +4296,7 @@ void automatic_array_designators() {
   reject("short *a[] = {&n};", "&n", unsupported_local_initializer);
   reject("const int *p = &n; int *a[] = {p};", "p}", unsupported_local_initializer);
   reject("int *const a[1] = {}; a[0] = 0;", "[0]", unmodifiable_indexed_target);
-  reject("int *a[1] = {&n, nullptr};", "nullptr", unsupported_local_initializer);
+  reject("int *a[1] = {&n, nullptr};", "nullptr", excess_local_array_initializer_elements);
   reject("int *a[] = {[4096] = &n};", "4096", unsupported_local_declarator);
   const auto stars = std::string(127, '*');
   const auto deepest = pp::preprocess(session, "void f(void) { int " + stars + "a[1]; }", file);
@@ -4313,7 +4313,16 @@ void automatic_array_designators() {
   reject("int a[] = { [1 - 2] = 7 };", "1 -", negative_array_designator);
   reject("int a[4] = { [2 + 2] = 7 };", "2 +", array_designator_out_of_bounds);
   reject("int a[4] = { [18446744073709551615ULL] = 7 };", "1844", array_designator_out_of_bounds);
-  reject("int a[4] = { [3] = 7, 89 };", "89", unsupported_local_initializer);
+  // N3096 §6.7.10. A designator resets the next position even when
+  // the previous clause initialized the last element. Diagnose the first
+  // excess expression, or the index itself for an invalid designator.
+  constexpr std::string_view reset = "void f(void) { int a[3] = {[2] = 7, [0] = 1, 2, 3,}; }";
+  const auto restart = pp::preprocess(session, reset, file);
+  check(restart.diags.empty() && analyze(restart.region), reset);
+  reject("int a[3] = {[2] = 7, [0] = 1, 2, 3, -n, 5};", "-n", excess_local_array_initializer_elements);
+  reject("int a[2] = {1, 2, [1 + 1] = 3};", "1 +", array_designator_out_of_bounds);
+  reject("int a[2] = {1, 2, (n + 1), 4};", "(n +", excess_local_array_initializer_elements);
+  reject("int a[4] = { [3] = 7, 89 };", "89", excess_local_array_initializer_elements);
   reject("int a[] = { [2] = missing, [2] = 7 };", "missing", unsupported_local_initializer);
   reject("int a[] = { [2] = &n, [2] = 7 };", "&n", unsupported_local_initializer);
   reject("int a[3] = { [2] = a[0], [2] = 7 };", "a[0]", self_initializer);
@@ -4597,8 +4606,9 @@ void automatic_matrix_objects() {
   reject("const int m[2][3] = {}; int *row = m[1];", "m[1]", unsupported_local_initializer);
   reject("const int m[2][3] = {}; void *p = &m;", "&m", unsupported_local_initializer);
   reject("int m[2][3] = {1, 2};", "1,", unsupported_local_initializer);
-  reject("int m[2][1] = {{1, 2}};", "2}", unsupported_local_initializer);
-  reject("int m[1][2] = {{1}, {2}};", "{2}", unsupported_local_initializer);
+  reject("int m[2][1] = {{1, 2}};", "2}", excess_local_array_initializer_elements);
+  reject("int m[1][2] = {{1}, {2}};", "{2}", excess_local_array_initializer_elements);
+  reject("int m[1][1][2] = {{{1}, {2}}};", "{2}", excess_local_array_initializer_elements);
   reject("int m[2][3]; int *p = m;", "m;", unsupported_local_initializer);
 }
 
@@ -4799,7 +4809,7 @@ void automatic_array_aliases() {
   reject("typedef int Row[2]; void f(void) { Row a[3]; }", "[", unsupported_local_declarator);
   reject("typedef int Row[2]; void f(void) { Row *p; }", "*", unsupported_local_declarator);
   reject("typedef int Row[2]; void f(void) { static Row *p; }", "*", unsupported_local_declarator);
-  reject("typedef int Row[2]; void f(void) { Row a = {1,2,3}; }", "3", unsupported_local_initializer);
+  reject("typedef int Row[2]; void f(void) { Row a = {1,2,3}; }", "3", excess_local_array_initializer_elements);
   reject("typedef int Row[2]; void f(void) { Row a = {[2]=3}; }", "2]", array_designator_out_of_bounds);
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
 }
@@ -8155,7 +8165,7 @@ int main() {
            BadArray{"short volatile a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"int n = 2; long a[n];", "n", unsupported_local_declarator},
            BadArray{"int a[] = {};", "}", unsupported_local_initializer},
-           BadArray{"int a[1] = {1, 2};", "2", unsupported_local_initializer},
+           BadArray{"int a[1] = {1, 2};", "2", excess_local_array_initializer_elements},
            BadArray{"int a[] = {a};", "a", self_initializer}}) {
     reject.operator()<c23::IntReturnBodyError>(std::format("int f(void) {{ {} return 0; }}", declaration), token, {},
         [&](auto error) { return has_return_problem(error, problem); });
