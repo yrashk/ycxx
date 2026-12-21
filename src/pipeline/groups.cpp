@@ -652,13 +652,14 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       if (!publish_arrays_before(record->struct_token)) return false;
       ClassShape shape;
       shape.entity = in.types.get<ast::TClass>(record->type).entity;
-      if (!declare_at(shape.entity, record->struct_token)) return false;
+      const bool has_alias = record->alias != ast::EntityId::none;
+      if (!declare_at(shape.entity, has_alias ? record->struct_token : record->name_token)) return false;
       for (const auto& member : record->members) {
         if (!declare_at(member.entity, member.name_token)) return false;
         shape.fields.push_back(member.type);
         shape.field_names.push_back(member.name);
       }
-      if (!declare_at(record->alias, record->name_token)) return false;
+      if (has_alias && !declare_at(record->alias, record->name_token)) return false;
       out.shapes.classes.push_back(std::move(shape));
       ++record;
     }
