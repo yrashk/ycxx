@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1322 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 637 rejection and 607 execution) and 188
+The [standalone runner][#3502] discovers 1330 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 640 rejection and 612 execution) and 190
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1320 distinct fixtures to 102 clause entries. These include
-1318 standalone C cases and two multi-source directories,
+The inventory maps 1328 distinct fixtures to 102 clause entries. These include
+1326 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -811,6 +811,14 @@ zero filling and rejection of writes (N3096 §§6.2.1–2, 6.2.7, 6.3.1.2–3,
 6.3.2.1, 6.4.5, 6.5.16, 6.7.6.2, 6.7.10 and 6.9.2, N3220 §§6.2.1–2,
 6.2.7, 6.3.1.2–3, 6.3.2.1, 6.4.5, 6.5.17.2, 6.7.7.3, 6.7.11 and 6.9.3,
 C++ [dcl.init.aggr], [dcl.init.string], [expr.assign] and [dcl.link]).
+
+The [matrix brace elision fixtures](../tests/own/c23/row-braces) check
+how scalar clauses fill successive rows and planes in automatic and
+static arrays. A closing brace leaves the remaining elements of that
+subarray zero. Rejections cover excess elements in a flat list, after
+a partially filled braced row and inside a braced plane. C++ controls
+check a partial final row and excess elements (N3096 §§6.2.4 and 6.7.10,
+N3220 §§6.2.4 and 6.7.11, C++ [dcl.init.aggr]).
 
 The [matrix typedef fixtures](../tests/own/c23/matrix-alias) use file
 and block aliases for fixed two-dimensional arrays. They check row sizes,

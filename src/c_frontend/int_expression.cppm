@@ -13,6 +13,13 @@ export namespace ycxx::c23 {
 // Token offsets are relative to the supplied file or body span.
 ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk closing);
 
+// N3096 §6.7.10. An elided row consumes just its own elements.
+// Leave its final comma or the enclosing closing brace to the parent.
+// An explicit list can still designate an earlier slot at capacity.
+constexpr bool array_list_end(lex::Tk token, bool braced, ast::u64 next, ast::u64 bound) {
+  return token == lex::Tk::r_brace || (!braced && next == bound);
+}
+
 struct ScalarInitializerRange {
   ast::u32 begin, end, next;
   // Only {} consumes a closing brace without an expression.

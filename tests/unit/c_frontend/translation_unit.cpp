@@ -3825,7 +3825,8 @@ void static_local_arrays() {
   reject("void f(void) { static int a[16384][16384]; }", "16384", dense_static_array_initializer_too_large);
   reject("void f(void) { static int a[][2] = {{1}}; }", "][2]", expected_static_array_bound);
   reject("void f(void) { static int a[2][]; }", "];", unsupported_local_declarator);
-  reject("void f(void) { static int a[2][2] = {1, 2}; }", "1,", unsupported_local_initializer);
+  reject("void f(void) { static int a[2][2] = {1, 2, 3, 4, 5}; }", "5}", excess_static_array_initializer_elements);
+  reject("void f(int n) { static int a[2][2] = {{1}, 2, n}; }", "n}", nonconstant_static_array_initializer);
   reject("void f(void) { static int a[2][2] = {[1] = {2}}; }", "[1]", unsupported_local_initializer);
   reject("void f(void) { static int a[2][2] = {{[0] = 1}}; }", "[0]", unsupported_local_initializer);
   reject("void f(void) { static const int a[2][2]; int *p = a[1]; }", "a[1]", unsupported_local_initializer);
@@ -4368,7 +4369,8 @@ void fixed_file_matrices() {
   reject("extern int rows[][3];", "[3]", unsupported_declarator);
   reject("int m[2][];", "[]", unsupported_object_array_bound);
   reject("const int m[2][1] = {{1, 3}};", "3}", excess_array_initializer_elements);
-  reject("static int m[2][2] = {1, 2};", "1,", unsupported_static_const_array_initializer);
+  reject("static int m[2][2] = {1, 2, 3, 4, 5};", "5}", excess_array_initializer_elements);
+  reject("int m[2][2] = {1, 2, {3, 4, 5}};", "5}", excess_array_initializer_elements);
   reject("static int m[2][2] = {[1] = {3}};", "[1]", unsupported_static_const_array_initializer);
   reject("static int m[2][2] = {{[0] = 3}};", "[0]", unsupported_static_const_array_initializer);
   reject("static int m[2][1] = {{1, 3}};", "3}", excess_array_initializer_elements);
@@ -5182,6 +5184,71 @@ void automatic_matrix_objects() {
   const auto analyze = [&](const pp::Region& region) {
     return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
   };
+  // N3096 §6.7.10. An unbraced subarray consumes only enough
+  // clauses for its own elements. Explicit braces finish it early.
+  for (const auto& [shape, written, expanded] : std::array{
+           std::tuple{"[2][2]", "{1, 2}", "{{1, 2}}"},
+           std::tuple{"[2][3]", "{1, 2}", "{{1, 2}}"},
+           std::tuple{"[2][2]", "{11, 12, 13,}", "{{11, 12}, {13}}"},
+           std::tuple{"[2][2]", "{{11}, 12, 13}", "{{11}, {12, 13}}"},
+           std::tuple{"[2][2]", "{11, 12, {13}}", "{{11, 12}, {13}}"},
+           std::tuple{"[2][2][2]", "{1, 2, 3, 4, 5}", "{{{1, 2}, {3, 4}}, {{5}}}"},
+           std::tuple{"[2][2][2]", "{1, 2, {3}, 4, 5, 6}", "{{{1, 2}, {3}}, {{4, 5}, {6}}}"}}) {
+    const auto source = std::format(
+        "static int reference{0} = {2}; int actual{0} = {1}; "
+        "void f(void) {{ int a{0} = {1}; int b{0} = {2}; static int c{0} = {1}; }}",
+        shape, written, expanded);
+    const auto tokens = pp::preprocess(source, file);
+    const auto result = analyze(tokens.region);
+    check(tokens.diags.empty() && result && result->objects.size() == 2 && result->functions.size() == 1 &&
+          result->functions.front().definition, source);
+    if (!result || result->objects.size() != 2 || result->functions.size() != 1 ||
+        !result->functions.front().definition) continue;
+    const auto& fn = *result->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto& reference = result->objects[0].initializer;
+    const auto& actual = result->objects[1].initializer;
+    check(slots.size() == 3 && reference && actual && reference->value == actual->value &&
+          in.ast.get<ast::StaticVar>(slots[2].decl).value == reference->value, source);
+    if (slots.size() != 3) continue;
+    const auto a = in.ast.get<ast::LocalVar>(slots[0].decl).init;
+    const auto b = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+    // Source widths differ, but nested lists, typed zero tails and
+    // written scalar values must have the same shape and order.
+    const auto equivalent = [&](this auto&& self, ast::NodeId x, ast::NodeId y) -> bool {
+      if (in.ast.is<ast::Literal>(x) && in.ast.is<ast::Literal>(y)) {
+        const auto left = in.ast.get<ast::Literal>(x);
+        const auto right = in.ast.get<ast::Literal>(y);
+        return left.info.type == right.info.type && left.value == right.value;
+      }
+      if (in.ast.is<ast::ValueInit>(x) && in.ast.is<ast::ValueInit>(y))
+        return in.ast.get<ast::ValueInit>(x).info.type == in.ast.get<ast::ValueInit>(y).info.type;
+      if (!in.ast.is<ast::InitList>(x) || !in.ast.is<ast::InitList>(y)) return false;
+      const auto lhs = in.ast.get<ast::InitList>(x);
+      const auto rhs = in.ast.get<ast::InitList>(y);
+      const auto left = in.ast.children(lhs.elems);
+      const auto right = in.ast.children(rhs.elems);
+      if (lhs.info.type != rhs.info.type || left.size() != right.size()) return false;
+      for (unsigned i = 0; i < left.size(); ++i)
+        if (!self(left[i].id, right[i].id)) return false;
+      return true;
+    };
+    check(equivalent(a.id, b.id), source);
+    if (std::string_view(written) == "{11, 12, 13,}") {
+      const auto rows = in.ast.children(in.ast.get<ast::InitList>(a.id).elems);
+      const auto base = fn.begin + 1 + a.at;
+      const auto start = source.find(written, source.find("int a["));
+      check(rows.size() == 2 && tokens.region.site(base + rows[0].at).offset == start + 1 &&
+            tokens.region.site(base + rows[1].at).offset == source.find("13", start), source);
+      if (rows.size() == 2) {
+        const auto cells = in.ast.children(in.ast.get<ast::InitList>(rows[1].id).elems);
+        check(cells.size() == 2 && cells[0].at == 0 && in.ast.is<ast::ValueInit>(cells[1].id) &&
+              in.ast.width(cells[1].id) == 0 &&
+              tokens.region.site(base + rows[1].at + cells[1].at).offset == source.find('}', start), source);
+      }
+    }
+  }
+
   constexpr std::string_view text =
       "int f(int i, int j) { int m[4][1+2] = {{11, 12}, {}, {31}, }; return m[i++][j++]; }";
   const auto input = pp::preprocess(text, file);
@@ -5336,6 +5403,7 @@ void automatic_matrix_objects() {
                            std::string{"const bool m[2][1][2] = {{{2}}, {{0, 1}}}; bool b = m[1][0][1];"},
                            std::string{"int m[2][2][2] = {{{1, 2}, {}}, {{3}}}; m[1][1][0] = 4;"},
                            std::string{"int m[2][2] = {{{1}, {}}, {{2,}, 3}};"},
+                           std::string{R"(int a[1][2] = {"ab"[0], 2};)"},
                            std::string{"int m[2][3] = {}; int *row = m[1]; *row = 4;"}}) {
     const auto tokens = pp::preprocess("void f(void) { " + decl + " }", file);
     check(tokens.diags.empty() && analyze(tokens.region), decl);
@@ -5349,7 +5417,8 @@ void automatic_matrix_objects() {
   reject("const int m[2][3] = {}; int *row = m[1];", "m[1]", unsupported_local_initializer);
   reject("const int m[2][3] = {}; void *p = &m;", "&m", unsupported_local_initializer);
   reject("int m[2][2] = {{[1] = {3}}};", "[1]", unsupported_local_initializer);
-  reject("int m[2][3] = {1, 2};", "1,", unsupported_local_initializer);
+  reject("int m[2][2] = {{1}, 2, 3, 4};", "4}", excess_local_array_initializer_elements);
+  reject("int m[2][2] = {1, 2, {3, 4, 5}};", "5}", excess_local_array_initializer_elements);
   reject("int m[2][1] = {{1, 2}};", "2}", excess_local_array_initializer_elements);
   reject("int m[1][2] = {{1}, {2}};", "{2}", excess_local_array_initializer_elements);
   reject("int m[1][1][2] = {{{1}, {2}}};", "{2}", excess_local_array_initializer_elements);
