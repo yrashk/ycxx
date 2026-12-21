@@ -601,6 +601,176 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   u32 pos = 0;
 
+  // N3096 §§6.7, 6.7.6.3, 6.9.1. Each function declarator has its
+  // own parameter scope. Only a sole declarator may introduce a body.
+  const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
+                                    const std::shared_ptr<const std::vector<u32>>& inline_sites)
+      -> std::expected<void, TranslationUnitError> {
+    const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
+    if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
+      return failure(inline_tokens.front(), hosted_inline_main);
+    const u32 name_token = pos++;
+    const auto name = name_at(name_token);
+    if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
+    if (const auto alias = typedefs.find(name); alias != typedefs.end())
+      return failure(name_token, ordinary_name_conflict, alias->second.at);
+
+    // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
+    // hide outer names. Their adjusted types are available to sizeof.
+    std::vector<ast::LocalRec> bound_locals;
+    std::unordered_map<ast::NameId, u32> slots;
+    const auto find_slot = [&](ast::NameId name) -> std::optional<u32> {
+      const auto it = slots.find(name);
+      if (it == slots.end()) return std::nullopt;
+      return it->second;
+    };
+    const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+      if (slots.contains(name_at(token))) return std::nullopt;
+      return lookup_typedef(token);
+    };
+    const auto visible_object = [&](ast::NameId id) -> std::optional<ast::DeclRef> {
+      if (slots.contains(id)) return std::nullopt;
+      return lookup_object(id);
+    };
+    std::size_t introduced = 0;
+    const auto resolve_rows = [&](ast::QualType element, std::span<const ParameterArray> dimensions,
+                                  std::span<const ParameterDeclaration> earlier)
+        -> std::expected<ast::QualType, PrototypeError> {
+      using enum PrototypeProblem;
+      const auto reject = [](u32 token, PrototypeProblem problem) {
+        return std::unexpected(PrototypeError{token, problem, {}});
+      };
+      // Array typedefs contribute their complete shape before the written
+      // suffixes. Keep the rank bound shared with automatic arrays.
+      if (dimensions.size() > 1 || types.is_array(element)) {
+        if (!admitted_integer_object(in, types.innermost_array_element(element)))
+          return reject(dimensions.front().open, unsupported_parameter_declarator);
+        auto rank = dimensions.size();
+        for (auto r = types.rec(element); r.kind == sema::TypeKind::array; r = types.rec(r.inner))
+          if (!r.bound || ++rank > max_fixed_array_rank)
+            return reject(dimensions.back().open, unsupported_parameter_declarator);
+      }
+      for (const auto& dimension : std::views::reverse(dimensions)) {
+        const auto at = dimension.bound_token;
+        const auto end = dimension.close;
+        if (at == end || dimension.bound_parameter || kind(at) == star) continue;
+        if (end - at > ast::max_node_index / 8) return reject(at, unsupported_array_bound);
+        // Materialize the prototype scope only for bounds that need it.
+        for (; introduced < earlier.size(); ++introduced) {
+          const auto& parameter = earlier[introduced];
+          if (!parameter.name) continue;
+          const auto id = name_at(*parameter.name);
+          slots.emplace(id, static_cast<u32>(bound_locals.size()));
+          bound_locals.push_back({id, parameter.object_type, ast::EntityId::none, ast::NodeId::none, 0});
+        }
+        auto scope = file_scope;
+        scope.locals = bound_locals;
+        scope.find_slot = find_slot;
+        scope.lookup_typedef = visible_typedef;
+        scope.lookup_object = visible_object;
+        const auto bound = evaluate_scalar(std::nullopt, at, end, scope);
+        if (!bound) return reject(at, unsupported_array_bound);
+        const auto layout = types.fixed_scalar_placement(element);
+        if (!layout) return reject(at, unsupported_array_bound);
+        const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
+        if (!count) return reject(at, count.error() == ArrayBoundProblem::nonpositive
+                                         ? invalid_array_bound : array_bound_too_large);
+        // Check the complete outer extent too, but omit it from the
+        // adjusted type. Only inner dimensions affect row stride.
+        if (dimension.open != dimensions.front().open) element = types.array(element, *count);
+      }
+      return element;
+    };
+    const auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
+                                                  LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows});
+    if (!prototype) {
+      if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
+        if (error->problem == PrototypeProblem::array_bound_too_large)
+          return failure(error->token, object_array_bound_too_large);
+        const auto previous = error->prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
+        return failure(error->token, *error, previous);
+      }
+      const auto& error = std::get<BuiltinSpecifierError>(prototype.error());
+      return failure(error.token, error);
+    }
+    pos = prototype->next_token;
+    const bool definition = kind(pos) == l_brace;
+    if ((definition && !first) || kind(pos) == l_square) return failure(pos, unsupported_declarator);
+    if (!definition && !declarator_end(pos)) return failure(pos, expected_declaration_end);
+
+    const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
+                                          storage, definition});
+    if (!group) {
+      const auto& error = group.error();
+      const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
+      return failure(error.declaration.at.offset, error, previous);
+    }
+
+    // N3096 §§6.2.2/3–5, 6.7.4. A previous static declaration can
+    // confer internal linkage on a plain or extern inline function.
+    if (!inline_tokens.empty() && group->linkage != ast::Linkage::internal)
+      return failure(inline_tokens.front(), unsupported_external_inline);
+
+    std::vector<ast::ParamSema> params;
+    params.reserve(prototype->parameters.size());
+    for (const auto& param : prototype->parameters) {
+      const auto spelling = param.name ? region.name(tokens[*param.name]) : std::string_view{};
+      params.push_back({ast::EntityId::none, param.object_type, in.names.intern(spelling), ast::NodeId::none, 0});
+    }
+    const auto canonical = in.canonical(prototype->function_type);
+    const auto function = in.types.get<ast::TFunction>(canonical);
+    // These bits are part of DeclSema's publication contract. Reuse the definitions
+    // exported by ycxx.sema without invoking its C++ analysis.
+    ast::u16 flags = sema::decl_flag::lang_c;
+    if (definition) flags |= sema::decl_flag::definition;
+    if (function.variadic) flags |= sema::decl_flag::variadic;
+    const auto entity = bind ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
+    const ast::DeclSema declaration{entity,
+        prototype->function_type, ast::DeclKind::function, group->linkage, storage, ast::Access::none, flags,
+        in.intern_seq(std::span<const ast::NodeId>{}), ast::NodeId::none, ast::ConstId::none, ast::NodeId::none,
+        in.intern_seq(std::span<const ast::ParamSema>(params)),
+        in.intern_seq(std::span<const ast::TemplateParamSema>{})};
+
+    // The current function's name is visible in its body (N3096 and N3220 §6.2.1/7).
+    // Earlier groups appear in the source-ordered functions, and their admitted redeclarations
+    // share the first declaration's canonical type.
+    auto lookup = [&](ast::NameId callee) -> const ast::DeclSema* {
+      if (callee == name) return &declaration;
+      const auto prior = functions.lookup(callee);
+      if (!prior) return nullptr;
+      const auto after = std::ranges::upper_bound(result.functions, prior->first.at.offset, {}, &FileScopeFunction::begin);
+      return &std::prev(after)->declaration;
+    };
+    std::optional<FunctionDefinition> body;
+    if (definition) {
+      const u32 end = body_end(tokens, pos);
+      const bool hosted_main = hosted && group->linkage == ast::Linkage::external &&
+                               in.names.spelling(name) == "main" && supported_main_signature(in, function, hosted);
+      std::vector<std::pair<u32, u32>> static_locals;
+      std::unordered_map<ast::NameId, u32> ordinals;
+      const auto bind_static = [&](ast::NameId local, ast::QualType type, u32 index, u32 token) {
+        // No linkage (§6.2.2/6). The TU owns the storage even for a
+        // declaration in a shared header. Include type for resident edits.
+        static_locals.emplace_back(index, token);
+        const auto origin = ast::mix(owner, in.types.fp(type));
+        auto record = sema::static_local_record(local, type, entity, ordinals[local]++, ast::LangLinkage::c, origin);
+        return register_entity(std::move(record));
+      };
+      auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
+                                          NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
+                                          LookupIntObject{lookup_object},
+                                          StaticLocalContext{bind_static, evaluate_scalar, compatibility,
+                                                             remaining_table_bytes, source_item, warn});
+      if (!sema) return failure(sema.error().token, sema.error());
+      body = FunctionDefinition{*sema, pos, std::move(static_locals)};
+      pos = end;
+    } else {
+      ++pos;
+    }
+    result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites});
+    return {};
+  };
+
   // The translation unit is a sequence of external declarations and definitions
   // (N3096 §6.9/1, N3220 §6.9.1/1).
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
@@ -700,7 +870,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7, 6.7.6.1. Each declarator starts from the original
     // specifiers. A star and its qualifiers apply only to this name.
     const u32 first = pos;
-    bool is_function = false;
+    std::shared_ptr<const std::vector<u32>> inline_sites;
+    if (!inline_tokens.empty()) inline_sites = std::make_shared<const std::vector<u32>>(std::move(inline_tokens));
     for (;;) {
       auto object_type = array_alias ? in.canonical(**type) : **type;
       const auto declarator = pos;
@@ -712,8 +883,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (pos != declarator || kind(pos) == l_paren) return failure(pos, unsupported_declarator);
         return failure(pos, declarator == first ? expected_function_name : expected_object_declarator);
       }
-      is_function = kind(pos + 1) == l_paren;
-      if (!inline_tokens.empty() && !is_function) return failure(inline_tokens.front(), inline_requires_function);
+      const bool is_function = kind(pos + 1) == l_paren;
+      if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
       // A qualifier after the last star belongs to the result itself.
       // Earlier ones belong to the object it points to (N3096 §6.7.6.1).
       const bool extern_array = storage == ast::Storage::extern_ && kind(pos + 1) == l_square;
@@ -724,9 +895,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(qualifier, unsupported_declarator);
       }
       if (is_function) {
-        if (declarator != first) return failure(pos + 1, unsupported_declarator);
         if (array_alias) return failure(pos, unsupported_declarator);
-        *type = object_type;
+        const auto function = analyze_function(object_type, storage, declarator == first ? begin : declarator,
+                                               declarator == first, inline_sites);
+        if (!function) return std::unexpected(function.error());
+        if (kind(pos - 1) == comma) continue;
         break;
       }
       const u32 name_token = *site;
@@ -895,168 +1068,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       if (kind(pos++) == semi) break;
     }
-    if (!is_function) continue;
-    if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
-      return failure(inline_tokens.front(), hosted_inline_main);
-    const u32 name_token = pos++;
-    const auto name = name_at(name_token);
-    if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
-    if (const auto alias = typedefs.find(name); alias != typedefs.end())
-      return failure(name_token, ordinary_name_conflict, alias->second.at);
-
-    // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
-    // hide outer names. Their adjusted types are available to sizeof.
-    std::vector<ast::LocalRec> bound_locals;
-    std::unordered_map<ast::NameId, u32> slots;
-    const auto find_slot = [&](ast::NameId name) -> std::optional<u32> {
-      const auto it = slots.find(name);
-      if (it == slots.end()) return std::nullopt;
-      return it->second;
-    };
-    const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
-      if (slots.contains(name_at(token))) return std::nullopt;
-      return lookup_typedef(token);
-    };
-    const auto visible_object = [&](ast::NameId id) -> std::optional<ast::DeclRef> {
-      if (slots.contains(id)) return std::nullopt;
-      return lookup_object(id);
-    };
-    std::size_t introduced = 0;
-    const auto resolve_rows = [&](ast::QualType element, std::span<const ParameterArray> dimensions,
-                                  std::span<const ParameterDeclaration> earlier)
-        -> std::expected<ast::QualType, PrototypeError> {
-      using enum PrototypeProblem;
-      const auto reject = [](u32 token, PrototypeProblem problem) {
-        return std::unexpected(PrototypeError{token, problem, {}});
-      };
-      // Array typedefs contribute their complete shape before the written
-      // suffixes. Keep the rank bound shared with automatic arrays.
-      if (dimensions.size() > 1 || types.is_array(element)) {
-        if (!admitted_integer_object(in, types.innermost_array_element(element)))
-          return reject(dimensions.front().open, unsupported_parameter_declarator);
-        auto rank = dimensions.size();
-        for (auto r = types.rec(element); r.kind == sema::TypeKind::array; r = types.rec(r.inner))
-          if (!r.bound || ++rank > max_fixed_array_rank)
-            return reject(dimensions.back().open, unsupported_parameter_declarator);
-      }
-      for (const auto& dimension : std::views::reverse(dimensions)) {
-        const auto at = dimension.bound_token;
-        const auto end = dimension.close;
-        if (at == end || dimension.bound_parameter || kind(at) == star) continue;
-        if (end - at > ast::max_node_index / 8) return reject(at, unsupported_array_bound);
-        // Materialize the prototype scope only for bounds that need it.
-        for (; introduced < earlier.size(); ++introduced) {
-          const auto& parameter = earlier[introduced];
-          if (!parameter.name) continue;
-          const auto id = name_at(*parameter.name);
-          slots.emplace(id, static_cast<u32>(bound_locals.size()));
-          bound_locals.push_back({id, parameter.object_type, ast::EntityId::none, ast::NodeId::none, 0});
-        }
-        auto scope = file_scope;
-        scope.locals = bound_locals;
-        scope.find_slot = find_slot;
-        scope.lookup_typedef = visible_typedef;
-        scope.lookup_object = visible_object;
-        const auto bound = evaluate_scalar(std::nullopt, at, end, scope);
-        if (!bound) return reject(at, unsupported_array_bound);
-        const auto layout = types.fixed_scalar_placement(element);
-        if (!layout) return reject(at, unsupported_array_bound);
-        const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
-        if (!count) return reject(at, count.error() == ArrayBoundProblem::nonpositive
-                                         ? invalid_array_bound : array_bound_too_large);
-        // Check the complete outer extent too, but omit it from the
-        // adjusted type. Only inner dimensions affect row stride.
-        if (dimension.open != dimensions.front().open) element = types.array(element, *count);
-      }
-      return element;
-    };
-    const auto prototype = parse_direct_prototype(in, **type, compatibility, tokens.subspan(pos), pos,
-                                                  LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows});
-    if (!prototype) {
-      if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
-        if (error->problem == PrototypeProblem::array_bound_too_large)
-          return failure(error->token, object_array_bound_too_large);
-        const auto previous = error->prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
-        return failure(error->token, *error, previous);
-      }
-      const auto& error = std::get<BuiltinSpecifierError>(prototype.error());
-      return failure(error.token, error);
-    }
-    pos = prototype->next_token;
-    const bool definition = kind(pos) == l_brace;
-    if (kind(pos) == comma || kind(pos) == l_square) return failure(pos, unsupported_declarator);
-    if (!definition && kind(pos) != semi) return failure(pos, expected_declaration_end);
-
-    const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
-                                          storage, definition});
-    if (!group) {
-      const auto& error = group.error();
-      const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
-      return failure(error.declaration.at.offset, error, previous);
-    }
-
-    // N3096 §§6.2.2/3–5, 6.7.4. A previous static declaration can
-    // confer internal linkage on a plain or extern inline function.
-    if (!inline_tokens.empty() && group->linkage != ast::Linkage::internal)
-      return failure(inline_tokens.front(), unsupported_external_inline);
-
-    std::vector<ast::ParamSema> params;
-    params.reserve(prototype->parameters.size());
-    for (const auto& param : prototype->parameters) {
-      const auto spelling = param.name ? region.name(tokens[*param.name]) : std::string_view{};
-      params.push_back({ast::EntityId::none, param.object_type, in.names.intern(spelling), ast::NodeId::none, 0});
-    }
-    const auto canonical = in.canonical(prototype->function_type);
-    const auto function = in.types.get<ast::TFunction>(canonical);
-    // These bits are part of DeclSema's publication contract. Reuse the definitions
-    // exported by ycxx.sema without invoking its C++ analysis.
-    ast::u16 flags = sema::decl_flag::lang_c;
-    if (definition) flags |= sema::decl_flag::definition;
-    if (function.variadic) flags |= sema::decl_flag::variadic;
-    const auto entity = bind ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
-    const ast::DeclSema declaration{entity,
-        prototype->function_type, ast::DeclKind::function, group->linkage, storage, ast::Access::none, flags,
-        in.intern_seq(std::span<const ast::NodeId>{}), ast::NodeId::none, ast::ConstId::none, ast::NodeId::none,
-        in.intern_seq(std::span<const ast::ParamSema>(params)),
-        in.intern_seq(std::span<const ast::TemplateParamSema>{})};
-
-    // The current function's name is visible in its body (N3096 and N3220 §6.2.1/7).
-    // Earlier groups appear in the source-ordered functions, and their admitted redeclarations
-    // share the first declaration's canonical type.
-    auto lookup = [&](ast::NameId callee) -> const ast::DeclSema* {
-      if (callee == name) return &declaration;
-      const auto prior = functions.lookup(callee);
-      if (!prior) return nullptr;
-      const auto after = std::ranges::upper_bound(result.functions, prior->first.at.offset, {}, &FileScopeFunction::begin);
-      return &std::prev(after)->declaration;
-    };
-    std::optional<FunctionDefinition> body;
-    if (definition) {
-      const u32 end = body_end(tokens, pos);
-      const bool hosted_main = hosted && group->linkage == ast::Linkage::external &&
-                               in.names.spelling(name) == "main" && supported_main_signature(in, function, hosted);
-      std::vector<std::pair<u32, u32>> static_locals;
-      std::unordered_map<ast::NameId, u32> ordinals;
-      const auto bind_static = [&](ast::NameId local, ast::QualType type, u32 index, u32 token) {
-        // No linkage (§6.2.2/6). The TU owns the storage even for a
-        // declaration in a shared header. Include type for resident edits.
-        static_locals.emplace_back(index, token);
-        const auto origin = ast::mix(owner, in.types.fp(type));
-        auto record = sema::static_local_record(local, type, entity, ordinals[local]++, ast::LangLinkage::c, origin);
-        return register_entity(std::move(record));
-      };
-      auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
-                                          NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
-                                          LookupIntObject{lookup_object},
-                                          StaticLocalContext{bind_static, evaluate_scalar, compatibility,
-                                                             remaining_table_bytes, source_item, warn});
-      if (!sema) return failure(sema.error().token, sema.error());
-      body = FunctionDefinition{*sema, pos, std::move(static_locals)};
-      pos = end;
-    } else {
-      ++pos;
-    }
-    result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), **type, std::move(inline_tokens)});
   }
   // A called internal function needs a definition in this translation unit.
   // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).

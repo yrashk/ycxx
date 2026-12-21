@@ -115,7 +115,12 @@ struct FileScopeFunction {
   // itself and on the pointed-to type in a direct pointer declarator.
   ast::QualType written_return_type;
   // Retain repeated C function specifiers independently of C++ inline flags.
-  std::vector<ast::u32> inline_tokens{};
+  // A list shares one set of specifiers, even for many repeated tokens.
+  std::shared_ptr<const std::vector<ast::u32>> inline_sites{};
+  std::span<const ast::u32> inline_tokens() const {
+    if (!inline_sites) return {};
+    return *inline_sites;
+  }
 };
 
 struct FileScopeIntInitializer {

@@ -6694,6 +6694,57 @@ void typed_file_objects() {
   }
 }
 
+// N3096 §§6.2.1, 6.7, 6.7.6.3 and 6.9.1. A parameter name
+// stops hiding a typedef at the end of its function declarator.
+void prototype_declarator_lists() {
+  constexpr auto file = "/c23-unit/prototype-lists.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef int T; static int seed = 1, left(int T, int n), *slot = &seed, *right(T), tail, left(T, T); "
+      "int use(void) { return left(seed, tail); } "
+      "int *right(int n) { return slot; } int left(int x, int y) { return x + y; }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->objects.size() == 3 && unit->functions.size() == 6, text);
+  if (unit && unit->objects.size() == 3 && unit->functions.size() == 6) {
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, integer);
+    const auto& objects = unit->objects;
+    const auto& functions = unit->functions;
+    constexpr std::array names{"seed =", "slot =", "tail,"};
+    for (unsigned i = 0; i < names.size(); ++i) {
+      check(objects[i].linkage == ast::Linkage::internal && objects[i].type == (i == 1 ? pointer : integer) &&
+            input.region.site(objects[i].first_token).offset == text.find(names[i]), text);
+    }
+    const auto base = in.intern_value(ast::VEntity{objects[0].entity});
+    const auto path = in.intern_seq(std::span<const ast::u32>{});
+    check(objects[1].initializer && objects[1].initializer->value == in.intern_value(ast::VLvalue{base, path, 0}) &&
+          objects[2].first_tentative == objects[2].first_token, text);
+    constexpr std::array starts{"left(int", "*right(", "left(T"};
+    constexpr std::array ends{", *slot", ", tail", "; int use"};
+    for (unsigned i : {0u, 1u, 2u}) {
+      const auto& proto = functions[i];
+      check(input.region.site(proto.begin).offset == text.find(starts[i]) &&
+            input.region.site(proto.end - 1).offset == text.find(ends[i]), text);
+      const auto& definition = functions[i == 1 ? 4 : 5];
+      check(!proto.definition && proto.declaration.storage == ast::Storage::static_ &&
+            proto.declaration.linkage == ast::Linkage::internal && definition.definition &&
+            proto.written_return_type == (i == 1 ? pointer : integer) &&
+            proto.declaration.type == definition.declaration.type &&
+            proto.declaration.entity == definition.declaration.entity && proto.group.first == definition.group.first &&
+            input.region.site(proto.group.first.at.offset).offset == text.find(i == 1 ? "right(" : "left("), text);
+    }
+    check(functions[3].definition && in.ast.get<ast::Call>(returned_expression(in, *functions[3].definition)).function ==
+          functions[0].declaration.entity, text);
+  }
+}
+
 // N3096 §§6.2.2, 6.7.4 and 6.9, N3220 §§6.7.5 and 6.9.1. See #3610.
 void internal_inline_declarations() {
   ast::Interners in;
@@ -6740,16 +6791,16 @@ void internal_inline_declarations() {
         const auto& declaration = functions[index].declaration;
         return declaration.linkage == ast::Linkage::internal && (declaration.flags & sema::decl_flag::inline_) == 0;
       }), "ordinary internal native binding does not acquire C++ inline flags");
-      check(first.inline_tokens.size() == 1 && definition.inline_tokens.size() == 1 &&
-            parsed.region.site(first.inline_tokens.front()).offset == input.find("inline int counter") &&
-            parsed.region.site(definition.inline_tokens.front()).offset == input.rfind("inline int counter") &&
-            functions[1].inline_tokens.empty() && functions[4].inline_tokens.empty(),
+      check(first.inline_tokens().size() == 1 && definition.inline_tokens().size() == 1 &&
+            parsed.region.site(first.inline_tokens().front()).offset == input.find("inline int counter") &&
+            parsed.region.site(definition.inline_tokens().front()).offset == input.rfind("inline int counter") &&
+            functions[1].inline_tokens().empty() && functions[4].inline_tokens().empty(),
             "retain inline per declaration independently of prior storage or a shared function entity");
-      check(repeated.inline_tokens.size() == 2 &&
-            parsed.region.site(repeated.inline_tokens[0]).offset == input.find("inline static __inline__") &&
-            parsed.region.site(repeated.inline_tokens[1]).offset == input.find("__inline__") &&
-            inherited.inline_tokens.size() == 1 &&
-            parsed.region.site(inherited.inline_tokens.front()).offset == input.find("__inline other"),
+      check(repeated.inline_tokens().size() == 2 &&
+            parsed.region.site(repeated.inline_tokens()[0]).offset == input.find("inline static __inline__") &&
+            parsed.region.site(repeated.inline_tokens()[1]).offset == input.find("__inline__") &&
+            inherited.inline_tokens().size() == 1 &&
+            parsed.region.site(inherited.inline_tokens().front()).offset == input.find("__inline other"),
             "retain repeated inline tokens and both GNU spellings at their written offsets");
       if (functions[1].definition) {
         const auto call = returned_expression(in, *functions[1].definition);
@@ -6787,7 +6838,18 @@ void internal_inline_declarations() {
     reject("inline int object;", inline_requires_function, "inline");
     reject("static int inline first, second;", inline_requires_function, "inline");
     reject("typedef inline int T, U;", inline_requires_function, "inline");
-    reject("static inline int left(void), right(void);", unsupported_declarator, ",");
+    reject("static inline int left(void), object;", inline_requires_function, "inline");
+    constexpr std::string_view pair = "static inline int left(void), right(void);";
+    const auto list = pp::preprocess(session, pair, path);
+    const auto both = analyze(list.region);
+    check(list.diags.empty() && both && both->functions.size() == 2 &&
+          list.region.site(both->functions[0].begin).offset == pair.find("static") &&
+          list.region.site(both->functions[0].end - 1).offset == pair.find(',') &&
+          list.region.site(both->functions[1].begin).offset == pair.find("right") &&
+          list.region.site(both->functions[1].end - 1).offset == pair.find(';') &&
+          both->functions[0].inline_tokens().size() == 1 &&
+          std::ranges::equal(both->functions[0].inline_tokens(), both->functions[1].inline_tokens()) &&
+          list.region.site(both->functions[1].inline_tokens().front()).offset == pair.find("inline"), pair);
     reject("inline typedef int Alias;", inline_requires_function, "inline");
 
     const auto freestanding = pp::preprocess(session, "static inline int main(void) { return 0; }", path);
@@ -6906,6 +6968,7 @@ void hosted_main_arguments() {
 
 int main() {
   file_scope_assertions();
+  prototype_declarator_lists();
   internal_inline_declarations();
   hosted_main_arguments();
   direct_call_statements();
@@ -8844,6 +8907,22 @@ int main() {
       "values", {}, [](auto error) {
     return error.token == 27 && has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
+  for (const auto text : {"int object, f(void) { return 0; }", "int f(void), *g(void) { return nullptr; }"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "{", {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_declarator;
+    });
+  }
+  for (const auto text : {"int f(void), f;", "int f, f(void);"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "f", 4, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::object_name_conflict;
+    });
+  }
+  reject.operator()<c23::PrototypeError>("int f(int n), g(int a[n]);", "n", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter && error.token == 12;
+  }, 12);
+  reject.operator()<c23::FunctionDeclarationError>("int f(void), *f(void);", "f", 4, [](auto error) {
+    return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
+  }, 7);
   reject.operator()<c23::FunctionDeclarationError>("int f(void); long f(void);", "f", 4, [](auto error) {
     return error.problem == c23::FunctionDeclarationProblem::incompatible_type &&
            error.declaration.at.offset == 7;
@@ -8950,7 +9029,7 @@ int main() {
       return problem == c23::TranslationUnitProblem::incompatible_object_type;
     });
   }
-  for (const auto text : {"int value,;", "int value = 2,;", "int value[2],;"}) {
+  for (const auto text : {"int value,;", "int value = 2,;", "int value[2],;", "int f(void),;"}) {
     reject.operator()<c23::TranslationUnitProblem>(text, ";", {}, [](auto problem) {
       return problem == c23::TranslationUnitProblem::expected_object_declarator;
     });
