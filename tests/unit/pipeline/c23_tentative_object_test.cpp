@@ -1735,6 +1735,78 @@ void record_typedef_edits(const ast::Target& target) {
   check(first && inspect(warm, tu, original, initial) == first, "repair restores the original identities and layout");
 }
 
+// N3096 §§6.7.2.1, 6.7.6.2 (#3507). For byte arrays, the padding
+// absorbs a one-element edit. Layout equality alone cannot prove reuse safe.
+void record_extent_edits(const ast::Target& target, bool bytes) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId sibling{1};
+  const std::string definition = bytes ? "typedef struct { unsigned char words[WIDTH]; int tag; } Key;\n"
+                                       : "typedef struct { const int words[WIDTH]; char tag; } Key;\n";
+  const std::string root = "#include \"shape.h\"\n" + definition;
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "/c23-record/key.c", root, "key.o", {}, config);
+    session.set_source(sibling, "/c23-record/other.c", "typedef int Other;\n", "other.o", {}, config);
+  };
+  const auto edit = [](pl::Session& session, std::string_view width) {
+    session.db().set<pp::FileContent>(pp::path_id("/c23-record/shape.h"), std::format("#define WIDTH {}\n", width));
+  };
+  struct Snapshot {
+    ast::Fp128 record, words, tag, alias, array;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, unsigned count) -> std::optional<Snapshot> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    const Probe::Value expected = bytes ? Probe::Value{8, 4, 0, 4} : Probe::Value{4 * count + 4, 4, 0, 4 * count};
+    if (front.has_errors() || front.declared.size() != 4 || !native.object || !native.errors.empty() ||
+        !native.object->symbols.empty() || session.get<Probe>(tu) != expected) return std::nullopt;
+    const auto& fields = session.get<pl::UnitShapes>(tu).classes.front().fields;
+    auto& in = session.interners();
+    const auto element = bytes ? ast::builtin(in, ast::Builtin::unsigned_char)
+                               : ast::builtin(in, ast::Builtin::int_, ast::Cv::const_);
+    if (fields[0] != ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count)) ||
+        session.byte_offset(tu, front.declared[1].second) != root.find("words")) return std::nullopt;
+    const auto id = [&](unsigned i) { return in.entities.fp(front.declared[i].first); };
+    return Snapshot{id(0), id(1), id(2), id(3), in.types.fp(fields[0])};
+  };
+
+  pl::Session warm, cold;
+  setup(warm);
+  edit(warm, "2");
+  const auto original = inspect(warm, 2);
+  check(original.has_value(), "publish a fixed array field, native offsets and a symbol-free alias object");
+  check(!warm.get<pl::TuSema>(sibling).has_errors(), "the independent typedef is valid");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  edit(warm, "2U");
+  check(original && inspect(warm, 2) == original, "a suffix edit preserves canonical field type and all identities");
+  edit(warm, "3");
+  const auto changed = inspect(warm, 3);
+  {
+    pl::Session fresh;
+    setup(fresh);
+    edit(fresh, "3");
+    check(changed && inspect(fresh, 3) == changed, "edited member type, layout and identities match a cold session");
+  }
+  check(original && changed && original->record == changed->record && original->alias == changed->alias &&
+        original->tag == changed->tag && original->words != changed->words && original->array != changed->array,
+        "changing only the bound refreshes the array type and member identity even when padding hides the change");
+  edit(warm, "0");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset == root.find("WIDTH") &&
+        bad.shapes.classes.empty() && warm.get<Probe>(tu).empty() && !warm.get<pl::Tu>({tu}).object,
+        "a zero bound diagnoses the macro use and withdraws the old shape and native object");
+  edit(warm, "2");
+  setup(cold);
+  edit(cold, "2");
+  check(original && inspect(warm, 2) == original && inspect(cold, 2) == original,
+        "repair restores cold field types, identities and layout");
+  check(!warm.get<pl::TuSema>(sibling).has_errors() && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "extent edits and recovery do not reanalyze an unrelated translation unit");
+}
+
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
 // Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
 void declaration_only_pointer_arrays(const ast::Target& target, ast::Compatibility mode) {
@@ -4882,8 +4954,11 @@ int main() {
         static_pointer_tables(*target, mode, block);
       }
     }
-  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_edits(*target);
+    record_extent_edits(*target, false);
+    record_extent_edits(*target, true);
+  }
   resident_object_list();
   array_conditional_profiles();
   source_order_of_definitions();

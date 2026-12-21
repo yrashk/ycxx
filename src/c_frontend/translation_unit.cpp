@@ -629,15 +629,29 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
       if (!*type) return failure(start, unsupported_record_member);
-      const auto placement = sema::scalar_placement(target, types.rec(**type));
-      if (!placement) return failure(start, unsupported_record_member);
       if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
       const auto token = pos++;
       const auto name = name_at(token);
+      auto member_type = **type;
+      if (kind(pos) == l_square) {
+        // N3096 §§6.7.2.1, 6.7.6.2. Admit one literal extent here.
+        // Use the same ICE, target limits and canonical type as file objects.
+        if (kind(pos + 1) == r_square) return failure(pos, unsupported_flexible_member);
+        if (kind(pos + 1) != int_lit) return failure(pos + 1, unsupported_member_array_bound);
+        const auto close = kind(pos + 2);
+        if (close == semi || close == r_brace || close == eof) return failure(pos + 2, expected_member_array_close);
+        if (close != r_square) return failure(pos + 2, unsupported_member_array_bound);
+        const auto array = fixed_array(member_type, pos, false);
+        if (!array) return std::unexpected(array.error());
+        member_type = *array;
+        if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+      }
+      const auto placement = types.fixed_scalar_placement(member_type);
+      if (!placement) return failure(start, unsupported_record_member);
       if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
       const auto [prior, fresh] = names.emplace(name, token);
       if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, prior->second});
-      members.push_back({name, **type, ast::EntityId::none, token});
+      members.push_back({name, member_type, ast::EntityId::none, token});
       placements.push_back(*placement);
       ++pos;
     }
@@ -1189,6 +1203,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_declaration_specifier: return "unsupported C declaration specifier";
       case unsupported_declarator: return "unsupported C declarator";
       case unsupported_record_member: return "expected a supported builtin C struct member type";
+      case unsupported_member_array_bound: return "C array member bound currently requires one integer literal";
+      case unsupported_flexible_member: return "flexible C array members are not yet supported";
+      case unsupported_member_array_rank: return "multidimensional C array members are not yet supported";
+      case expected_member_array_close: return "expected ']' after C array member bound";
       case unsupported_member_declarator: return "expected one named C struct member followed by ';'";
       case duplicate_member: return "duplicate C struct member name";
       case unsupported_record_layout: return "unsupported C struct layout";
