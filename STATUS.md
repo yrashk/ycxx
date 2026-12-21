@@ -3,24 +3,26 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
-## Experimental native C23 (#3414, 2026-12-18)
+## Experimental native C23 (#3414, 2026-12-20)
 
 - The [C23 guide](docs/guide/c23.md) shows how to run
   [CRC32](tests/own/c23/procedural/crc32.run.c) and a
   [two-file C library with a C++ caller](tests/own/c23/procedural/mixed).
-  At [`21cf2db6b`](https://github.com/yrashk/ycxx/issues/3414#issuecomment-7856370793),
+  At [`8c078a262`](https://github.com/yrashk/ycxx/issues/3414#issuecomment-7892900251),
   all 11 [procedural workloads](https://github.com/yrashk/ycxx/issues/4082)
-  passed on x86-64 Linux, including string comparison and string length.
-  Across spec, gcc and clang profiles, all 66 cold and resident executions
-  and all 33 edit and recovery checks passed.
-- With C stages explicitly enabled, the same Linux x86-64 revision passed
-  355/378 C cases in each execution mode (13/13 preprocessing, 14/19
-  acceptance, 159/166 rejection and 169/180 execution). The
-  [public report](https://ycxx.org/c23/) tracks the regular driver separately.
-  The freestanding sweep across Linux x86-64, Linux ARM64 and macOS ARM64
-  matched cold and resident outcomes on 4,851/4,851 attempted checks,
-  including matching failures. It excluded 54 header-dependent checks
-  and did not measure ARM64 execution.
+  passed on x86-64 Linux. Across spec, gcc and clang profiles, all 66 cold
+  and resident executions and 33 edit and recovery checks passed.
+- Ordinary integer functions can use recursive calls, fixed arrays,
+  string-initialized character arrays, pointer differences, computed fixed
+  parameter bounds and internal inline definitions. Array adjustment uses
+  the same element pointer type calculation in C and C++.
+- With experimental C stages enabled, each Linux x86-64 execution mode
+  passed 966/986 standalone C cases plus one WG14 rejection marker. The
+  [guide](docs/guide/c23.md#what-the-measurements-cover) breaks down the
+  stages, external results and earlier freestanding measurement errors.
+  No ARM64 execution or general system-header support is implied. In
+  particular, the `max_align_t` record still blocks `<stddef.h>` in C.
+  The [public report](https://ycxx.org/c23/) tracks the regular driver.
 
 ## Standard headers used: the header sweep (#787, #3714, 2026-12-11)
 
