@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1357 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 652 rejection and 627 execution) and 196
+The [standalone runner][#3502] discovers 1367 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 657 rejection and 632 execution) and 198
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1355 distinct fixtures to 102 clause entries. These include
-1353 standalone C cases and two multi-source directories,
+The inventory maps 1365 distinct fixtures to 102 clause entries. These include
+1363 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -512,6 +512,17 @@ with function and typedef names. C++ controls check size and qualification
 (N3096 §§6.2.2–3, 6.2.7, 6.3.2.1, 6.5.3.4, 6.7, 6.7.6.1–2 and 6.9.2,
 N3220 §§6.2.2–3, 6.2.7, 6.3.2.1, 6.5.4.4, 6.7.1, 6.7.7.2–3 and 6.9.3,
 C++ [expr.sizeof] and [basic.link]).
+
+The [row pointer typedef fixtures](../tests/own/c23/row-alias) compare
+a pointer to an array alias with a direct pointer typedef in function
+declarations. Block extern declarations refer to an earlier internal
+pointer or a later external definition. Other cases check row stride,
+const pointers and const elements. Rejections cover incompatible widths,
+a zero bound and writes through qualified declarations. C++ controls
+check compatible prototypes and pointer qualification (N3096 §§6.2.2,
+6.2.7, 6.5.3.4, 6.5.6, 6.5.16, 6.7, 6.7.3, 6.7.6.1–3 and 6.7.8,
+N3220 §§6.2.2, 6.2.7, 6.5.4.4, 6.5.7, 6.5.17.1, 6.7.1, 6.7.4.1,
+6.7.7.2–4 and 6.7.9, C++ [dcl.typedef], [dcl.fct] and [expr.assign]).
 
 The [file-scope row pointer fixtures](../tests/own/c23/file-row-pointer)
 check matrix conversion in static initializers, row stride, tentative

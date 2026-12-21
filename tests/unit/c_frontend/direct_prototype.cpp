@@ -69,6 +69,28 @@ int main() {
     const auto& target = x86_64_linux;
     const auto row = array_of(in, target, int_type, int_value(in, target, target.size_type, 3));
     const auto pointer = pointer_to(in, row);
+    // A typedef already supplies the checked bound. No row resolver
+    // or parameter array adjustment is involved in (const Row *const p).
+    const auto alias = in.intern_type(STypedef{row, in.entities.add<EntityId>(seed("Row"))});
+    const auto lookup = [&](u32 token) -> std::optional<QualType> {
+      if (token == 12) return alias;
+      return std::nullopt;
+    };
+    const Tok named[] = {{Tk::l_paren}, {Tk::kw_const}, {Tk::identifier, 0, 3}, {Tk::star},
+                         {Tk::kw_const}, {Tk::identifier, 0, 4}, {Tk::r_paren}};
+    const auto via_alias = parse_direct_prototype(in, int_type, Compatibility::spec, named, 10,
+                                                  ycxx::c23::LookupPrototypeTypedef{lookup});
+    check(via_alias && via_alias->parameters.size() == 1 && via_alias->next_token == 17,
+          "parse a pointer to an already complete row");
+    if (via_alias && via_alias->parameters.size() == 1) {
+      const auto& parameter = via_alias->parameters[0];
+      const auto view = pointer_to(in, in.qualified(row, Cv::const_));
+      const auto params = in.seqs.elements(function(via_alias->function_type).params);
+      check(parameter.begin == 11 && parameter.end == 16 && parameter.name == 15 && !parameter.array &&
+            in.canonical(parameter.object_type) == with_cv(view, Cv::const_) &&
+            params.size() == 1 && params.front() == view, "normalize pointer const while retaining the leaf const");
+    }
+
     const Tok tokens[] = {{Tk::l_paren}, {Tk::kw_int}, {Tk::l_paren}, {Tk::star}, {Tk::kw_const},
                           {Tk::identifier, 0, 3}, {Tk::r_paren}, {Tk::l_square}, {Tk::int_lit}, {Tk::r_square},
                           {Tk::comma}, {Tk::kw_int}, {Tk::l_square}, {Tk::r_square}, {Tk::l_square},

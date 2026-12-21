@@ -892,7 +892,30 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const bool record_alias = in.types.is<ast::TClass>(in.canonical(**type));
     if (record_alias && !is_typedef) return failure(begin, unsupported_record_use);
     if (is_typedef && !inline_tokens.empty()) return failure(inline_tokens.front(), inline_requires_function);
-    if (array_alias && is_typedef) return failure(pos, unsupported_typedef_declarator);
+    // N3096 §§6.7.6.1–2, 6.7.8. An object and its typedef use the
+    // same declarator. Bind grouped stars around the checked row before
+    // deciding whether the declared name itself denotes an array.
+    const auto file_name = [&](ast::QualType& declared, TranslationUnitProblem missing)
+        -> std::expected<u32, TranslationUnitError> {
+      const auto unsupported = is_typedef ? unsupported_typedef_declarator : unsupported_declarator;
+      const auto start = pos;
+      if (!pointer_declarator(in, declared, tokens, pos, RowPointers::bind) || kind(pos) == l_square)
+        return failure(pos, unsupported);
+      const auto outer = declared;
+      const auto site = object_name(in, declared, tokens, pos);
+      if (!site) return failure(pos, kind(pos) == l_paren || (!is_typedef && pos != start) ? unsupported : missing);
+      if (declared != outer && kind(pos + 1) == l_square) {
+        const auto element = in.canonical(outer);
+        if (!admitted_integer_object(in, element)) return failure(pos + 1, unsupported);
+        auto suffix = pos + 1;
+        const auto row = fixed_array(element, suffix, is_typedef, true);
+        if (!row) return std::unexpected(row.error());
+        if (!declarator_end(suffix) && (is_typedef || kind(suffix) != equal)) return failure(suffix, unsupported);
+        declared = bind_row_pointer(in, declared, *row);
+        pos = suffix - 1;
+      }
+      return *site;
+    };
     if (is_typedef) {
       // A typedef introduces a synonym in the ordinary identifier namespace
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
@@ -901,10 +924,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       for (;;) {
         if (record_alias && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
         auto alias_type = **type;
-        if (!pointer_declarator(in, alias_type, tokens, pos) || kind(pos) == l_square)
-          return failure(pos, unsupported_typedef_declarator);
-        const auto site = object_name(in, alias_type, tokens, pos);
-        if (!site) return failure(pos, kind(pos) == l_paren ? unsupported_typedef_declarator : expected_typedef_name);
+        const auto site = file_name(alias_type, expected_typedef_name);
+        if (!site) return std::unexpected(site.error());
+        if (array_alias && (!admitted_call_pointer(in, in.canonical(alias_type)) || kind(pos + 1) == l_square))
+          return failure(*site, unsupported_typedef_declarator);
         const u32 name_token = *site;
         ++pos;
         const auto name = name_at(name_token);
@@ -947,26 +970,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       auto object_type = array_alias ? in.canonical(**type) : **type;
       const auto declarator = pos;
       const auto base_type = object_type;
-      if (!pointer_declarator(in, object_type, tokens, pos, RowPointers::bind) || kind(pos) == l_square)
-        return failure(pos, unsupported_declarator);
-      const auto outer = object_type;
-      const auto site = object_name(in, object_type, tokens, pos, RowPointers::bind);
-      if (!site) {
-        if (pos != declarator || kind(pos) == l_paren) return failure(pos, unsupported_declarator);
-        return failure(pos, declarator == first ? expected_function_name : expected_object_declarator);
-      }
-      if (object_type != outer && kind(pos + 1) == l_square) {
-        // N3096 §§6.7.6.1–2. Only the grouped stars wrap a completed
-        // row. Reuse the file-scope bound checks before publishing the
-        // name, then handle the result as an ordinary scalar pointer.
-        if (!admitted_integer_object(in, in.canonical(outer))) return failure(pos + 1, unsupported_declarator);
-        auto suffix = pos + 1;
-        const auto row = fixed_array(in.canonical(outer), suffix, false, true);
-        if (!row) return std::unexpected(row.error());
-        if (!declarator_end(suffix) && kind(suffix) != equal) return failure(suffix, unsupported_declarator);
-        object_type = bind_row_pointer(in, object_type, *row);
-        pos = suffix - 1;
-      }
+      const auto site = file_name(object_type, declarator == first ? expected_function_name : expected_object_declarator);
+      if (!site) return std::unexpected(site.error());
       const bool is_function = kind(pos + 1) == l_paren;
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
       // A qualifier after the last star belongs to the result itself.
