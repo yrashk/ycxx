@@ -3883,7 +3883,7 @@ void static_local_arrays() {
   reject(R"(void f(void) { static signed char a[] = L"x"; })", "L\"", unsupported_local_initializer);
   reject(R"(void f(void) { static const char a[] = "x"; a[0] = 1; })", "[0]", unmodifiable_indexed_target);
   reject("void f(void) { static const int a[2]; a[0] = 1; }", "[0]", unmodifiable_indexed_target);
-  reject("typedef int Row[2]; void f(void) { static Row a[3]; }", "[3]", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { static Row a[0]; }", "0]", nonpositive_static_array_bound);
   reject("typedef int Row[2]; void f(void) { static Row a = {1,2,3}; }", "3", excess_static_array_initializer_elements);
   reject("typedef int Row[2]; void f(int n) { static Row a = {n}; }", "n}", nonconstant_static_array_initializer);
   reject("typedef int Row[2]; void f(void) { static const Row a; a[0] = 1; }", "[0]", unmodifiable_indexed_target);
@@ -4463,7 +4463,12 @@ void fixed_file_matrices() {
   reject("int (*p)[missing];", "missing", unsupported_object_array_bound);
   reject("typedef int Grid[2][2]; Grid rows; extern int rows[2][3];", "rows[2]", incompatible_object_type, true);
   reject("typedef int rows[2][2]; typedef int rows[2][3];", "rows[2][3]", conflicting_typedef_type, true);
-  reject("typedef int Grid[2][2]; Grid extra[3];", "extra", unsupported_declarator);
+  reject("typedef int Grid[2][2]; Grid extra[0];", "0]", invalid_object_array_bound);
+  reject("typedef int Row[2]; Row rows[3]; extern int rows[2][3];", "rows[2]", incompatible_object_type, true);
+  reject("typedef int Row[2]; extern int rows[3][2]; const Row rows[3];", "rows[3];", incompatible_object_type, true);
+  reject("typedef int Row[2]; typedef Row rows[3]; typedef int rows[3][3];",
+         "rows[3][3]", conflicting_typedef_type, true);
+  reject("typedef int Row[2]; Row a[] = {};", "{", empty_initializer_for_incomplete_array);
   reject("typedef int Grid[2147483648ULL][2147483649ULL];", "2147483649ULL", array_typedef_bound_too_large);
   reject("static int rows[2][3]; extern int rows[3][2];", "rows[3]", incompatible_object_type, true);
   reject("static int rows[2][3]; static int rows[2][4];", "rows[2][4]", incompatible_object_type, true);
@@ -4498,6 +4503,12 @@ void fixed_file_matrices() {
   const auto max_alias = pp::preprocess(alias_rank + ";", file);
   check(max_alias.diags.empty() && analyze(max_alias.region), alias_rank);
   reject(alias_rank + "[2];", "[2]", unsupported_typedef_declarator);
+  const auto composed_rank = alias_rank.substr(0, alias_rank.size() - 3) +
+      "; typedef Grid Full[1]; Grid rows[1]; extern Full rows; void f(void) { Grid local[1]; }";
+  const auto full_rank = pp::preprocess(composed_rank, file);
+  check(full_rank.diags.empty() && analyze(full_rank.region), composed_rank);
+  reject(alias_rank + "; Grid a[2];", "[2]", unsupported_declarator);
+  reject(alias_rank + "; typedef Grid Extra[2];", "[2]", unsupported_typedef_declarator);
 
   // Prepay the read-only image once. The initializer adds two copies
   // of each row handle and each scalar handle, with no second image.
@@ -5991,6 +6002,64 @@ void automatic_array_aliases() {
           in.ast.get<ast::Literal>(size).value == ast::int_value(in, target, target.size_type, 24), synonyms);
   }
 
+  // N3096 §§6.7.6.2, 6.7.8, 6.7.10. Written dimensions wrap
+  // the complete row. Only the outermost extent can be inferred.
+  constexpr std::string_view composed =
+      "typedef int Row[2]; typedef Row Grid[1+2]; typedef int Grid[3][2]; "
+      "typedef const Row Frozen[3]; Grid extra[4]; "
+      "extern Row data[]; Row data[] = {{1},{2},{3}}; extern int data[3][2]; "
+      "static const Row fixed[3] = {{1},{2},{3}}; "
+      "unsigned long bytes(void) { extern Row data[3]; typedef Row Local[3]; "
+      "Local a; Row b[] = {[2]={7}}; static const Row saved[] = {{1},{2},{3}}; "
+      "typedef int Pair[2]; Pair c[4][3]; return sizeof c; }";
+  const auto wrapped = pp::preprocess(session, composed, file);
+  const auto composition = analyze(wrapped.region);
+  check(wrapped.diags.empty() && composition && composition->array_aliases.size() == 3 &&
+        composition->objects.size() == 3 && composition->functions.size() == 1 &&
+        composition->functions.front().definition, composed);
+  if (composition && composition->array_aliases.size() == 3 && composition->objects.size() == 3 &&
+      composition->functions.size() == 1 && composition->functions.front().definition) {
+    const auto array = [&](ast::QualType element, unsigned count) {
+      return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
+    };
+    const auto row = array(ast::builtin(in, ast::Builtin::int_), 2);
+    const auto matrix = array(row, 3);
+    const auto frozen = in.qualified(matrix, ast::Cv::const_);
+    const auto cube = array(matrix, 4);
+    const auto& aliases = composition->array_aliases;
+    check(in.canonical(aliases[0].type) == row && in.canonical(aliases[1].type) == matrix &&
+          in.canonical(aliases[2].type) == frozen &&
+          wrapped.region.site(aliases[1].first_token).offset == composed.find("Grid"), composed);
+    const auto& extra = composition->objects[0];
+    const auto& data = composition->objects[1];
+    const auto& fixed = composition->objects[2];
+    check(extra.type == cube && extra.first_bound == extra.first_token && extra.first_tentative == extra.first_token &&
+          data.type == matrix && data.initializer && data.first_bound == data.initializer->definition_token &&
+          wrapped.region.site(data.first_token).offset == composed.find("data[]") &&
+          wrapped.region.site(*data.first_bound).offset == composed.find("data[] =") &&
+          fixed.type == frozen && fixed.linkage == ast::Linkage::internal && fixed.initializer, composed);
+    const auto& fn = *composition->functions.front().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 4 && fn.static_locals.size() == 1, composed);
+    if (slots.size() == 4) {
+      check(slots[0].type == matrix && slots[1].type == matrix && slots[2].type == frozen &&
+            slots[3].type == cube && fixed.initializer &&
+            in.ast.get<ast::StaticVar>(slots[2].decl).value == fixed.initializer->value, composed);
+      const auto list = in.ast.get<ast::InitList>(in.ast.get<ast::LocalVar>(slots[1].decl).init.id);
+      const auto children = in.ast.children(list.elems);
+      check(list.info.type == matrix && children.size() == 3 &&
+            in.ast.get<ast::InitList>(children[2].id).info.type == row, composed);
+    }
+    const auto size = returned_expression(in, fn);
+    check(in.ast.is<ast::Literal>(size) &&
+          in.ast.get<ast::Literal>(size).value == ast::int_value(in, target, target.size_type, 96), composed);
+  }
+
+  constexpr std::string_view full_rows =
+      "typedef int Row[2]; void f(void) { Row a[2048]; static Row b[2049]; }";
+  const auto budget = pp::preprocess(session, full_rows, file);
+  check(budget.diags.empty() && analyze(budget.region), full_rows);
+
   constexpr std::string_view capacity =
       "void f(void) { typedef int Huge[4097], Half[2048]; Half a, b; }";
   const auto fits = pp::preprocess(session, capacity, file);
@@ -6010,7 +6079,7 @@ void automatic_array_aliases() {
   reject("void f(void) { typedef int Row[2]; typedef const Row A; A a = {}; a[0] = 2; }",
          "[0]", unmodifiable_indexed_target);
   reject("typedef int Row[4097]; void f(void) { typedef Row Huge; Huge a; }", "a;", unsupported_local_declarator);
-  reject("typedef int Row[2]; void f(void) { typedef Row Extra[2]; }", "[2]", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(int n) { typedef Row Extra[n]; }", "n]", unsupported_local_declarator);
   reject("void f(void) { typedef int *A[2], *A[3]; }", "A[3]", duplicate_local_name);
   reject("void f(void) { typedef int *A[2]; const A a = {}; a[0] = 0; }", "[0]", unmodifiable_indexed_target);
   reject("void f(int n) { typedef int *A[n]; }", "n]", unsupported_local_declarator);
@@ -6020,12 +6089,14 @@ void automatic_array_aliases() {
   reject("void f(void) { int x[1]; typedef int Grid[32][64]; Grid a, b; }", "b;", unsupported_local_declarator);
   reject("typedef int Grid[64][65]; void f(void) { Grid a; }", "a;", unsupported_local_declarator);
   reject("void f(void) { typedef int Grid[2][3]; typedef int Grid[3][2]; }", "Grid[3]", duplicate_local_name);
-  reject("void f(void) { typedef int Grid[2][3]; Grid a[4]; }", "[4]", unsupported_local_declarator);
+  reject("void f(void) { typedef int Grid[2][3]; Grid a[0]; }", "0]", unsupported_local_declarator);
   std::string grid_rank = "void f(void) { typedef int Grid";
   for (unsigned i = 0; i < 32; ++i) grid_rank += "[1]";
   const auto limit_grid = pp::preprocess(session, grid_rank + "; }", file);
   check(limit_grid.diags.empty() && analyze(limit_grid.region), grid_rank);
   reject(grid_rank + "[2]; }", "[2]", unsupported_local_declarator);
+  reject(grid_rank + "; Grid a[2]; }", "[2]", unsupported_local_declarator);
+  reject(grid_rank + "; typedef Grid Extra[2]; }", "[2]", unsupported_local_declarator);
   reject("void f(void) { typedef int Huge[4097]; Huge a; }", "a;", unsupported_local_declarator);
   reject("void f(void) { typedef int A[2], B[3 - 3]; }", "3 -", unsupported_local_declarator);
   reject("void f(int n) { typedef int A[n]; }", "n]", unsupported_local_declarator);
@@ -6034,7 +6105,8 @@ void automatic_array_aliases() {
   reject("void f(int A) { typedef int A[2]; }", "A[2]", duplicate_local_name);
   reject("typedef int Huge[4097]; void f(void) { Huge a; }", "a;", unsupported_local_declarator);
   reject("typedef int Half[2048]; void f(void) { int a[1]; Half b, c = {}; }", "c =", unsupported_local_declarator);
-  reject("typedef int Row[2]; void f(void) { Row a[3]; }", "[", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { Row a[2049]; }", "2049", unsupported_local_declarator);
+  reject("typedef int Row[2]; void f(void) { Row a[1] = {{1,2,3}}; }", "3}", excess_local_array_initializer_elements);
   reject("typedef int Row[2]; void f(void) { Row a = {1,2,3}; }", "3", excess_local_array_initializer_elements);
   reject("typedef int Row[2]; void f(void) { Row a = {[2]=3}; }", "2]", array_designator_out_of_bounds);
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
@@ -9563,8 +9635,6 @@ int main() {
       return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
     });
   }
-  reject.operator()<c23::TranslationUnitProblem>("typedef int Row[3]; typedef Row Extra[2];", "Extra", {},
-      [](auto error) { return error == c23::TranslationUnitProblem::unsupported_typedef_declarator; }, 9);
   reject.operator()<c23::TranslationUnitProblem>("typedef int (*View)[2]; typedef int (*View)[3];", "View", 14,
       [](auto error) { return error == c23::TranslationUnitProblem::conflicting_typedef_type; }, 14);
   reject.operator()<c23::IntReturnBodyError>(
@@ -9594,11 +9664,10 @@ int main() {
       "typedef int Row[3]; int f(const Row a) { a[0] = 4; return 0; }", "[", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unmodifiable_indexed_target);
   }, 16);
-  for (const auto text : {"typedef int Row[3]; Row object(void);", "typedef int Row[3]; Row object[2];"}) {
-    reject.operator()<c23::TranslationUnitProblem>(text, "object", {}, [](auto problem) {
-      return problem == c23::TranslationUnitProblem::unsupported_declarator;
-    }, 8);
-  }
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Row[3]; Row object(void);", "object", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_declarator;
+  }, 8);
   reject.operator()<c23::TranslationUnitProblem>("typedef int *A[2]; typedef int *const A[2];", "A", 13,
       [](auto problem) { return problem == c23::TranslationUnitProblem::conflicting_typedef_type; }, 12);
   reject.operator()<c23::TranslationUnitProblem>("typedef int (*Alias)(int);", "(", {}, [](auto problem) {
