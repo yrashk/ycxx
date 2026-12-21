@@ -5659,7 +5659,7 @@ void automatic_matrix_objects() {
   reject("int m" + dimensions + "[1];", "[1]", unsupported_local_declarator);
   reject("int m[65][64];", "64", unsupported_local_declarator);
   reject("int a[1], m[64][64];", "64", unsupported_local_declarator);
-  reject("int m[][2] = {};", "{", unsupported_local_initializer);
+  reject("int m[][2] = {};", "};", unsupported_local_initializer);
   reject("int m[][0] = {{1}};", "0]", unsupported_local_declarator);
   constexpr std::string_view complete = "void f(void) { int m[][2] = {[2047]={1}}; }";
   const auto bound = pp::preprocess(complete, file);
