@@ -613,7 +613,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   // N3096 §§6.2.3, 6.7.2.1, 6.7.2.3. Tags are independent of
   // ordinary names. A tagless definition is anchored by its sole typedef.
-  std::unordered_map<ast::NameId, std::size_t> file_tags;
+  struct CompleteTag {
+    std::size_t index;
+    ast::Placed placement;
+  };
+  std::unordered_map<ast::NameId, CompleteTag> file_tags;
   const auto record_definition = [&](u32& pos) -> std::expected<void, TranslationUnitError> {
     const bool tagged = kind(pos) == kw_struct;
     const auto keyword = tagged ? pos : pos + 1;
@@ -631,8 +635,31 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       while (specs.add(kind(pos), pos, LookupTypedef{lookup_typedef})) ++pos;
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
-      if (!*type || !ast::builtin_of(in, **type)) return failure(start, unsupported_record_member);
-      auto member_type = **type;
+      std::optional<ast::Placed> placement;
+      ast::QualType member_type;
+      if (kind(pos) == kw_struct) {
+        // N3096 §§6.7.2.1/3, 6.7.2.3. By-value fields need a complete
+        // type here. Reuse its placement from this analysis, never from
+        // a previous revision with the same nominal identity.
+        const auto keyword_at = pos++;
+        if (*type) return failure(keyword_at, BuiltinSpecifierError{keyword_at, BuiltinSpecifierProblem::incompatible});
+        if (kind(pos) != identifier || kind(pos + 1) == l_brace)
+          return failure(keyword_at, unsupported_record_member);
+        const auto tag = name_at(pos++);
+        while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
+          specs.add(kind(pos), pos);
+          ++pos;
+        }
+        if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+        const auto prior = file_tags.find(tag);
+        if (prior == file_tags.end())
+          return failure(pos, incomplete_record_member);
+        member_type = in.qualified(result.records[prior->second.index].type, specs.qualifiers());
+        placement = prior->second.placement;
+      } else {
+        if (!*type || !ast::builtin_of(in, **type)) return failure(start, unsupported_record_member);
+        member_type = **type;
+      }
       const auto declarator = pos;
       // N3096 §6.7.6.1. Share the pointer prefix with ordinary declarators
       // so qualifiers on the pointer and the pointee remain independent.
@@ -642,7 +669,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto token = pos++;
       const auto name = name_at(token);
       if (kind(pos) == l_square) {
-        if (types.is_pointer(member_type)) return failure(pos, unsupported_member_declarator);
+        if (placement || types.is_pointer(member_type)) return failure(pos, unsupported_member_declarator);
         // N3096 §§6.7.2.1, 6.7.6.2. Admit one literal extent here.
         // Use the same ICE, target limits and canonical type as file objects.
         if (kind(pos + 1) == r_square) return failure(pos, unsupported_flexible_member);
@@ -655,7 +682,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         member_type = *array;
         if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
       }
-      const auto placement = types.fixed_scalar_placement(member_type);
+      if (!placement) placement = types.fixed_scalar_placement(member_type);
       if (!placement) return failure(token, unsupported_record_member);
       if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
       const auto [prior, fresh] = names.emplace(name, token);
@@ -675,9 +702,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // C23 permits matching complete definitions in one scope (N3096
       // §§6.2.7/1, 6.7.2.3/1,4). For builtin fields and complete fixed
       // arrays, compatibility here is equality of canonical types.
-      const auto [prior, fresh] = file_tags.emplace(name, result.records.size());
-      if (!fresh) {
-        const auto& first = result.records[prior->second];
+      if (const auto prior = file_tags.find(name); prior != file_tags.end()) {
+        const auto& first = result.records[prior->second.index];
         const auto matches = [&](const RecordMember& a, const RecordMember& b) {
           return a.name == b.name && in.same_type(a.type, b.type);
         };
@@ -697,9 +723,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto key = ast::mix(ast::mix(domain, owner), in.names.fp(name));
     const auto entity = register_entity({.kind = sema::EntityKind::class_, .name = tagged ? name : in.names.intern(""),
         .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = key});
-    if (ast::record_layout({}, placements, false, true, std::to_underlying(entity), nullptr, 0,
-                           ast::max_record_bytes(target, compatibility)).overflow)
-      return failure(keyword, unsupported_record_layout);
+    auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(entity), nullptr, 0,
+                                     ast::max_record_bytes(target, compatibility));
+    if (layout.overflow) return failure(keyword, unsupported_record_layout);
+    if (tagged) file_tags.emplace(name, CompleteTag{result.records.size(), std::move(layout.placed)});
     const auto type = types.class_type(entity);
     // The immutable entity key uses the canonical type. A spelling-only
     // edit changes the revision's field type but must not retain a stale alias.
@@ -1234,7 +1261,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case repeated_storage_class: return "repeated C storage-class specifier";
       case unsupported_declaration_specifier: return "unsupported C declaration specifier";
       case unsupported_declarator: return "unsupported C declarator";
-      case unsupported_record_member: return "expected a supported builtin C struct member type";
+      case unsupported_record_member: return "expected a supported C struct member type";
+      case incomplete_record_member: return "C structure member has incomplete type";
       case unsupported_member_array_bound: return "C array member bound currently requires one integer literal";
       case unsupported_flexible_member: return "flexible C array members are not yet supported";
       case unsupported_member_array_rank: return "multidimensional C array members are not yet supported";

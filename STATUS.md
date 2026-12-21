@@ -24,6 +24,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   A field can also be a pointer to a builtin type, including `void`, with
   independent qualifiers on pointer and pointee (#3520).
   Prior builtin typedefs can supply the field’s base type (#3526).
+  A complete earlier structure tag can supply a field held by value
+  (#3530). Clang compatibility for differing nested tags is pending (#4405).
   Record objects and member expressions remain outside this subset.
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
   standalone C expectations in spec and 1,387/1,408 in each peer profile,

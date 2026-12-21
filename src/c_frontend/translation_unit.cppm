@@ -53,6 +53,7 @@ enum class TranslationUnitProblem {
   hosted_inline_main,
   unsupported_external_inline,
   unsupported_record_member,
+  incomplete_record_member,
   unsupported_member_declarator,
   unsupported_member_array_bound,
   unsupported_flexible_member,

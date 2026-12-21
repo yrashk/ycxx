@@ -33,24 +33,31 @@ struct RecordLayoutProbe {
     const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
     const auto& target = *source.config.target;
     auto& world = *pl::universe().world_for(target);
-    if (shapes.classes.size() != 1) co_return Value{};
-    const auto& record = shapes.classes.front();
+    // The last record may depend on earlier completed tags (#3530).
+    if (shapes.classes.empty()) co_return Value{};
+    const auto& record = shapes.classes.back();
+    auto declarations = std::span(front.declared);
+    for (const auto& prior : std::span(shapes.classes).first(shapes.classes.size() - 1)) {
+      if (declarations.size() <= prior.fields.size() || declarations.front().first != prior.entity) co_return Value{};
+      declarations = declarations.subspan(prior.fields.size() + 1);
+    }
+    if (declarations.empty()) co_return Value{};
     const auto* entity = world.entities.find(record.entity);
-    if (!entity || entity->kind != ycxx::sema::EntityKind::class_ || front.declared.front().first != record.entity)
+    if (!entity || entity->kind != ycxx::sema::EntityKind::class_ || declarations.front().first != record.entity)
       co_return Value{};
     const auto type = world.ins.intern_type(ast::TClass{record.entity});
     if (world.ins.names.spelling(entity->name).empty()) {
-      const auto* alias = world.entities.find(front.declared.back().first);
-      if (front.declared.size() != record.fields.size() + 2 || !alias ||
+      const auto* alias = world.entities.find(declarations.back().first);
+      if (declarations.size() != record.fields.size() + 2 || !alias ||
           alias->kind != ycxx::sema::EntityKind::type_alias || world.ins.canonical(alias->type) != type)
         co_return Value{};
-    } else if (front.declared.size() != record.fields.size() + 1) {
+    } else if (declarations.size() != record.fields.size() + 1) {
       co_return Value{};
     }
     // Stable entity identities depend on the canonical field type. Only
     // the per-revision shape may retain a written synonym (#3526).
     for (std::size_t i = 0; i < record.fields.size(); ++i) {
-      const auto* field = world.entities.find(front.declared[i + 1].first);
+      const auto* field = world.entities.find(declarations[i + 1].first);
       if (!field || field->kind != ycxx::sema::EntityKind::data_member || field->scope != record.entity ||
           field->type != world.ins.canonical(record.fields[i])) co_return Value{};
     }
@@ -2014,6 +2021,124 @@ void member_typedef_edits(const ast::Target& target) {
                   "typedef char Byte; struct Mark { const Byte *volatile cell; Byte payload[2]; };\n",
                   "read.o", {}, config);
   check(warm.get<Probe>(tu) == Probe::Value{16, 8, 0, 8}, "the pointer and array keep their distinct placements");
+}
+
+// N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3 (#3530). Adapt ef8cdc7a9
+// to two kinds of header changes: layout alone and nominal type alone.
+void nested_record_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId sibling{1};
+  constexpr auto header = "/nested/shape.h";
+  const std::string records =
+      "struct Element { BASE count; char tail; }; struct Alternate { int count; char tail; };\n"
+      "typedef int Element;\n"
+      "struct Box { char head; const struct PICK first; Element gap; struct Element volatile second; char end; };\n";
+  const std::string initial = "#define BASE int\n#define PICK Element\n";
+  const std::string wide = "#define BASE long long\n#define PICK Element\n";
+  const std::string alternate = "#define BASE int\n#define PICK Alternate\n";
+  const auto setup = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "/nested/use.c", "#include \"shape.h\"\n" + records, "use.o", {}, config);
+    session.set_source(sibling, "/nested/other.c", initial + records, "other.o", {}, config);
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  // The three tags and all five fields of Box have source identities.
+  using Ids = std::array<ast::Fp128, 8>;
+  const auto inspect = [&](pl::Session& session, pl::TuId id, unsigned selected,
+                           const Probe::Value& expected) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(id);
+    const auto& native = session.get<pl::Tu>({id});
+    if (front.has_errors() || front.declared.size() != 12 || !native.object || !native.errors.empty() ||
+        !native.object->symbols.empty() || session.get<Probe>(id) != expected) return std::nullopt;
+    const auto& classes = session.get<pl::UnitShapes>(id).classes;
+    if (classes.size() != 3 || classes[2].fields.size() != 5) return std::nullopt;
+    const auto& fields = classes[2].fields;
+    auto& in = session.interners();
+    const auto first = in.intern_type(ast::TClass{classes[selected].entity});
+    const auto second = in.intern_type(ast::TClass{classes[0].entity});
+    if (fields[1] != in.qualified(first, ast::Cv::const_) || fields[3] != in.qualified(second, ast::Cv::volatile_) ||
+        in.canonical(fields[2]) != ast::builtin(in, ast::Builtin::int_)) return std::nullopt;
+    Ids ids;
+    for (std::size_t i = 0; i < classes.size(); ++i) ids[i] = in.entities.fp(classes[i].entity);
+    for (std::size_t i = 0; i < fields.size(); ++i) ids[3 + i] = in.entities.fp(front.declared[7 + i].first);
+    return ids;
+  };
+  const Probe::Value small{28, 4, 0, 4, 12, 16, 24}, large{56, 8, 0, 8, 24, 32, 48};
+  pl::Session warm;
+  setup(warm, initial);
+  const auto original = inspect(warm, tu, 0, small);
+  const auto other = inspect(warm, sibling, 0, small);
+  check(original && other && (*original)[0] != (*other)[0] && (*original)[2] != (*other)[2],
+        "each TU places qualified nested records with their full tail padding and distinct tag identities");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  const auto cold = [&](const std::string& text, unsigned selected, const Probe::Value& expected) {
+    pl::Session fresh;
+    setup(fresh, text);
+    return inspect(fresh, tu, selected, expected);
+  };
+  const auto edit = [&](std::string text) {
+    warm.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  edit(wide);
+  check(original && inspect(warm, tu, 0, large) == original && cold(wide, 0, large) == original,
+        "widening only the inner field invalidates the outer layout and preserves tag and outer member identities");
+  edit(initial);
+  check(original && inspect(warm, tu, 0, small) == original, "narrowing the inner record restores the offsets");
+  edit(alternate);
+  auto changed = inspect(warm, tu, 1, small);
+  check(original && changed && changed == cold(alternate, 1, small) && (*changed)[4] != (*original)[4],
+        "switching between equal-layout tags changes the selected member's identity and matches cold");
+  if (original && changed) {
+    (*changed)[4] = (*original)[4];
+    check(changed == original, "the type substitution leaves every tag and unrelated outer member intact");
+  }
+  edit("#define BASE int\n#define PICK Missing\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().where.ends_with("use.c:4:43") && warm.get<Probe>(tu).empty() &&
+        !warm.get<pl::Tu>({tu}).object,
+        "the missing tag reports its member name and withdraws the stale shape and object");
+  edit(initial);
+  check(original && inspect(warm, tu, 0, small) == original && cold(initial, 0, small) == original,
+        "repair restores the original nominal member type, identities and layout");
+  check(other && inspect(warm, sibling, 0, small) == other && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "inner record edits do not reanalyze an unrelated translation unit");
+}
+
+// N3096 §§6.2.7, 6.7.2.3. The two inner tags are distinct, even
+// though their members and layouts match. Keep the constraint in every
+// profile while the peer disagreement is under investigation (#3530).
+void nested_tag_mismatch(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const std::string first = "struct Unit { int count; };\nstruct Lot { int count; };\n"
+                            "struct Pack { struct Unit item; };\n";
+  const auto install = [&](pl::Session& session, std::string_view tag) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "pack.c", first + std::format("struct Pack {{ struct {} item; }};\n", tag),
+                       "pack.o", {}, config);
+  };
+  pl::Session warm, cold;
+  install(warm, "Unit");
+  const Probe::Value expected{4, 4, 0};
+  check(warm.get<Probe>(tu) == expected && warm.get<pl::Tu>({tu}).object,
+        "a repeated definition with the same nested tag has one layout");
+  for (auto* session : {&warm, &cold}) {
+    install(*session, "Lot");
+    const auto& bad = session->get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+          bad.messages.front().where.ends_with("pack.c:4:8") && bad.messages.front().notes.size() == 1 &&
+          bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 3 &&
+          bad.messages.front().notes.front().source->first.column == 8 && !session->get<pl::Tu>({tu}).object,
+          "a different nested tag conflicts at the later Pack and notes its earlier declaration");
+  }
+  install(warm, "Unit");
+  check(warm.get<Probe>(tu) == expected && warm.get<pl::Tu>({tu}).object,
+        "restoring the nested tag repairs the enclosing definition");
 }
 
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
@@ -5168,6 +5293,9 @@ int main() {
     named_record_edits(*target);
     pointer_member_edits(*target);
     member_typedef_edits(*target);
+    nested_record_edits(*target);
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+      nested_tag_mismatch(*target, mode);
     record_extent_edits(*target, false);
     record_extent_edits(*target, true);
   }
