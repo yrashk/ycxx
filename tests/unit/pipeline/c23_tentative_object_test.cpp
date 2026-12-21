@@ -2780,6 +2780,7 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
   constexpr auto array_body =
       "int observe(int **p);\nint relay(int *slot[]) {\n"
       "#include \"alias.h\"\n"
+      "  if (entries[1]) return 0;\n"
       "  *entries[0] = sizeof entries;\n"
       "  return observe(entries) + sizeof entries[0];\n"
       "}\n";
@@ -2858,7 +2859,11 @@ void nested_pointer_edits(const ast::Target& target, ast::Compatibility mode) {
   setup(fresh, array_body);
   check(three && four && three != four && inspect(fresh, designated, 4) == four,
         "a header designator grows the array and updates sizeof and native storage as in a cold build");
-  check(three && inspect(warm, "int *entries[] = {{*slot,}, {}, {*slot}};\n", 3) == three,
+  const std::string braced = "int *entries[] = {{*slot,}, {}, {*slot}};\n";
+  pl::Session braced_cold;
+  setup(braced_cold, array_body);
+  const auto empty_middle = inspect(warm, braced, 3);
+  check(empty_middle && inspect(braced_cold, braced, 3) == empty_middle,
         "braced automatic pointer values and an empty leaf retain the inferred bound and null middle slot");
   edit(warm, "int *entries[] = {*slot, 7};\n");
   const auto& invalid = warm.get<pl::TuFront>(tu);
