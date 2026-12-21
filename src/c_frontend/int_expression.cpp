@@ -109,6 +109,12 @@ bool admitted_scalar_object(const ast::Interners& in, ast::QualType type) {
   return admitted_integer_object(in, type) || admitted_call_pointer(in, type);
 }
 
+bool admitted_array_element(const ast::Interners& in, ast::QualType type) {
+  // N3096 §§6.3.2.1, 6.7.6.2, 6.7.8. Apply the same decay budget
+  // to a typedef as to its corresponding written array declarator.
+  return admitted_scalar_object(in, type) && pointer_depth(in, type) < max_pointer_depth;
+}
+
 // N3096 §§6.3.2.1, 6.5.16. Check the object designated by the
 // expression, independently of how the lvalue was formed.
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object) {

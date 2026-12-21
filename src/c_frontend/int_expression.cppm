@@ -162,6 +162,8 @@ bool admitted_integer_value(const ast::Interners& in, ast::QualType type);
 bool admitted_integer_object(const ast::Interners& in, ast::QualType type);
 // The same ordinary scalar types can designate local and file objects.
 bool admitted_scalar_object(const ast::Interners& in, ast::QualType type);
+// Array-to-pointer conversion adds one level even for an aliased element.
+bool admitted_array_element(const ast::Interners& in, ast::QualType type);
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 
 // Void expressions can be discarded or supply a void cast or conditional arm.

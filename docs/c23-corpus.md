@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1231 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 592 rejection and 561 execution) and 168
+The [standalone runner][#3502] discovers 1241 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 597 rejection and 566 execution) and 170
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1229 distinct fixtures to 102 clause entries. These include
-1227 standalone C cases and two multi-source directories,
+The inventory maps 1239 distinct fixtures to 102 clause entries. These include
+1237 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -550,6 +550,17 @@ incompatible row pointers and passing a whole matrix as an integer pointer.
 C++ controls check stride and array conversion (N3096 §§6.3.2.1, 6.5.2.1,
 6.5.3.4, 6.5.6, 6.5.16, 6.7.6.2 and 6.7.10, N3220 §§6.3.2.1, 6.5.3.2,
 6.5.4.4, 6.5.7, 6.5.17.1, 6.7.7.3 and 6.7.11, C++ [expr.add] and [conv.array]).
+
+The [pointer array typedef fixtures](../tests/own/c23/slot-typedef)
+check file and block aliases, mixed declarators, static and automatic
+initialization, persistence and whole-array sizes. A C++ provider swaps
+two slots and calls back into C through an adjusted parameter. Rejections
+cover a zero bound, a conflicting typedef, excess elements and writes
+to const slots or targets. C++ controls check adjustment and slot
+qualification (N3096 §§6.2.4, 6.3.2.1, 6.5.3.4, 6.5.16, 6.7, 6.7.3,
+6.7.6.2–3, 6.7.8 and 6.7.10, N3220 §§6.2.4, 6.3.2.1, 6.5.4.4, 6.5.17.1,
+6.7.1, 6.7.4.1, 6.7.7.3–4, 6.7.9 and 6.7.11, C++ [dcl.typedef],
+[dcl.fct], [dcl.link] and [expr.assign]).
 
 The [static pointer tables](../tests/own/c23/pointer-tables) store file
 object addresses, array offsets, string literals and null pointers in
