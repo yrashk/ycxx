@@ -51,30 +51,52 @@ struct PublishedEnumProbe {
   }
 };
 
-// Adapt the a2a84274f probe to read the canonical alias through the active target's layout queries.
+// Read the declared tag or canonical alias through the active target's layout queries.
 struct RecordLayoutProbe {
   using Key = pl::TuId;
   using Value = std::vector<std::uint64_t>;
 
   static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
     const auto& front = co_await cx.fetch<pl::TuFront>(tu);
-    if (front.has_errors() || front.declared.size() != 4) co_return Value{};
+    if (front.has_errors() || front.declared.empty()) co_return Value{};
     const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
     const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
     const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
     const auto& target = *source.config.target;
     auto& world = *pl::universe().world_for(target);
-    const auto* alias = world.entities.find(front.declared.back().first);
-    if (!alias || alias->kind != ycxx::sema::EntityKind::type_alias || shapes.classes.size() != 1)
+    // The last record may depend on earlier completed tags (#3530).
+    if (shapes.classes.empty()) co_return Value{};
+    const auto& record = shapes.classes.back();
+    auto declarations = std::span(front.declared);
+    for (const auto& prior : std::span(shapes.classes).first(shapes.classes.size() - 1)) {
+      if (declarations.size() <= prior.fields.size() || declarations.front().first != prior.entity) co_return Value{};
+      declarations = declarations.subspan(prior.fields.size() + 1);
+    }
+    if (declarations.empty()) co_return Value{};
+    const auto* entity = world.entities.find(record.entity);
+    if (!entity || entity->kind != ycxx::sema::EntityKind::class_ || declarations.front().first != record.entity)
       co_return Value{};
-    const auto& record = shapes.classes.front();
-    const auto type = world.ins.canonical(alias->type);
-    if (record.fields.size() != 2 || type != world.ins.intern_type(ast::TClass{record.entity})) co_return Value{};
+    const auto type = world.ins.intern_type(ast::TClass{record.entity});
+    if (world.ins.names.spelling(entity->name).empty()) {
+      const auto* alias = world.entities.find(declarations.back().first);
+      if (declarations.size() != record.fields.size() + 2 || !alias ||
+          alias->kind != ycxx::sema::EntityKind::type_alias || world.ins.canonical(alias->type) != type)
+        co_return Value{};
+    } else if (declarations.size() != record.fields.size() + 1) {
+      co_return Value{};
+    }
+    // Stable entity identities depend on the canonical field type. Only
+    // the per-revision shape may retain a written synonym (#3526).
+    for (std::size_t i = 0; i < record.fields.size(); ++i) {
+      const auto* field = world.entities.find(declarations[i + 1].first);
+      if (!field || field->kind != ycxx::sema::EntityKind::data_member || field->scope != record.entity ||
+          field->type != world.ins.canonical(record.fields[i])) co_return Value{};
+    }
     pl::QueryLayout layout(cx, shapes, index, target, source.config.compatibility);
     const auto size = layout.type(type);
     if (size.kind != ycxx::ir::TypeKind::record) co_return Value{};
     Value result{size.size, size.align};
-    for (std::uint32_t i = 0; i != 2; ++i)
+    for (std::uint32_t i = 0; i != record.fields.size(); ++i)
       result.push_back(layout.step(type, {ycxx::ir::Step::field, i}).offset);
     co_return result;
   }
@@ -1764,6 +1786,406 @@ void record_typedef_edits(const ast::Target& target) {
         "a second tagless definition conflicts at the alias and identifies its earlier declaration");
   edit(warm, original);
   check(first && inspect(warm, tu, original, initial) == first, "repair restores the original identities and layout");
+}
+
+// N3096 §§6.7.2.1, 6.7.6.2 (#3507). For byte arrays, the padding
+// absorbs a one-element edit. Layout equality alone cannot prove reuse safe.
+void record_extent_edits(const ast::Target& target, bool bytes) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId sibling{1};
+  const std::string definition = bytes ? "typedef struct { unsigned char words[WIDTH]; int tag; } Key;\n"
+                                       : "typedef struct { const int words[WIDTH]; char tag; } Key;\n";
+  const std::string root = "#include \"shape.h\"\n" + definition;
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "/c23-record/key.c", root, "key.o", {}, config);
+    session.set_source(sibling, "/c23-record/other.c", "typedef int Other;\n", "other.o", {}, config);
+  };
+  const auto edit = [](pl::Session& session, std::string_view width) {
+    session.db().set<pp::FileContent>(pp::path_id("/c23-record/shape.h"), std::format("#define WIDTH {}\n", width));
+  };
+  struct Snapshot {
+    ast::Fp128 record, words, tag, alias, array;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, unsigned count) -> std::optional<Snapshot> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    const Probe::Value expected = bytes ? Probe::Value{8, 4, 0, 4} : Probe::Value{4 * count + 4, 4, 0, 4 * count};
+    if (front.has_errors() || front.declared.size() != 4 || !native.object || !native.errors.empty() ||
+        !native.object->symbols.empty() || session.get<Probe>(tu) != expected) return std::nullopt;
+    const auto& fields = session.get<pl::UnitShapes>(tu).classes.front().fields;
+    auto& in = session.interners();
+    const auto element = bytes ? ast::builtin(in, ast::Builtin::unsigned_char)
+                               : ast::builtin(in, ast::Builtin::int_, ast::Cv::const_);
+    if (fields[0] != ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count)) ||
+        session.byte_offset(tu, front.declared[1].second) != root.find("words")) return std::nullopt;
+    const auto id = [&](unsigned i) { return in.entities.fp(front.declared[i].first); };
+    return Snapshot{id(0), id(1), id(2), id(3), in.types.fp(fields[0])};
+  };
+
+  pl::Session warm, cold;
+  setup(warm);
+  edit(warm, "2");
+  const auto original = inspect(warm, 2);
+  check(original.has_value(), "publish a fixed array field, native offsets and a symbol-free alias object");
+  check(!warm.get<pl::TuSema>(sibling).has_errors(), "the independent typedef is valid");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  edit(warm, "2U");
+  check(original && inspect(warm, 2) == original, "a suffix edit preserves canonical field type and all identities");
+  edit(warm, "3");
+  const auto changed = inspect(warm, 3);
+  {
+    pl::Session fresh;
+    setup(fresh);
+    edit(fresh, "3");
+    check(changed && inspect(fresh, 3) == changed, "edited member type, layout and identities match a cold session");
+  }
+  check(original && changed && original->record == changed->record && original->alias == changed->alias &&
+        original->tag == changed->tag && original->words != changed->words && original->array != changed->array,
+        "changing only the bound refreshes the array type and member identity even when padding hides the change");
+  edit(warm, "0");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset == root.find("WIDTH") &&
+        bad.shapes.classes.empty() && warm.get<Probe>(tu).empty() && !warm.get<pl::Tu>({tu}).object,
+        "a zero bound diagnoses the macro use and withdraws the old shape and native object");
+  edit(warm, "2");
+  setup(cold);
+  edit(cold, "2");
+  check(original && inspect(warm, 2) == original && inspect(cold, 2) == original,
+        "repair restores cold field types, identities and layout");
+  check(!warm.get<pl::TuSema>(sibling).has_errors() && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "extent edits and recovery do not reanalyze an unrelated translation unit");
+}
+
+// N3096 §§6.2.3, 6.7.2.3 (#3521). Adapt the a5baf8a99 tag edits to
+// the same layout query as the tagless typedefs.
+void named_record_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId sibling{1};
+  const std::string initial = "struct Stamp { char flags; int stamp; char end; };\n";
+  const std::string changed = "\nstruct Stamp { char flags; long long stamp; char end; };\n";
+  const auto install = [&](pl::Session& session, pl::TuId id, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(id, std::format("stamp-{}.c", id.n), std::move(text),
+                       std::format("stamp-{}.o", id.n), {}, config);
+  };
+  const auto inspect = [&](pl::Session& session, pl::TuId id, const std::string& text,
+                           const Probe::Value& expected) -> std::optional<ast::Fp128> {
+    const auto& front = session.get<pl::TuFront>(id);
+    const auto& native = session.get<pl::Tu>({id});
+    if (front.has_errors() || front.declared.size() != 4 || !native.object || !native.errors.empty() ||
+        !native.object->symbols.empty() || session.get<Probe>(id) != expected) return std::nullopt;
+    const std::array offsets{text.find("Stamp"), text.find("flags"), text.find("stamp"), text.find("end")};
+    for (std::size_t i = 0; i < offsets.size(); ++i)
+      if (session.byte_offset(id, front.declared[i].second) != offsets[i]) return std::nullopt;
+    return session.interners().entities.fp(front.declared.front().first);
+  };
+  const Probe::Value narrow{12, 4, 0, 4, 8}, wide{24, 8, 0, 8, 16};
+  pl::Session warm, cold;
+  install(warm, tu, initial);
+  install(warm, sibling, initial);
+  const auto first = inspect(warm, tu, initial, narrow);
+  const auto other = inspect(warm, sibling, initial, narrow);
+  check(first && other && first != other, "a tag is local to its translation unit and emits no symbol");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  install(warm, tu, initial + initial);
+  check(first && inspect(warm, tu, initial, narrow) == first,
+        "compatible repeats publish one shape and the first definition's source anchors");
+  for (const auto& text : {initial + initial + "int Stamp(void) { return 33; }\n",
+                                 std::string{"struct Stamp { int words[2]; }; struct Stamp { int words[2U]; }; "
+                                             "typedef int Stamp; Stamp get(void) { return 12; }\n"}}) {
+    install(warm, tu, text);
+    const auto& sema = warm.get<pl::TuSema>(tu);
+    check(first && !sema.has_errors() && sema.shapes.classes.size() == 1 &&
+          warm.interners().entities.fp(sema.shapes.classes.front().entity) == *first && sema.unit.functions.size() == 1,
+          "a compatible repeat keeps one tag alongside a function or typedef of the same name");
+  }
+  install(warm, tu, initial + changed);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().where.ends_with(":3:8") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes[0].source && bad.messages.front().notes[0].source->first.line == 1 &&
+        bad.messages.front().notes[0].source->first.column == 8 && warm.get<Probe>(tu).empty() &&
+        !warm.get<pl::Tu>({tu}).object, "incompatible definitions identify both tags and withdraw stale layout");
+  install(warm, tu, changed);
+  install(cold, tu, changed);
+  check(first && inspect(warm, tu, changed, wide) == first && inspect(cold, tu, changed, wide) == first,
+        "repair preserves tag identity and publishes the cold layout after a field edit");
+  install(warm, tu, "typedef int Stamp;\n");
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::UnitShapes>(tu).classes.empty(),
+        "an ordinary typedef alone does not preserve a removed tag");
+  install(warm, tu, initial);
+  check(first && inspect(warm, tu, initial, narrow) == first && other &&
+        inspect(warm, sibling, initial, narrow) == other && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "restoring the tag leaves the independent unit cached");
+}
+
+// N3096 §§6.7.2.1 and 6.7.6.1 (#3520). Port f14c528ec to the
+// production layout query. A pointer's storage is independent of its pointee.
+void pointer_member_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const auto install = [&](pl::Session& session, std::string_view field) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "handle.c",
+                       std::format("struct Handle {{ char mark; {} zone; void *const payload; "
+                                   "unsigned int samples[2]; char end; }};\n", field),
+                       "handle.o", {}, config);
+  };
+  const auto inspect = [&](pl::Session& session, const Probe::Value& layout) -> std::optional<ast::Fp128> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    if (front.has_errors() || front.declared.size() != 6 || session.get<Probe>(tu) != layout) return std::nullopt;
+    return session.interners().entities.fp(front.declared[2].first);
+  };
+  pl::Session warm, cold;
+  install(warm, "const char *volatile");
+  if (target.pointer_align == 2) {
+    check(inspect(warm, {24, 4, 0, 2, 6, 12, 20}).has_value(), "pointer size and alignment are independent");
+    return;
+  }
+  const Probe::Value full{40, 8, 0, 8, 16, 24, 32}, compact{32, 8, 0, 1, 8, 16, 24};
+  const auto first = inspect(warm, full);
+  check(first.has_value(), "pointer, array and trailing scalar fields use their own size and alignment");
+  install(warm, "volatile char *const");
+  const auto qualified = inspect(warm, full);
+  check(first && qualified && first != qualified, "moving qualifiers changes member identity despite equal layout");
+  install(warm, "char");
+  install(cold, "char");
+  const auto changed = inspect(warm, compact);
+  check(changed && changed == inspect(cold, compact), "replacing a pointer with a byte restores the cold offsets");
+  install(warm, "void");
+  check(warm.get<pl::TuFront>(tu).has_errors() && warm.get<Probe>(tu).empty() && !warm.get<pl::Tu>({tu}).object,
+        "a naked void member clears the previous layout and blocks emission");
+  install(warm, "const char *volatile");
+  const auto& object = warm.get<pl::Tu>({tu}).object;
+  check(first && inspect(warm, full) == first && object && object->symbols.empty(),
+        "restoring a qualified pointer recovers its identity and emits no type-only symbol");
+}
+
+// N3096 §§6.2.3, 6.7.2.1 and 6.7.8 (#3526). Adapt 58f11abfa to
+// header changes, including one edit that leaves the layout unchanged.
+void member_typedef_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId other{1};
+  constexpr auto header = "/c23-member/types.h";
+  const std::string initial = "typedef volatile unsigned long Word;\n";
+  const std::string plain = "typedef unsigned long Word;\n";
+  const std::string narrow = "typedef unsigned char Word;\n";
+  const std::string record = "typedef const Word CW; struct Rec { const CW Word; Word other; };\n";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "/c23-member/read.c", "#include \"types.h\"\n" + record, "read.o", {}, config);
+    session.set_source(other, "/c23-member/other.c", initial + record, "other.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto inspect = [&](pl::Session& session, pl::TuId id, ast::Builtin base, ast::Cv first, ast::Cv second)
+      -> std::optional<ast::Fp128> {
+    const Probe::Value wide{16, 8, 0, 8}, small{2, 1, 0, 1};
+    if (session.get<Probe>(id) != (base == ast::Builtin::unsigned_long ? wide : small)) return std::nullopt;
+    const auto& shape = session.get<pl::UnitShapes>(id).classes.front();
+    auto& in = session.interners();
+    if (shape.fields.size() != 2 || !in.types.is<ast::STypedef>(shape.fields[0]) ||
+        !in.types.is<ast::STypedef>(shape.fields[1]) ||
+        in.canonical(shape.fields[0]) != ast::builtin(in, base, first) ||
+        in.canonical(shape.fields[1]) != ast::builtin(in, base, second)) return std::nullopt;
+    return in.entities.fp(shape.entity);
+  };
+  using enum ast::Cv;
+  const auto word = ast::Builtin::unsigned_long;
+  pl::Session warm, cold;
+  setup(warm);
+  setup(cold);
+  edit(warm, initial);
+  const auto tag = inspect(warm, tu, word, const_volatile, volatile_);
+  const auto peer = inspect(warm, other, word, const_volatile, volatile_);
+  check(tag && peer && tag != peer, "each TU applies use-site const to the volatile alias in its own record");
+  const auto runs = warm.db().runs<pl::TuSema>(other);
+  edit(warm, plain);
+  edit(cold, plain);
+  check(tag && inspect(warm, tu, word, const_, none) == tag && inspect(cold, tu, word, const_, none) == tag,
+        "dropping volatile changes both field types while keeping const, tag identity and layout");
+  edit(warm, narrow);
+  pl::Session fresh;
+  setup(fresh);
+  edit(fresh, narrow);
+  check(tag && inspect(warm, tu, ast::Builtin::unsigned_char, const_, none) == tag &&
+        inspect(fresh, tu, ast::Builtin::unsigned_char, const_, none) == tag,
+        "a width edit changes the offsets and size to match the cold record");
+  edit(warm, "typedef unsigned long Different;\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && warm.get<Probe>(tu).empty() && !warm.get<pl::Tu>({tu}).object,
+        "removing the required typedef withdraws the old record");
+  edit(warm, initial);
+  check(tag && inspect(warm, tu, word, const_volatile, volatile_) == tag &&
+        inspect(warm, other, word, const_volatile, volatile_) == peer && warm.db().runs<pl::TuSema>(other) == runs,
+        "restoration recovers both qualified fields without reanalyzing the unrelated TU");
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  const auto spelling = [&](pl::Session& session, bool alias) -> std::optional<ast::Fp128> {
+    session.set_source(tu, "/c23-member/read.c",
+                       std::format("typedef int A; struct Label {{ {} value; }};\n", alias ? "A" : "int"),
+                       "read.o", {}, config);
+    if (session.get<Probe>(tu) != Probe::Value{4, 4, 0}) return std::nullopt;
+    const auto& shape = session.get<pl::UnitShapes>(tu).classes.front();
+    auto& in = session.interners();
+    if (in.types.is<ast::STypedef>(shape.fields.front()) != alias ||
+        in.canonical(shape.fields.front()) != ast::builtin(in, ast::Builtin::int_)) return std::nullopt;
+    return in.entities.fp(session.get<pl::TuFront>(tu).declared[1].first);
+  };
+  const auto field = spelling(warm, true);
+  pl::Session direct, aliased;
+  check(field && spelling(warm, false) == field && spelling(direct, false) == field &&
+        spelling(warm, true) == field && spelling(aliased, true) == field,
+        "alias-only edits preserve the canonical member entity and reproduce the current cold spelling");
+  warm.set_source(tu, "/c23-member/read.c",
+                  "typedef char Byte; struct Mark { const Byte *volatile cell; Byte payload[2]; };\n",
+                  "read.o", {}, config);
+  check(warm.get<Probe>(tu) == Probe::Value{16, 8, 0, 8}, "the pointer and array keep their distinct placements");
+}
+
+// #3530. Ask for the outer layout first in a fresh session. Each
+// enclosing record adds a byte and three bytes of tail padding.
+void record_layout_depth_limit(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  std::string chain = "struct R1 { int value; };\n";
+  for (unsigned i = 2; i <= 64; ++i)
+    chain += std::format("struct R{} {{ struct R{} child; char tail; }};\n", i, i - 1);
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  pl::Session fresh;
+  fresh.set_source(tu, "deep.c", std::move(chain), "deep.o", {}, config);
+  check(fresh.get<Probe>(tu) == Probe::Value{256, 4, 0, 252},
+        "the cold outer layout includes all 64 levels of the by-value chain");
+}
+
+// N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3 (#3530). Adapt ef8cdc7a9
+// to two kinds of header changes: layout alone and nominal type alone.
+void nested_record_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId sibling{1};
+  constexpr auto header = "/nested/shape.h";
+  const std::string records =
+      "struct Element { BASE count; char tail; }; struct Alternate { int count; char tail; };\n"
+      "typedef int Element;\n"
+      "struct Box { char head; const struct PICK first; Element gap; struct Element volatile second; char end; };\n";
+  const std::string initial = "#define BASE int\n#define PICK Element\n";
+  const std::string wide = "#define BASE long long\n#define PICK Element\n";
+  const std::string alternate = "#define BASE int\n#define PICK Alternate\n";
+  const auto setup = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "/nested/use.c", "#include \"shape.h\"\n" + records, "use.o", {}, config);
+    session.set_source(sibling, "/nested/other.c", initial + records, "other.o", {}, config);
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  // The three tags and all five fields of Box have source identities.
+  using Ids = std::array<ast::Fp128, 8>;
+  const auto inspect = [&](pl::Session& session, pl::TuId id, unsigned selected,
+                           const Probe::Value& expected) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(id);
+    const auto& native = session.get<pl::Tu>({id});
+    if (front.has_errors() || front.declared.size() != 12 || !native.object || !native.errors.empty() ||
+        !native.object->symbols.empty() || session.get<Probe>(id) != expected) return std::nullopt;
+    const auto& classes = session.get<pl::UnitShapes>(id).classes;
+    if (classes.size() != 3 || classes[2].fields.size() != 5) return std::nullopt;
+    const auto& fields = classes[2].fields;
+    auto& in = session.interners();
+    const auto first = in.intern_type(ast::TClass{classes[selected].entity});
+    const auto second = in.intern_type(ast::TClass{classes[0].entity});
+    if (fields[1] != in.qualified(first, ast::Cv::const_) || fields[3] != in.qualified(second, ast::Cv::volatile_) ||
+        in.canonical(fields[2]) != ast::builtin(in, ast::Builtin::int_)) return std::nullopt;
+    Ids ids;
+    for (std::size_t i = 0; i < classes.size(); ++i) ids[i] = in.entities.fp(classes[i].entity);
+    for (std::size_t i = 0; i < fields.size(); ++i) ids[3 + i] = in.entities.fp(front.declared[7 + i].first);
+    return ids;
+  };
+  const Probe::Value small{28, 4, 0, 4, 12, 16, 24}, large{56, 8, 0, 8, 24, 32, 48};
+  pl::Session warm;
+  setup(warm, initial);
+  const auto original = inspect(warm, tu, 0, small);
+  const auto other = inspect(warm, sibling, 0, small);
+  check(original && other && (*original)[0] != (*other)[0] && (*original)[2] != (*other)[2],
+        "each TU places qualified nested records with their full tail padding and distinct tag identities");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  const auto cold = [&](const std::string& text, unsigned selected, const Probe::Value& expected) {
+    pl::Session fresh;
+    setup(fresh, text);
+    return inspect(fresh, tu, selected, expected);
+  };
+  const auto edit = [&](std::string text) {
+    warm.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  edit(wide);
+  check(original && inspect(warm, tu, 0, large) == original && cold(wide, 0, large) == original,
+        "widening only the inner field invalidates the outer layout and preserves tag and outer member identities");
+  edit(initial);
+  check(original && inspect(warm, tu, 0, small) == original, "narrowing the inner record restores the offsets");
+  edit(alternate);
+  auto changed = inspect(warm, tu, 1, small);
+  check(original && changed && changed == cold(alternate, 1, small) && (*changed)[4] != (*original)[4],
+        "switching between equal-layout tags changes the selected member's identity and matches cold");
+  if (original && changed) {
+    (*changed)[4] = (*original)[4];
+    check(changed == original, "the type substitution leaves every tag and unrelated outer member intact");
+  }
+  edit("#define BASE int\n#define PICK Missing\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().where.ends_with("use.c:4:31") && warm.get<Probe>(tu).empty() &&
+        !warm.get<pl::Tu>({tu}).object,
+        "the missing tag reports its struct specifier and withdraws the stale shape and object");
+  edit(initial);
+  check(original && inspect(warm, tu, 0, small) == original && cold(initial, 0, small) == original,
+        "repair restores the original nominal member type, identities and layout");
+  check(other && inspect(warm, sibling, 0, small) == other && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "inner record edits do not reanalyze an unrelated translation unit");
+}
+
+// N3096 §§6.2.7, 6.7.2.3. The two inner tags are distinct, even
+// though their members and layouts match. Keep the constraint in every
+// profile while the peer disagreement is under investigation (#3530).
+void nested_tag_mismatch(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const std::string first = "struct Unit { int count; };\nstruct Lot { int count; };\n"
+                            "struct Pack { struct Unit item; };\n";
+  const auto install = [&](pl::Session& session, std::string_view tag) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "pack.c", first + std::format("struct Pack {{ struct {} item; }};\n", tag),
+                       "pack.o", {}, config);
+  };
+  pl::Session warm, cold;
+  install(warm, "Unit");
+  const Probe::Value expected{4, 4, 0};
+  check(warm.get<Probe>(tu) == expected && warm.get<pl::Tu>({tu}).object,
+        "a repeated definition with the same nested tag has one layout");
+  for (auto* session : {&warm, &cold}) {
+    install(*session, "Lot");
+    const auto& bad = session->get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+          bad.messages.front().where.ends_with("pack.c:4:8") && bad.messages.front().notes.size() == 1 &&
+          bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 3 &&
+          bad.messages.front().notes.front().source->first.column == 8 && !session->get<pl::Tu>({tu}).object,
+          "a different nested tag conflicts at the later Pack and notes its earlier declaration");
+  }
+  install(warm, "Unit");
+  check(warm.get<Probe>(tu) == expected && warm.get<pl::Tu>({tu}).object,
+        "restoring the nested tag repairs the enclosing definition");
 }
 
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
@@ -4987,8 +5409,22 @@ int main() {
         static_pointer_tables(*target, mode, block);
       }
     }
-  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_edits(*target);
+    named_record_edits(*target);
+    pointer_member_edits(*target);
+    member_typedef_edits(*target);
+    record_layout_depth_limit(*target);
+    nested_record_edits(*target);
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+      nested_tag_mismatch(*target, mode);
+    record_extent_edits(*target, false);
+    record_extent_edits(*target, true);
+  }
+  auto synthetic = ast::x86_64_linux;
+  synthetic.pointer_size = 4;
+  synthetic.pointer_align = 2;
+  pointer_member_edits(synthetic);
   resident_object_list();
   array_conditional_profiles();
   source_order_of_definitions();

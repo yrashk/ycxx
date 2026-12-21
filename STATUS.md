@@ -19,6 +19,16 @@ What is true of the code today. Work in progress and its owners are tracked in
   C and C++ share array parameter adjustment and array rank calculation.
 - Standalone anonymous C enums admit literal values and implicit successors
   that fit in `int` (#3582). Using the enumerators in expressions is separate.
+- A file-scope C typedef for an unnamed structure can include fixed arrays
+  of builtin scalars with a single positive integer literal bound (#3507).
+  Standalone named structure definitions use the same layout and accept
+  matching complete definitions in the same file scope (#3521).
+  A field can also be a pointer to a builtin type, including `void`, with
+  independent qualifiers on pointer and pointee (#3520).
+  Prior builtin typedefs can supply the field’s base type (#3526).
+  A complete earlier structure tag can supply a field held by value
+  (#3530). Clang compatibility for differing nested tags is pending (#4405).
+  Record objects and member expressions remain outside this subset.
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
   standalone C expectations in spec and 1,387/1,408 in each peer profile,
   both cold and resident. All 206 C++ controls passed in both modes.
