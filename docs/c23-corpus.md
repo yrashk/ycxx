@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1224 C23 cases under `tests/own/c23`
-(13 preprocessing, 64 acceptance, 588 rejection and 559 execution) and 166
+The [standalone runner][#3502] discovers 1231 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 592 rejection and 561 execution) and 168
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1222 distinct fixtures to 102 clause entries. These include
-1220 standalone C cases and two multi-source directories,
+The inventory maps 1229 distinct fixtures to 102 clause entries. These include
+1227 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -641,6 +641,15 @@ Both operands must satisfy their constraints. The right operand still
 determines the type of the comma expression. A static assertion rejects an
 evaluated comma in C and a C++ control accepts it (N3096 §§6.5.13–15,
 6.5.17 and 6.6, N3220 §§6.5.14–16, 6.5.18 and 6.6).
+
+The [unevaluated void casts](../tests/own/c23/sizeof-void-cast) use
+`sizeof` on comma expressions in a case label, a fixed bound and a static
+assertion. An increment executes only outside `sizeof`. Rejections cover
+void operands of `sizeof` and addition, and an evaluated comma in a static
+assertion. C++ controls check the bound and reject a void operand
+(N3096 §§6.5.3.4, 6.5.4, 6.5.6, 6.5.17, 6.6, 6.7.6.2, 6.7.11 and
+6.8.4.2, N3220 §§6.5.4.4, 6.5.5, 6.5.7, 6.5.18, 6.6, 6.7.7.3, 6.7.12
+and 6.8.5.3, C++ [expr.sizeof] and [expr.comma]).
 
 The [array type size fixtures](../tests/own/c23/sizeof-arrays) check
 `sizeof` on fixed arrays with multiple dimensions, computed bounds,

@@ -279,7 +279,7 @@ private:
   Tk kind() const { return pos_ == end_ ? Tk::eof : region_.tokens[pos_].kind; }
   // N3096 §§6.3.2.2, 6.5.15, 6.5.17. Permission applies to the whole
   // operand only. Never propagate it into an argument or a binary RHS.
-  enum class VoidEnd { comma, group, middle, operand };
+  enum class VoidEnd { comma, group, middle, operand, sizeof_operand };
   struct VoidContext {
     u32 start;
     VoidEnd end;
@@ -301,6 +301,9 @@ private:
     if (!void_context_ || void_context_->start != start) return false;
     if (kind() == Tk::comma) return true;
     switch (void_context_->end) {
+      // N3096 §6.5.3.4. Let sizeof diagnose the incomplete operand
+      // after parsing its type, regardless of the following operator.
+      case VoidEnd::sizeof_operand: return kind() != Tk::l_square && !step(kind());
       case VoidEnd::comma: return false;
       case VoidEnd::group: return kind() == Tk::r_paren;
       case VoidEnd::middle: return kind() == Tk::colon;
@@ -1110,7 +1113,9 @@ private:
     const auto primary_operand = [&] {
       return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs) : postfix(depth);
     };
-    auto operand = void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
+    const bool measured = at != begin && region_.tokens[at - 1].kind == Tk::kw_sizeof;
+    auto operand = measured ? with_void(VoidEnd::sizeof_operand, primary_operand)
+                 : void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
     unevaluated_ = saved;
     if (!operand && operand.error().token == at && at != begin && region_.tokens[at - 1].kind == Tk::amp &&
         operand.error().problem == IntExpressionProblem::unresolved_identifier)
@@ -1122,9 +1127,12 @@ private:
       const u32 operand_at = at;
       const bool cast = !casts.empty() && casts.back().operand == at;
       at = cast ? casts.back().begin : at - 1;
+      // N3096 §§6.5.3.4, 6.6. Only prefixes inside sizeof inherit its
+      // unevaluated context. A cast around sizeof still applies to the result.
+      const bool unevaluated = saved || at > first_sizeof;
       if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
       if (!cast && step(region_.tokens[at].kind)) {
-        operand = update(*operand, at, at, true, saved || at > first_sizeof);
+        operand = update(*operand, at, at, true, unevaluated);
         if (!operand) return operand;
         continue;
       }
@@ -1149,14 +1157,14 @@ private:
         // N3096 §§6.3.2.2, 6.5.4. Argument separators never discard a value.
         const auto type = casts.back().type;
         casts.pop_back();
-        if (constant_ || (!void_cast_before(at) && !void_operand(at)))
+        if ((constant_ && !unevaluated) || (!void_cast_before(at) && !void_operand(at)))
           return failure_at(at + 1, IntExpressionProblem::unsupported_body_int_cast_type);
         const auto node = scalar_conversion(builder_, *operand, type, ast::ConversionKind::to_void, operand_at - at);
         operand = IntExpression{node, type};
         continue;
       }
       if (cast && ast::is_pointer(in_, casts.back().type)) {
-        if (constant_ && !saved && at < first_sizeof)
+        if (constant_ && !unevaluated)
           return failure_at(at, IntExpressionProblem::unsupported_body_int_cast_type);
         const auto type = casts.back().type;
         casts.pop_back();
