@@ -6369,6 +6369,30 @@ void record_definitions() {
           "a tag and an equally spelled typedef for a tagless record denote distinct types");
   }
 
+  // N3096 §§6.7.2.1 and 6.7.6.1 (#3520). The qualifiers on either
+  // side of the star belong to different levels of the canonical type.
+  {
+    constexpr std::string_view text =
+        "typedef struct { const char *volatile zone; void *const payload; volatile int *const volatile data; } Key;";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 1 && unit->records[0].members.size() == 3, text);
+    if (unit && unit->records.size() == 1 && unit->records[0].members.size() == 3) {
+      const auto field = [&](unsigned index, std::string_view name, ast::QualType element, ast::Cv cv) {
+        const auto& member = unit->records[0].members[index];
+        check(member.type == ast::with_cv(ast::pointer_to(in, element), cv) &&
+              input.region.site(member.name_token).offset == text.find(name), name);
+      };
+      field(0, "zone", ast::builtin(in, ast::Builtin::char_, ast::Cv::const_), ast::Cv::volatile_);
+      field(1, "payload", ast::builtin(in, ast::Builtin::void_), ast::Cv::const_);
+      field(2, "data", ast::builtin(in, ast::Builtin::int_, ast::Cv::volatile_), ast::Cv::const_volatile);
+    }
+  }
+
   using enum c23::TranslationUnitProblem;
   const auto reject = [&](std::string_view text, std::string_view token, c23::TranslationUnitProblem expected,
                           bool note = false) {
@@ -6390,7 +6414,13 @@ void record_definitions() {
   reject("typedef struct { int x; } Pair; typedef int Pair;", "Pair", conflicting_typedef_type, true);
   reject("typedef struct { int x; } Pair; int Pair;", "Pair", object_name_conflict, true);
   reject("typedef int Word; typedef struct { Word x; } Pair;", "Word", unsupported_record_member);
-  reject("typedef struct { int *x; } Pair;", "*", unsupported_member_declarator);
+  reject("typedef struct { void context; } Pair;", "context", unsupported_record_member);
+  reject("typedef struct { int **x; } Pair;", "**", unsupported_member_declarator);
+  reject("struct R { void *x[2]; };", "[", unsupported_member_declarator);
+  reject("struct R { int (*x)[2]; };", "(*", unsupported_member_declarator);
+  reject("struct R { int (*x)(void); };", "(*", unsupported_member_declarator);
+  reject("struct Key { const int *x; }; struct Key { int *x; };", "Key", incompatible_struct_definition, true);
+  reject("struct Key { int *const x; }; struct Key { int *x; };", "Key", incompatible_struct_definition, true);
   reject("typedef struct { int x[0]; } Pair;", "0", invalid_object_array_bound);
   reject("typedef struct { int x[4611686018427387904ULL]; } Pair;", "4611", object_array_bound_too_large);
   reject("typedef struct { int x[2]; int x; } Pair;", "x", duplicate_member, true);

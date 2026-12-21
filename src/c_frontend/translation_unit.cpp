@@ -630,11 +630,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
       if (!*type) return failure(start, unsupported_record_member);
+      auto member_type = **type;
+      const auto declarator = pos;
+      // N3096 §6.7.6.1. Share the pointer prefix with ordinary declarators
+      // so qualifiers on the pointer and the pointee remain independent.
+      if (!pointer_declarator(in, member_type, tokens, pos) || pointer_depth(in, member_type) > 1)
+        return failure(declarator, unsupported_member_declarator);
       if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
       const auto token = pos++;
       const auto name = name_at(token);
-      auto member_type = **type;
       if (kind(pos) == l_square) {
+        if (types.is_pointer(member_type)) return failure(pos, unsupported_member_declarator);
         // N3096 §§6.7.2.1, 6.7.6.2. Admit one literal extent here.
         // Use the same ICE, target limits and canonical type as file objects.
         if (kind(pos + 1) == r_square) return failure(pos, unsupported_flexible_member);
@@ -648,7 +654,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
       }
       const auto placement = types.fixed_scalar_placement(member_type);
-      if (!placement) return failure(start, unsupported_record_member);
+      if (!placement) return failure(token, unsupported_record_member);
       if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
       const auto [prior, fresh] = names.emplace(name, token);
       if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, prior->second});
