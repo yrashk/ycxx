@@ -2265,12 +2265,13 @@ void nested_file_addresses(const ast::Target& target, ast::Compatibility mode) {
 // before adjustment, even when the previous declaration already uses a pointer.
 void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
   constexpr auto header = "/c23-param/third.h";
-  const auto setup = [&](pl::Session& session) {
+  const auto setup = [&](pl::Session& session, bool matrix = false) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
     config.target = &target;
     config.compatibility = mode;
-    session.set_source(tu, "/c23-param/use.c", "int third(const int *);\n#include \"third.h\"\n",
+    session.set_source(tu, "/c23-param/use.c",
+                       matrix ? "#include \"third.h\"\n" : "int third(const int *);\n#include \"third.h\"\n",
                        "use.o", {}, config);
   };
   const auto edit = [&](pl::Session& session, std::string_view param) {
@@ -2282,17 +2283,23 @@ void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
     ycxx::obj::object object;
     bool operator==(const Snapshot&) const = default;
   };
-  const auto inspect = [&](pl::Session& session, std::string_view param) -> std::optional<Snapshot> {
-    edit(session, param);
+  const auto snapshot = [&](pl::Session& session, unsigned width) -> std::optional<Snapshot> {
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto& object = session.get<pl::Tu>({tu}).object;
     if (unit.front_failed || unit.functions.size() != 1 || unit.entities.size() != 1 || !object) return std::nullopt;
     auto& in = session.interners();
     const auto& fn = unit.functions.front();
     const auto slots = in.seqs.elements(fn.body.locals);
-    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_), ast::Cv::const_);
+    const auto element = ast::builtin(in, ast::Builtin::int_, ast::Cv::const_);
+    const auto pointee = width ? ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, width))
+                               : element;
+    const auto pointer = ast::pointer_to(in, pointee, ast::Cv::const_);
     if (slots.size() != 1 || slots.front().type != pointer) return std::nullopt;
     return Snapshot{in.entities.fp(fn.entity), in.types.fp(in.canonical(unit.entities.front().type)), *object};
+  };
+  const auto inspect = [&](pl::Session& session, std::string_view param) {
+    edit(session, param);
+    return snapshot(session, 0);
   };
   pl::Session warm, cold;
   setup(warm);
@@ -2320,6 +2327,49 @@ void parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
   setup(fresh);
   check(direct && inspect(warm, "a[const 1 + 2]") == direct && inspect(fresh, "a[const 1 + 2]") == direct,
         "repair restores the pointer-equivalent definition");
+
+  // N3096 §§6.3.2.1, 6.5.2.1, 6.7.3 and 6.7.6.2–3 (#4315).
+  // The parameter slot retains bracket const. The row retains element const.
+  const auto matrix_header = [&](pl::Session& session, unsigned width, std::string_view bounds) {
+    session.db().set<pp::FileContent>(pp::path_id(header),
+        std::format("int third(const int a[][{}]);\n"
+                    "int third(const int a{}) {{ return a[1][1] + sizeof a[0]; }}\n", width, bounds));
+  };
+  setup(warm, true);
+  matrix_header(warm, 3, "[const 2][1 + 2]");
+  const auto rows = snapshot(warm, 3);
+  matrix_header(warm, 3, "[const 9][1 + 2]");
+  check(rows && rows == snapshot(warm, 3),
+        "changing only the adjusted outer bound preserves the row pointer, signature and native code");
+  matrix_header(warm, 4, "[const 9][4]");
+  const auto wider = snapshot(warm, 4);
+  pl::Session baseline;
+  setup(baseline, true);
+  matrix_header(baseline, 4, "[const 9][4]");
+  check(rows && wider && wider->signature != rows->signature && wider->object != rows->object &&
+        wider == snapshot(baseline, 4),
+        "editing the inner bound changes the signature, stride and row size as in a cold build");
+  matrix_header(warm, 4, "[const 9][3]");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().where.contains("third.h:2:") &&
+        !warm.get<pl::Tu>({tu}).object, "a mismatched row bound invalidates the definition in the header");
+  matrix_header(warm, 3, "[const 2][1 + 2]");
+  const auto repaired = snapshot(warm, 3);
+  check(rows && repaired == rows, "restoring both row bounds repairs the original signature and object");
+  if (repaired && &target == &ast::x86_64_linux) {
+    constexpr pl::TuId peer{1};
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::cxx26;
+    config.target = &target;
+    config.compatibility = mode;
+    warm.set_source(peer, "/c23-param/main.cpp",
+                    "extern \"C\" int third(const int (*a)[3]);\n"
+                    "int main() { const int m[2][3] = {{1, 2, 3}, {4, 30, 6}}; return third(m) != 42; }\n",
+                    "main.o", {}, config);
+    const auto& cpp = warm.get<pl::Tu>({peer}).object;
+    check(cpp && pl::link_executable(std::array{repaired->object, *cpp}, "row-pointer").has_value(),
+          "a C++ caller declaring a pointer to a complete row links to the adjusted C definition");
+  }
 }
 
 // N3096 §§6.3.2.1, 6.5.3.2, 6.5.3.4, 6.5.16.1 and 6.7.6.1–3

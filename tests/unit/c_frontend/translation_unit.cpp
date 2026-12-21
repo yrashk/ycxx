@@ -4644,6 +4644,113 @@ void fixed_array_typedefs() {
   }
 }
 
+// N3096 §§6.5.2.1, 6.7.3 and 6.7.6.3. Adjustment removes the
+// outer dimension. Its qualifiers apply to the parameter object alone.
+void fixed_matrix_parameters() {
+  using B = ast::Builtin;
+  using K = ast::ConversionKind;
+  using Problem = c23::PrototypeProblem;
+  constexpr auto file = "/c23-unit/matrix-parameters.c";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                         ast::ItemId{1}, region, &arena);
+  };
+  // The preceding parameter T hides the char alias in the inner bound.
+  constexpr std::string_view text =
+      "typedef char T; typedef int Row[3]; "
+      "int read(int, const int [][3]); int read(int n, const Row a[2]); "
+      "int read(int T, const int a[const 2][sizeof(T)-1]) { return a[1][2]; } "
+      "int use(void) { int m[2][3] = {}; return read(0, m); }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->functions.size() == 4 && unit->functions[2].definition &&
+        unit->functions[3].definition, text);
+  if (unit && unit->functions.size() == 4 && unit->functions[2].definition && unit->functions[3].definition) {
+    const auto integer = ast::builtin(in, B::int_);
+    const auto element = ast::with_cv(integer, ast::Cv::const_);
+    const auto three = ast::int_value(in, target, target.size_type, 3);
+    const auto row = ast::array_of(in, target, element, three);
+    const auto pointer = ast::pointer_to(in, row);
+    const auto object = ast::with_cv(pointer, ast::Cv::const_);
+    const auto signature = ast::function_type(in, integer, std::array{integer, pointer}, {.linkage = ast::LangLinkage::c});
+    const auto& functions = unit->functions;
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& declaration = functions[i].declaration;
+      const auto params = in.seqs.elements(declaration.params);
+      check(declaration.entity == functions.front().declaration.entity && declaration.type == signature &&
+            params.size() == 2 && in.canonical(params[1].type) == (i == 2 ? object : pointer), text);
+    }
+    const auto& fn = *functions[2].definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 2 && slots[1].type == object && slots[1].flags == sema::local_flag::parameter, text);
+    const auto load = in.ast.get<ast::ImplicitConversion>(returned_expression(in, fn));
+    const auto cell = in.ast.get<ast::Unary>(load.operand.id);
+    const auto column = in.ast.get<ast::Binary>(cell.operand.id);
+    const auto decay = in.ast.get<ast::ImplicitConversion>(column.lhs.id);
+    const auto selected = in.ast.get<ast::Unary>(decay.operand.id);
+    const auto advance = in.ast.get<ast::Binary>(selected.operand.id);
+    const auto param = in.ast.get<ast::ImplicitConversion>(advance.lhs.id);
+    check(load.conversion == K::lvalue_to_rvalue && cell.info.type == element &&
+          column.info.type == ast::pointer_to(in, element) && decay.conversion == K::array_to_pointer &&
+          selected.info.type == row && advance.info.type == pointer && param.conversion == K::lvalue_to_rvalue &&
+          param.info.type == pointer && in.ast.get<ast::LocalRef>(param.operand.id).local == 1 &&
+          input.region.site(fn.begin + 2 + advance.rhs.at).offset == text.find("1][2]") &&
+          input.region.site(fn.begin + 2 + column.rhs.at).offset == text.find("2];"), text);
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, *functions[3].definition));
+    const auto args = in.ast.children(call.args);
+    check(call.function == functions[0].declaration.entity && args.size() == 2, text);
+    if (args.size() == 2) {
+      const auto qualify = in.ast.get<ast::ImplicitConversion>(args[1].id);
+      const auto source = in.ast.get<ast::ImplicitConversion>(qualify.operand.id);
+      check(qualify.conversion == K::qualification && qualify.info.type == pointer &&
+            source.conversion == K::array_to_pointer &&
+            source.info.type == ast::pointer_to(in, ast::array_of(in, target, integer, three)), text);
+    }
+  }
+
+  constexpr std::string_view writable =
+      "typedef int Row[3]; int f(Row a[2]); int f(int a[const 2][3]) { return ++a[1][2]; }";
+  const auto update = pp::preprocess(writable, file);
+  const auto accepted = analyze(update.region);
+  check(update.diags.empty() && accepted && accepted->functions.size() == 2 &&
+        accepted->functions[0].declaration.type == accepted->functions[1].declaration.type &&
+        accepted->functions[1].definition, "outer bracket const leaves the row elements writable");
+
+  for (const std::string_view source : {"int f(int a[][2]); int f(int a[][3]);",
+                                        "int f(int a[][2]); int f(const int a[][2]);",
+                                        "int f(int a[][2]); int f(int **a);"}) {
+    const auto tokens = pp::preprocess(source, file);
+    const auto result = analyze(tokens.region);
+    const auto* conflict = result ? nullptr : std::get_if<c23::FunctionDeclarationError>(&result.error().failure);
+    check(tokens.diags.empty() && conflict && conflict->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+          result.error().previous && tokens.region.site(result.error().previous->offset).offset == source.find("f(") &&
+          tokens.region.site(result.error().at.offset).offset == source.rfind("f("), source);
+  }
+  const auto reject = [&](std::string_view source, std::size_t offset, Problem expected) {
+    const auto tokens = pp::preprocess(source, file);
+    const auto result = analyze(tokens.region);
+    const auto* error = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
+    check(tokens.diags.empty() && error && error->problem == expected &&
+          tokens.region.site(error->token).offset == offset && result.error().at.offset == error->token, source);
+  };
+  for (const std::string_view bound : {"0", "-1", "2 - 2"}) {
+    const auto source = std::format("int f(int a[][{}]);", bound);
+    reject(source, source.find(bound), Problem::invalid_array_bound);
+  }
+  constexpr std::string_view variable = "int f(int n, int a[][n]) { return 0; }";
+  reject(variable, variable.find("n]"), Problem::unsupported_array_bound);
+  for (const bool alias : {false, true}) {
+    std::string prefix = alias ? "typedef int Row[1]; int f(Row a[]" : "int f(int a[]";
+    for (unsigned i = 1 + unsigned(alias); i < 32; ++i) prefix += "[1]";
+    const auto limit = pp::preprocess(prefix + ");", file);
+    check(limit.diags.empty() && analyze(limit.region), "the rank limit counts the adjusted dimension and aliases");
+    reject(prefix + "[1]);", prefix.size(), Problem::unsupported_parameter_declarator);
+  }
+}
+
 // N3096 §§6.7.6.2, 6.7.6.3. Check the written element size before
 // adjustment. The largest permitted array needs no storage in the callee.
 void fixed_parameter_array_limits() {
@@ -4659,6 +4766,23 @@ void fixed_parameter_array_limits() {
       pp::Session session(host, config);
       const auto bits = target == &ast::wasm32_unknown ? 31 : mode == ast::Compatibility::clang ? 61 : 63;
       const auto ceiling = (ast::u64{1} << bits) - 1;
+      // Each row fits individually. The written outer count still
+      // has to fit the target before it disappears from the signature.
+      for (const auto rows : {ceiling / 12, ceiling / 12 + 1}) {
+        const auto text = std::format("int f(int a[{}ULL][3]);", rows);
+        const auto input = pp::preprocess(session, text, file);
+        ast::Interners in;
+        std::pmr::monotonic_buffer_resource arena;
+        const auto tu = c23::analyze_translation_unit(in, *target, mode, ast::seed(file), ast::ItemId{1},
+                                                      input.region, &arena);
+        if (rows == ceiling / 12) {
+          check(input.diags.empty() && tu && tu->functions.size() == 1, text);
+        } else {
+          const auto* problem = tu ? nullptr : std::get_if<Problem>(&tu.error().failure);
+          check(input.diags.empty() && problem && *problem == Problem::object_array_bound_too_large &&
+                input.region.site(tu.error().at.offset).offset == text.find('[') + 1, text);
+        }
+      }
       for (const bool pointer : {false, true}) {
         const auto last = ceiling / (pointer ? target->pointer_size : 4);
         for (const std::string_view ending : {";", " { return 0; }"}) {
@@ -5693,6 +5817,7 @@ int main() {
   automatic_array_aliases();
   fixed_array_typedefs();
   fixed_parameter_array_limits();
+  fixed_matrix_parameters();
   file_scope_string_arrays();
   file_array_bound_token_budget();
   file_scope_tentative_int_arrays();
@@ -6256,6 +6381,9 @@ int main() {
              SizeCase{"unsigned long f(void) { int a[3]; return sizeof *(&a); }", 12, 6},
              SizeCase{"unsigned long f(void) { int a[3]; return sizeof *(&((a))); }", 12, 10},
              SizeCase{"unsigned long f(int a[]) { return sizeof a; }", 8, 2},
+             SizeCase{"unsigned long f(int a[2][3]) { return sizeof a; }", 8, 2},
+             SizeCase{"unsigned long f(int a[][3]) { return sizeof a[0]; }", 12, 5},
+             SizeCase{"unsigned long f(short a[][3][4]) { return sizeof *a; }", 24, 3},
              SizeCase{"unsigned long f(const int *p) { return sizeof *p; }", 4, 3},
              SizeCase{"unsigned long f(const bool *p) { return sizeof p[1]; }", 1, 5},
              SizeCase{"unsigned long f(const short *p) { return sizeof p[1]; }", 2, 5},
@@ -7360,9 +7488,14 @@ int main() {
   reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(Row *p);", "*", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
   }, 11);
-  reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(Row a[2]);", "[", {}, [](auto error) {
-    return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
-  }, 12);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int write(int a[][3]); int f(const int a[][3]) { return write(a); }", "a", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "void f(int a[const 2][3]) { a = 0; }", "a", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
+  }, 14);
   reject.operator()<c23::PrototypeError>("typedef int Row[3]; int f(int Row, Row other);", "Row", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
   }, 13);

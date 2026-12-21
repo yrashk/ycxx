@@ -805,16 +805,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto alias = typedefs.find(name); alias != typedefs.end())
       return failure(name_token, ordinary_name_conflict, alias->second.at);
 
-    const auto prototype = parse_direct_prototype(in, **type, compatibility, tokens.subspan(pos), pos,
-                                                  LookupPrototypeTypedef{lookup_typedef});
-    if (!prototype) {
-      if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
-        const auto previous = error->prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
-        return failure(error->token, *error, previous);
-      }
-      const auto& error = std::get<BuiltinSpecifierError>(prototype.error());
-      return failure(error.token, error);
-    }
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
     // hide outer names. Their adjusted types are available to sizeof.
     std::vector<ast::LocalRec> bound_locals;
@@ -833,41 +823,65 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return lookup_object(id);
     };
     std::size_t introduced = 0;
-    const auto& parameters = prototype->parameters;
-    for (std::size_t i = 0; i < parameters.size(); ++i) {
-      const auto& parameter = parameters[i];
-      if (!parameter.array || parameter.array->bound_parameter) continue;
-      const auto at = parameter.array->bound_token;
-      const auto end = parameter.end - 1;
-      if (at == end || kind(at) == star) continue;
-      // Materialize the prototype scope only for bounds that need it.
-      for (; introduced < i; ++introduced) {
-        const auto& earlier = parameters[introduced];
-        if (!earlier.name) continue;
-        const auto id = name_at(*earlier.name);
-        slots.emplace(id, static_cast<u32>(bound_locals.size()));
-        bound_locals.push_back({id, earlier.object_type, ast::EntityId::none, ast::NodeId::none, 0});
+    const auto resolve_rows = [&](ast::QualType element, std::span<const ParameterArray> dimensions,
+                                  std::span<const ParameterDeclaration> earlier)
+        -> std::expected<ast::QualType, PrototypeError> {
+      using enum PrototypeProblem;
+      const auto reject = [](u32 token, PrototypeProblem problem) {
+        return std::unexpected(PrototypeError{token, problem, {}});
+      };
+      // Array typedefs contribute their complete shape before the written
+      // suffixes. Keep the rank bound shared with automatic arrays.
+      if (dimensions.size() > 1 || types.is_array(element)) {
+        if (!admitted_integer_object(in, types.innermost_array_element(element)))
+          return reject(dimensions.front().open, unsupported_parameter_declarator);
+        auto rank = dimensions.size();
+        for (auto r = types.rec(element); r.kind == sema::TypeKind::array; r = types.rec(r.inner))
+          if (!r.bound || ++rank > max_fixed_array_rank)
+            return reject(dimensions.back().open, unsupported_parameter_declarator);
       }
-      // Use the file array evaluator and signed extent checks. The
-      // written extent never contributes to the adjusted signature.
-      const auto unsupported = PrototypeError{at, PrototypeProblem::unsupported_array_bound, {}};
-      if (end - at > ast::max_node_index / 8) return failure(at, unsupported);
-      auto scope = file_scope;
-      scope.locals = bound_locals;
-      scope.find_slot = find_slot;
-      scope.lookup_typedef = visible_typedef;
-      scope.lookup_object = visible_object;
-      const auto bound = evaluate_scalar(std::nullopt, at, end, scope);
-      if (!bound) return failure(at, unsupported);
-      const auto element = ast::pointee_of(in, parameter.object_type);
-      const auto layout = sema::scalar_placement(target, types.rec(element));
-      if (!layout) return failure(at, unsupported);
-      const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
-      if (!count) {
-        if (count.error() == ArrayBoundProblem::nonpositive)
-          return failure(at, PrototypeError{at, PrototypeProblem::invalid_array_bound, {}});
-        return failure(at, object_array_bound_too_large);
+      for (const auto& dimension : std::views::reverse(dimensions)) {
+        const auto at = dimension.bound_token;
+        const auto end = dimension.close;
+        if (at == end || dimension.bound_parameter || kind(at) == star) continue;
+        if (end - at > ast::max_node_index / 8) return reject(at, unsupported_array_bound);
+        // Materialize the prototype scope only for bounds that need it.
+        for (; introduced < earlier.size(); ++introduced) {
+          const auto& parameter = earlier[introduced];
+          if (!parameter.name) continue;
+          const auto id = name_at(*parameter.name);
+          slots.emplace(id, static_cast<u32>(bound_locals.size()));
+          bound_locals.push_back({id, parameter.object_type, ast::EntityId::none, ast::NodeId::none, 0});
+        }
+        auto scope = file_scope;
+        scope.locals = bound_locals;
+        scope.find_slot = find_slot;
+        scope.lookup_typedef = visible_typedef;
+        scope.lookup_object = visible_object;
+        const auto bound = evaluate_scalar(std::nullopt, at, end, scope);
+        if (!bound) return reject(at, unsupported_array_bound);
+        const auto layout = types.fixed_scalar_placement(element);
+        if (!layout) return reject(at, unsupported_array_bound);
+        const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
+        if (!count) return reject(at, count.error() == ArrayBoundProblem::nonpositive
+                                         ? invalid_array_bound : array_bound_too_large);
+        // Check the complete outer extent too, but omit it from the
+        // adjusted type. Only inner dimensions affect row stride.
+        if (dimension.open != dimensions.front().open) element = types.array(element, *count);
       }
+      return element;
+    };
+    const auto prototype = parse_direct_prototype(in, **type, compatibility, tokens.subspan(pos), pos,
+                                                  LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows});
+    if (!prototype) {
+      if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
+        if (error->problem == PrototypeProblem::array_bound_too_large)
+          return failure(error->token, object_array_bound_too_large);
+        const auto previous = error->prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
+        return failure(error->token, *error, previous);
+      }
+      const auto& error = std::get<BuiltinSpecifierError>(prototype.error());
+      return failure(error.token, error);
     }
     pos = prototype->next_token;
     const bool definition = kind(pos) == l_brace;
@@ -1069,6 +1083,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case repeated_parameter_name: return "duplicate C parameter name";
       case invalid_void_parameter: return "invalid void parameter";
       case invalid_array_element_type: return "invalid C array parameter element type";
+      case array_bound_too_large: return "C array exceeds the target object-size limit";
       case invalid_array_bound: return "C array parameter bound must be positive";
       case unsupported_array_bound: return "unsupported C prototype array bound or qualifier";
       case unknown_array_bound_parameter: return "C array bound must name an earlier parameter in this prototype";

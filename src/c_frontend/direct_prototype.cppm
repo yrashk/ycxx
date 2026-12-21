@@ -9,7 +9,7 @@ import ycxx.lex;
 export namespace ycxx::c23 {
 
 struct ParameterArray {
-  ast::u32 open;  // closing bracket at ParameterDeclaration::end - 1
+  ast::u32 open, close;
   ast::u32 bound_token;  // after bracket qualifiers, at ] when omitted
   // The declaration token of the earlier parameter used as a bound, if named.
   std::optional<ast::u32> bound_parameter;
@@ -38,6 +38,7 @@ enum class PrototypeProblem {
   invalid_array_element_type,
   unsupported_array_bound,
   invalid_array_bound,
+  array_bound_too_large,
   unknown_array_bound_parameter,
   unsupported_array_bound_parameter_type,
   expected_array_close_bracket,
@@ -58,11 +59,17 @@ struct PrototypeError {
 using DirectPrototypeError = std::variant<BuiltinSpecifierError, PrototypeError>;
 using LookupPrototypeTypedef = LookupTypedef;
 
+// Resolve complete row types in the surrounding translation unit before
+// adjusting the outer dimension. Only earlier parameters are in scope.
+using ResolveParameterRows = std::function_ref<std::expected<ast::QualType, PrototypeError>(
+    ast::QualType, std::span<const ParameterArray>, std::span<const ParameterDeclaration>)>;
+
 // The span begins at the opening parenthesis. Locations are region token indices beginning
 // with `first_token`. The declaration parser supplies the outside typedef scope by token.
 std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     ast::Interners& in, ast::QualType return_type, ast::Compatibility compatibility,
     std::span<const lex::Tok> tokens, ast::u32 first_token,
-    std::optional<LookupPrototypeTypedef> lookup_typedef = std::nullopt);
+    std::optional<LookupPrototypeTypedef> lookup_typedef = std::nullopt,
+    std::optional<ResolveParameterRows> resolve_rows = std::nullopt);
 
 }  // namespace ycxx::c23

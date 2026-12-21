@@ -183,8 +183,6 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
     const pp::Region& region, ast::u32 begin, ast::u32 end, ResolveIntLocal resolve,
     const IntCallContext& calls, ExpressionUse use);
 
-inline constexpr ast::u32 max_fixed_array_rank = 32;
-
 // Check a typed integer constant before conversion to size_t.
 enum class ArrayBoundProblem { nonpositive, too_large };
 std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(

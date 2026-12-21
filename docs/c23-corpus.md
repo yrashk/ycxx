@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1071 C23 cases under `tests/own/c23`
-(13 preprocessing, 61 acceptance, 520 rejection and 477 execution) and 136
+The [standalone runner][#3502] discovers 1083 C23 cases under `tests/own/c23`
+(13 preprocessing, 61 acceptance, 526 rejection and 483 execution) and 138
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1069 distinct fixtures to 100 clause entries. These include
-1067 standalone C cases and two multi-source directories,
+The inventory maps 1081 distinct fixtures to 100 clause entries. These include
+1079 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -440,6 +440,19 @@ size after indirection and reject conversion to an element pointer
 6.5.15–16 and 6.7.3, N3220 §§6.3.2.1, 6.3.2.3, 6.5.2.1, 6.5.4.2,
 6.5.4.4, 6.5.7, 6.5.9–10, 6.5.16, 6.5.17.1 and 6.7.4.1,
 C++ [expr.unary.op], [expr.sizeof] and [conv.array]).
+
+The [matrix parameter fixtures](../tests/own/c23/matrix-parameters)
+check that parameter adjustment preserves every inner bound and the
+element qualifiers. They measure row sizes and stride, distinguish
+outer bracket qualification from element qualification and use an
+earlier parameter in a constant bound. A C++ provider changes a matrix
+and passes it back to C. Rejections cover incomplete and zero-width
+rows, incompatible arguments and declarations, and writes to const
+parameters or elements. C++ controls check row adjustment and const
+elements (N3096 §§6.2.1, 6.3.2.1, 6.5.2.1–2, 6.5.3.4, 6.5.6, 6.5.16,
+6.6, 6.7, 6.7.3 and 6.7.6.2–3, N3220 §§6.2.1, 6.3.2.1, 6.5.3.2–3,
+6.5.4.4, 6.5.7, 6.5.17.1, 6.6, 6.7.1, 6.7.4.1 and 6.7.7.3–4,
+C++ [dcl.fct], [dcl.link] and [expr.assign]).
 
 The [multidimensional array fixtures](../tests/own/c23/matrix) check
 row stride, reversed subscripts, writes through a row passed to a function
