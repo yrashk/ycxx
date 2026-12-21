@@ -30,15 +30,21 @@ ast::ConstId static_scalar_zero(ast::Interners& in, const ast::Target& target, a
   return sema::Values(in, types).null_pointer(type);
 }
 
-ast::ConstId complete_static_scalar_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
+ast::ConstId complete_static_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
                                            std::vector<ast::ConstId>& elements) {
   // VAggregate contains every element. The array retains its qualifiers,
   // while individual values have the unqualified element type.
   sema::Types types(in, target);
   const auto array = types.rec(type);
-  const auto zero = static_scalar_zero(in, target, array.inner);
-  std::ranges::replace(elements, ast::ConstId::none, zero);
-  elements.resize(array.bound, zero);
+  if (elements.size() < array.bound || std::ranges::contains(elements, ast::ConstId::none)) {
+    // N3096 §6.7.10. Reuse one typed zero row for all missing rows.
+    // The checked fixed rank bounds recursion even for unit extents.
+    std::vector<ast::ConstId> empty;
+    const auto zero = types.is_array(array.inner) ? complete_static_array(in, target, array.inner, empty)
+                                                  : static_scalar_zero(in, target, array.inner);
+    std::ranges::replace(elements, ast::ConstId::none, zero);
+    elements.resize(array.bound, zero);
+  }
   return sema::Values(in, types).aggregate(type, elements);
 }
 
@@ -52,7 +58,7 @@ ast::ConstId static_string_array(ast::Interners& in, const ast::Target& target, 
   std::vector<ast::ConstId> bytes;
   bytes.reserve(types.rec(type).bound);
   for (auto unit : units) bytes.push_back(values.integer(element, unit));
-  return complete_static_scalar_array(in, target, type, bytes);
+  return complete_static_array(in, target, type, bytes);
 }
 
 // N3096 §§6.6, 6.7.6.2, 6.7.10, 6.8.4.2. A case converts to the
@@ -424,27 +430,31 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!size) return std::unexpected(size.error());
       fixed_extent = *size;
     }
-    // A typedef supplies the same checked size as a written bound.
-    // Check the storage budget for each object before narrowing the count.
-    if (fixed_extent) {
-      if (is_static) {
-        if (!std::in_range<u32>(*fixed_extent) ||
-            !charge_dense_initializer(statics->remaining_table_bytes, *fixed_extent, bytes))
-          return failure(dense_static_array_initializer_too_large, bound_at);
-      } else if (!fits(*fixed_extent)) {
-        return failure(unsupported_local_declarator, bound_at);
-      }
-    }
+    if (fixed_extent && !std::in_range<u32>(*fixed_extent))
+      return failure(is_static ? dense_static_array_initializer_too_large : unsupported_local_declarator, bound_at);
+    if (fixed_extent && !is_static && !fits(*fixed_extent)) return failure(unsupported_local_declarator, bound_at);
     u32 count = u32(fixed_extent.value_or(0));
     if (!alias_bound) ++pos;
     auto array_element = element;
     u32 scalar_count = count;
     if (kind(pos) == l_square) {
-      if (!count || is_static || !admitted_integer_object(in, element))
+      if (!count || !admitted_integer_object(in, element))
         return failure(unsupported_local_declarator, pos);
-      const auto rows = fixed_rows(element, pos, bytes * count, 1, &scalar_count);
+      const auto rows = fixed_rows(element, pos, bytes * count, 1, is_static ? nullptr : &scalar_count);
       if (!rows) return std::unexpected(rows.error());
       array_element = *rows;
+    }
+    if (is_static && count) {
+      // Pay for row handles at each level and native bytes only at
+      // the leaves. fixed_rows already checked the full byte product.
+      ast::u64 slots = count;
+      for (auto r = types.rec(array_element); r.kind == sema::TypeKind::array; r = types.rec(r.inner)) {
+        if (!charge_dense_initializer(statics->remaining_table_bytes, slots, 0))
+          return failure(dense_static_array_initializer_too_large, bound_at);
+        slots *= r.bound;
+      }
+      if (!charge_dense_initializer(statics->remaining_table_bytes, slots, bytes))
+        return failure(dense_static_array_initializer_too_large, bound_at);
     }
     // The bound sees any outer typedef until the declarator ends.
     slots.insert_or_assign(local.name, Binding{name_token, index});
@@ -455,13 +465,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.4/3, 6.7.10/11. A static array without an
     // initializer has the same constant image as an empty list. The
     // dense storage was charged above, separately from automatic slots.
-    std::vector<ast::ConstId> constants;
-    const auto static_image = [&] {
-      return Initializer{.type = local.type, .constant = complete_static_scalar_array(in, target, local.type, constants)};
+    const auto static_image = [&](ast::QualType type, std::vector<ast::ConstId>& constants) {
+      return Initializer{.type = type, .constant = complete_static_array(in, target, type, constants)};
     };
     if (kind(pos) == semi || kind(pos) == comma) {
       if (!count) return failure(missing_local_initializer, pos);
-      if (is_static) return static_image();
+      if (is_static) {
+        std::vector<ast::ConstId> empty;
+        return static_image(local.type, empty);
+      }
       remaining_elements -= scalar_count;
       return Initializer{local.type};
     }
@@ -484,12 +496,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // char). Keep qualifiers on the array element through decay and reads.
       const auto value_type = ast::without_cv(element);
       std::vector<ast::Child> elements;
+      std::vector<ast::ConstId> constants;
       const bool braced = kind(pos) == l_brace;
       const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
         if (is_static) {
-          if (!count) local.type = types.array(element, constants.size());
+          if (!count) type = local.type = types.array(element, constants.size());
           ++pos;  // Closing brace of a checked list.
-          return static_image();
+          return static_image(type, constants);
         }
         if (!count) {
           if (elements.empty()) return failure(unsupported_local_initializer, pos);
@@ -535,7 +548,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             return failure(static_array_bound_too_large, pos);
           if (!charge_dense_initializer(statics->remaining_table_bytes, extent, 1))
             return failure(dense_static_array_initializer_too_large, pos);
-          local.type = types.array(element, extent);
+          type = local.type = types.array(element, extent);
         } else if (!count && !fits(length + 1)) {
           return failure(unsupported_local_declarator, pos);
         }
@@ -549,7 +562,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
             ++pos;
           }
-          return Initializer{.type = local.type, .constant = static_string_array(in, target, local.type, units)};
+          return Initializer{.type = type, .constant = static_string_array(in, target, type, units)};
         }
         if (*copied > remaining_string_nodes) return failure(body_too_large, start);
         remaining_string_nodes -= *copied;
@@ -568,6 +581,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // in elements.size() for arrays of unknown bound (N3096 §6.7.10).
       u32 next = 0;
       while (kind(pos) != r_brace) {
+        if (is_static && (nested || rows) && kind(pos) == l_square)
+          return failure(unsupported_local_initializer, pos);
         const bool designated = !nested && !rows && kind(pos) == l_square;
         const auto index_at = pos + unsigned(designated);
         if (designated) {
@@ -585,7 +600,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const u32 start = pos;
         if (count && next == count)
           return failure(is_static ? excess_static_array_initializer_elements : excess_local_array_initializer_elements, pos);
-        if (is_static) {
+        if (rows) {
+          const auto value = parse(element, true);
+          if (!value) return std::unexpected(value.error());
+          if (is_static) constants.push_back(value->constant);
+          else elements.push_back({value->node, start - init});
+          ++next;
+        } else if (is_static) {
           if (!prepare_static_element(constants, next, count, statics->remaining_table_bytes, bytes))
             return failure(dense_static_array_initializer_too_large, index_at);
           pos = initializer_end(tokens, pos, r_square);
@@ -598,9 +619,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           constants[next++] = *value;
         } else {
           if (!fits(next + 1)) return failure(unsupported_local_declarator, pos);
-          if (!rows) pos = initializer_end(tokens, pos, r_square);
-          if (!rows && start == pos) return failure(unsupported_local_initializer, pos);
-          const auto value = rows ? parse(element, true) : automatic_initializer(local.name, value_type, start, pos);
+          pos = initializer_end(tokens, pos, r_square);
+          if (start == pos) return failure(unsupported_local_initializer, pos);
+          const auto value = automatic_initializer(local.name, value_type, start, pos);
           if (!value) return std::unexpected(value.error());
           // Check every clause before replacing the slot. C permits
           // omitting the entire evaluation of an overridden initializer.

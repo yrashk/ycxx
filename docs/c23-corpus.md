@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1168 C23 cases under `tests/own/c23`
-(13 preprocessing, 64 acceptance, 563 rejection and 528 execution) and 156
+The [standalone runner][#3502] discovers 1180 C23 cases under `tests/own/c23`
+(13 preprocessing, 64 acceptance, 569 rejection and 534 execution) and 158
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1166 distinct fixtures to 102 clause entries. These include
-1164 standalone C cases and two multi-source directories,
+The inventory maps 1178 distinct fixtures to 102 clause entries. These include
+1176 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -1018,6 +1018,18 @@ Numeric cases assume eight-bit bytes, 16-bit shorts and 32-bit `unsigned int`.
 Block-scope static integer tests cover persistence across calls, shadowing,
 constant initialization and independent storage in a C and C++ header pair.
 A C++ control exercises dynamic initialization.
+
+The [block-static matrix fixtures](../tests/own/c23/static-rows) check
+two- and three-dimensional integer arrays with omitted, empty and nested
+initializers. They verify zero filling, constant expressions, row stride
+and persistence across calls. Braced string rows check exact fit, padding
+and an omitted row. Rejections cover nonpositive bounds, excess
+elements and rows, a parameter read in an initializer and a write to a
+const element. C++ controls check persistence and const elements
+(N3096 §§6.2.4, 6.4.5, 6.5.2.1, 6.5.3.4, 6.5.6, 6.5.16, 6.6, 6.7.3, 6.7.6.2
+and 6.7.10, N3220 §§6.2.4, 6.4.5, 6.5.3.2, 6.5.4.4, 6.5.7, 6.5.17.1, 6.6,
+6.7.4.1, 6.7.7.3 and 6.7.11, C++ [dcl.init.aggr], [stmt.dcl] and
+[expr.assign]).
 
 The [block-scope static arrays](../tests/own/c23/static-block-arrays)
 retain writes and addresses across calls. A nested declaration hides an
