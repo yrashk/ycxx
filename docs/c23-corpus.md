@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1266 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 609 rejection and 579 execution) and 176
+The [standalone runner][#3502] discovers 1273 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 612 rejection and 583 execution) and 178
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1264 distinct fixtures to 102 clause entries. These include
-1262 standalone C cases and two multi-source directories,
+The inventory maps 1271 distinct fixtures to 102 clause entries. These include
+1269 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -710,6 +710,15 @@ automatic addresses. C++ controls check array size and first-call
 initialization (N3096 §§6.2.1, 6.5.3.4, 6.6, 6.7.6.2 and 6.7.10,
 N3220 §§6.2.1, 6.5.4.4, 6.6, 6.7.7.3 and 6.7.11,
 C++ [expr.sizeof] and [stmt.dcl]).
+
+The [self-address fixtures](../tests/own/c23/own-address) pass the address
+of an automatic scalar to a function during initialization. The callee
+never reads that scalar. Cases cover a grouped declarator hiding an outer
+name, earlier objects in the same declaration and a const pointer to const
+data. Rejections cover a later name, qualifier loss and an incompatible
+pointer argument. C++ controls check visibility during initialization and
+reject a later name (N3096 §§6.2.1, 6.5.2.2, 6.5.3.2, 6.7.3 and 6.7.10,
+N3220 §§6.2.1, 6.5.3.3, 6.5.4.2, 6.7.4.1 and 6.7.11, C++ [basic.scope.pdecl]).
 
 The [initializer scope fixtures](../tests/own/c23/initializer-scope) check
 which names a file-scope initializer can use in casts and `sizeof`.

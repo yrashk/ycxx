@@ -804,8 +804,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // either storage duration. Each clause converts to one scalar.
       if (!(array ? admitted_array_element(in, type) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
-      // Scope starts after the declarator (N3096 §6.2.1/7). Until the
-      // initializer completes, the new slot cannot be read or addressed.
+      // Scope starts after the declarator (N3096 §6.2.1/7). An automatic
+      // scalar already has storage for &name. Reads remain unsupported here.
       const u32 index = u32(locals.size());
       const auto before = remaining_elements;
       if (scope.nested) scope.previous.emplace_back(name, prior);

@@ -3607,6 +3607,7 @@ void block_static_file_addresses() {
   for (const auto code : {"int n; void f(int n) { static int *p = &n; }",
                           "int n; void f(void) { int n; static int *p = &n; }",
                           "int n; void f(void) { typedef int n; static int *p = &n; }",
+                          "void f(void) { static void *n = &n; }",
                           "int n; void f(void) { static int *n = &n; }"})
     reject(code, "n;", unsupported_local_initializer);
   reject("int a[2]; void f(void) { int a[2]; static int *p = a; }", "a;", nonconstant_static_initializer);
@@ -7313,6 +7314,41 @@ int main() {
   auto address_config = config;
   address_config.standard = lex::SourceStandard::c23;
   pp::Session address_session(host, address_config);
+  // The automatic object is already in scope in its initializer
+  // (N3096 §6.2.1). Its address requires no read of its stored value.
+  for (unsigned depth : {0u, 2u, 16u, 150u}) {
+    const auto text = std::format("int present(int *); int f(int x) {{ {{ int x = present(&{}x{}); return x; }} }}",
+                                  std::string(depth, '('), std::string(depth, ')'));
+    const auto input = pp::preprocess(address_session, text, "/c23-unit/own-address.c");
+    const auto tu = analyze(input.region, owner);
+    if (depth == 150) {
+      const auto* error = tu ? nullptr : std::get_if<c23::IntReturnBodyError>(&tu.error().failure);
+      check(input.diags.empty() && error && has_return_problem(*error, c23::IntExpressionProblem::nested_too_deeply) &&
+            input.region.site(error->token).offset < text.find('x', text.find('&')), text);
+      continue;
+    }
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& fn = *tu->back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 2 && slots[0].name == slots[1].name, text);
+    if (slots.size() != 2) continue;
+    const auto init = in.ast.get<ast::LocalVar>(slots[1].decl).init;
+    const auto call = in.ast.get<ast::Call>(init.id);
+    const auto args = in.ast.children(call.args);
+    check(call.function == tu->front().declaration.entity && args.size() == 1, text);
+    if (args.size() != 1) continue;
+    const auto address = in.ast.get<ast::Unary>(args[0].id);
+    const auto start = fn.begin + 2 + init.at + args[0].at;
+    check(address.op == ast::UnaryOp::address_of && address.info.type == ast::pointer_to(in, slots[1].type) &&
+          address.operand.at == 1 && in.ast.width(args[0].id) == 2 + 2 * depth &&
+          input.region.site(start).offset == text.find('&'), text);
+    auto id = address.operand.id;
+    for (unsigned i = 0; i < depth; ++i) id = in.ast.get<ast::Paren>(id).operand.id;
+    const auto ref = in.ast.get<ast::LocalRef>(id);
+    check(ref.local == 1 && ref.info.type == slots[1].type && ref.info.category == ast::ValueCategory::lvalue &&
+          input.region.site(start + 1 + depth).offset == text.find('x', text.find('&')), text);
+  }
   for (const auto& [expression, name] : std::array{
            std::pair{"&(arg)", "arg"}, std::pair{"&*p", "p"}, std::pair{"&a[2]", "a"}}) {
     const auto text = std::format("int take(const int *); int f(const int arg) {{ const int *p = nullptr; "
@@ -8959,6 +8995,8 @@ int main() {
            BadArray{R"(signed char a[] = L"ab";)", R"(L"ab")", unsupported_local_initializer},
            BadArray{R"(static unsigned char a[1] = "ab";)", R"("ab")", unsupported_local_initializer},
            BadArray{"char *a = a;", "a", self_initializer},
+           BadArray{"int *p = &p[0];", "p", self_initializer},
+           BadArray{"int *p = &(p)[0];", "p", self_initializer},
            BadArray{"char *a = ;", ";", missing_local_initializer},
            BadArray{"int a[0] = {};", "0", unsupported_local_declarator},
            BadArray{"int a[4097] = {};", "4097", unsupported_local_declarator},
@@ -9376,6 +9414,10 @@ int main() {
       "int f(int *p) { if (p) { int *p = !p; } return 0; }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
   });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int present(int *); int f(void) { int x = present(&x) + x; return 0; }", "x", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
+  }, 22);
   // A scalar truth context does not relax the operand rules for other operators.
   for (const auto text : {"int f(int *p) { switch (p) { default: return 1; } return 0; }",
                           "int f(int *p) { if (~p) return 1; return 0; }",

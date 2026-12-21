@@ -1296,12 +1296,40 @@ void visible_global_reads() {
   check(shadowed.has_errors() && shadowed.messages.size() == 1 && shadowed.messages.front().where.ends_with(":2:39") &&
         !warm.get<pl::Tu>({tu}).object, "a nearer pointer parameter still hides the file-scope int");
   const std::string self = "int ledger;\nint read(void) { int ledger = ledger; return ledger; }\n";
+  // N3096 §§6.2.1p7, 6.3.2.1 and 6.5.3.2 (#4353). Address-of
+  // designates the newly declared automatic object without reading it.
+  const auto address = [](std::string_view operand) {
+    return std::format("extern int ledger;\nint present(int *);\n"
+                       "int read(void) {{ int ledger = present(&{}); return ledger; }}\n", operand);
+  };
+  set_c(address("ledger"));
+  const auto direct = warm.get<pl::Tu>({tu}).object;
+  check(direct && std::ranges::none_of(direct->symbols, [](const auto& symbol) {
+    return symbol.name_view() == "ledger";
+  }), "passing the local address during initialization never references the shadowed extern");
+  set_c(address("((ledger))"));
+  const auto grouped = warm.get<pl::Tu>({tu}).object;
+  pl::Session baseline;
+  baseline.set_source(tu, path, address("((ledger))"), "consumer.o", {}, config);
+  check(direct && grouped == direct && grouped == baseline.get<pl::Tu>({tu}).object,
+        "grouping the address operand preserves the cold and resident call");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  warm.set_source(cpp, "/c23-global-read/present.cpp",
+                  "extern \"C\" int present(int *p) { return p != nullptr ? 42 : 0; }\n"
+                  "extern \"C\" int read(void);\nint main() { return read() != 42; }\n", "present.o", {}, config);
+  config.standard = ycxx::lex::SourceStandard::c23;
+  const auto& observer = warm.get<pl::Tu>({cpp}).object;
+  check(grouped && observer && pl::link_executable(std::array{*grouped, *observer}, "own-address").has_value(),
+        "a C++ observer accepts the address before the C store without reading through it");
   set_c(self);
   const auto& uninitialized = warm.get<pl::TuFront>(tu);
   check(uninitialized.has_errors() && uninitialized.messages.size() == 1 &&
         uninitialized.messages.front().offset == self.find("ledger; return") &&
         uninitialized.messages.front().text == "reading a C object in its own initializer is unsupported" &&
         !warm.get<pl::Tu>({tu}).object, "the new declaration hides ledger even within its own initializer");
+  set_c(address("ledger"));
+  check(direct && warm.get<pl::Tu>({tu}).object == direct,
+        "restoring the address after a rejected read restores the original caller");
   for (const auto text : {"int ledger;\nint read(void) { return ledger = 2; }\n",
                           "int ledger;\nint read(void) { ledger = 2; return 0; }\n"}) {
     set_c(text);
