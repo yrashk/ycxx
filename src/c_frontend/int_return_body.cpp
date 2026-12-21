@@ -106,10 +106,10 @@ static std::expected<ast::ConstId, IntReturnBodyError> integer_prefix(
   return *value;
 }
 
-std::expected<ast::u32, IntReturnBodyError> array_designator(
+std::expected<ArrayDesignator, IntReturnBodyError> array_designator(
     ast::Interners& in, const ast::Target& target, const pp::Region& region, ast::ItemId item,
     ast::u32& pos, ast::u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext& scope,
-    ast::u64 count, ast::u64 limit, IntReturnBodyProblem too_large) {
+    ast::u64 count, ast::u64 limit, bool rows, IntReturnBodyProblem too_large) {
   using enum IntReturnBodyProblem;
   const auto at = ++pos;
   const auto index = integer_prefix(in, target, region, item, pos, end, resolve, scope,
@@ -123,10 +123,19 @@ std::expected<ast::u32, IntReturnBodyError> array_designator(
     return std::unexpected(IntReturnBodyError{at, array_designator_out_of_bounds});
   if (bits.hi || bits.lo >= limit || bits.lo >= std::numeric_limits<ast::u32>::max())
     return std::unexpected(IntReturnBodyError{at, too_large});
-  if (++pos >= end || region.tokens[pos].kind != lex::Tk::equal)
+  ++pos;
+  if (rows && pos < end && region.tokens[pos].kind == lex::Tk::l_square)
+    return ArrayDesignator{ast::u32(bits.lo), true};
+  if (pos >= end || region.tokens[pos].kind != lex::Tk::equal)
     return std::unexpected(IntReturnBodyError{pos, expected_array_designator_equal});
   ++pos;
-  return ast::u32(bits.lo);
+  return ArrayDesignator{ast::u32(bits.lo), false};
+}
+
+std::vector<ast::ConstId> initial_row_values(ast::Interners& in, bool braced, ast::ConstId prior) {
+  if (braced || prior == ast::ConstId::none) return {};
+  const auto values = in.seqs.elements(in.values.get<ast::VAggregate>(prior).elems);
+  return {values.begin(), values.end()};
 }
 
 bool prepare_static_element(std::vector<ast::ConstId>& values, ast::u32 index, ast::u64 count,
@@ -513,9 +522,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ++pos;
     // Preserve row types and brace-relative offsets in the shared
     // InitList. An omitted row gets one row-typed ValueInit.
-    const auto list_initializer = [&](this auto&& parse, ast::QualType type, bool nested)
+    const auto list_initializer = [&](this auto&& parse, ast::QualType type, bool nested, Initializer prior)
         -> std::expected<Initializer, IntReturnBodyError> {
-      const u32 init = pos;
+      u32 init = pos;
       const auto shape = types.rec(type);
       const auto element = shape.inner;
       auto count = u32(shape.bound);
@@ -526,8 +535,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // char). Keep qualifiers on the array element through decay and reads.
       const auto value_type = ast::without_cv(element);
       std::vector<ast::Child> elements;
-      std::vector<ast::ConstId> constants;
       const bool braced = kind(pos) == l_brace;
+      auto constants = initial_row_values(in, braced, prior.constant);
+      if (!braced && prior.node != ast::NodeId::none && ast::kind_of(prior.node) == ast::Nodes::index_of<ast::InitList>()) {
+        // Preserve surviving expressions at their original relative sites.
+        // A previously omitted row is ValueInit and has no edges to copy.
+        init = prior.at;
+        const auto old = builder.children(builder.get<ast::InitList>(prior.node).elems);
+        elements.assign(old.begin(), old.end());
+      }
       const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
         if (is_static) {
           if (!count) type = local.type = types.array(element, constants.size());
@@ -621,7 +637,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // in elements.size() for arrays of unknown bound (N3096 §6.7.10).
       u32 next = 0;
       while (kind(pos) != r_brace) {
-        const bool designated = braced && kind(pos) == l_square;
+        const bool designated = kind(pos) == l_square;
+        bool chained = false;
         const auto index_at = pos + unsigned(designated);
         if (designated) {
           auto absolute = begin + pos;
@@ -629,37 +646,44 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           const auto limit = is_static ? ast::max_array_bytes(target, statics->compatibility) / bytes
                                        : remaining_elements;
           const auto selected = array_designator(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
-              call_context(), count, limit, is_static ? dense_static_array_initializer_too_large
+              call_context(), count, limit, rows, is_static ? dense_static_array_initializer_too_large
                                                        : unsupported_local_declarator);
           if (!selected) return std::unexpected(selected.error());
           pos = absolute - begin;
-          next = *selected;
+          next = selected->index;
+          chained = selected->chained;
         }
         const u32 start = pos;
         if (count && next == count)
           return failure(is_static ? excess_static_array_initializer_elements : excess_local_array_initializer_elements, pos);
         if (rows) {
-          if (kind(start) == r_brace || kind(start) == l_square) return failure(unsupported_local_initializer, start);
+          if (kind(start) == r_brace || (kind(start) == l_square && !chained))
+            return failure(unsupported_local_initializer, start);
+          // A previously populated subtree pays once at its enclosing
+          // brace. Further elided levels are included in that charge.
+          Initializer previous{element};
           if (is_static) {
             if (constants.size() <= next) constants.resize(next + 1, ast::ConstId::none);
-            if (constants[next] != ast::ConstId::none) {
-              if (kind(start) != l_brace) return failure(unsupported_local_initializer, start);
+            previous.constant = constants[next];
+            if (braced && previous.constant != ast::ConstId::none) {
               if (!charge_static_array(in, target, statics->remaining_table_bytes, element, 0))
                 return failure(dense_static_array_initializer_too_large, start);
             }
           } else {
             if (elements.size() <= next) elements.resize(next + 1);
-            if (elements[next] != ast::Child{}) {
+            previous.node = elements[next].id;
+            previous.at = init + elements[next].at;
+            if (braced && elements[next] != ast::Child{}) {
               const auto row = types.fixed_scalar_placement(element);
-              if (kind(start) != l_brace || !row || row->size / bytes > remaining_replaced_elements)
+              if (!row || row->size / bytes > remaining_replaced_elements)
                 return failure(unsupported_local_initializer, start);
               remaining_replaced_elements -= u32(row->size / bytes);
             }
           }
-          const auto value = parse(element, true);
+          const auto value = parse(element, true, previous);
           if (!value) return std::unexpected(value.error());
           if (is_static) constants[next] = value->constant;
-          else elements[next] = {value->node, start - init};
+          else elements[next] = {value->node, value->at - init};
           ++next;
         } else {
           if (is_static) {
@@ -692,7 +716,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       return finish(pos - init);
     };
-    return list_initializer(local.type, false);
+    return list_initializer(local.type, false, Initializer{local.type});
   };
   const auto scalar_initializer = [&](ast::NameId name, ast::QualType type, u32& pos, bool is_static)
       -> std::expected<Initializer, IntReturnBodyError> {

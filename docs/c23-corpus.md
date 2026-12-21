@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1339 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 644 rejection and 617 execution) and 192
+The [standalone runner][#3502] discovers 1348 C23 cases under `tests/own/c23`
+(13 preprocessing, 65 acceptance, 648 rejection and 622 execution) and 194
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1337 distinct fixtures to 102 clause entries. These include
-1335 standalone C cases and two multi-source directories,
+The inventory maps 1346 distinct fixtures to 102 clause entries. These include
+1344 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -811,6 +811,15 @@ zero filling and rejection of writes (N3096 §§6.2.1–2, 6.2.7, 6.3.1.2–3,
 6.3.2.1, 6.4.5, 6.5.16, 6.7.6.2, 6.7.10 and 6.9.2, N3220 §§6.2.1–2,
 6.2.7, 6.3.1.2–3, 6.3.2.1, 6.4.5, 6.5.17.2, 6.7.7.3, 6.7.11 and 6.9.3,
 C++ [dcl.init.aggr], [dcl.init.string], [expr.assign] and [dcl.link]).
+
+The [chained matrix designators](../tests/own/c23/row-overlay) select
+individual cells and resume positional initialization across row and
+plane boundaries. A later scalar replaces one element while a braced
+row replaces the entire row and zero-fills its tail. Rejections cover
+an invalid column, a nonconstant index, a designator applied to a scalar
+and an excess positional element. C++ controls check the corresponding
+positional layout and row capacity (N3096 §§6.2.4, 6.6 and 6.7.10,
+N3220 §§6.2.4, 6.6 and 6.7.11, C++ [dcl.init.aggr]).
 
 The [matrix designator fixtures](../tests/own/c23/row-designator) check
 where positional initialization resumes after a designated row, column
