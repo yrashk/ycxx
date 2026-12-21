@@ -6551,7 +6551,7 @@ void record_definitions() {
 
   using enum c23::TranslationUnitProblem;
   const auto reject = [&](std::string_view text, std::string_view token, c23::TranslationUnitProblem expected,
-                          bool note = false) {
+                          bool note = false, std::string_view prior = {}) {
     pp::Session session(host, config);
     ast::Interners in;
     std::pmr::monotonic_buffer_resource arena;
@@ -6562,7 +6562,9 @@ void record_definitions() {
     check(input.diags.empty() && problem && *problem == expected && result.error().at.item == item &&
           input.region.site(result.error().at.offset).offset == text.rfind(token) &&
           result.error().previous.has_value() == note &&
-          (!note || input.region.site(result.error().previous->offset).offset == text.find(token)), text);
+          (!note || (result.error().previous->item == item &&
+                     input.region.site(result.error().previous->offset).offset == text.find(prior.empty() ? token : prior))),
+          text);
   };
   reject("typedef struct { int x; long x; } Pair;", "x", duplicate_member, true);
   reject("typedef struct { int x; } Pair; typedef struct { int x; } Pair;", "Pair", conflicting_typedef_type, true);
@@ -6575,7 +6577,9 @@ void record_definitions() {
   // N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3 (#3530). The ordinary
   // typedef cannot complete a structure tag, nor can a later definition.
   reject("typedef int Item; struct Box { struct Item value; };", "struct Item", incomplete_record_member);
-  reject("struct Box { struct Box self; };", "struct Box self", incomplete_record_member);
+  reject("struct Box { struct Box self; };", "struct Box self", incomplete_record_member, true, "Box {");
+  reject("struct Box; struct Box; struct Box { struct Box self; };",
+         "struct Box self", incomplete_record_member, true, "Box;");
   reject("struct Box { const struct Late value; }; struct Late { int x; };",
          "struct Late value", incomplete_record_member);
   reject("struct Box { int x; }; struct Box { struct Box self; };",

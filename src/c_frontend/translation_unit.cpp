@@ -635,10 +635,29 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Placed placement;
     u32 depth;
   };
-  std::unordered_map<ast::NameId, CompleteTag> file_tags;
+  struct FileTag {
+    ast::EntityId entity;
+    u32 first;
+    std::optional<CompleteTag> definition;
+  };
+  std::unordered_map<ast::NameId, FileTag> file_tags;
+  const auto record_entity = [&](ast::NameId name, bool tagged) {
+    const auto domain = tagged ? ast::seed("ycxx.c23.struct_tag") : ast::seed("ycxx.c23.unnamed_struct");
+    const auto key = ast::mix(ast::mix(domain, owner), in.names.fp(name));
+    return register_entity({.kind = sema::EntityKind::class_, .name = tagged ? name : in.names.intern(""),
+        .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = key});
+  };
+  // N3096 §6.7.2.3. Bind the tag at its first appearance. Completion
+  // changes this analysis's layout, never the immutable nominal entity.
+  const auto bind_tag = [&](u32 token) -> FileTag& {
+    const auto name = name_at(token);
+    if (const auto prior = file_tags.find(name); prior != file_tags.end()) return prior->second;
+    return file_tags.emplace(name, FileTag{record_entity(name, true), token, std::nullopt}).first->second;
+  };
   const auto record_definition = [&](u32& pos) -> std::expected<void, TranslationUnitError> {
     const bool tagged = kind(pos) == kw_struct;
     const auto keyword = tagged ? pos : pos + 1;
+    auto* binding = tagged ? &bind_tag(keyword + 1) : nullptr;
     pos += 3;  // struct Tag {   or   typedef struct {
     if (!region.possibly_packed.empty() || region.has_clang_attribute_pragma)
       return failure(keyword, unsupported_record_layout);
@@ -673,13 +692,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto prior = file_tags.find(tag);
         if (prior == file_tags.end())
           return failure(keyword_at, incomplete_record_member);
-        member_type = in.qualified(result.records[prior->second.index].type, specs.qualifiers());
+        if (!prior->second.definition)
+          return failure(keyword_at, incomplete_record_member, ast::Loc{source_item, prior->second.first});
+        const auto& complete = *prior->second.definition;
+        member_type = in.qualified(result.records[complete.index].type, specs.qualifiers());
         // A fresh layout query can recurse through every by-value edge,
         // even for a chain of one-byte records. Bound the longest path.
         constexpr u32 max_record_depth = 64;
-        if (prior->second.depth >= max_record_depth) return failure(keyword_at, record_nesting_too_deep);
-        depth = std::max(depth, prior->second.depth + 1);
-        placement = prior->second.placement;
+        if (complete.depth >= max_record_depth) return failure(keyword_at, record_nesting_too_deep);
+        depth = std::max(depth, complete.depth + 1);
+        placement = complete.placement;
       } else {
         if (!*type || !ast::builtin_of(in, **type)) return failure(start, unsupported_record_member);
         member_type = **type;
@@ -726,8 +748,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // C23 permits matching complete definitions in one scope (N3096
       // §§6.2.7/1, 6.7.2.3/1,4). For builtin fields and complete fixed
       // arrays, compatibility here is equality of canonical types.
-      if (const auto prior = file_tags.find(name); prior != file_tags.end()) {
-        const auto& first = result.records[prior->second.index];
+      if (const auto& prior = binding->definition) {
+        const auto& first = result.records[prior->index];
         const auto matches = [&](const RecordMember& a, const RecordMember& b) {
           return a.name == b.name && in.same_type(a.type, b.type);
         };
@@ -744,14 +766,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (const auto prior = typedefs.find(name); prior != typedefs.end())
         return failure(name_token, conflicting_typedef_type, prior->second.at);
     }
-    const auto domain = tagged ? ast::seed("ycxx.c23.struct_tag") : ast::seed("ycxx.c23.unnamed_struct");
-    const auto key = ast::mix(ast::mix(domain, owner), in.names.fp(name));
-    const auto entity = register_entity({.kind = sema::EntityKind::class_, .name = tagged ? name : in.names.intern(""),
-        .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = key});
+    const auto entity = tagged ? binding->entity : record_entity(name, false);
     auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(entity), nullptr, 0,
                                      ast::max_record_bytes(target, compatibility));
     if (layout.overflow) return failure(keyword, unsupported_record_layout);
-    if (tagged) file_tags.emplace(name, CompleteTag{result.records.size(), std::move(layout.placed), depth});
+    if (tagged) binding->definition = CompleteTag{result.records.size(), std::move(layout.placed), depth};
     const auto type = types.class_type(entity);
     // The immutable entity key uses the canonical type. A spelling-only
     // edit changes the revision's field type but must not retain a stale alias.
@@ -763,7 +782,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       alias = bind_alias(name, type);
       typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{type, alias}), {source_item, name_token}});
     }
-    result.records.push_back({type, alias, keyword, name_token, std::move(members)});
+    result.records.push_back({type, alias, keyword, name_token, std::move(members),
+                              !tagged || binding->first == name_token});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
@@ -967,6 +987,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
   while (kind(pos) != eof) {
     const u32 begin = pos;
+    if (kind(pos) == kw_struct && kind(pos + 1) == identifier && kind(pos + 2) == semi) {
+      const auto& tag = bind_tag(pos + 1);
+      if (tag.first == pos + 1)
+        result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, true});
+      pos += 3;
+      continue;
+    }
     if (((kind(pos) == kw_typedef && kind(pos + 1) == kw_struct) ||
          (kind(pos) == kw_struct && kind(pos + 1) == identifier)) && kind(pos + 2) == l_brace) {
       if (const auto record = record_definition(pos); !record) return std::unexpected(record.error());
