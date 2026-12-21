@@ -54,6 +54,7 @@ enum class TranslationUnitProblem {
   unsupported_external_inline,
   unsupported_record_member,
   incomplete_record_member,
+  record_nesting_too_deep,
   unsupported_member_declarator,
   unsupported_member_array_bound,
   unsupported_flexible_member,

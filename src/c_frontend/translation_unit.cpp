@@ -616,6 +616,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   struct CompleteTag {
     std::size_t index;
     ast::Placed placement;
+    u32 depth;
   };
   std::unordered_map<ast::NameId, CompleteTag> file_tags;
   const auto record_definition = [&](u32& pos) -> std::expected<void, TranslationUnitError> {
@@ -626,6 +627,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(keyword, unsupported_record_layout);
     std::vector<RecordMember> members;
     std::vector<ast::Placed> placements;
+    u32 depth = 1;
     std::unordered_map<ast::NameId, u32> names;
     while (kind(pos) != r_brace) {
       const u32 start = pos;
@@ -655,6 +657,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (prior == file_tags.end())
           return failure(keyword_at, incomplete_record_member);
         member_type = in.qualified(result.records[prior->second.index].type, specs.qualifiers());
+        // A fresh layout query can recurse through every by-value edge,
+        // even for a chain of one-byte records. Bound the longest path.
+        constexpr u32 max_record_depth = 64;
+        if (prior->second.depth >= max_record_depth) return failure(keyword_at, record_nesting_too_deep);
+        depth = std::max(depth, prior->second.depth + 1);
         placement = prior->second.placement;
       } else {
         if (!*type || !ast::builtin_of(in, **type)) return failure(start, unsupported_record_member);
@@ -726,7 +733,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(entity), nullptr, 0,
                                      ast::max_record_bytes(target, compatibility));
     if (layout.overflow) return failure(keyword, unsupported_record_layout);
-    if (tagged) file_tags.emplace(name, CompleteTag{result.records.size(), std::move(layout.placed)});
+    if (tagged) file_tags.emplace(name, CompleteTag{result.records.size(), std::move(layout.placed), depth});
     const auto type = types.class_type(entity);
     // The immutable entity key uses the canonical type. A spelling-only
     // edit changes the revision's field type but must not retain a stale alias.
@@ -1263,6 +1270,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_declarator: return "unsupported C declarator";
       case unsupported_record_member: return "expected a supported C struct member type";
       case incomplete_record_member: return "C structure member has incomplete type";
+      case record_nesting_too_deep: return "C structure nesting by value exceeds 64 levels";
       case unsupported_member_array_bound: return "C array member bound currently requires one integer literal";
       case unsupported_flexible_member: return "flexible C array members are not yet supported";
       case unsupported_member_array_rank: return "multidimensional C array members are not yet supported";
