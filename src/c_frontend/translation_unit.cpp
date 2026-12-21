@@ -432,6 +432,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // Fixed internal read-only arrays pay for their image at the first
   // complete declaration, even without an initializer. Other dense arrays
   // pay for image bytes and element handles together as the extent emerges.
+  const auto charge_image = [&](ast::QualType type) {
+    const auto layout = types.fixed_scalar_placement(type);
+    if (!layout || layout->size > remaining_table_bytes) return false;
+    remaining_table_bytes -= layout->size;
+    return true;
+  };
   const auto element_bytes = [&](ast::QualType element) {
     return sema::scalar_placement(target, types.rec(element))->size;
   };
@@ -936,14 +942,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto* prior = linked_object(name);
       const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
                                               prior ? prior->linkage : ast::Linkage::external);
-      bool external_string = false;
       bool character_array = false;
       if (array) {
         // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
         // magnitude before conversion to size_t or native data allocation.
         const bool internal = linkage == ast::Linkage::internal;
         const auto element = array_alias ? types.rec(object_type).inner : in.canonical(object_type);
-        external_string = !internal && element == ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
         const auto base = ast::builtin_of(in, element);
         // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
         // layout, not a load. Preserve cv on the element separately
@@ -952,10 +956,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const bool layout_only = pointer_array && !admitted_call_pointer(in, element);
         // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
         // element types as block statics, preserving element qualification.
-        const bool integer_array = internal ? admitted_integer_object(in, element) : admitted_integer_value(in, element);
+        const bool integer_array = admitted_integer_object(in, element);
         character_array = integer_array && base && sema::ordinary_string_element(*base);
         const bool table = integer_array && ast::cv_of(element) == ast::Cv::const_;
-        if ((!external_string && !integer_array && !pointer_array) ||
+        if ((!integer_array && !pointer_array) ||
             (layout_only && (!extern_array || kind(pos + 1) == r_square))) {
           // Diagnose conflicting elements (including qualification)
           // before constructing an invalid type such as void[1].
@@ -983,18 +987,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
           // Read-only data needs real bytes. Charge each definition once,
           // sharing the TU storage budget with initialized block statics.
-          if (internal && ast::cv_of(element) == ast::Cv::const_ && !prior) {
-            const auto layout = types.fixed_scalar_placement(object_type);
-            if (!layout || layout->size > remaining_table_bytes) return failure(start, static_array_budget_exceeded);
-            remaining_table_bytes -= layout->size;
-          }
+          if (internal && ast::cv_of(element) == ast::Cv::const_ && !prior && !charge_image(object_type))
+            return failure(start, static_array_budget_exceeded);
         }
         // An initializer would turn even an extern declaration into a definition.
         if (layout_only && !declarator_end(pos)) return failure(pos, unsupported_declarator);
-        if (external_string) {
-          if (kind(pos) != equal && !(storage == ast::Storage::extern_ && declarator_end(pos)))
-            return failure(pos, unsupported_declarator);
-        } else if (!declarator_end(pos)) {
+        if (!declarator_end(pos)) {
           if (kind(pos) != equal || (!table && !character_array && kind(pos + 1) != l_brace))
             return failure(pos, unsupported_declarator);
         }
@@ -1033,7 +1031,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          ast::Loc{source_item, declared.initializer->definition_token});
         const u32 initializer = ++pos;
         const bool braced = kind(pos) == l_brace;
-        if (external_string || (character_array && kind(pos + braced) == string_lit)) {
+        if (character_array && kind(pos + braced) == string_lit) {
           if (braced) ++pos;
           // N3096 §§6.4.5, 6.7.10/15. Only an array still incomplete
           // after composition takes its bound from the merged literal.
@@ -1103,15 +1101,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // A read-only external table with compact zero initialization needs
     // real bytes too. Charge only the final definition, after composing
     // bounds, never a declaration-only extern or an already paid list.
-    if (object.linkage == ast::Linkage::external && ast::cv_of(array.inner) == ast::Cv::const_ &&
-        ast::is_pointer(in, array.inner) && (object.first_tentative || object.initializer) &&
-        (!object.initializer || object.initializer->value == ast::ConstId::none)) {
-      const auto width = element_bytes(array.inner);
-      const auto count = types.rec(object.type).bound;
-      if (!ast::array_size_fits(width, count, remaining_table_bytes))
-        return failure(object.first_bound.value_or(object.first_token), static_array_budget_exceeded);
-      remaining_table_bytes -= width * count;
-    }
+    if (object.linkage == ast::Linkage::external && (object.first_tentative || object.initializer) &&
+        (!object.initializer || object.initializer->value == ast::ConstId::none) &&
+        ast::cv_of(types.innermost_array_element(object.type)) == ast::Cv::const_ && !charge_image(object.type))
+      return failure(object.first_bound.value_or(object.first_token), static_array_budget_exceeded);
   }
   return result;
 }
