@@ -961,9 +961,10 @@ private:
   // N3096 §§6.3.2.1, 6.5.3.4, N3220 §§6.3.2.1, 6.5.4.4. All admitted
   // operands have fixed size. Only the size_t constant reaches the body.
   Expression sizeof_value(ast::QualType type, u32 begin, u32 operand_at,
-                          std::span<const SizeBound> bounds = {}) {
+                          std::span<const SizeBound> bounds = {},
+                          std::optional<ast::QualType> grouped_pointer = {}) {
     using enum IntExpressionProblem;
-    const sema::Types types(in_, target_);
+    sema::Types types(in_, target_);
     if (ast::is_void(in_, type)) return failure_at(operand_at, incomplete_sizeof_type);
     if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
       return failure_at(operand_at, incomplete_sizeof_type);
@@ -977,6 +978,11 @@ private:
       if (!count) return failure_at(bound.at, unsupported_sizeof_operand);
       layout = ast::array_placed(*layout, *count, ast::ptrdiff_max_bytes(target_));
       if (layout->overflow) return failure_at(bound.at, unsupported_sizeof_operand);
+      if (grouped_pointer) type = types.array(type, *count);
+    }
+    if (grouped_pointer) {
+      layout = types.fixed_scalar_placement(bind_row_pointer(in_, *grouped_pointer, type));
+      if (!layout) return failure_at(operand_at, unsupported_sizeof_operand);
     }
     return integer_literal(target_.size_type, layout->size, pos_ - begin);
   }
@@ -1014,8 +1020,22 @@ private:
     if (!type) return failure_at(type.error().token, invalid_sizeof_type);
     if (!*type) return failure(invalid_sizeof_type);
     auto operand = in_.canonical(**type);
-    if (!pointer_declarator(in_, operand, std::span(region_.tokens).first(end_), pos_))
+    const auto tokens = std::span(region_.tokens).first(end_);
+    std::optional<ast::QualType> grouped_pointer;
+    if (kind() == Tk::l_paren) {
+      // N3096 §§6.5.3.4, 6.7.7. In (*)[N] validate the complete
+      // row before measuring its pointer. In *[N] measure N pointers.
+      const sema::Types types(in_, target_);
+      if (!admitted_integer_object(in_, types.innermost_array_element(operand)))
+        return failure(unsupported_sizeof_operand);
+      ++pos_;
+      grouped_pointer = operand;
+      if (kind() != Tk::star || !pointer_declarator(in_, *grouped_pointer, tokens, pos_, RowPointers::bind) ||
+          kind() != Tk::r_paren) return failure(unsupported_sizeof_operand);
+      ++pos_;
+    } else if (!pointer_declarator(in_, operand, tokens, pos_, RowPointers::bind)) {
       return failure(unsupported_sizeof_operand);
+    }
     std::vector<SizeBound> bounds;
     if (kind() == Tk::l_square) {
       const sema::Types types(in_, target_);
@@ -1043,9 +1063,11 @@ private:
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
     // As for a named array object, sizeof preserves the complete
     // array type supplied by a typedef (N3096 §§6.5.3.4, 6.7.8).
-    if (ast::is_array(in_, operand)) return sizeof_value(operand, begin, type_at, bounds);
+    if (grouped_pointer || ast::is_array(in_, operand))
+      return sizeof_value(operand, begin, type_at, bounds, grouped_pointer);
     auto element = operand;
     while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);
+    if (ast::is_array(in_, element)) return sizeof_value(operand, begin, type_at, bounds);
     const auto base = ast::builtin_of(in_, element);
     if (!base || (*base != ast::Builtin::void_ && !ast::is_integral(*base)))
       return failure_at(type_at, unsupported_sizeof_operand);

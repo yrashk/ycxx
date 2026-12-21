@@ -74,6 +74,16 @@ bool pointer_declarator(ast::Interners& in, ast::QualType& type,
   return true;
 }
 
+ast::QualType bind_row_pointer(ast::Interners& in, ast::QualType pointer, ast::QualType row) {
+  std::vector<ast::Cv> layers;
+  while (ast::is_pointer(in, pointer)) {
+    layers.push_back(ast::cv_of(pointer));
+    pointer = ast::pointee_of(in, pointer);
+  }
+  for (auto cv : layers | std::views::reverse) row = ast::with_cv(ast::pointer_to(in, row), cv);
+  return row;
+}
+
 std::optional<ast::u32> object_name(ast::Interners& in, ast::QualType& type,
                                      std::span<const lex::Tok> tokens, ast::u32& pos,
                                      RowPointers rows) {
