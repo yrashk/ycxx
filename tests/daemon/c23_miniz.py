@@ -15,7 +15,7 @@ import tarfile
 import tempfile
 import time
 
-from c23_procedural_edits import edit, trace
+from c23_procedural_edits import edit, trace as procedural_trace
 from c23_procedural_peers import digest, peer_driver, version
 from process import Env, failures
 
@@ -147,6 +147,84 @@ def execute(row, work, program, op, path, expected=0):
     row['stream'] = digest(path)
 
 
+def provider_command(root):
+    return ['-std=c23', *CODEC, '-c', 'src/' + root, '-o', root + '.o']
+
+
+def compare_provider(row):
+    if not row['cold_sha256'] or not row['resident_sha256']:
+        raise ValueError('provider pair unavailable')
+    if row['cold_sha256'] != row['resident_sha256']:
+        raise ValueError('cold and resident provider objects differ')
+
+
+def trace(records, rc, row):
+    procedural_trace(records, rc, row)
+    summary, = [r['summary'] for r in records if 'summary' in r]
+    row['cutoff'] = summary['cutoff']
+
+
+def check_reuse(row):
+    if row['root'] != 'reused' or row['executed'] != 0 or row['cutoff'] != 0 or row['reused'] <= 0:
+        raise ValueError('expected reused Build with no execution')
+
+
+def edit_cycle(work, attempt, compile_one, fields, ready, flags, name, baseline, providers):
+    edited = None
+
+    def check_objects(row, label):
+        hashes = {root: digest(work / (root + '.o')) for root in ROOTS}
+        row[label] = hashes
+        if hashes != providers:
+            raise ValueError('provider changed during consumer edit cycle')
+
+    def rebuild(row):
+        nonlocal edited
+        if not ready:
+            raise ValueError('consumer unavailable')
+        expected = row['expected']
+        repeat = row['stage'] == 'repeat'
+        if not repeat:
+            edit(work / 'edit.h', f'#define MINIZ_CASE_SUCCESS {expected}\n')
+        check_objects(row, 'providers_before')
+        compile_one(row, flags, name, fields['lang'], traced=True)
+        check_objects(row, 'providers_after')
+        if repeat:
+            check_reuse(row)
+            if row['sha256'] != edited:
+                raise ValueError('repeat differs from edited image')
+        elif row['root'] != 'executed' or row['executed'] <= 0:
+            raise ValueError('consumer header change did not execute Build')
+        elif expected:
+            if row['sha256'] == baseline:
+                raise ValueError('edit did not change image')
+            edited = row['sha256']
+        elif row['sha256'] != baseline:
+            raise ValueError('restored image differs')
+        execute(row, work, name, 'encode', work / 'edited', expected)
+
+    changed = attempt('edit', rebuild, expected=43, case='short', **fields)
+    attempt('repeat', rebuild, expected=43, case='short', **fields)
+
+    # The consumer link reads objects, not C roots. Reissue each original
+    # provider request while the changed consumer header is still in place.
+    def replay(row):
+        root = row['provider']
+        obj = root + '.o'
+        if not changed:
+            raise ValueError('successful consumer edit unavailable')
+        if digest(work / obj) != providers[root]:
+            raise ValueError('provider changed before replay')
+        compile_one(row, provider_command(root), obj, traced=True)
+        check_reuse(row)
+        if row['sha256'] != providers[root]:
+            raise ValueError('reused provider object differs')
+
+    for root in ROOTS:
+        attempt('provider-reuse', replay, provider=root, **fields)
+    return attempt('restore', rebuild, expected=0, case='short', **fields)
+
+
 def codecs(work, world, attempt, compile_one):
     peers = [(p, 'peer', opt) for p in ('gcc', 'clang') for opt in ('-O0', '-O2')]
     native = [(p, m, '') for p in PROFILES for m in ('cold', 'resident')] if world else []
@@ -154,6 +232,7 @@ def codecs(work, world, attempt, compile_one):
     programs = {}
     streams = {}
     reference = {}
+    cold_providers = {}
     peer_names = set()
     for profile, mode, opt in peers + native:
         family = 'peer' if mode == 'peer' else 'native'
@@ -168,12 +247,21 @@ def codecs(work, world, attempt, compile_one):
                     raise ValueError('no daemon after warmup')
 
             attempt('daemon-warmup', warmup, **fields)
-        objects = []
+        providers = {}
+
+        def build_provider(row):
+            root = row['root']
+            compile_one(row, provider_command(root), root + '.o')
+            providers[root] = row['sha256']
+
         for root in ROOTS:
-            obj = root + '.o'
-            command = ['-std=c23', *CODEC, '-c', 'src/' + root, '-o', obj]
-            if attempt(family + '-object', lambda r: compile_one(r, command, obj), root=root, **fields):
-                objects.append(obj)
+            attempt(family + '-object', build_provider, root=root, **fields)
+            if mode == 'cold':
+                cold_providers[profile, root] = providers.get(root)
+            elif mode == 'resident':
+                attempt('provider-pair', compare_provider, profile=profile, root=root,
+                        cold_sha256=cold_providers[profile, root], resident_sha256=providers.get(root))
+        objects = [root + '.o' for root in providers]
         for lang in LANGS:
             name = '-'.join(filter(None, (profile, mode, opt, lang)))
             if mode == 'peer':
@@ -205,18 +293,8 @@ def codecs(work, world, attempt, compile_one):
                 if attempt(family + '-encode', encode, case=case, **fields):
                     streams[name, case] = path
             if mode == 'resident':
-                def rebuild(row):
-                    if not ready:
-                        raise ValueError('consumer unavailable')
-                    expected = row['expected']
-                    edit(work / 'edit.h', f'#define MINIZ_CASE_SUCCESS {expected}\n')
-                    compile_one(row, flags, name, lang, traced=True)
-                    execute(row, work, name, 'encode', work / 'edited', expected)
-                    if not expected and row['sha256'] != reference[profile, lang]:
-                        raise ValueError('restored image differs')
-
-                attempt('edit', rebuild, expected=43, case='short', **fields)
-                programs[name] = attempt('restore', rebuild, expected=0, case='short', **fields)
+                programs[name] = edit_cycle(work, attempt, compile_one, fields, ready, flags, name,
+                                            reference.get((profile, lang)), providers)
 
     if world:
         def measure_daemon(row):
