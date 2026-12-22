@@ -63,6 +63,12 @@ enum class TranslationUnitProblem {
   duplicate_member,
   unsupported_record_layout,
   unsupported_record_use,
+  unsupported_enum_target,
+  expected_enumerator,
+  enumerator_name_conflict,
+  unsupported_enumerator_value,
+  enumerator_out_of_range,
+  unsupported_enum_declarator,
   incompatible_struct_definition,
   expected_typedef_name,
   unsupported_typedef_declarator,
@@ -170,7 +176,22 @@ struct FileScopeRecord {
   std::vector<RecordMember> members;
 };
 
+struct FileScopeEnumeratorSource {
+  ast::u32 token;
+  // C int constant type, which can differ from the enum's compatible integer type.
+  ast::ConstId value;
+};
+
+struct FileScopeEnum {
+  ast::QualType type;
+  ast::u32 enum_token;
+  sema::EnumRec record;
+  // In the same order as record.enumerators, whose values use the compatible type.
+  std::vector<FileScopeEnumeratorSource> sources;
+};
+
 struct FileScopeDeclarations {
+  std::vector<FileScopeEnum> enums;
   std::vector<FileScopeRecord> records;
   std::vector<FileScopeArrayAlias> array_aliases;
   std::vector<FileScopeFunction> functions;

@@ -6669,6 +6669,103 @@ void fixed_array_typedefs() {
   }
 }
 
+// N3096 §§6.2.1/7, 6.7.2.2/9–14 and 6.7.2.3/9 (#3582). Adapt
+// 811efcdbd to the declaration-only subset without requiring tag support.
+void anonymous_enum_definitions() {
+  using enum c23::TranslationUnitProblem;
+  constexpr auto file = "/c23-unit/anonymous-enums.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view text =
+      "#define FIRST_MEMBER Harbor\n"
+      "enum { FIRST_MEMBER, Next, Limit = 2147483647, Reset = +4U, Copy = 4, Wrapped = -18446744073709551615ULL, };\n"
+      "enum { Low = -2147483648L, AboveLow, Neutral = -0 };\n"
+      "enum { Last = 2147483647 }; enum { Other = 2147483647 };\n";
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &ast::x86_64_linux;
+  const auto& target = *config.target;
+  pp::Session session(host, config);
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  const auto input = pp::preprocess(session, text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->enums.size() == 4 && unit->objects.empty() && unit->functions.empty(),
+        "standalone enum definitions introduce no objects or functions");
+  if (unit && unit->enums.size() == 4) {
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto positive = ast::builtin(in, ast::Builtin::unsigned_int);
+    std::vector<ast::QualType> types;
+    const auto members = [&](const c23::FileScopeEnum& e, ast::QualType compatible,
+                             std::initializer_list<std::int64_t> values) {
+      check(in.types.is<ast::TEnum>(e.type) && std::ranges::find(types, e.type) == types.end() &&
+            e.record.defined && !e.record.scoped && !e.record.fixed &&
+            e.record.underlying == compatible && e.record.promotion == compatible,
+            "each nominal enum has an independent compatible object type and promotion");
+      types.push_back(e.type);
+      if (e.sources.size() != values.size() || e.record.enumerators.size() != values.size()) {
+        check(false, "keep all enum constants in declaration order");
+        return;
+      }
+      std::size_t index = 0;
+      for (const auto value : values) {
+        const auto& written = e.sources[index];
+        const auto& member = e.record.enumerators[index++];
+        check(written.value == ast::int_value(in, target, integer, value) &&
+              member.value == ast::int_value(in, target, compatible, value) &&
+              input.region.spelling(input.region.tokens[written.token]) == in.names.spelling(member.name),
+              "keep int source constants distinct from layout-typed values at their own tokens");
+      }
+    };
+    members(unit->enums[0], positive, {0, 1, 2147483647, 4, 4, 1});
+    members(unit->enums[1], integer, {-2147483648LL, -2147483647LL, 0});
+    members(unit->enums[2], positive, {2147483647});
+    members(unit->enums[3], positive, {2147483647});
+  }
+  const auto identities = [&](std::string_view unrelated) {
+    ast::Interners fresh;
+    (void)fresh.names.intern(unrelated);
+    const auto parsed = c23::analyze_translation_unit(fresh, target, ast::Compatibility::spec, ast::seed(file),
+                                                      item, input.region, &arena);
+    std::vector<ast::Fp128> ids;
+    if (!parsed) return ids;
+    for (const auto& e : parsed->enums) {
+      if (!fresh.types.is<ast::TEnum>(e.type)) return ids;
+      ids.push_back(fresh.entities.fp(fresh.types.get<ast::TEnum>(e.type).entity));
+      for (const auto& member : e.record.enumerators) ids.push_back(fresh.entities.fp(member.entity));
+    }
+    return ids;
+  };
+  const auto before = identities("unrelated_left");
+  check(before.size() == 15 && before == identities("unrelated_right"),
+        "the first interned name cannot affect anonymous enum or enumerator identities");
+  const auto reject = [&](std::string_view code, std::string_view token, c23::TranslationUnitProblem expected) {
+    const auto bad = pp::preprocess(session, code, file);
+    const auto result = analyze(bad.region);
+    const auto* problem = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+    const bool conflict = expected == enumerator_name_conflict;
+    check(bad.diags.empty() && problem && *problem == expected && result.error().at.item == item &&
+          bad.region.site(result.error().at.offset).offset == code.rfind(token) &&
+          result.error().previous.has_value() == conflict &&
+          (!conflict || bad.region.site(result.error().previous->offset).offset == code.find(token)), code);
+  };
+  for (const std::string_view declaration : {"int A(void);", "extern int A;", "int A;", "typedef int A;",
+                                              "typedef int A[2];", "typedef struct { int x; } A;", "enum { A };"}) {
+    reject(std::format("{} enum {{ A = 1 }};", declaration), "A", enumerator_name_conflict);
+    reject(std::format("enum {{ A = 1 }}; {}", declaration), "A", enumerator_name_conflict);
+  }
+  reject("enum { N = 2 }; typedef int A[N];", "N", unsupported_array_typedef_bound);
+  reject("enum { A, A };", "A", enumerator_name_conflict);
+  reject("enum { A = 2147483647, WIDER };", "WIDER", enumerator_out_of_range);
+  reject("enum { A = -1U };", "-", enumerator_out_of_range);
+  reject("enum { A = 1 + 2 };", "+", unsupported_enumerator_value);
+  reject("enum { A } instance;", "instance", unsupported_enum_declarator);
+  reject("enum { };", "}", expected_enumerator);
+}
+
 // N3096 §§6.5.2.1, 6.7.3 and 6.7.6.3. Adjustment removes the
 // outer dimension. Its qualifiers apply to the parameter object alone.
 void fixed_matrix_parameters() {
@@ -8110,6 +8207,7 @@ int main() {
   record_definitions();
   fixed_array_typedefs();
   fixed_parameter_array_limits();
+  anonymous_enum_definitions();
   fixed_matrix_parameters();
   file_scope_string_arrays();
   file_array_bound_token_budget();

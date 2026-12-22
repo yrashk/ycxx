@@ -17,6 +17,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   parameter bounds and internal inline definitions. Fixed rows support
   inferred outer bounds, chained designators and string initializers.
   C and C++ share array parameter adjustment and array rank calculation.
+- Standalone anonymous C enums admit literal values and implicit successors
+  that fit in `int` (#3582). Using the enumerators in expressions is separate.
 - A file-scope C typedef for an unnamed structure can include fixed arrays
   of builtin scalars with a single positive integer literal bound (#3507).
   Standalone named structure definitions use the same layout and accept

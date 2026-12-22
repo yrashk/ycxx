@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1438 C23 cases under `tests/own/c23`
-(13 preprocessing, 82 acceptance, 688 rejection and 655 execution) and 215
+The [standalone runner][#3502] discovers 1450 C23 cases under `tests/own/c23`
+(13 preprocessing, 88 acceptance, 694 rejection and 655 execution) and 217
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1448 distinct fixtures to 105 clause entries. These include
-1437 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
+The inventory maps 1460 distinct fixtures to 105 clause entries. These include
+1449 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
 and two other multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
@@ -118,6 +118,12 @@ compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+The [enumerator declarations](../tests/own/c23/enum-constants) check
+implicit successors, explicit signed values, the final `INT_MAX` case
+and ordinary name conflicts (N3096 §§6.2.3, 6.7 and 6.7.2.2).
+The standalone fixtures check declarations. Frontend unit tests compare
+source constant values with the enum’s compatible integer type.
 
 The [file-scope tag cases](../tests/own/c23/file-tags) check the separate
 tag namespace and repeated definitions in the same scope (N3096 §§6.2.3,

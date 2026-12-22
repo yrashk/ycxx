@@ -20,6 +20,37 @@ using ycxx::unit::check;
 
 namespace c23_tentative_object_test {
 
+// #3582. Read the entity table inside the active universe (811efcdbd).
+struct PublishedEnumProbe {
+  using Key = pl::TuId;
+  using Value = bool;
+
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.has_errors() || front.declared.size() != 3) co_return false;
+    const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
+    const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
+    if (shapes.enums.size() != 1 || shapes.enums.front().layout_uncertain) co_return false;
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    const auto& target = *source.config.target;
+    auto& world = *pl::universe().world_for(target);
+    const auto id = shapes.enums.front().entity;
+    const auto* enumeration = world.entities.find(id);
+    if (!enumeration || enumeration->kind != ycxx::sema::EntityKind::enum_ || front.declared.front().first != id)
+      co_return false;
+    const auto integer = ast::builtin(world.ins, ast::Builtin::int_);
+    for (const auto& declaration : front.declared | std::views::drop(1)) {
+      const auto* member = world.entities.find(declaration.first);
+      if (!member || member->kind != ycxx::sema::EntityKind::enumerator ||
+          member->scope != id || member->type != integer)
+        co_return false;
+    }
+    pl::QueryLayout layout(cx, shapes, index, target, source.config.compatibility);
+    const auto size = layout.type(world.ins.intern_type(ast::TEnum{id}));
+    co_return size.size == 4 && size.align == 4;
+  }
+};
+
 // Read the declared tag or canonical alias through the active target's layout queries.
 struct RecordLayoutProbe {
   using Key = pl::TuId;
@@ -5094,6 +5125,80 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, Stri
         "C++ accepts the same initializer with room for its terminator");
 }
 
+// N3096 §§6.2.1/7, 6.7.2.2 and 6.7.2.3 (#3582). The nominal enum
+// and enumerators survive edits to the compatible type in their header.
+void anonymous_enum_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::PublishedEnumProbe;
+  constexpr pl::TuId sibling{1};
+  constexpr auto header = "/c23-enum/colors.h";
+  const std::string initial = "enum { color, limit = 2147483647, };\n";
+  const std::string changed = "\nenum { color = -1, limit = 4, };\n";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-enum/use.c", "#include \"colors.h\"\n", "use.o", {}, config);
+    session.set_source(sibling, "/c23-enum/other.c", initial, "other.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  using Ids = std::array<ast::Fp128, 3>;
+  const auto inspect = [&](pl::Session& session, pl::TuId id, const std::string& text,
+                           ast::Builtin compatible) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(id);
+    const auto& object = session.get<pl::Tu>({id});
+    auto& in = session.interners();
+    if (!session.get<Probe>(id) || front.shapes.enums.size() != 1 ||
+        front.shapes.enums.front().underlying != ast::builtin(in, compatible) || !object.errors.empty() ||
+        !object.object || !object.object->symbols.empty()) return std::nullopt;
+    const std::array offsets{text.find("enum"), text.find("color"), text.find("limit")};
+    Ids ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      if (session.byte_offset(id, front.declared[i].second) != offsets[i]) return std::nullopt;
+      ids[i] = in.entities.fp(front.declared[i].first);
+    }
+    return ids;
+  };
+  pl::Session warm, cold;
+  setup(warm);
+  edit(warm, initial);
+  const auto original = inspect(warm, tu, initial, ast::Builtin::unsigned_int);
+  const auto other = inspect(warm, sibling, initial, ast::Builtin::unsigned_int);
+  check(original && other && (*original)[0] != (*other)[0] && (*original)[1] != (*other)[1] &&
+        (*original)[2] != (*other)[2], "identical anonymous enum declarations are local to their translation units");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  const auto first_object = warm.get<pl::Tu>({tu}).object;
+  edit(warm, changed);
+  setup(cold);
+  edit(cold, changed);
+  check(original && inspect(warm, tu, changed, ast::Builtin::int_) == original &&
+        inspect(cold, tu, changed, ast::Builtin::int_) == original,
+        "a negative enumerator changes the compatible type and preserves the same identities as a cold build");
+  edit(warm, changed + "extern int color;\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.enums.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().text == "a C enumerator and another ordinary declaration use the same name" &&
+        bad.messages.front().where.ends_with("colors.h:3:12") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes[0].source && bad.messages.front().notes[0].source->first.line == 2 &&
+        bad.messages.front().notes[0].source->first.column == 8 && !warm.get<Probe>(tu) &&
+        !warm.get<pl::Tu>({tu}).object, "a conflict reports both sites and withdraws the enum and native object");
+  edit(warm, initial);
+  check(original && inspect(warm, tu, initial, ast::Builtin::unsigned_int) == original &&
+        warm.get<pl::Tu>({tu}).object == first_object, "repair restores the unsigned layout and symbol-free object");
+  const std::string mixed = "enum { a }; typedef int Row[2]; enum { b }; "
+                            "typedef struct { int field; } Key; enum { c };\n";
+  edit(warm, mixed);
+  const auto& declarations = warm.get<pl::TuFront>(tu);
+  check(!declarations.has_errors() && declarations.shapes.enums.size() == 3 && declarations.declared.size() == 10 &&
+        std::ranges::is_sorted(declarations.declared, {}, [&](const auto& declaration) {
+          return warm.byte_offset(tu, declaration.second);
+        }), "enum declarations interleave with array aliases and record members in source order");
+  check(other && inspect(warm, sibling, initial, ast::Builtin::unsigned_int) == other &&
+        warm.db().runs<pl::TuSema>(sibling) == runs, "an unrelated enum stays cached across header edits");
+}
+
 // N3096 §§6.7, 6.7.6 and 6.9.2. A change to a middle array
 // declarator shifts the following scalar without changing its identity.
 void resident_object_list() {
@@ -5323,6 +5428,9 @@ int main() {
   resident_object_list();
   array_conditional_profiles();
   source_order_of_definitions();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+      anonymous_enum_edits(*target, mode);
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");
 }

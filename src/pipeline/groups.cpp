@@ -640,12 +640,27 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   // Fields and layout belong to this revision, not the nominal entity.
   auto alias = analyzed->array_aliases.begin();
   auto record = analyzed->records.begin();
+  auto enumeration = analyzed->enums.begin();
+  const auto publish_enums_before = [&](std::uint32_t end) {
+    while (enumeration != analyzed->enums.end() && enumeration->enum_token < end) {
+      const auto entity = in.types.get<ast::TEnum>(enumeration->type).entity;
+      if (!declare_at(entity, enumeration->enum_token)) return false;
+      for (std::size_t index = 0; index < enumeration->sources.size(); ++index) {
+        const auto& member = enumeration->record.enumerators[index];
+        if (!declare_at(member.entity, enumeration->sources[index].token)) return false;
+      }
+      out.shapes.enums.push_back({entity, *enumeration->record.underlying});
+      ++enumeration;
+    }
+    return true;
+  };
   const auto publish_arrays_before = [&](std::uint32_t end) {
     while (alias != analyzed->array_aliases.end() && alias->first_token < end) {
+      if (!publish_enums_before(alias->first_token)) return false;
       if (!declare_at(alias->entity, alias->first_token)) return false;
       ++alias;
     }
-    return true;
+    return publish_enums_before(end);
   };
   const auto publish_types_before = [&](std::uint32_t end) {
     while (record != analyzed->records.end() && record->struct_token < end) {
