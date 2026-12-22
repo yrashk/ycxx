@@ -1858,7 +1858,7 @@ public:
           s_->diag(*mixed - begin_, Diag::annotation_mixed_list);
       }
       DeclAttributes* retained = (form & declaration_forms) ? declaration : nullptr;
-      if (closed && (retained || (std_attr && r_->tokens[begin + 2].kind == Tk::kw_using))) {
+      if (closed && (gnu || retained || (std_attr && r_->tokens[begin + 2].kind == Tk::kw_using))) {
         if (auto scoped = read_decl_attributes(retained, *r_, begin, index(), std_attr))
           s_->diag(*scoped - begin_, Diag::qualified_attribute_with_using_prefix);
       }
@@ -1913,8 +1913,8 @@ public:
   }
 
   // Return the first explicit namespace qualifier in an attribute-using list, if any.
-  static std::optional<u32> read_decl_attributes(DeclAttributes* retained, const pp::Region& region,
-                                                u32 begin, u32 end, bool scoped) {
+  std::optional<u32> read_decl_attributes(DeclAttributes* retained, const pp::Region& region,
+                                         u32 begin, u32 end, bool scoped) {
     using enum ast::GnuVisibility;
     enum class Scope : u8 { unscoped, gnu, clang, other };
     auto token = [&](u32 at) { return region.tokens[at].kind; };
@@ -2056,6 +2056,16 @@ public:
         closing.pop_back();
         break;
       case Tk::comma:
+        // GNU nonnull() selects all pointer parameters. A written
+        // separator requires an expression on each side (#4419).
+        // Leave nested argument clauses and other attributes alone.
+        if (!scoped && closing.size() == 1 && at >= entry + 2 &&
+            token(entry + 1) == Tk::l_paren && named(entry, "nonnull", "__nonnull__")) {
+          if (at == entry + 2 || token(at - 1) == Tk::comma)
+            s_->diag(at - begin_, Diag::expected_expression);
+          else if (at + 1 < limit && token(at + 1) == Tk::r_paren)
+            s_->diag(at + 1 - begin_, Diag::expected_expression);
+        }
         if (closing.empty()) {
           read(entry, at);
           entry = at + 1;
