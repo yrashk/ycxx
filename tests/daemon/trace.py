@@ -525,11 +525,48 @@ def main(ycxx):
         shutil.rmtree(scope, ignore_errors=True)
         shutil.rmtree(runtime, ignore_errors=True)
     source_configuration_trace(ycxx)
+    prototype_trace(ycxx)
     if failures:
         print(f'daemon.trace: {len(failures)} failed', file=sys.stderr)
         return 1
     print('daemon.trace: all passed')
     return 0
+
+
+def prototype_trace(ycxx):
+    """Compatible C parameter types retain each written bound in TuFront (#3509)."""
+    world = Env(ycxx)
+    try:
+        (world.scope / 'inspect.c').write_text('#include "bounds.h"\n')
+        flags = ['--trace-engine=json', '-std=c23', '-fsyntax-only', 'inspect.c']
+        prefix = 'int inspect(int count, const int values'
+        for suffix in ('[]', '[*]', '[count]', ' EXTENT'):
+            macro = suffix == ' EXTENT'
+            text = ('#define EXTENT [count]\n' if macro else '') + prefix + suffix + ');\n'
+            (world.scope / 'bounds.h').write_text(text)
+            written = '[count]' if macro else suffix
+            values = []
+            for env in (world.cold, world.daemon):
+                status, stdout, stderr = world.cxx(flags, world.scope, env)
+                assert status == 0 and not stdout, (suffix, status, stdout, stderr)
+                records = [json.loads(line) for line in stderr.splitlines()]
+                fronts = [r.get('value', '') for r in records if r.get('kind') == 'TuFront']
+                matches = [v for v in fronts if f'C prototype inspect {written} at ' in v]
+                assert matches, (suffix, fronts)
+                values.append(matches[-1])
+            cold, resident = values
+            assert cold == resident, (cold, resident)
+            assert ('bound at' in resident) == (written != '[]'), resident
+            assert ('refers to parameter at' in resident) == (written == '[count]'), resident
+            if macro:
+                assert 'bounds.h:2:41' in resident and 'bounds.h:2:17' in resident, resident
+                assert 'spelled at' in resident and 'bounds.h:1:17' in resident, resident
+            else:
+                assert 'bounds.h:1:40' in resident and f'bounds.h:1:{39 + len(suffix)}' in resident, resident
+                if written == '[count]':
+                    assert 'bounds.h:1:41' in resident and 'bounds.h:1:17' in resident, resident
+    finally:
+        world.close()
 
 
 def source_configuration_trace(ycxx):

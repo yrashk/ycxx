@@ -42,6 +42,17 @@ class SourceLocations {
       : cx_(cx), source_(source), file_(file), region_(region), items_(items) {}
 
   std::string at(pp::TokLoc loc);
+  // A logical identifier may span physical lines after phase 2. Use
+  // the same physical token end as diagnostics, including CRLF splices.
+  bool contains(pp::TokLoc token, std::uint32_t offset) {
+    if (offset < token.offset) return false;
+    auto* file = source_file(token.file);
+    if (!file) return false;
+    const auto span = file->range(token.offset, token.offset, true);
+    if (!span) return false;
+    const auto cursor = file->at(offset);
+    return std::tie(cursor.line, cursor.column) < std::tie(span->end.line, span->end.column);
+  }
   std::optional<DiagnosticSource> range(pp::TokLoc first, pp::TokLoc last, bool written);
   std::optional<DiagnosticSource> tokens(std::size_t first, std::size_t last);
   std::optional<DiagnosticSource> tokens(ast::Interners& in, engine::DiagnosticRange range, pp::TokLoc* origin = nullptr);

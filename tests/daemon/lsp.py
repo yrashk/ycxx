@@ -113,6 +113,16 @@ class Editor:
         return [(d['range']['start']['line'], d['range']['start']['character'], d['severity'], d['message'])
                 for d in m['params']['diagnostics']]
 
+    def definition(self, unit, line, character, what):
+        r = self.request('textDocument/definition', {'textDocument': {'uri': unit.as_uri()},
+                                                      'position': {'line': line, 'character': character}})
+        m = self.wait(lambda m: m.get('id') == r, what)
+        if m is None or 'error' in m:
+            fail(f'{what}: {m}')
+            return None
+        loc = m.get('result')
+        return None if loc is None else (loc['uri'], loc['range']['start']['line'], loc['range']['start']['character'])
+
     def finish(self, shutdown=True):
         """Ends the session; `ycxx lsp`'s exit status."""
         if shutdown:
@@ -222,6 +232,8 @@ def compile_commands(env):
         {'directory': str(d), 'file': str(mismatch),
          'arguments': ['cc', '-fcompat=spec', '-std=c23', '-include', 'src/m.c', '-c', 'src/mismatch.cpp']},
         {'directory': str(d), 'file': 'src/explicit.h', 'arguments': ['clang++', '-x', 'c++-header', 'src/explicit.h']},
+        {'directory': str(d), 'file': 'src/bounds.h',
+         'arguments': ['cc', '-x', 'c', '-std=c23', '-c', 'src/bounds.h']},
         {'directory': str(d), 'file': 'src/m.c', 'arguments': ['cc', '-std=c23', '-c', 'src/m.c']},
     ]))
     ed.change(a, a.read_text(), 2)
@@ -253,7 +265,23 @@ def compile_commands(env):
            'the listed C source diagnoses the nonconstant static initializer in the unsaved buffer')
     ed.change(c_source, c_source_text, 3)
     expect(ed.diagnostics(c_source, 3, 'm.c repaired'), [], 'repairing the listed C source clears its diagnostic')
-    for path in (header, c_source):
+    # N3220 6.2.1p4,7 and 6.7.7.3p4-5. Editing a bound changes its binding (#3509).
+    bounds = d / 'src' / 'bounds.h'
+    named = 'int inspect(int count, const int values[count]);\n'
+    bounds.write_text(named)
+    ed.open(bounds, named)
+    expect(ed.diagnostics(bounds, 1, 'named bound'), [], 'C prototype in a listed header')
+    expect(ed.definition(bounds, 0, named.rindex('count'), 'named bound'),
+           (bounds.as_uri(), 0, named.index('count')), 'F12 follows the earlier parameter')
+    ed.change(bounds, named.replace('[count]', '[*]'), 2)
+    expect(ed.diagnostics(bounds, 2, 'star bound'), [], 'C prototype with unspecified size')
+    expect(ed.definition(bounds, 0, named.rindex('count'), 'star bound'), None, 'F12 on * loses the old binding')
+    macro = named.replace('[count]', ' EXTENT')
+    ed.change(bounds, '#define EXTENT [count]\n' + macro, 3)
+    expect(ed.diagnostics(bounds, 3, 'macro bound'), [], 'C prototype with a macro suffix')
+    expect(ed.definition(bounds, 1, macro.index('EXTENT'), 'macro bound'),
+           (bounds.as_uri(), 1, macro.index('count')), 'F12 on the expansion follows the moved parameter')
+    for path in (header, c_source, bounds):
         ed.notify('textDocument/didClose', {'textDocument': {'uri': path.as_uri()}})
     # The database changes: Y's definition goes, and b.cpp is checked with the new line.
     db.write_text(json.dumps([{'directory': str(d), 'file': 'src/b.cpp', 'arguments': ['c++', '-c', 'src/b.cpp']}]))
@@ -274,14 +302,7 @@ def definitions(env):
     expect(ed.diagnostics(unit, 1, 'open'), [], 'a clean unit on open')
 
     def definition(line, character, what):
-        r = ed.request('textDocument/definition', {'textDocument': {'uri': unit.as_uri()},
-                                                    'position': {'line': line, 'character': character}})
-        m = ed.wait(lambda m: m.get('id') == r, what)
-        if m is None or 'error' in m:
-            fail(f'{what}: {m}')
-            return None
-        loc = m.get('result')
-        return None if loc is None else (loc['uri'], loc['range']['start']['line'], loc['range']['start']['character'])
+        return ed.definition(unit, line, character, what)
 
     # `return g() - 1;`: `g` is at character 20 of line 1; h.hpp declares it at 0:4.
     expect(definition(1, 20, 'F12 on g'), (header.as_uri(), 0, 4), 'a call of a function its header declares')
