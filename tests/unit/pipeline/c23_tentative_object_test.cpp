@@ -2121,6 +2121,111 @@ void record_layout_depth_limit(const ast::Target& target) {
         "the cold outer layout includes all 64 levels of the by-value chain");
 }
 
+// #3654, N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.
+// Adapt 16ae9c81a to compare warm and fresh observations on each header revision.
+void by_value_record_typedef_members(const ast::Target& target, ast::Compatibility mode) {
+  using RecordLayoutProbe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr auto file = "/c23-record-typedef-member/record-members.c";
+  constexpr auto header = "/c23-record-typedef-member/payload.h";
+  constexpr auto root =
+      "#include \"payload.h\"\n"
+      "struct Container {\n"
+      "  char Cell;\n"
+      "  const Cell left;\n"
+      "  Note note;\n"
+      "  Word word;\n"
+      "  char end;\n"
+      "};\n"
+      "struct Container { char Cell; struct Cell const left; Note note; Word word; char end; };\n";
+  const std::string aliases =
+      "typedef struct Cell Cell;\n"
+      "typedef struct { int bits; } Note;\n"
+      "typedef union { unsigned int raw; unsigned short code; } Word;\n";
+  const auto narrow = aliases + "struct Cell { char mark; int serial; };\n";
+  const auto wide = aliases + "struct Cell { char mark; long long serial; };\n";
+  const auto set_header = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto init = [&](pl::Session& session, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, file, root, "record-members.o", {}, std::move(config));
+    set_header(session, std::move(text));
+  };
+  pl::Session resident;
+  init(resident, narrow);
+  const auto& first = resident.get<pl::TuFront>(tu);
+  const auto& shapes = first.shapes.classes;
+  if (first.has_errors() || shapes.size() != 4 || shapes.back().fields.size() != 5) {
+    check(false, std::format("publish the three inner records and one compatible outer record on {}", target.triple));
+    return;
+  }
+  const auto inner = shapes[2].entity;
+  const auto outer = shapes[3].entity;
+  auto& in = resident.interners();
+  const auto& fields = shapes.back().fields;
+  const auto named = in.intern_type(ast::TClass{inner});
+  const auto note = in.intern_type(ast::TClass{shapes[0].entity});
+  const auto word = in.intern_type(ast::TClass{shapes[1].entity});
+  const auto original = resident.get<pl::Tu>({tu}).object;
+  const auto identities = [](pl::Session& session) {
+    std::vector<ast::Fp128> ids;
+    for (const auto& shape : session.get<pl::UnitShapes>(tu).classes)
+      ids.push_back(session.interners().entities.fp(shape.entity));
+    return ids;
+  };
+  const auto first_ids = identities(resident);
+  check(!shapes[0].union_ && shapes[1].union_ && !shapes[2].union_ && !shapes[3].union_ &&
+        in.types.is<ast::STypedef>(fields[1]) && in.canonical(fields[1]) == in.qualified(named, ast::Cv::const_) &&
+        in.types.is<ast::STypedef>(fields[2]) && in.canonical(fields[2]) == note &&
+        in.types.is<ast::STypedef>(fields[3]) && in.canonical(fields[3]) == word &&
+        resident.get<RecordLayoutProbe>(tu) == RecordLayoutProbe::Value{24, 4, 0, 4, 12, 16, 20} &&
+        original && original->symbols.empty(),
+        "retain nominal type, written typedef, CV and complete geometry for each alias field");
+
+  set_header(resident, wide);
+  pl::Session fresh;
+  init(fresh, wide);
+  const auto& changed = resident.get<pl::TuFront>(tu);
+  const auto geometry = resident.get<RecordLayoutProbe>(tu);
+  check(!changed.has_errors() && changed.shapes.classes.size() == 4 &&
+        changed.shapes.classes[2].entity == inner && changed.shapes.classes.back().entity == outer &&
+        identities(resident) == first_ids && identities(fresh) == first_ids &&
+        geometry == RecordLayoutProbe::Value{40, 8, 0, 8, 24, 28, 32} && fresh.get<RecordLayoutProbe>(tu) == geometry &&
+        resident.get<pl::Tu>({tu}).object == original && fresh.get<pl::Tu>({tu}).object == original,
+        "an inner header layout edit preserves both identities and agrees with the cold enclosing layout");
+
+  set_header(resident, aliases);
+  pl::Session failed;
+  init(failed, aliases);
+  for (auto* session : {&resident, &failed}) {
+    const auto& incomplete = session->get<pl::TuFront>(tu);
+    check(incomplete.has_errors() && incomplete.shapes.classes.empty() && incomplete.messages.size() == 1 &&
+          incomplete.messages.front().text == "C record member has incomplete type" &&
+          incomplete.messages.front().where.ends_with("record-members.c:4:9") &&
+          incomplete.messages.front().notes.size() == 1 && incomplete.messages.front().notes.front().source &&
+          incomplete.messages.front().notes.front().source->first.line == 1 &&
+          incomplete.messages.front().notes.front().source->first.column == 21 &&
+          !session->get<pl::Tu>({tu}).object,
+          "an incomplete alias reports the use and earlier typedef without stale shape or object");
+  }
+
+  pl::Session repaired;
+  init(repaired, narrow);
+  set_header(resident, narrow);
+  const auto& restored = resident.get<pl::TuFront>(tu);
+  check(!restored.has_errors() && restored.shapes.classes.size() == 4 && restored.shapes.classes[2].entity == inner &&
+        restored.shapes.classes.back().entity == outer &&
+        identities(resident) == first_ids && identities(repaired) == first_ids &&
+        repaired.get<RecordLayoutProbe>(tu) == resident.get<RecordLayoutProbe>(tu) &&
+        repaired.get<pl::Tu>({tu}).object == original &&
+        resident.get<RecordLayoutProbe>(tu) == RecordLayoutProbe::Value{24, 4, 0, 4, 12, 16, 20} &&
+        resident.get<pl::Tu>({tu}).object == original,
+        "restoring the header restores the original layout, identities and symbol-free object");
+}
+
 // N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3 (#3530). Adapt ef8cdc7a9
 // to two kinds of header changes: layout alone and nominal type alone.
 void nested_record_edits(const ast::Target& target) {
@@ -6375,6 +6480,7 @@ int main() {
       tagless_union_layout(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
+      by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
       direct_tag_parameter_edits(*target, mode);
       gnu_prototype_header_edits(*target, mode);

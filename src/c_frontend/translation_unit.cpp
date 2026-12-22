@@ -631,7 +631,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   // N3096 §§6.2.3, 6.7.2.1, 6.7.2.3. Tags are independent of
   // ordinary names. A tagless definition is anchored by its sole typedef.
-  struct CompleteTag {
+  struct CompleteRecord {
     std::size_t index;
     ast::Placed placement;
     u32 depth;
@@ -639,9 +639,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   struct FileTag {
     ast::EntityId entity;
     u32 first;
-    std::optional<CompleteTag> definition;
   };
   std::unordered_map<ast::NameId, FileTag> file_tags;
+  // Completion belongs to this revision and source position. Tags and
+  // typedefs name the same nominal entity, including after a forward.
+  std::unordered_map<ast::EntityId, CompleteRecord> completed;
   const auto record_entity = [&](ast::NameId name, bool tagged, bool is_union = false) {
     // A layout edit preserves a record's nominal identity. Changing
     // a tagless definition from struct to union changes that identity.
@@ -656,7 +658,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto bind_tag = [&](u32 token) -> FileTag& {
     const auto name = name_at(token);
     if (const auto prior = file_tags.find(name); prior != file_tags.end()) return prior->second;
-    return file_tags.emplace(name, FileTag{record_entity(name, true), token, std::nullopt}).first->second;
+    return file_tags.emplace(name, FileTag{record_entity(name, true), token}).first->second;
   };
   // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
   // an anchor. A tagless definition always introduces a distinct type,
@@ -685,7 +687,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
     const bool tagged = kind(keyword + 1) == identifier;
-    auto* binding = tagged ? &bind_tag(keyword + 1) : nullptr;
+    // Member declarations can insert more tags. Rehashing file_tags
+    // preserves pointers to its elements ([unord.req]).
+    const auto* binding = tagged ? &bind_tag(keyword + 1) : nullptr;
     pos = keyword + (tagged ? 3 : 2);
     if (!region.possibly_packed.empty() || region.has_clang_attribute_pragma)
       return failure(keyword, unsupported_record_layout);
@@ -698,11 +702,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       BuiltinSpecifiers specs;
       // N3096 §§6.2.3, 6.7.2.1, 6.7.8. Resolve an ordinary typedef
       // only until the type is known. The member can reuse that spelling.
-      while (specs.add(kind(pos), pos, LookupTypedef{lookup_typedef})) ++pos;
+      auto type_site = start;
+      while (specs.add(kind(pos), pos, LookupTypedef{lookup_typedef})) {
+        if (kind(pos) == identifier) type_site = pos;
+        ++pos;
+      }
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
       std::optional<ast::Placed> placement;
       std::optional<ImplicitTag> introduced_tag;
+      std::optional<ast::Loc> record_declaration;
       ast::QualType member_type;
       if (kind(pos) == kw_struct) {
         // N3096 §§6.7.2.1/3, 6.7.2.3. By-value fields need a complete
@@ -727,23 +736,37 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
           const auto prior = file_tags.find(name_at(tag_token));
           if (prior == file_tags.end()) return failure(keyword_at, incomplete_record_member);
-          if (!prior->second.definition)
-            return failure(keyword_at, incomplete_record_member, ast::Loc{source_item, prior->second.first});
-          // Union layout currently covers scalar and fixed-array fields.
-          if (is_union) return failure(keyword_at, unsupported_record_member);
-          const auto& complete = *prior->second.definition;
-          member_type = in.qualified(result.records[complete.index].type, specs.qualifiers());
-          // A fresh layout query can recurse through every by-value edge,
-          // even for a chain of one-byte records. Bound the longest path.
-          constexpr u32 max_record_depth = 64;
-          if (complete.depth >= max_record_depth) return failure(keyword_at, record_nesting_too_deep);
-          depth = std::max(depth, complete.depth + 1);
-          placement = complete.placement;
+          member_type = in.qualified(types.class_type(prior->second.entity), specs.qualifiers());
+          type_site = keyword_at;
+          record_declaration = ast::Loc{source_item, prior->second.first};
         }
       } else {
-        if (!*type || (!ast::builtin_of(in, **type) && !ast::is_pointer(in, **type)))
-          return failure(start, unsupported_record_member);
+        if (!*type) return failure(start, unsupported_record_member);
         member_type = **type;
+        if (types.is_class(member_type)) {
+          // §6.7.8/3. Keep the written synonym and CV in the field.
+          // Its ordinary declaration supplies the previous-site note.
+          if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+          const auto alias = typedefs.find(name_at(type_site));
+          if (alias == typedefs.end()) return failure(type_site, unsupported_record_member);
+          record_declaration = alias->second.at;
+          if (binding && types.class_of(member_type) == binding->entity)
+            return failure(type_site, incomplete_record_member, record_declaration);
+        } else if (!ast::builtin_of(in, member_type) && !ast::is_pointer(in, member_type)) {
+          return failure(start, unsupported_record_member);
+        }
+      }
+      if (record_declaration) {
+        const auto prior = completed.find(types.class_of(member_type));
+        if (prior == completed.end()) return failure(type_site, incomplete_record_member, record_declaration);
+        // Union layout currently covers scalar and fixed-array fields.
+        if (is_union) return failure(type_site, unsupported_record_member);
+        // Bound the longest by-value path, even for one-byte records.
+        constexpr u32 max_record_depth = 64;
+        const auto& complete = prior->second;
+        if (complete.depth >= max_record_depth) return failure(type_site, record_nesting_too_deep);
+        depth = std::max(depth, complete.depth + 1);
+        placement = complete.placement;
       }
       const auto declarator = pos;
       // N3096 §6.7.6.1. Share the pointer prefix with ordinary declarators
@@ -786,14 +809,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto name_token = tagged ? keyword + 1 : alias_token;
     if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
     ++pos;
-    const auto entity = tagged ? binding->entity : record_entity(name_at(name_token), false, is_union);
+    const auto entity = binding ? binding->entity : record_entity(name_at(name_token), false, is_union);
     const auto type = types.class_type(entity);
-    const bool repeated = tagged && binding->definition.has_value();
-    if (repeated) {
+    bool repeated = false;
+    if (const auto prior = completed.find(entity); tagged && prior != completed.end()) {
+      repeated = true;
       // C23 permits matching complete definitions in one scope (N3096
-      // §§6.2.7/1, 6.7.2.3/1,4). For builtin fields and complete fixed
-      // arrays, compatibility here is equality of canonical types.
-      const auto& first = result.records[binding->definition->index];
+      // §§6.2.7/1, 6.7.2.3/1,4). Compare canonical types even when
+      // one member spells a tag directly and the other uses a synonym.
+      const auto& first = result.records[prior->second.index];
       const auto matches = [&](const RecordMember& a, const RecordMember& b) {
         return a.name == b.name && in.same_type(a.type, b.type);
       };
@@ -816,16 +840,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     auto layout = ast::record_layout({}, placements, is_union, true, std::to_underlying(entity), nullptr, 0,
                                      ast::max_record_bytes(target, compatibility));
     if (layout.overflow) return failure(keyword, unsupported_record_layout);
-    if (tagged) binding->definition = CompleteTag{result.records.size(), std::move(layout.placed), depth};
     // The immutable entity key uses the canonical type. A spelling-only
     // edit changes the revision's field type but must not retain a stale alias.
     for (auto& member : members)
       member.entity = register_entity({.kind = sema::EntityKind::data_member, .name = member.name,
           .type = in.canonical(member.type), .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
     std::optional<u32> declaration;
-    if (!tagged) declaration = keyword;
+    if (!binding) declaration = keyword;
     else if (binding->first == name_token) declaration = name_token;
     result.records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union});
+    completed.emplace(entity, CompleteRecord{result.records.size() - 1, std::move(layout.placed), depth});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
