@@ -553,6 +553,8 @@ tests = [
   "tagless-union/spaces.accept.c",
   "typedef-chain/alias-after-function.reject.c",
   "typedef-chain/function-conflict.reject.c",
+  "value-members/duplicate.reject.c",
+  "value-members/spaces.accept.c",
 ]
 
 [[clauses]]
@@ -3075,6 +3077,7 @@ tests = [
   "typedef-chain/signed-result.run.c",
   "unnamed-params/changed.reject.c",
   "unnamed-params/duplicate.reject.c",
+  "value-members/duplicate.reject.c",
 ]
 
 [[clauses]]
@@ -3193,6 +3196,16 @@ tests = [
   "tagless-union/repeated-alias.reject.c",
   "tagless-union/spaces.accept.c",
   "tagless-union/zero.reject.c",
+  "value-members/completed.accept.c",
+  "value-members/duplicate.reject.c",
+  "value-members/incomplete.reject.c",
+  "value-members/named.accept.c",
+  "value-members/qualifier.reject.c",
+  "value-members/repeat.accept.c",
+  "value-members/self.reject.c",
+  "value-members/spaces.accept.c",
+  "value-members/tagless.accept.c",
+  "value-members/union.accept.c",
   "variably-modified/vm-record-member.reject.c",
 ]
 
@@ -3288,6 +3301,12 @@ tests = [
   "tagless-union/incomplete-field.reject.c",
   "tagless-union/kind.reject.c",
   "tagless-union/repeated-alias.reject.c",
+  "value-members/completed.accept.c",
+  "value-members/incomplete.reject.c",
+  "value-members/named.accept.c",
+  "value-members/qualifier.reject.c",
+  "value-members/repeat.accept.c",
+  "value-members/self.reject.c",
 ]
 
 [[clauses]]
@@ -3423,6 +3442,8 @@ tests = [
   "static-pointers/const.reject.c",
   "static-rows/constants.run.c",
   "static-rows/write.reject.c",
+  "value-members/qualifier.reject.c",
+  "value-members/repeat.accept.c",
 ]
 
 [[clauses]]
@@ -4287,6 +4308,16 @@ tests = [
   "typedef-chain/qualified-parameter.run.c",
   "typedef-chain/qualified-redeclaration.accept.c",
   "typedef-chain/signed-result.run.c",
+  "value-members/completed.accept.c",
+  "value-members/duplicate.reject.c",
+  "value-members/incomplete.reject.c",
+  "value-members/named.accept.c",
+  "value-members/qualifier.reject.c",
+  "value-members/repeat.accept.c",
+  "value-members/self.reject.c",
+  "value-members/spaces.accept.c",
+  "value-members/tagless.accept.c",
+  "value-members/union.accept.c",
   "variably-modified/typedef-bound-evaluation.run.c",
 ]
 

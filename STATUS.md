@@ -33,6 +33,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   Prior builtin typedefs can supply the field’s base type (#3526).
   A complete earlier structure tag can supply a field held by value
   (#3530). Clang compatibility for differing nested tags is pending (#4405).
+  A field held by value can use a typedef for a complete structure or
+  tagless union, preserving the field qualifiers (#3654).
   File-scope forward declarations preserve the tag through completion (#3535).
   Structure pointers can refer to the enclosing type or introduce a tag.
   Pointer fields also admit a fixed array bound (#3538, #3542).

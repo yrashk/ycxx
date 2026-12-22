@@ -6739,6 +6739,52 @@ void record_definitions() {
   reject("struct Item { int x; }; struct Box { struct Item value[2]; };", "[", unsupported_member_declarator);
   reject("struct A { int x; }; struct B { int x; }; struct Box { struct A x; }; struct Box { struct B x; };",
          "Box", incompatible_struct_definition, true);
+  // #3654. N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.
+  // A prior ordinary alias supplies the source of an incomplete type.
+  reject("typedef struct Item Element; struct Item { const Element self; };",
+         "Element self", incomplete_record_member, true, "Element;");
+  reject("typedef struct Tag Item; typedef Item Copy; struct Box { Copy value; }; struct Tag { int n; };",
+         "Copy value", incomplete_record_member, true, "Copy;");
+  reject("typedef struct { int n; } Item; struct Box { Item *value; };", "*value", unsupported_member_declarator);
+  reject("typedef struct { int n; } Item; struct Box { Item values[2]; };", "[", unsupported_member_declarator);
+  reject("typedef struct { int n; } Item; typedef union { Item value; } Box;", "Item value", unsupported_record_member);
+  reject("typedef struct Item { int n; } Alias; struct Box { const Alias member; }; "
+         "struct Box { struct Item member; };", "Box", incompatible_struct_definition, true);
+  reject("typedef struct { int n; } First; typedef struct { int n; } Second; "
+         "struct Box { First member; }; struct Box { Second member; };", "Box", incompatible_struct_definition, true);
+  {
+    constexpr std::string_view text =
+        "typedef struct Label { int size; } Payload; typedef const Payload ReadOnly; "
+        "struct Row { int ReadOnly; ReadOnly volatile cell; }; "
+        "struct Row { int ReadOnly; volatile const struct Label cell; };";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && !unit->records.empty() && unit->records.back().members.size() == 2, text);
+    if (unit && !unit->records.empty() && unit->records.back().members.size() == 2) {
+      const auto& cell = unit->records.back().members[1];
+      check(in.types.is<ast::STypedef>(cell.type) &&
+            in.canonical(cell.type) == in.qualified(unit->records.front().type, ast::Cv::const_volatile) &&
+            input.region.site(cell.name_token).offset == text.find("cell"),
+            "the member name leaves the outer typedef visible and the first spelling retains both qualifiers");
+    }
+  }
+  {
+    std::string chain = "typedef union { int value; char bytes[4]; } Alias1;\n";
+    for (unsigned i = 2; i <= 64; ++i)
+      chain += std::format("typedef struct {{ Alias{} child; }} Alias{};\n", i - 1, i);
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, chain, file);
+    check(input.diags.empty() && c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                                item, input.region, &arena),
+          "a union leaf and 63 enclosing record synonyms fit the by-value depth limit");
+    reject(chain + "struct Excess { const Alias64 field; };", "Alias64 field", record_nesting_too_deep);
+  }
   // #3530. Count the leaf in the longest by-value path, not the sum
   // of sibling depths, the last field's depth or the number of tags.
   {
