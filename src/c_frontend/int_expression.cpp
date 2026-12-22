@@ -75,6 +75,10 @@ std::optional<ast::u32> ordinary_string_end(const pp::Region& region, ast::u32 a
   return at;
 }
 
+bool record_pointer(const ast::Interners& in, ast::QualType type) {
+  return ast::is_pointer(in, type) && in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)));
+}
+
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
   if (!ast::is_pointer(in, type)) return false;
   do {
@@ -510,7 +514,14 @@ private:
         const bool null_only = pointer_param && !admitted_call_pointer(in_, param);
         if (!pointer_param && !admitted_integer_value(in_, param)) return fail(designator.token, unsupported_prototype);
         u32 arg_depth = 0;
+        // Permit an opaque parameter only as a whole argument of an
+        // int-returning call. A nested call has its own argument sites.
+        const auto outer_argument = forwarding_site_;
+        if (pointer_param && fn.ret == ast::builtin(in_, ast::Builtin::int_) && kind() == Tk::identifier &&
+            pos_ + 1 < end_ && (region_.tokens[pos_ + 1].kind == Tk::comma || region_.tokens[pos_ + 1].kind == Tk::r_paren))
+          forwarding_site_ = at;
         const auto arg = assignment(arg_depth);
+        forwarding_site_ = outer_argument;
         if (!arg) {
           const auto error = arg.error();
           if (error.call) return arg;
@@ -552,13 +563,17 @@ private:
           value = converted->node;
         } else if (pointer_param) {
           if (argument.constant_token) return fail(*argument.constant_token, nonzero_pointer_argument);
-          if (null_only) return fail(designator.token, unsupported_prototype);
+          const bool forwarding = record_pointer(in_, argument.type);
+          if (null_only && !forwarding) return fail(designator.token, unsupported_prototype);
           if (!ast::is_pointer(in_, argument.type)) return fail(at, pointer_argument_requires_address);
           const auto from = ast::pointee_of(in_, argument.type);
           const auto to = ast::pointee_of(in_, param);
           if (!matching_pointees(from, to)) return fail(at, incompatible_address_argument);
           if (!preserves_cv(from, to))
             return fail(at, discarded_pointer_qualifiers);
+          // Preserve nominal identity and pointee CV. Qualification
+          // additions and void pointer conversions are separate cases.
+          if (forwarding && argument.type != param) return fail(at, unsupported_argument);
           value = convert_pointer(argument, param);
         } else {
           if (!boolean_destination(param)) {
@@ -737,6 +752,16 @@ private:
           if (slot && *slot < calls_->locals.size()) {
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
+            // N3096 §§6.3.2.1/2, 6.5.2.2/2,6. The call performs
+            // ordinary lvalue conversion. Keep all other uses, even
+            // unevaluated indirection or indexing, outside this subset.
+            if (record_pointer(in_, type)) {
+              if (forwarding_site_ != pos_ || !(local.flags & sema::local_flag::parameter) ||
+                  !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_))
+                return failure(unsupported_identifier_operand);
+              ++pos_;
+              return int_local_designator(builder_, type, *slot);
+            }
             // Static initializers can inspect a local type but must
             // never decay an automatic array into an address constant.
             if (ast::is_array(in_, type) && (unevaluated_ || (resolve_ && local.decl != ast::NodeId::none)))
@@ -1580,6 +1605,7 @@ private:
   u32 frames_ = 0;
   u32 root_ = 0;
   std::optional<u32> address_name_;
+  std::optional<u32> forwarding_site_;
   std::optional<u32> discarded_root_;
   std::optional<VoidContext> void_context_;
 };

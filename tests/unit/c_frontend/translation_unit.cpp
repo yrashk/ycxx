@@ -10403,6 +10403,44 @@ int main() {
           "macro tag originates in the expansion and written pointer volatility stays on the parameter object");
   }
 
+  // #3656, N3096 §§6.3.2.1, 6.5.2.2 and 6.7.6.3. Adapt 97794d497
+  // and e4a4f12c3 to the shared expression parser's typed call arguments.
+  constexpr std::string_view pointer_forward_source =
+      "typedef const struct Beacon *Observe;\n"
+      "int inspect(int, Observe);\n"
+      "int relay(int value, Observe const input) { return inspect(value, input); }\n";
+  const auto pointer_forward_input = pp::preprocess(pointer_session, pointer_forward_source, "/c23-unit/pointer-relay.c");
+  const auto pointer_forward = analyze(pointer_forward_input.region, owner);
+  check(pointer_forward_input.diags.empty() && pointer_forward && pointer_forward->size() == 2 &&
+        pointer_forward->back().definition, "an incomplete record pointer can be forwarded through a typed C call");
+  if (pointer_forward && pointer_forward->size() == 2 && pointer_forward->back().definition) {
+    const auto& definition = *pointer_forward->back().definition;
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, definition));
+    const auto arguments = in.ast.children(call.args);
+    check(call.function == pointer_forward->front().declaration.entity && arguments.size() == 2,
+          "forward the int and the second-slot pointer to the original declaration");
+    if (arguments.size() == 2) {
+      const auto integer = in.ast.get<ast::ImplicitConversion>(arguments[0].id);
+      const auto integer_slot = in.ast.get<ast::LocalRef>(integer.operand.id);
+      check(integer.conversion == ast::ConversionKind::lvalue_to_rvalue && integer_slot.local == 0 &&
+            ast::builtin_of(in, integer.info.type) == ast::Builtin::int_, "forward the first int slot unchanged");
+      const auto read = in.ast.get<ast::ImplicitConversion>(arguments[1].id);
+      const auto slot = in.ast.get<ast::LocalRef>(read.operand.id);
+      check(read.conversion == ast::ConversionKind::lvalue_to_rvalue && slot.local == 1 &&
+            ast::cv_of(slot.info.type) == ast::Cv::const_ && ast::is_pointer(in, read.info.type) &&
+            read.info.type == ast::without_cv(slot.info.type) &&
+            ast::cv_of(ast::pointee_of(in, read.info.type)) == ast::Cv::const_,
+            "read the second pointer slot, dropping only its own const and preserving pointee const");
+    }
+  }
+  const auto direct_forward = pp::preprocess(pointer_session,
+      "struct Known; int take(struct Known *); int f(struct Known *v) { return take(v); }",
+      "/c23-unit/direct-forward.c");
+  const auto direct_relay = analyze(direct_forward.region, owner);
+  check(direct_forward.diags.empty() && direct_relay && direct_relay->size() == 2 &&
+        direct_relay->back().definition && direct_relay->back().declaration.type == direct_relay->front().declaration.type,
+        "the same direct tagged pointer passes through the first slot without a complete definition");
+
   // #3554, N3096 §§6.7.3 and 6.7.6.3. Adapt d53ed53ad for the C session.
   const auto restricted_input = pp::preprocess(pointer_session,
       "#define RESTRICT __restrict__\n"
@@ -10774,10 +10812,31 @@ int main() {
       "struct Known; int f(struct Known *v, int a[sizeof((*v)+1)]);", "sizeof", {}, [](auto error) {
         return error.problem == c23::PrototypeProblem::unsupported_array_bound;
       });
-  reject.operator()<c23::FunctionDeclarationError>(
-      "struct Known; int f(struct Known *v) { return 1; }", "f", {}, [](auto error) {
-        return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
-      });
+  const auto reject_forward = [&](std::string_view text, std::string_view site, auto expected) {
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/forward-error.c");
+    const auto result = analyze(input.region, owner);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(input.diags.empty() && error && has_return_problem(*error, expected) &&
+          result.error().at.item == item && input.region.site(result.error().at.offset).offset == text.rfind(site), text);
+  };
+  reject_forward("typedef struct First *FirstPtr; typedef struct Second *SecondPtr; "
+                 "int take(FirstPtr); int relay(SecondPtr slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::incompatible_address_argument);
+  reject_forward("typedef struct First *FirstPtr; int take(FirstPtr); "
+                 "int relay(FirstPtr volatile slot) { return take(slot); }",
+                 "FirstPtr", c23::IntReturnBodyProblem::unsupported_pointer_parameter);
+  reject_forward("struct S; int f(struct S *) { return 0; }",
+                 "struct S *", c23::IntReturnBodyProblem::unsupported_pointer_parameter);
+  reject_forward("struct S; int take(struct S *); int f(const struct S *slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  reject_forward("struct S; int take(const struct S *); int f(struct S *slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::unsupported_argument);
+  reject_forward("struct S; int take(void *); int f(struct S *slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::unsupported_argument);
+  reject_forward("struct S; int f(struct S *slot) { return *slot; }",
+                 "slot", c23::IntReturnBodyProblem::unsupported_indirection);
+  reject_forward("struct S; int f(struct S *slot) { return sizeof(slot + 1); }",
+                 "slot", c23::IntExpressionProblem::unsupported_identifier_operand);
   for (const std::string_view text : {
            "struct A; struct B; int use(struct A *); int use(struct B *);",
            "struct A; int use(struct A *); int use(const struct A *);"}) {
