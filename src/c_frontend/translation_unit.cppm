@@ -69,6 +69,7 @@ enum class TranslationUnitProblem {
   hosted_inline_main,
   unsupported_external_inline,
   unsupported_record_member,
+  function_member_type,
   incomplete_record_member,
   record_nesting_too_deep,
   unsupported_member_declarator,
@@ -274,6 +275,7 @@ struct FileScopeDeclarations {
   // written references. A callback typedef has no FileScopeFunction.
   std::vector<std::pair<ast::NameId, ParameterArray>> prototype_arrays;
   std::vector<PrototypeTypedefUse> record_parameter_typedefs;
+  std::vector<PrototypeTypedefUse> function_member_typedefs;
   std::vector<FileScopeIntObject> objects;
   // TU token and semantic node for each checked assertion declaration.
   std::vector<std::pair<ast::u32, ast::NodeId>> static_assertions;

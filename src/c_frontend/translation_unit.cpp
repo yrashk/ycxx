@@ -353,7 +353,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (found == typedefs.end()) return std::nullopt;
     return found->second.type;
   };
-  // A bare function type can supply a file-scope typedef synonym.
+  // Bare function types supply typedef synonyms and member pointees.
   // Other uses need their own declarator adjustment or expression checks.
   const auto lookup_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     const auto type = declared_typedef(token);
@@ -798,7 +798,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // only until the type is known. The member can reuse that spelling.
       auto type_site = start;
       bool explicit_signed = false;
-      while (specs.add(kind(pos), pos, LookupTypedef{lookup_typedef})) {
+      while (specs.add(kind(pos), pos, LookupTypedef{declared_typedef})) {
         if (kind(pos) == identifier) type_site = pos;
         if (kind(pos) == kw_signed) explicit_signed = true;
         ++pos;
@@ -809,6 +809,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       std::optional<ImplicitTag> introduced_tag;
       std::optional<ast::Loc> record_declaration;
       ast::QualType member_type;
+      bool allows_array = true;
       std::optional<u32> inline_record;
       if (const auto prior = conflicting_tag(pos)) return failure(pos + 1, conflicting_tag_kind, prior);
       if ((kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace) {
@@ -885,11 +886,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!integer) return failure(start, unsupported_record_member);
           placement = types.fixed_scalar_placement(*integer);
           if (!placement) return failure(start, unsupported_record_member);
+        } else if (ast::is_function(in, member_type)) {
+          // N3096 §§6.7.2.1/3, 6.7.6.1/1–2, 6.7.8/3. A function
+          // cannot be a field, but the ordinary star below can derive
+          // a pointer from the written synonym. Only the pointer has CV.
+          const auto declaration = typedefs.at(name_at(type_site)).at;
+          if (kind(pos) == identifier && kind(pos + 1) == semi)
+            return failure(pos, function_member_type, declaration);
+          if (is_union || kind(pos) != star || specs.qualifiers() != ast::Cv::none)
+            return failure(start, unsupported_record_member);
+          result.function_member_typedefs.push_back({type_site, declaration.offset});
+          allows_array = false;
         } else if (!ast::builtin_of(in, member_type) && !ast::is_pointer(in, member_type)) {
           return failure(start, unsupported_record_member);
         }
       }
-      bool allows_array = true;
       if (record_declaration) {
         const auto prior = completed.find(types.class_of(member_type));
         if (prior == completed.end()) return failure(type_site, incomplete_record_member, record_declaration);
@@ -918,6 +929,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!ast::is_pointer(in, field_type) &&
             !pointer_declarator(in, field_type, tokens, pos, RowPointers::reject, 1))
           return failure(declarator, unsupported_member_declarator);
+        if (restrict_qualifier(kind(pos)) && ast::is_function(in, member_type))
+          return failure(pos, restricted_function_pointer);
         if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
         if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
         const auto token = pos++;
@@ -2119,6 +2132,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_declaration_specifier: return "unsupported C declaration specifier";
       case unsupported_declarator: return "unsupported C declarator";
       case unsupported_record_member: return "expected a supported C record member type";
+      case function_member_type: return "C record member cannot have function type";
       case incomplete_record_member: return "C record member has incomplete type";
       case record_nesting_too_deep: return "C structure nesting by value exceeds 64 levels";
       case unsupported_unnamed_bit_field: return "unnamed C bit-fields are not supported";

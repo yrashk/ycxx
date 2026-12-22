@@ -647,6 +647,8 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   out.body_enumerators = std::move(analyzed->body_enumerators);
   for (const auto& [owner_name, array] : analyzed->prototype_arrays)
     out.prototype_arrays.push_back({owner_name, array.open, array.close, array.bound_token, array.bound_parameter});
+  for (const auto& reference : analyzed->function_member_typedefs)
+    out.function_member_typedefs.push_back({reference.use_token, reference.declaration_token});
   for (const auto& reference : analyzed->record_parameter_typedefs)
     out.record_parameter_typedefs.push_back({reference.use_token, reference.declaration_token});
   const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {

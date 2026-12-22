@@ -128,6 +128,7 @@ struct SemaResult {
   std::vector<BodyAt> bodies;
   std::vector<PrototypeArraySite> prototype_arrays;
   std::vector<PrototypeAttributeSite> prototype_attributes;
+  std::vector<SourceDeclarationReference> function_member_typedefs;
   std::vector<SourceDeclarationReference> record_parameter_typedefs;
   std::vector<SourceDeclarationReference> record_result_typedefs;
   std::vector<SourceDeclarationReference> enum_parameter_typedefs;
@@ -4288,17 +4289,18 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
                               diagnostics::display_diagnostic_text(name), diagnostics::display_diagnostic_text(spelling),
                               token_site(attribute.token)));
   }
-  const auto place_prototype_typedef = [&](const SourceDeclarationReference& reference, std::string_view role) {
+  const auto place_typedef = [&](const SourceDeclarationReference& reference, std::string_view role) {
     out.declaration_references.push_back(reference);
     if (full) return;
     const auto name = region.name(region.tokens[reference.use]);
-    full = !append(std::format("C prototype {} typedef {} at {} declared at {}\n",
+    full = !append(std::format("C {} typedef {} at {} declared at {}\n",
                               role, diagnostics::display_diagnostic_text(name), token_site(reference.use),
                               token_site(reference.declaration)));
   };
-  for (const auto& reference : sema.record_parameter_typedefs) place_prototype_typedef(reference, "record");
-  for (const auto& reference : sema.record_result_typedefs) place_prototype_typedef(reference, "result record");
-  for (const auto& reference : sema.enum_parameter_typedefs) place_prototype_typedef(reference, "enum");
+  for (const auto& reference : sema.function_member_typedefs) place_typedef(reference, "function member");
+  for (const auto& reference : sema.record_parameter_typedefs) place_typedef(reference, "prototype record");
+  for (const auto& reference : sema.record_result_typedefs) place_typedef(reference, "prototype result record");
+  for (const auto& reference : sema.enum_parameter_typedefs) place_typedef(reference, "prototype enum");
   if (!full && !sema.enum_prototype_types.empty()) {
     const auto& world = *universe().world_for(*unit_source.config.target);
     std::unordered_map<EntityId, std::size_t> indices;

@@ -7707,15 +7707,6 @@ void file_scope_function_type_typedefs() {
     reject_bound("typedef int Invalid(char[0]);", BoundProblem::invalid_array_bound, "0");
     reject_bound("typedef int Invalid(int n, char bytes[missing]);",
                  BoundProblem::unknown_array_bound_parameter, "missing");
-    for (const auto suffix : {"Handler *callback;", "Handler callback;"}) {
-      const auto text = std::format("typedef int Handler(void); struct Owner {{ {} }};", suffix);
-      const auto field = pp::preprocess(session, text, file);
-      const auto parsed = analyze(field.region);
-      const auto* problem = parsed ? nullptr : std::get_if<c23::TranslationUnitProblem>(&parsed.error().failure);
-      check(field.diags.empty() && problem && *problem == unsupported_record_member &&
-            field.region.site(parsed.error().at.offset).offset == text.rfind("Handler"), text);
-    }
-
     for (const std::string_view deferred : {
              "typedef int Handler(void) { return 0; }",
              "typedef int Handler(void); typedef Handler *Pointer;",
@@ -7725,6 +7716,95 @@ void file_scope_function_type_typedefs() {
          }) {
       const auto input = pp::preprocess(session, deferred, file);
       check(input.diags.empty() && !analyze(input.region), deferred);
+    }
+  }
+}
+
+// #3826, N3096 §§6.7.2.1/3, 6.7.6.1 and 6.7.8/3.
+// Adapt 611a47a6c and 9551bc2f7 to the shared record representation.
+void file_scope_function_pointer_members() {
+  using enum c23::TranslationUnitProblem;
+  constexpr ast::ItemId item{1};
+  constexpr auto file = "/c23-unit/function-pointer-members.c";
+  constexpr std::string_view source =
+      "typedef int Read(const char *, unsigned long);\n"
+      "typedef long Write(void *, char *, unsigned long);\n"
+      "typedef Read Reader;\n"
+      "struct Endpoints {\n"
+      "  Reader *const receive;\n"
+      "  Write *volatile transmit;\n"
+      "  Read *volatile const retry;\n"
+      "};\n";
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      ast::Interners in;
+      pp::Config config;
+      config.standard = lex::SourceStandard::c23;
+      config.compatibility = mode;
+      config.target = target;
+      pp::Session session(host, config);
+      std::pmr::monotonic_buffer_resource arena;
+      const auto analyze = [&](const pp::Region& region) {
+        return c23::analyze_translation_unit(in, *target, mode, ast::seed(file), item, region, &arena);
+      };
+      const auto input = pp::preprocess(session, source, file);
+      const auto parsed = analyze(input.region);
+      if (input.diags.empty() && parsed && parsed->records.size() == 1 && parsed->objects.empty() &&
+          parsed->functions.empty() && parsed->records.front().members.size() == 3 &&
+          parsed->function_member_typedefs.size() == 3) {
+        const auto& record = parsed->records.front();
+        const auto count = ast::builtin(in, ast::Builtin::unsigned_long);
+        const auto read = ast::function_type(in, ast::builtin(in, ast::Builtin::int_),
+            std::array{ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_)), count},
+            {.linkage = ast::LangLinkage::c});
+        const auto write = ast::function_type(in, ast::builtin(in, ast::Builtin::long_),
+            std::array{ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_)),
+                       ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_)), count},
+            {.linkage = ast::LangLinkage::c});
+        constexpr std::array names{"receive", "transmit", "retry"};
+        constexpr std::array qualifiers{ast::Cv::const_, ast::Cv::volatile_, ast::Cv::const_volatile};
+        for (std::size_t index = 0; index < names.size(); ++index) {
+          const auto& member = record.members[index];
+          const auto& use = parsed->function_member_typedefs[index];
+          constexpr std::array uses{"Reader *", "Write *", "Read *"};
+          constexpr std::array declarations{"Reader;", "Write(", "Read("};
+          check(input.region.site(use.use_token).offset == source.find(uses[index]) &&
+                input.region.site(use.declaration_token).offset == source.find(declarations[index]),
+                "each written pointee refers to its own typedef declaration");
+          check(in.names.spelling(member.name) == names[index] &&
+                input.region.site(member.name_token).offset == source.find(names[index]) &&
+                in.same_type(member.type, ast::with_cv(ast::pointer_to(in, index == 1 ? write : read), qualifiers[index])) &&
+                in.types.is<ast::TPointer>(member.type) &&
+                in.types.is<ast::STypedef>(in.types.get<ast::TPointer>(member.type).pointee),
+                "preserve the written typedef, member site and exact C function signature under pointer CV");
+        }
+        check(in.types.is<ast::TPointer>(record.members[0].type) &&
+              in.types.is<ast::TPointer>(record.members[2].type) &&
+              in.types.get<ast::TPointer>(record.members[0].type).pointee !=
+              in.types.get<ast::TPointer>(record.members[2].type).pointee,
+              "a typedef synonym has its own written identity and shares its canonical signature");
+      } else {
+        check(false, "a direct function alias derives ordinary pointer fields with separate CV");
+      }
+      const auto reject = [&](std::string_view text, std::string_view marker, c23::TranslationUnitProblem problem,
+                              bool prior = false) {
+        const auto tokens = pp::preprocess(session, text, file);
+        const auto bad = analyze(tokens.region);
+        const auto* issue = bad ? nullptr : std::get_if<c23::TranslationUnitProblem>(&bad.error().failure);
+        check(tokens.diags.empty() && issue && *issue == problem && bad.error().at.item == item &&
+              tokens.region.site(bad.error().at.offset).offset == text.rfind(marker) &&
+              (!prior || (bad.error().previous && bad.error().previous->item == item &&
+                          tokens.region.site(bad.error().previous->offset).offset == text.find("Callback"))), text);
+      };
+      reject("typedef int Callback(void); struct Table { Callback select; };", "select", function_member_type, true);
+      reject("typedef int Callback(void); struct Table { Callback *const restrict select; };",
+             "restrict", restricted_function_pointer);
+      reject("typedef int Callback(void); struct Table { Callback *select[2]; };", "[", unsupported_member_declarator);
+      reject("typedef int Callback(void); struct Table { Callback **select; };", "**", unsupported_member_declarator);
+      reject("typedef int Callback(void); union Table { Callback *select; };", "Callback", unsupported_record_member);
+      reject("typedef int Callback(void); struct Table { const Callback *select; };", "const", unsupported_record_member);
+      reject("typedef int Callback(void); struct Table { Callback (*select); };", "Callback", unsupported_record_member);
     }
   }
 }
@@ -11051,6 +11131,7 @@ int main() {
   computed_automatic_array_bounds();
   automatic_array_aliases();
   file_scope_function_type_typedefs();
+  file_scope_function_pointer_members();
   function_pointer_typedefs();
   pointer_array_typedefs();
   record_definitions();

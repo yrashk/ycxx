@@ -3633,6 +3633,88 @@ void record_pointer_alias_edits(const ast::Target& target, ast::Compatibility mo
   }
 }
 
+// #3826. N3096 §§6.7.2.1, 6.7.6.1 and 6.7.8. Equal pointer geometry
+// must not hide a changed function signature or a moved alias declaration.
+void function_member_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Layout = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr auto root = "/c23-hooks/consumer.c";
+  constexpr auto path = "/c23-hooks/signature.h";
+  const std::string source = "#include \"signature.h\"\nstruct Hooks {\n"
+      "  Hook *load;\n  Hook *const store;\n  Hook *volatile flush;\n  Hook *close;\n};\n";
+  const std::string initial = "typedef int Hook(int);\n";
+  const std::string synonym = "typedef int Base(int);\ntypedef Base Hook;\n";
+  const std::string changed = "\ntypedef long Hook(int);\n";
+  const auto setup = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, root, text, "consumer.o", {}, config);
+  };
+  using Ids = std::array<ast::Fp128, 5>;
+  const auto inspect = [&](pl::Session& session, const std::string& header, unsigned line,
+                           ast::Builtin result) -> std::optional<Ids> {
+    session.db().set<pp::FileContent>(pp::path_id(path), header);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (front.has_errors() || front.shapes.classes.size() != 1 || front.shapes.classes.front().fields.size() != 4 ||
+        front.declared.size() < 6 || !object || !object->symbols.empty() ||
+        std::ranges::any_of(object->sections, [](const auto& part) { return !part.relocs.empty(); }) ||
+        session.get<Layout>(tu) != Layout::Value{32, 8, 0, 8, 16, 24}) return std::nullopt;
+    auto& in = session.interners();
+    const auto signature = ast::function_type(in, ast::builtin(in, result),
+        std::array{ast::builtin(in, ast::Builtin::int_)}, {.linkage = ast::LangLinkage::c});
+    const auto pointer = ast::pointer_to(in, signature);
+    const auto& record = front.shapes.classes.front();
+    const auto trace = pl::TuFront::show(front);
+    const auto declaration = header.find("Hook");
+    const auto column = line == 1 ? declaration + 1 : declaration - header.rfind('\n', declaration);
+    constexpr std::array names{"load", "store", "flush", "close"};
+    constexpr std::array qualifiers{ast::Cv::none, ast::Cv::const_, ast::Cv::volatile_, ast::Cv::none};
+    Ids ids;
+    ids[0] = in.entities.fp(record.entity);
+    auto use = source.find("  Hook") + 2;
+    for (std::size_t index = 0; index < names.size(); ++index) {
+      const auto& field = front.declared[front.declared.size() - 4 + index];
+      const auto reference = session.get<pl::DefinitionAt>({tu, pp::path_id(root), static_cast<ast::u32>(use)});
+      if (!reference || reference->path != path || reference->offset != declaration ||
+          !trace.contains(std::format("C function member typedef Hook at {}:{}:3 declared at {}:{}:{}",
+                                      root, index + 3, path, line, column)) ||
+          session.byte_offset(tu, field.second) != source.find(names[index]) ||
+          in.canonical(record.fields[index]) != ast::with_cv(pointer, qualifiers[index])) return std::nullopt;
+      ids[index + 1] = in.entities.fp(field.first);
+      use = source.find("Hook", use + 4);
+    }
+    return ids;
+  };
+  pl::Session warm, cold;
+  setup(warm, source);
+  const auto first = inspect(warm, initial, 1, ast::Builtin::int_);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(first && inspect(warm, synonym, 2, ast::Builtin::int_) == first,
+        "introducing a synonym moves the four typedef destinations and preserves canonical field identities");
+  setup(cold, source);
+  const auto updated = inspect(warm, changed, 2, ast::Builtin::long_);
+  check(first && updated && updated->front() == first->front() && (*updated)[1] != (*first)[1] &&
+        updated == inspect(cold, changed, 2, ast::Builtin::long_) &&
+        warm.get<pl::Tu>({tu}).object == object && cold.get<pl::Tu>({tu}).object == object,
+        "a changed result type refreshes the field identity and agrees with cold layout and object bytes");
+  auto bare = source;
+  bare.erase(bare.find("*load"), 1);
+  setup(warm, bare);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().source &&
+        bad.messages.front().source->file == root && bad.messages.front().source->first.line == 3 &&
+        bad.messages.front().source->first.column == 8 && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->file == path &&
+        bad.messages.front().notes.front().source->first.line == 2 &&
+        bad.messages.front().notes.front().source->first.column == 14 && !warm.get<pl::Tu>({tu}).object,
+        "the bare function member cites the current header alias and suppresses output");
+  setup(warm, source);
+  check(first && inspect(warm, initial, 1, ast::Builtin::int_) == first && warm.get<pl::Tu>({tu}).object == object,
+        "restoring the star and header restores the original layout, navigation, identities and object");
+}
+
 // #3665. N3096 §§6.2.1, 6.2.7, 6.7.6.1 and 6.7.6.3.
 // Adapt fde7c999b to edit only the included declaration, then change
 // the nested signature while keeping the outer pointer geometry fixed.
@@ -7746,6 +7828,7 @@ int main() {
       named_int_bit_fields(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
+      function_member_edits(*target, mode);
       grouped_callback_edits(*target, mode);
       record_extent_edits(*target, mode, false);
       record_extent_edits(*target, mode, true);
