@@ -2283,7 +2283,6 @@ void grouped_object_declarators() {
 
   for (const auto& [source, reason] : std::array{
            std::pair{"int ((broken);", unsupported_declarator},
-           std::pair{"int (fn)(void);", unsupported_declarator},
            std::pair{"int ((array[2]));", unsupported_declarator},
            std::pair{"typedef int (Row[2]);", unsupported_typedef_declarator}}) {
     const auto bad = pp::preprocess(source, file);
@@ -2683,6 +2682,71 @@ void for_storage_declarations() {
         slots[2].type == ast::builtin(in, ast::Builtin::unsigned_short) &&
         slots[3].type == ast::builtin(in, ast::Builtin::long_),
         "the typedef changes both sizeof operands and the body declaration without leaking past the loop");
+}
+
+// #3663. N3096 §6.7.6/1,6. Adapt c6bdc7300 to the active
+// prototype parser, including grouped names after a record alias (#3662).
+void grouped_prototype_names(const ast::Target& target, ast::Compatibility mode) {
+  constexpr std::string_view grouped_source =
+      "struct Store;\n"
+      "typedef void *(*Memory)(void *context, void *block, unsigned long size);\n"
+      "extern struct Store *(open_store)(Memory obtain, void *context) __attribute__((nothrow));\n"
+      "extern struct Store *open_store(Memory acquire, void *context);\n"
+      "extern void (close_store)(struct Store *store);\n";
+  constexpr auto file = "/c23-unit/grouped-prototype.c";
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pp::Session session(host, config);
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, mode, ast::seed(file), ast::ItemId{1}, region, &arena);
+  };
+  const auto grouped_input = pp::preprocess(session, grouped_source, file);
+  const auto grouped = analyze(grouped_input.region);
+  check(grouped_input.diags.empty() && grouped && grouped->functions.size() == 3 && grouped->objects.empty(),
+        "admit one grouped C function identifier with an already-supported direct signature");
+  if (grouped && grouped->functions.size() == 3) {
+    const auto& open = grouped->functions[0];
+    const auto& plain = grouped->functions[1];
+    const auto& close = grouped->functions[2];
+    const auto& region = grouped_input.region;
+    const auto type = in.types.get<ast::TFunction>(open.declaration.type);
+    check(open.declaration.type == plain.declaration.type && open.declaration.entity == plain.declaration.entity &&
+          open.group.first.at == plain.group.first.at && open.gnu_nothrow_tokens.size() == 1 &&
+          open.declaration.linkage == ast::Linkage::external && open.end == plain.begin && plain.end == close.begin &&
+          !open.definition && !close.definition && type.linkage == ast::LangLinkage::c &&
+          region.site(open.group.first.at.offset).offset == grouped_source.find("open_store") &&
+          region.site(close.group.first.at.offset).offset == grouped_source.find("close_store") &&
+          region.tokens[open.end - 1].kind == lex::Tk::semi && region.tokens[close.end - 1].kind == lex::Tk::semi,
+          "publish the same C signature and identifier site as the ungrouped declaration");
+  }
+
+  constexpr std::string_view aliases =
+      "typedef struct Tag T; T *(give)(void); struct Tag *give(void);\n"
+      "int (value); int (fn)(void);\n"
+      "int (visit)(int (*cb)(void *), void *context);\n"
+      "typedef int (*Action)(void *); int visit(Action, void *);\n";
+  const auto input = pp::preprocess(session, aliases, file);
+  const auto unit = analyze(input.region);
+  if (!input.diags.empty() || !unit || unit->functions.size() != 5 || unit->objects.size() != 1) {
+    check(false, aliases);
+    return;
+  }
+  const auto& f = unit->functions;
+  check(f[0].return_record_typedef && f[1].return_struct_tag && f[0].declaration.type == f[1].declaration.type &&
+        f[0].group.identity == f[1].group.identity &&
+        input.region.site(f[0].group.first.at.offset).offset == aliases.find("give") &&
+        input.region.site(f[0].return_record_typedef->use_token).offset == aliases.find("T *"),
+        "a grouped name does not move the alias occurrence or change the raw-tag signature");
+  check(input.region.site(unit->objects.front().first_token).offset == aliases.find("value") &&
+        input.region.site(f[2].group.first.at.offset).offset == aliases.find("fn") &&
+        f[3].declaration.type == f[4].declaration.type && f[3].group.identity == f[4].group.identity &&
+        f[3].written_parameters.size() == 2 && f[3].written_parameters[0].callback,
+        "the prototype suffix distinguishes grouped functions from objects and preserves nested callbacks");
 }
 
 // #3662, N3096 §§6.2.1/7, 6.2.3, 6.7.6.1, 6.7.6.3/14 and 6.7.8/3.
@@ -9242,6 +9306,7 @@ int main() {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       tagged_pointer_results(*target, mode);
       alias_pointer_results(*target, mode);
+      grouped_prototype_names(*target, mode);
     }
   ast::Interners in;
   const auto& target = ast::x86_64_linux;
@@ -11524,6 +11589,29 @@ int main() {
       return error == c23::TranslationUnitProblem::conflicting_typedef_type;
     });
   }
+  // #3663. Parentheses are transparent only for a direct prototype.
+  constexpr std::string_view grouped_conflict = "int (choose)(int); int (choose)(unsigned);";
+  reject.operator()<c23::FunctionDeclarationError, true>(grouped_conflict, "choose", grouped_conflict.find("choose"),
+      [](auto error) { return error.problem == c23::FunctionDeclarationProblem::incompatible_type; }, 10);
+  constexpr std::string_view grouped_shadow = "typedef int Alias; int (Alias)(void);";
+  reject.operator()<c23::TranslationUnitProblem, true>(grouped_shadow, "Alias", grouped_shadow.find("Alias"),
+      [](auto problem) { return problem == c23::TranslationUnitProblem::ordinary_name_conflict; }, 6);
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int (f)(void) { return 1; }", "(", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_declarator;
+      }, 1);
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int (f)(void) __attribute__((nothrow)) { return 1; }", "(", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_declarator;
+      }, 1);
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int (*f)(void);", "(", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_declarator;
+      }, 1);
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int ((f))(void);", "(", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_declarator;
+      }, 1);
   // #3662. Only a single pointer to an already visible named struct alias.
   reject.operator()<c23::FunctionDeclarationError, true>(
       "typedef struct Tag T; T *give(void) { return nullptr; }", "give", {}, [](auto error) {
@@ -11539,8 +11627,7 @@ int main() {
       }, 7);
   for (const auto& [text, token] : std::array{
            std::pair{"typedef struct Tag T; T **give(void);", "*"},
-           std::pair{"typedef struct Tag T; T *const give(void);", "const"},
-           std::pair{"typedef struct Tag T; T *(give)(void);", "("}}) {
+           std::pair{"typedef struct Tag T; T *const give(void);", "const"}}) {
     reject.operator()<c23::TranslationUnitProblem, true>(text, token, {}, [](auto problem) {
       return problem == c23::TranslationUnitProblem::unsupported_declarator;
     }, 7);
