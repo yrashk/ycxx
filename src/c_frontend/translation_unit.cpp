@@ -657,8 +657,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   struct FileTag {
     ast::EntityId entity;
     u32 first;
+    std::optional<ast::QualType> fixed_base{};  // Present only for a fixed enum.
   };
   std::unordered_map<ast::NameId, FileTag> file_tags;
+  // N3096 §§6.2.3/1, 6.7.2.3/1–6. One namespace for all tag kinds.
+  // A mismatched use cannot introduce or complete a second type.
+  const auto conflicting_tag = [&](u32 keyword) -> std::optional<ast::Loc> {
+    const auto key = kind(keyword);
+    if ((key != kw_struct && key != kw_union && key != kw_enum) || kind(keyword + 1) != identifier)
+      return std::nullopt;
+    const auto prior = file_tags.find(name_at(keyword + 1));
+    if (prior == file_tags.end() || key == (prior->second.fixed_base ? kw_enum : kw_struct)) return std::nullopt;
+    return ast::Loc{source_item, prior->second.first};
+  };
   // Completion belongs to this revision and source position. Tags and
   // typedefs name the same nominal entity, including after a forward.
   std::unordered_map<ast::EntityId, CompleteRecord> completed;
@@ -738,6 +749,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       std::optional<ast::Loc> record_declaration;
       ast::QualType member_type;
       std::optional<u32> inline_record;
+      if (const auto prior = conflicting_tag(pos)) return failure(pos + 1, conflicting_tag_kind, prior);
       if ((kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace) {
         // N3096 §§6.7.2.1/2–3,15, 6.7.2.3/9. A named field owns a
         // distinct tagless type. Look ahead once for the enclosing alias
@@ -924,7 +936,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
     const auto tag = file_tags.find(name_at(token));
-    if (tag == file_tags.end()) return std::nullopt;
+    if (tag == file_tags.end() || tag->second.fixed_base) return std::nullopt;
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
   const auto parse_prototype = [&](ast::QualType return_type) -> std::expected<DirectPrototype, TranslationUnitError> {
@@ -1005,6 +1017,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                             LookupPrototypeStruct{prototype_struct});
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
+        if (error->problem == PrototypeProblem::unknown_parameter_struct_tag ||
+            error->problem == PrototypeProblem::unsupported_parameter_type) {
+          // A failed struct lookup points at the identifier. Other
+          // unsupported tag specifiers still point at their keyword.
+          const auto keyword = error->problem == PrototypeProblem::unknown_parameter_struct_tag
+              ? error->token - 1 : error->token;
+          if (const auto prior = conflicting_tag(keyword)) return failure(keyword + 1, conflicting_tag_kind, prior);
+        }
         if (error->problem == PrototypeProblem::array_bound_too_large)
           return failure(error->token, object_array_bound_too_large);
         const auto previous = error->prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
@@ -1251,6 +1271,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
   while (kind(pos) != eof) {
     const u32 begin = pos;
+    const auto record_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;
+    if (const auto prior = conflicting_tag(record_keyword))
+      return failure(record_keyword + 1, conflicting_tag_kind, prior);
     if (kind(pos) == kw_struct && kind(pos + 1) == identifier && kind(pos + 2) == semi) {
       const auto& tag = bind_tag(pos + 1);
       if (tag.first == pos + 1)
@@ -1258,13 +1281,46 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       pos += 3;
       continue;
     }
-    const auto record_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;
     const auto key = kind(record_keyword);
     const bool tagless = record_keyword != pos && (key == kw_struct || key == kw_union) &&
                          kind(record_keyword + 1) == l_brace;
     if (tagless || (key == kw_struct && kind(record_keyword + 1) == identifier && kind(record_keyword + 2) == l_brace)) {
       if (const auto record = record_definition(pos, record_keyword, result.records, std::nullopt); !record)
         return std::unexpected(record.error());
+      continue;
+    }
+    if (kind(pos) == kw_enum && kind(pos + 1) == identifier && kind(pos + 2) == colon) {
+      const auto tag_token = pos + 1;
+      const auto tag = name_at(tag_token);
+      pos += 3;
+      const auto base = pos;
+      BuiltinSpecifiers specifiers;
+      while (specifiers.add(kind(pos), pos)) ++pos;
+      const auto written = specifiers.resolve(in);
+      if (!written) return failure(written.error().token, written.error());
+      if (kind(pos) == kw_enum || kind(pos) == kw__BitInt) return failure(pos, invalid_fixed_enum_base);
+      if (!*written) return failure(base, unsupported_fixed_enum_base);
+      const auto builtin = ast::builtin_of(in, **written);
+      if (!builtin || !ast::is_integral(*builtin)) return failure(base, invalid_fixed_enum_base);
+      if (kind(pos) != semi) return failure(pos, unsupported_fixed_enum_declarator);
+      ++pos;
+
+      // N3096 §§6.7.2.2/5–7,15, 6.7.2.3/6. The unqualified base
+      // completes the layout without supplying an enumerator list.
+      // Only the tag and TU identify the type across layout edits.
+      const auto underlying = types.builtin(*builtin);
+      if (const auto earlier = file_tags.find(tag); earlier != file_tags.end()) {
+        if (earlier->second.fixed_base != underlying)
+          return failure(tag_token, incompatible_fixed_enum_base, ast::Loc{source_item, earlier->second.first});
+        continue;
+      }
+      const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.enum_tag"), owner), in.names.fp(tag));
+      const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = tag,
+          .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
+      file_tags.emplace(tag, FileTag{entity, tag_token, underlying});
+      result.enums.push_back({.type = types.enum_type(entity), .enum_token = begin,
+                              .record = {.fixed = true, .underlying = underlying, .promotion = {}, .enumerators = {}},
+                              .sources = {}, .tag_token = tag_token});
       continue;
     }
     if (kind(pos) == kw_enum && kind(pos + 1) == l_brace) {
@@ -1373,6 +1429,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
         ++pos;
         if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
+      } else if (const auto prior = conflicting_tag(pos)) {
+        return failure(pos + 1, conflicting_tag_kind, prior);
       } else if (token == kw_struct && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_constexpr ||
@@ -1765,6 +1823,11 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_member_declarator: return "expected one named C record member followed by ';'";
       case duplicate_member: return "duplicate C record member name";
       case unsupported_record_layout: return "unsupported C record layout";
+      case conflicting_tag_kind: return "a C tag is used with a different tag kind";
+      case unsupported_fixed_enum_base: return "unsupported C fixed enum underlying type specifier";
+      case invalid_fixed_enum_base: return "C fixed enum underlying type must be an integer type other than an enum or _BitInt";
+      case incompatible_fixed_enum_base: return "incompatible underlying type in a C fixed enum redeclaration";
+      case unsupported_fixed_enum_declarator: return "only standalone C fixed enum declarations are supported";
       case unsupported_enum_target: return "the C anonymous enum layout is unsupported for this target";
       case expected_enumerator: return "expected a C enumerator name";
       case enumerator_name_conflict: return "a C enumerator and another ordinary declaration use the same name";

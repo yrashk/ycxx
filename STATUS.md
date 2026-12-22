@@ -22,6 +22,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   parameter. Indirect calls remain separate (#3590).
 - Standalone anonymous C enums admit literal values and implicit successors
   that fit in `int` (#3582). Using the enumerators in expressions is separate.
+  Named file-scope enum declarations with a fixed builtin integer base
+  support compatible repeats and use the shared enum layout (#3633,
+  #4064). Fixed-base definitions remain pending (#3838).
 - A file-scope C typedef for an unnamed structure can include fixed arrays
   of builtin scalars (#3507). Member array bounds can use integer
   arithmetic and `sizeof` on builtin integer types (#3770).

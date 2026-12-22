@@ -70,6 +70,29 @@ struct PublishedRecordAliasProbe {
   }
 };
 
+// #3633. Query the ordinary enum shape even without an enumerator list.
+struct FixedEnumLayoutProbe {
+  using Key = pl::TuId;
+  using Value = std::vector<std::uint64_t>;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
+    const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
+    if (shapes.enums.size() != 1 || shapes.enums.front().layout_uncertain) co_return Value{};
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    const auto& shape = shapes.enums.front();
+    auto& world = *pl::universe().world_for(*source.config.target);
+    const auto* entity = world.entities.find(shape.entity);
+    if (!entity || entity->kind != ycxx::sema::EntityKind::enum_ || entity->lang != ast::LangLinkage::c ||
+        entity->linkage != ast::Linkage::none || world.ins.names.spelling(entity->name) != "Reading")
+      co_return Value{};
+    const auto type = world.ins.intern_type(ast::TEnum{shape.entity});
+    if (world.ins.same_type(type, shape.underlying)) co_return Value{};
+    pl::QueryLayout layout(cx, shapes, index, *source.config.target, source.config.compatibility);
+    const auto size = layout.type(type);
+    co_return Value{size.size, size.align};
+  }
+};
+
 // #3582. Read the entity table inside the active universe (811efcdbd).
 struct PublishedEnumProbe {
   using Key = pl::TuId;
@@ -6500,6 +6523,147 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, Stri
         "C++ accepts the same initializer with room for its terminator");
 }
 
+// N3096 §§6.7.2.1–3 (#3633, #4064). Adapt 65c9a2c5b and 02cf846d6
+// to the current source input and anonymous enum declaration subset.
+void enum_source(pl::Session& session, pl::TuId id, const std::string& text, const ast::Target& target,
+                 ast::Compatibility mode) {
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  session.set_source(id, id == tu ? "tags.c" : "other.c", text, id == tu ? "tags.o" : "other.o", {}, config);
+}
+
+void fixed_enum_shapes(const ast::Target& target, ast::Compatibility mode) {
+  using FixedEnumLayoutProbe = c23_tentative_object_test::FixedEnumLayoutProbe;
+  constexpr pl::TuId unit{0};
+  constexpr pl::TuId other_unit{1};
+  const std::string initial = "enum Reading : unsigned short;\nenum Reading : const short unsigned int;\n";
+  const std::string edited = "\nenum Reading : unsigned int;\nenum Reading : int unsigned;\n";
+  pl::Session warm;
+  enum_source(warm, unit, initial, target, mode);
+  const auto& first = warm.get<pl::TuFront>(unit);
+  if (first.has_errors() || first.shapes.enums.size() != 1 || first.declared.size() != 1) {
+    check(false, std::format("opaque enum publishes only its initial tag and shape on {}", target.triple));
+    return;
+  }
+  const auto identity = first.shapes.enums.front().entity;
+  const auto object = warm.get<pl::Tu>({unit}).object;
+  check(first.declared.front().first == identity &&
+        warm.byte_offset(unit, first.declared.front().second) == initial.find("Reading") &&
+        warm.get<FixedEnumLayoutProbe>(unit) == std::vector<std::uint64_t>{2, 2} && object && object->symbols.empty(),
+        "the opaque short enum has shared 2/2 layout and no native symbol");
+
+  enum_source(warm, other_unit, initial, target, mode);
+  const auto& other = warm.get<pl::TuFront>(other_unit);
+  check(!other.has_errors() && other.shapes.enums.size() == 1 && other.shapes.enums.front().entity != identity,
+        "a matching tag spelling in another TU has a separate nominal identity");
+
+  enum_source(warm, unit, edited, target, mode);
+  const auto& updated = warm.get<pl::TuFront>(unit);
+  pl::Session cold;
+  enum_source(cold, unit, edited, target, mode);
+  const auto layout = warm.get<FixedEnumLayoutProbe>(unit);
+  check(!updated.has_errors() && updated.shapes.enums.size() == 1 && updated.shapes.enums.front().entity == identity &&
+        updated.declared.size() == 1 && warm.byte_offset(unit, updated.declared.front().second) == edited.find("Reading") &&
+        layout == std::vector<std::uint64_t>{4, 4} && layout == cold.get<FixedEnumLayoutProbe>(unit),
+        "an edit moves the source tag and changes layout to 4/4 while retaining nominal identity and matching cold layout");
+
+  for (const auto& [base, width] : std::array{std::pair{"unsigned char", 1u}, std::pair{"long long", 8u}}) {
+    const auto text = std::format("enum Reading : {};\n", base);
+    enum_source(warm, unit, text, target, mode);
+    pl::Session fresh;
+    enum_source(fresh, unit, text, target, mode);
+    const auto& resized = warm.get<pl::TuFront>(unit);
+    const auto dimensions = warm.get<FixedEnumLayoutProbe>(unit);
+    check(!resized.has_errors() && resized.shapes.enums.size() == 1 && resized.shapes.enums.front().entity == identity &&
+          dimensions == std::vector<std::uint64_t>{width, width} && dimensions == fresh.get<FixedEnumLayoutProbe>(unit),
+          std::format("a {} base edit preserves the tag and matches cold layout on {}", base, target.triple));
+  }
+
+  enum_source(warm, unit, initial + "enum Reading : unsigned int;\n", target, mode);
+  const auto& conflict = warm.get<pl::TuFront>(unit);
+  check(conflict.has_errors() && conflict.shapes.enums.empty() && conflict.messages.size() == 1 &&
+        conflict.messages.front().text == "incompatible underlying type in a C fixed enum redeclaration" &&
+        conflict.messages.front().source && conflict.messages.front().source->first.line == 3 &&
+        conflict.messages.front().notes.size() == 1 && conflict.messages.front().notes.front().source &&
+        conflict.messages.front().notes.front().source->first.line == 1 && !warm.get<pl::Tu>({unit}).object,
+        "an incompatible repeat names the first declaration and publishes no partial shape or object");
+
+  enum_source(warm, unit, initial, target, mode);
+  const auto& restored = warm.get<pl::TuFront>(unit);
+  check(!restored.has_errors() && restored.shapes.enums.size() == 1 && restored.shapes.enums.front().entity == identity &&
+        warm.get<FixedEnumLayoutProbe>(unit) == std::vector<std::uint64_t>{2, 2} && warm.get<pl::Tu>({unit}).object == object,
+        "restoring the compatible repeats recovers layout, identity and the original symbol-free object");
+}
+
+void tag_type_identity(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId unit{0};
+  const std::string forward =
+      "struct Reading;\n"
+      "enum State : unsigned short;\n";
+  const auto complete = forward +
+      "struct References { const struct Reading *reading; };\n"
+      "struct Reading { int value; };\n"
+      "struct Other { int value; };\n"
+      "enum State : unsigned short;\n"
+      "enum Spare : unsigned short;\n"
+      "enum { Reading = -1, Found };\n"
+      "typedef struct {\n"
+      "  struct { struct Reading first; struct Other second; } payload;\n"
+      "} Envelope;\n";
+  pl::Session session;
+  enum_source(session, unit, forward, target, mode);
+  const auto& pending = session.get<pl::TuFront>(unit);
+  if (pending.has_errors() || pending.declared.size() != 2 ||
+      !pending.shapes.classes.empty() || pending.shapes.enums.size() != 1) {
+    check(false, "the forward declarations publish distinct record and opaque enum tags before completion");
+    return;
+  }
+  const auto reading = pending.declared[0].first;
+  const auto state = pending.declared[1].first;
+  check(reading != state && pending.shapes.enums.front().entity == state,
+        "the opaque enum shape belongs to its declared tag");
+
+  enum_source(session, unit, complete, target, mode);
+  const auto& front = session.get<pl::TuFront>(unit);
+  const auto& classes = front.shapes.classes;
+  const auto& enums = front.shapes.enums;
+  if (front.has_errors() || front.declared.size() < 2 || classes.size() != 5 || enums.size() != 3) {
+    check(false, "publish the completed records, nested record and all three enum shapes");
+    return;
+  }
+  check(front.declared[0].first == reading && front.declared[1].first == state &&
+        classes[1].entity == reading && enums[0].entity == state &&
+        session.byte_offset(unit, front.declared[0].second) == forward.find("Reading") &&
+        session.byte_offset(unit, front.declared[1].second) == forward.find("State"),
+        "completion and repetition preserve the original identities and source anchors");
+
+  auto& in = session.interners();
+  const auto reading_type = in.intern_type(ast::TClass{reading});
+  const auto other_type = in.intern_type(ast::TClass{classes[2].entity});
+  const auto payload_type = in.intern_type(ast::TClass{classes[3].entity});
+  const auto state_type = in.intern_type(ast::TEnum{state});
+  const auto spare_type = in.intern_type(ast::TEnum{enums[1].entity});
+  const auto status_type = in.intern_type(ast::TEnum{enums[2].entity});
+  const auto base = ast::builtin(in, ast::Builtin::unsigned_short);
+  const auto signed_int = ast::builtin(in, ast::Builtin::int_);
+  check(!in.same_type(reading_type, other_type) && classes[1].fields == classes[2].fields &&
+        !in.same_type(state_type, spare_type) && enums[0].underlying == base && enums[1].underlying == base &&
+        !in.same_type(status_type, state_type) && !in.same_type(status_type, spare_type) &&
+        !in.same_type(status_type, signed_int) && enums[2].underlying == signed_int,
+        "equal layouts and compatible integer types preserve separate nominal identities");
+  const auto& references = classes[0].fields;
+  check(references.size() == 1 && in.types.is<ast::TPointer>(references[0]) &&
+        in.types.get<ast::TPointer>(references[0]).pointee == in.qualified(reading_type, ast::Cv::const_),
+        "a qualified pointer written before completion points to the completed record");
+  const auto& payload = classes[3].fields;
+  check(payload.size() == 2 && in.canonical(payload[0]) == reading_type &&
+        in.canonical(payload[1]) == other_type &&
+        classes[3].entity != classes[4].entity && classes[4].fields == std::vector{payload_type},
+        "the enclosing record refers to the republished child with both distinct field types");
+}
+
 // N3096 §§6.2.1/7, 6.7.2.2 and 6.7.2.3 (#3582). The nominal enum
 // and enumerators survive edits to the compatible type in their header.
 void anonymous_enum_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -6821,6 +6985,12 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
       anonymous_enum_edits(*target, mode);
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin,
+                            &ast::wasm32_unknown, &ast::wasm64_unknown, &ast::wasm32_wasip1, &ast::wasm64_wasip1})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      fixed_enum_shapes(*target, mode);
+      tag_type_identity(*target, mode);
+    }
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");
 }
