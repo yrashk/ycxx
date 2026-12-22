@@ -5448,3 +5448,17 @@ gcc_observed = "GCC 16.2.0 Linux x86-64/AArch64 accepts a representable negative
 clang_observed = "Clang 23.1.6 Linux x86-64/AArch64 and arm64 Darwin agrees in the same strict C23 controls."
 limits = "Only declaration and shared layout of named struct fields with direct plain, signed or unsigned int and one positive in-range integer literal width are covered on the three native targets. Unnamed fields, union bit-fields, other bases, general constant expressions, member operations, by-value ABI and Wasm layout are pending."
 evidence = ["tests/unit/pipeline/c23_tentative_object_test.cpp"]
+
+[[divergence]]
+id = "c23-record-value-prototype-return-cv"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §§6.7.6.3/4,14 and N3220 §§6.7.7.4/4,14 (#3818)"
+probe = "Compare declarations of one C function whose same nominal record result alternates between unqualified and const. Repeat with const inside a written typedef."
+spec = "Apply the existing prototype result normalization to both explicit and typedef-hidden qualifiers."
+gcc = "Drop the top-level result qualification and accept both same-record redeclarations."
+clang = "Retain the top-level result qualification and diagnose the later incompatible declaration with its prior site."
+gcc_observed = "Pinned GCC 16.2.0 accepts both strict C23 redeclaration pairs on x86-64 Linux."
+clang_observed = "Pinned Clang 23.1.6 rejects both strict C23 pairs on x86-64 Linux, AArch64 Linux and arm64 Darwin."
+limits = "Direct nondefining prototypes using an ordinary record typedef. Record calls, definitions and ABI are tracked under #3420 and #3424."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp", "https://github.com/yrashk/ycxx/issues/3818#issuecomment-7650249591"]

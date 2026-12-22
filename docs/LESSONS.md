@@ -5351,3 +5351,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   contain both a record typedef use and an earlier array-bound parameter reference. Navigate
   only when all references at that physical point agree on one declaration. Place trace and
   editor targets against the current header snapshot (#3509, #3652).
+
+- **A C record result declaration can precede its completion.** Keep the
+  written result typedef linked to its declaration and reuse the existing
+  nominal type and prototype compatibility policy. Test the same group
+  before and after a header completes the record and check that the
+  declaration emits no symbol. [#3818](https://github.com/yrashk/ycxx/issues/3818)

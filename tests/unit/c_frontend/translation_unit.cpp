@@ -2900,6 +2900,85 @@ void grouped_prototype_names(const ast::Target& target, ast::Compatibility mode)
         "the prototype suffix distinguishes grouped functions from objects and preserves nested callbacks");
 }
 
+// #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. Adapt cdcb695cc to
+// the current record definitions and supported GNU attribute set.
+void file_scope_record_value_prototypes(const ast::Target& target) {
+  constexpr auto file = "/c23-unit/record-result.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "struct Ledger; typedef struct Ledger Initial;\n"
+      "#define RESULT_ALIAS Initial\n"
+      "extern RESULT_ALIAS describe(int key) __attribute__((__nothrow__));\n"
+      "struct Ledger { int code; long count; };\n"
+      "typedef Initial Completed; extern Completed describe(int key);\n";
+  constexpr std::array qualified{
+      "typedef struct { int code; } Entry; const Entry sample(void); Entry sample(void);",
+      "typedef struct { int code; } Entry; typedef const Entry Frozen; Frozen sample(void); Entry sample(void);"};
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    pp::Session session(host, config);
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, file);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 2 && parsed->objects.empty(),
+          "accept a direct record result before completion and its compatible redeclaration");
+    if (parsed && parsed->functions.size() == 2) {
+      const auto& first = parsed->functions.front();
+      const auto& second = parsed->functions.back();
+      const auto fn = in.types.get<ast::TFunction>(in.canonical(first.declaration.type));
+      const auto complete = std::ranges::find_if(parsed->records, [](const auto& record) { return !record.members.empty(); });
+      check(first.declaration.entity == second.declaration.entity && first.declaration.type == second.declaration.type &&
+            fn.linkage == ast::LangLinkage::c && in.types.is<ast::TClass>(fn.ret) && complete != parsed->records.end() &&
+            fn.ret == complete->type &&
+            in.types.is<ast::STypedef>(first.written_return_type) && in.types.is<ast::STypedef>(second.written_return_type) &&
+            first.written_return_type != second.written_return_type && !first.definition && !second.definition &&
+            first.gnu_nothrow_tokens.size() == 1 && second.gnu_nothrow_tokens.empty(),
+            "share one nominal C signature while retaining the two written aliases and the written GNU nothrow attribute");
+      check(first.return_record_typedef && second.return_record_typedef &&
+            input.region.site(first.return_record_typedef->use_token).offset == source.rfind("RESULT_ALIAS") &&
+            input.region.locs[first.return_record_typedef->use_token].offset == source.find("Initial", source.find("#define")) &&
+            input.region.site(first.return_record_typedef->declaration_token).offset == source.find("Initial") &&
+            input.region.site(second.return_record_typedef->use_token).offset == source.rfind("Completed") &&
+            input.region.site(second.return_record_typedef->declaration_token).offset == source.find("Completed"),
+            "retain macro spelling and invocation and the declaration site of each result alias");
+    }
+
+    constexpr std::string_view value =
+        "typedef struct { int quot; int rem; } Pair; extern Pair make(int, int); Pair (make)(int, int);";
+    const auto direct = pp::preprocess(session, value, file);
+    const auto grouped = analyze(direct.region);
+    check(direct.diags.empty() && grouped && grouped->functions.size() == 2 &&
+          grouped->functions.front().group.identity == grouped->functions.back().group.identity &&
+          grouped->functions.back().return_record_typedef &&
+          direct.region.site(grouped->functions.back().return_record_typedef->use_token).offset == value.rfind("Pair"),
+          "a tagless record typedef is valid on both ordinary and grouped direct declarations");
+
+    for (const std::string_view text : qualified) {
+      const auto spelling = pp::preprocess(session, text, file);
+      const auto result = analyze(spelling.region);
+      if (mode == ast::Compatibility::clang) {
+        const auto* problem = result ? nullptr : std::get_if<c23::FunctionDeclarationError>(&result.error().failure);
+        check(problem && problem->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+              spelling.region.site(result.error().at.offset).offset == text.rfind("sample") &&
+              result.error().previous && spelling.region.site(result.error().previous->offset).offset == text.find("sample"),
+              "Clang's prototype mode keeps written and typedef-hidden qualifiers and reports both sites");
+      } else {
+        check(result && result->functions.size() == 2 &&
+              result->functions.front().declaration.type == result->functions.back().declaration.type,
+              "spec and GCC prototype modes ignore top-level result qualifiers");
+      }
+    }
+  }
+}
+
 // #3662, N3096 §§6.2.1/7, 6.2.3, 6.7.6.1, 6.7.6.3/14 and 6.7.8/3.
 // Adapt 36a0696cc to the C23 token session and current file-scope API.
 void alias_pointer_results(const ast::Target& target, ast::Compatibility mode) {
@@ -7382,7 +7461,6 @@ void record_definitions() {
   // These valid declarations are outside the definition-only subset.
   reject("typedef struct { int x; } Pair; Pair object;", "Pair", unsupported_record_use);
   reject("typedef struct { int x; } Pair; Pair *object;", "Pair", unsupported_record_use);
-  reject("typedef struct { int x; } Pair; Pair make(void);", "Pair", unsupported_record_use);
   reject("typedef struct { int x; } Pair; Pair *make(void);", "Pair", unsupported_record_use);
   for (const std::string_view text : {"typedef struct { int x; } Pair; int read(Pair value);",
                                       "typedef struct { int x; } Pair; int read(Pair *value);",
@@ -9321,8 +9399,10 @@ int main() {
   integer_typedef_casts();
   block_scalar_typedefs();
   grouped_object_declarators();
-  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_parameters(*target);
+    file_scope_record_value_prototypes(*target);
+  }
   nested_pointer_objects();
   block_extern_objects();
   for_storage_declarations();
@@ -11678,10 +11758,22 @@ int main() {
       "typedef struct Tag T; T *give(void) { return nullptr; }", "give", {}, [](auto error) {
         return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
       });
-  reject.operator()<c23::TranslationUnitProblem, true>(
-      "typedef struct Tag T; T give(void);", "T", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_record_use;
-      }, 5);
+  // #3818 admits declarations only. Keep aggregate calls and bodies gated.
+  reject.operator()<c23::FunctionDeclarationError, true>(
+      "typedef struct Tag T; T give(void) { return 0; }", "give", {}, [](auto error) {
+        return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
+      });
+  reject.operator()<c23::IntReturnBodyError, true>(
+      "typedef struct Tag T; T give(void); int consumer(void) { return give(); }", "give", {}, [](auto error) {
+        return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
+      });
+  for (const std::string_view text : {
+           "typedef struct { int n; } A; typedef struct { int n; } B; A give(void); B give(void);",
+           "typedef struct Tag T; T give(void); T *give(void);"}) {
+    reject.operator()<c23::FunctionDeclarationError, true>(text, "give", text.find("give"), [](auto error) {
+      return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
+    });
+  }
   reject.operator()<c23::TranslationUnitProblem, true>(
       "typedef struct Tag T; T *object;", "object", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_record_use;
