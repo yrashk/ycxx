@@ -277,6 +277,7 @@ owner = 3420
 tests = [
   "alias-objects/for-scope.run.c",
   "alias-objects/hidden.run.c",
+  "alias-results/later.reject.c",
   "array-alias-lists/bounds.run.c",
   "array-alias-lists/later.reject.c",
   "array-alias-lists/shadow.run.c",
@@ -516,6 +517,9 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "alias-results/later.reject.c",
+  "alias-results/spaces.accept.c",
+  "alias-results/spaces.reject.c",
   "block-typedefs/alias-first.reject.c",
   "block-typedefs/object-first.reject.c",
   "block-typedefs/object.run.c",
@@ -3373,6 +3377,8 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "alias-results/completion.accept.c",
+  "alias-results/distinct.reject.c",
   "enum-constants/separate.reject.c",
   "file-tags/changed-name.reject.c",
   "file-tags/changed-type.reject.c",
@@ -3691,6 +3697,9 @@ title = "Pointer declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "alias-results/const.reject.c",
+  "alias-results/qualified.accept.c",
+  "alias-results/volatile.reject.c",
   "callback-typedefs/const.reject.c",
   "callback-typedefs/qualified.accept.c",
   "callback-typedefs/signatures.accept.c",
@@ -4131,6 +4140,15 @@ title = "Function declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "alias-results/completion.accept.c",
+  "alias-results/const.reject.c",
+  "alias-results/distinct.reject.c",
+  "alias-results/macro.accept.c",
+  "alias-results/qualified.accept.c",
+  "alias-results/record-typedef-return.accept.c",
+  "alias-results/spaces.accept.c",
+  "alias-results/spaces.reject.c",
+  "alias-results/volatile.reject.c",
   "array-consumers/adjusted.run.c",
   "array-consumers/element.reject.c",
   "array-consumers/hidden.run.c",
@@ -4332,6 +4350,9 @@ tests = [
   "alias-objects/qualified.reject.c",
   "alias-objects/separate.run.c",
   "alias-objects/string.run.c",
+  "alias-results/completion.accept.c",
+  "alias-results/record-typedef-return.accept.c",
+  "alias-results/spaces.accept.c",
   "array-alias-lists/bounds.run.c",
   "array-alias-lists/collision.reject.c",
   "array-alias-lists/conflict.reject.c",
@@ -5769,6 +5790,7 @@ title = "Macro replacement"
 scope = "preamble"
 owner = 3418
 tests = [
+  "alias-results/macro.accept.c",
   "gnu-always-inline/macro.run.c",
   "gnu-nonnull/adjacent.accept.c",
   "gnu-nonnull/adjusted.accept.c",

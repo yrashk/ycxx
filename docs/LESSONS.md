@@ -5339,3 +5339,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   outer formals that hide file typedefs. Bind the callback's own name after its whole declarator,
   and keep names from the nested list out of the outer parameter table. Form the inner C function
   type before the pointer and retain separate source spans for both lists (#3665).
+
+- A named C struct typedef can supply the pointee of a prototype result before
+  the tag is complete. Keep its ordinary-name source occurrence alongside
+  the written type while canonicalizing the same nominal pointee for
+  compatible redeclarations. Learned on #3662.
