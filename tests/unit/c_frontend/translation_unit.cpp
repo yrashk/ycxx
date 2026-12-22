@@ -75,8 +75,11 @@ void file_scope_enum_casts(const ast::Target& target) {
       Rejected{"enum { A = Self + 1 };", invalid_enumerator_value, "Self"},
       Rejected{"enum { A = Later, Later = 2 };", invalid_enumerator_value, "Later"},
       Rejected{"enum { A = 1 || absent };", invalid_enumerator_value, "absent"},
-      // A declared call in a skipped arm is valid C outside this closed operand grammar.
-      Rejected{"int probe(void); enum { A = 0 && probe() };", invalid_enumerator_value, "probe"},
+      // N3096 §6.6/3 exempts the skipped call from the operator ban. The
+      // operand restrictions for integer constant expressions in /8 still apply.
+      Rejected{"int probe(void); enum { A = 0 && probe() };", invalid_enumerator_value, "probe()"},
+      // sizeof yields an integer constant here. Its unevaluated call is deferred.
+      Rejected{"int probe(void); enum { A = sizeof(probe()) };", unsupported_enumerator_value, "probe()"},
       Rejected{"enum { A = (unsigned int *)0 };", unsupported_enumerator_value, "("},
       // Valid wide values remain outside the int-representable subset.
       Rejected{"enum { A = 18446744073709551615ULL };", enumerator_out_of_range, "18446744073709551615ULL"},
