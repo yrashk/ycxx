@@ -2491,6 +2491,81 @@ void named_record_typedefs(const ast::Target& target) {
         "repair recovers the original identities and object without reanalyzing a sibling");
 }
 
+// N3096 §§6.2.3, 6.7.2.3 and 6.7.6.1 (#3544). The tag, equally
+// spelled pointer alias and adjusted prototype keep distinct source sites.
+void named_pointer_alias_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const std::string declarations =
+      "typedef const struct Node *Node;\ntypedef Node View;\nint probe(View const);\n";
+  const std::string definition = "struct Node { int value[WIDTH]; };\n";
+  const auto complete = declarations + definition + "typedef const struct Node *Node;\nint probe(Node);\n";
+  const auto install = [&](pl::Session& session, const std::string& text, unsigned width) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "/nodes/node.c", "#include \"shape.h\"\n" + text, "node.o", {}, config);
+    session.db().set<pp::FileContent>(pp::path_id("/nodes/shape.h"), std::format("#define WIDTH {}\n", width));
+  };
+  using Ids = std::array<ast::Fp128, 5>;
+  const auto inspect = [&](pl::Session& session, const std::string& text, unsigned width) -> std::optional<Ids> {
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (sema.has_errors() || sema.declared.size() != (width ? 5u : 4u) || sema.unit.entities.size() != 1 ||
+        !native.object || !native.errors.empty() || !native.object->symbols.empty()) return std::nullopt;
+    auto& in = session.interners();
+    const auto tag = sema.declared.front().first;
+    const auto& fn = sema.unit.entities.front();
+    const auto type = in.canonical(fn.type);
+    const auto params = in.seqs.elements(in.types.get<ast::TFunction>(type).params);
+    const auto node = in.intern_type(ast::TClass{tag});
+    if (params.size() != 1 || params[0] != ast::pointer_to(in, in.qualified(node, ast::Cv::const_)))
+      return std::nullopt;
+    if (width) {
+      if (sema.shapes.classes.size() != 1 || sema.shapes.classes.front().entity != tag ||
+          session.get<Probe>(tu) != Probe::Value{4 * width, 4, 0}) return std::nullopt;
+    } else if (!sema.shapes.classes.empty()) return std::nullopt;
+    const auto root = "#include \"shape.h\"\n" + text;
+    const std::array anchors{root.find("Node"), root.find("*Node") + 1, root.find("View"), root.find("probe")};
+    Ids result;
+    for (std::size_t i = 0; i != anchors.size(); ++i) {
+      const auto site = std::ranges::find_if(sema.declared, [&](const auto& declaration) {
+        return session.byte_offset(tu, declaration.second) == anchors[i];
+      });
+      if (site == sema.declared.end() || (i == 3 && site->first != fn.id)) return std::nullopt;
+      result[i] = in.entities.fp(site->first);
+    }
+    if (result[0] == result[1] || result[1] == result[2]) return std::nullopt;
+    result.back() = in.types.fp(type);
+    return result;
+  };
+  pl::Session warm;
+  install(warm, declarations, 2);
+  const auto initial = inspect(warm, declarations, 0);
+  check(initial.has_value(), "a pointer typedef introduces a tag without layout or native symbols");
+  for (const auto& text : {definition + declarations, complete}) {
+    install(warm, text, 2);
+    check(initial && inspect(warm, text, 2) == initial,
+          "completion order changes the tag anchor but preserves both pointer aliases and the adjusted prototype");
+  }
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  for (unsigned width : {3u, 2u}) {
+    pl::Session cold;
+    install(cold, complete, width);
+    warm.db().set<pp::FileContent>(pp::path_id("/nodes/shape.h"), std::format("#define WIDTH {}\n", width));
+    check(initial && inspect(warm, complete, width) == initial && inspect(cold, complete, width) == initial &&
+          warm.get<pl::Tu>({tu}).object == object, "a header edit refreshes only the pointed-to layout as in cold");
+  }
+  install(warm, complete + "struct Other { int value[WIDTH]; }; typedef const struct Other *Node;\n", 2);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 2 &&
+        bad.messages.front().notes.front().source->first.column == 28 && !warm.get<pl::Tu>({tu}).object,
+        "an equally sized distinct pointee cannot replace the earlier ordinary Node alias");
+  install(warm, complete, 2);
+  check(initial && inspect(warm, complete, 2) == initial && warm.get<pl::Tu>({tu}).object == object,
+        "repair restores the original alias, function type and object");
+}
+
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
 // Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
 void declaration_only_pointer_arrays(const ast::Target& target, ast::Compatibility mode) {
@@ -5722,6 +5797,7 @@ int main() {
     forward_struct_tags(*target);
     pointer_array_member_edits(*target);
     named_record_typedefs(*target);
+    named_pointer_alias_edits(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
       nested_tag_mismatch(*target, mode);
     record_extent_edits(*target, false);
