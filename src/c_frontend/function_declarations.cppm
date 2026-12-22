@@ -19,12 +19,21 @@ struct PrototypeSite {
   bool operator==(const PrototypeSite&) const = default;
 };
 
+struct GnuPurityAttribute {
+  enum class Kind { const_, pure };
+  Kind kind;
+  ast::Loc at;
+
+  bool operator==(const GnuPurityAttribute&) const = default;
+};
+
 struct FunctionDeclaration {
   ast::NameId name;
   PrototypeSite prototype;
   ast::Storage storage = ast::Storage::none;
   bool definition = false;
   std::optional<ast::Loc> gnu_nothrow = std::nullopt;
+  std::optional<GnuPurityAttribute> gnu_purity = std::nullopt;
 };
 
 struct FunctionDeclarationGroup {
@@ -34,12 +43,13 @@ struct FunctionDeclarationGroup {
   PrototypeSite first;
   std::optional<PrototypeSite> definition;
   std::optional<ast::Loc> first_gnu_nothrow = std::nullopt;
+  std::optional<GnuPurityAttribute> first_gnu_purity = std::nullopt;
 
   bool operator==(const FunctionDeclarationGroup&) const = default;
 };
 
 enum class FunctionDeclarationProblem { unsupported_type, unsupported_storage, conflicting_linkage,
-                                        incompatible_type, duplicate_definition };
+                                        incompatible_type, duplicate_definition, conflicting_gnu_purity };
 
 struct FunctionDeclarationError {
   FunctionDeclarationProblem problem;

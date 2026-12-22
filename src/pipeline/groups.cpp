@@ -601,13 +601,14 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     return bind_file(sema::EntityKind::variable, spelling, type, linkage);
   };
   const auto error = [&](std::uint32_t token, std::string_view text,
-                         std::optional<ast::Loc> previous = std::nullopt) {
+                         std::optional<ast::Loc> previous = std::nullopt,
+                         std::string_view note = "previous declaration is here") {
     SemaMessage message{true, std::string(text), token};
     message.details.code = "c23.semantic";
     if (previous) {
       if (const auto* item = item_at(previous->offset)) {
         const engine::Loc at{std::to_underlying(item_id(*item)), previous->offset - item->begin};
-        message.details.notes.push_back({"previous declaration is here", engine::DiagnosticRange{at, 1}});
+        message.details.notes.push_back({std::string(note), engine::DiagnosticRange{at, 1}});
       }
     }
     out.messages.push_back(std::move(message));
@@ -631,7 +632,11 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       c23::BindEntity(bind_entity), warn);
   if (!analyzed) {
     const auto& problem = analyzed.error();
-    error(problem.at.offset, c23::describe(problem.failure), problem.previous);
+    const auto* declaration = std::get_if<c23::FunctionDeclarationError>(&problem.failure);
+    if (declaration && declaration->problem == c23::FunctionDeclarationProblem::conflicting_gnu_purity)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier GNU function attribute is here");
+    else
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous);
     return out;
   }
   out.static_assertions = std::move(analyzed->static_assertions);
@@ -749,6 +754,15 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     }
     const auto id = item_id(*item);
     const auto spelling = in.names.spelling(function.name);
+    if (!function.gnu_const_tokens.empty() || !function.gnu_pure_tokens.empty()) {
+      // Include neighboring suffix attributes in their written order.
+      auto tokens = function.gnu_const_tokens;
+      tokens.append_range(function.gnu_pure_tokens);
+      tokens.append_range(function.gnu_nothrow_tokens);
+      tokens.append_range(function.gnu_nonnull_tokens);
+      std::ranges::sort(tokens);
+      for (const auto token : tokens) out.prototype_attributes.push_back({function.name, token});
+    }
     // Multiple declarators can share one result specifier.
     if (const auto& alias = function.return_record_typedef;
         alias && in.types.is<ast::TClass>(in.canonical(function.written_return_type)) &&

@@ -2900,6 +2900,208 @@ void grouped_prototype_names(const ast::Target& target, ast::Compatibility mode)
         "the prototype suffix distinguishes grouped functions from objects and preserves nested callbacks");
 }
 
+// #3657 and #3805. GNU Common Function Attributes, pure and const.
+// Adapt 5fcbe0cd6 and 7b4e6d9c1. The trailing GNU syntax is separate
+// from the N3096 §6.7.12 standard attribute syntax.
+void gnu_pure_prototypes() {
+  using enum c23::TranslationUnitProblem;
+  constexpr auto path = "/c23-unit/gnu-pure.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "#define READ_CONTRACT __attribute__((__nothrow__, __pure__(), __nonnull__(1)))\n"
+      "int read_rating(const int *point) READ_CONTRACT;\n"
+      "int read_rating(const int *point);\n"
+      "int read_rating(const int *point) { return *point; }\n"
+      "void *lookup(void) __attribute__((pure));\n";
+  const auto& target = ast::x86_64_linux;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 4,
+          "read the Lua-style trailing GNU attribute list and plain redeclarations");
+    if (parsed && parsed->functions.size() == 4) {
+      const auto& functions = parsed->functions;
+      const auto& first = functions[0].declaration;
+      const auto& plain = functions[1].declaration;
+      const auto& definition = functions[2].declaration;
+      const auto attributes = in.seqs.elements(first.attributes);
+      const auto bare = in.seqs.elements(functions[3].declaration.attributes);
+      check(functions[0].gnu_pure_tokens.size() == 1 && functions[1].gnu_pure_tokens.empty() &&
+            input.region.site(functions[0].gnu_pure_tokens.front()).offset == source.rfind("READ_CONTRACT") &&
+            input.region.locs[functions[0].gnu_pure_tokens.front()].offset == source.find("__pure__") &&
+            attributes.size() == 3 && bare.size() == 1 && first.type == plain.type &&
+            first.type == definition.type && first.entity == plain.entity && first.entity == definition.entity &&
+            first.flags == plain.flags && in.seqs.size(plain.attributes) == 0 &&
+            in.seqs.size(definition.attributes) == 0 && functions[2].definition,
+            "preserve only the written declaration facts and use the same C type, linkage and definition");
+      if (attributes.size() == 3 && bare.size() == 1) {
+        const auto attribute = in.ast.get<ast::Attribute>(attributes[1]);
+        const auto raw = in.ast.get<ast::Attribute>(bare.front());
+        check(in.names.spelling(in.ast.get<ast::Attribute>(attributes[0]).name) == "__nothrow__" &&
+              in.names.spelling(in.ast.get<ast::Attribute>(attributes[2]).name) == "__nonnull__" &&
+              in.names.spelling(attribute.scope) == "gnu" && in.names.spelling(attribute.name) == "__pure__" &&
+              in.ast.width(attributes[1]) == 3 && in.ast.children(attribute.args).empty() &&
+              in.names.spelling(raw.scope) == "gnu" && in.names.spelling(raw.name) == "pure" &&
+              in.ast.width(bare.front()) == 1 && in.ast.children(raw.args).empty(),
+              "retain written GNU names and optionally empty parentheses in the shared attribute representation");
+      }
+    }
+    const auto reject = [&](std::string_view text, c23::TranslationUnitProblem reason, std::size_t at) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto rejected = analyze(input.region);
+      const auto* problem = rejected ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejected.error().failure);
+      check(input.diags.empty() && problem && *problem == reason && rejected.error().at.item == item &&
+            input.region.site(rejected.error().at.offset).offset == at && !rejected.error().previous, text);
+    };
+    constexpr std::string_view arguments = "int f(int) __attribute__((pure(1)));";
+    reject(arguments, gnu_pure_arguments, arguments.find('1'));
+    constexpr std::string_view scoped = "int f(int) __attribute__((gnu::pure));";
+    reject(scoped, invalid_gnu_function_attribute, scoped.find("::"));
+    constexpr std::string_view missing = "int f(int) __attribute__((pure();";
+    reject(missing, invalid_gnu_function_attribute, missing.find(';'));
+    constexpr std::string_view void_result = "typedef void Nothing; Nothing f(void) __attribute__((pure));";
+    reject(void_result, unsupported_gnu_pure_void_return, void_result.find("pure"));
+    constexpr std::string_view on_definition = "int f(int n) __attribute__((pure)) { return n; }";
+    reject(on_definition, unsupported_gnu_function_attribute_position, on_definition.find("__attribute__"));
+    constexpr std::string_view after_definition = "int f(int n) { return n; } int f(int) __attribute__((pure));";
+    reject(after_definition, unsupported_gnu_function_attribute_position, after_definition.find("__attribute__"));
+    constexpr std::string_view unknown = "int f(int) __attribute__((pure, ycxx_unknown));";
+    reject(unknown, unsupported_gnu_function_attribute, unknown.find("ycxx_unknown"));
+  }
+}
+
+void gnu_const_prototypes() {
+  using enum c23::TranslationUnitProblem;
+  constexpr auto path = "/c23-unit/gnu-const.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "#define CLASSIFIER_CONTRACT __const__\n"
+      "extern int density(double sample) __attribute__((__nothrow__)) __attribute__((CLASSIFIER_CONTRACT()));\n"
+      "extern int density(double sample);\n"
+      "extern int survey_a(double sample) __attribute__((const));\n"
+      "extern int survey_b(double sample) __attribute__((__const));\n"
+      "extern int sample_quality(double sample) __attribute__((__pure__));\n"
+      "extern int examine(const int *sample);\n";
+  const auto& target = ast::x86_64_linux;
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 6,
+          "accept all three GNU const spellings, a plain redeclaration, and ordinary const and pure controls");
+    if (parsed && parsed->functions.size() == 6) {
+      const auto& functions = parsed->functions;
+      const auto& density = functions[0].declaration;
+      const auto& plain = functions[1].declaration;
+      check(density.type == plain.type && density.flags == plain.flags && density.linkage == plain.linkage &&
+            density.entity == plain.entity && in.seqs.size(plain.attributes) == 0 && functions[1].gnu_const_tokens.empty(),
+            "the attribute does not alter the compatible C type, flags, linkage or entity");
+      for (const auto index : {0u, 2u, 3u}) {
+        const auto& function = functions[index];
+        const auto attributes = in.seqs.elements(function.declaration.attributes);
+        const bool macro = index == 0;
+        const bool shape = attributes.size() == (macro ? 2 : 1) && function.gnu_const_tokens.size() == 1;
+        check(shape, "retain just the written GNU const occurrence and its neighbors");
+        if (!shape) continue;
+        const auto node = attributes.back();
+        const auto attribute = in.ast.get<ast::Attribute>(node);
+        const auto token = function.gnu_const_tokens.front();
+        check(in.names.spelling(attribute.scope) == "gnu" && in.names.spelling(attribute.name) == "const" &&
+              in.ast.width(node) == (macro ? 3 : 1) && in.ast.children(attribute.args).empty() &&
+              input.region.tokens[token].kind == lex::Tk::kw_const,
+              "retain the canonical GNU const name, token width and empty argument list");
+        if (macro) {
+          check(in.names.spelling(in.ast.get<ast::Attribute>(attributes.front()).name) == "__nothrow__" &&
+                input.region.locs[token].offset == source.find("__const__") &&
+                input.region.site(token).offset == source.rfind("CLASSIFIER_CONTRACT"),
+                "preserve the written nothrow neighbor and correct definition and expansion sites");
+        } else {
+          const auto spelling = index == 2 ? "((const" : "((__const";
+          check(input.region.site(token).offset == source.find(spelling) + 2,
+                "the normalized attribute points to its actual source spelling");
+        }
+      }
+    }
+
+    for (const auto& [text, reason, marker] : std::array{
+             std::tuple{"int survey(int) __attribute__((__const__(5)));", gnu_const_arguments, "5"},
+             std::tuple{"void survey(int) __attribute__((const));", unsupported_gnu_const_void_return, "const"},
+             std::tuple{"int survey(int) __attribute__((volatile));", invalid_gnu_function_attribute, "volatile"},
+             std::tuple{"int survey(int) __attribute__((gnu::const));", invalid_gnu_function_attribute, "::"},
+             std::tuple{"int survey(int n) __attribute__((const)) { return n; }",
+                        unsupported_gnu_function_attribute_position, "__attribute__"},
+             std::tuple{"int survey(int n) { return n; } int survey(int) __attribute__((const));",
+                        unsupported_gnu_function_attribute_position, "__attribute__"}}) {
+      const auto text_view = std::string_view(text);
+      const auto source = pp::preprocess(session, text_view, path);
+      const auto rejected = analyze(source.region);
+      const auto* problem = rejected ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejected.error().failure);
+      check(source.diags.empty() && problem && *problem == reason && !rejected.error().previous &&
+            source.region.site(rejected.error().at.offset).offset == text_view.find(marker), text_view);
+    }
+    for (const auto& [text, later, earlier] : std::array{
+             std::tuple{"int survey(int) __attribute__((pure, const));", "const", "pure"},
+             std::tuple{"int survey(int) __attribute__((const)); int survey(int); "
+                        "int survey(int) __attribute__((pure));", "pure", "const"},
+             std::tuple{"int survey(int) __attribute__((pure)); int survey(int) __attribute__((__const__));",
+                        "__const__", "pure"}}) {
+      const auto text_view = std::string_view(text);
+      const auto input = pp::preprocess(session, text_view, path);
+      const auto rejected = analyze(input.region);
+      const auto* problem = rejected ? nullptr : std::get_if<c23::FunctionDeclarationError>(&rejected.error().failure);
+      check(input.diags.empty() && problem && problem->problem == c23::FunctionDeclarationProblem::conflicting_gnu_purity &&
+            rejected.error().previous && input.region.site(rejected.error().at.offset).offset == text_view.rfind(later) &&
+            input.region.site(rejected.error().previous->offset).offset == text_view.find(earlier),
+            "point to both sites when GNU const and pure appear on the same C function");
+    }
+
+    constexpr std::string_view siblings =
+        "int left(int) __attribute__((pure)), right(int) __attribute__((__const__)); "
+        "int left(int), right(int);";
+    const auto mixed_input = pp::preprocess(session, siblings, path);
+    const auto mixed = analyze(mixed_input.region);
+    check(mixed_input.diags.empty() && mixed && mixed->functions.size() == 4 &&
+          mixed->functions[0].gnu_pure_tokens.size() == 1 && mixed->functions[0].gnu_const_tokens.empty() &&
+          mixed->functions[1].gnu_const_tokens.size() == 1 && mixed->functions[1].gnu_pure_tokens.empty() &&
+          mixed->functions[0].group.identity == mixed->functions[2].group.identity &&
+          mixed->functions[1].group.identity == mixed->functions[3].group.identity &&
+          in.seqs.size(mixed->functions[2].declaration.attributes) == 0 &&
+          in.seqs.size(mixed->functions[3].declaration.attributes) == 0,
+          "a comma separates independent purity annotations without annotating later plain declarations");
+
+    constexpr std::string_view incompatible =
+        "extern int density(double sample) __attribute__((__const__));\nextern long density(double sample);";
+    const auto prior = pp::preprocess(session, incompatible, path);
+    const auto rejected = analyze(prior.region);
+    const auto* problem = rejected ? nullptr : std::get_if<c23::FunctionDeclarationError>(&rejected.error().failure);
+    check(prior.diags.empty() && problem && problem->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+          rejected.error().previous && prior.region.site(rejected.error().at.offset).offset == incompatible.rfind("density") &&
+          prior.region.site(rejected.error().previous->offset).offset == incompatible.find("density"),
+          "diagnose incompatible functions at both declaration names even when the first carries GNU const");
+  }
+}
+
 // #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. Adapt cdcb695cc to
 // the current record definitions and supported GNU attribute set.
 void file_scope_record_value_prototypes(const ast::Target& target) {
@@ -2908,7 +3110,7 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
   constexpr std::string_view source =
       "struct Ledger; typedef struct Ledger Initial;\n"
       "#define RESULT_ALIAS Initial\n"
-      "extern RESULT_ALIAS describe(int key) __attribute__((__nothrow__));\n"
+      "extern RESULT_ALIAS describe(int key) __attribute__((__const__, __nothrow__));\n"
       "struct Ledger { int code; long count; };\n"
       "typedef Initial Completed; extern Completed describe(int key);\n";
   constexpr std::array qualified{
@@ -2940,8 +3142,9 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
             fn.ret == complete->type &&
             in.types.is<ast::STypedef>(first.written_return_type) && in.types.is<ast::STypedef>(second.written_return_type) &&
             first.written_return_type != second.written_return_type && !first.definition && !second.definition &&
+            first.gnu_const_tokens.size() == 1 && second.gnu_const_tokens.empty() &&
             first.gnu_nothrow_tokens.size() == 1 && second.gnu_nothrow_tokens.empty(),
-            "share one nominal C signature while retaining the two written aliases and the written GNU nothrow attribute");
+            "share one nominal C signature while retaining the two written aliases and the written GNU const and nothrow attributes");
       check(first.return_record_typedef && second.return_record_typedef &&
             input.region.site(first.return_record_typedef->use_token).offset == source.rfind("RESULT_ALIAS") &&
             input.region.locs[first.return_record_typedef->use_token].offset == source.find("Initial", source.find("#define")) &&
@@ -9490,6 +9693,8 @@ int main() {
   integer_typedef_casts();
   block_scalar_typedefs();
   grouped_object_declarators();
+  gnu_pure_prototypes();
+  gnu_const_prototypes();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_parameters(*target);
     file_scope_record_value_prototypes(*target);

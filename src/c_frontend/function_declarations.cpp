@@ -96,17 +96,25 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     // for these component types, including nominal record results in this TU
     // (N3096 §§6.7/4, 6.7.6.3/14).
     if (!in_.same_type(group.first.type, declaration.prototype.type)) return failure(incompatible_type, group.first);
+    if (declaration.gnu_purity && group.first_gnu_purity &&
+        declaration.gnu_purity->kind != group.first_gnu_purity->kind) {
+      const PrototypeSite current{declaration.prototype.type, declaration.gnu_purity->at};
+      const PrototypeSite previous{group.first.type, group.first_gnu_purity->at};
+      return std::unexpected(FunctionDeclarationError{conflicting_gnu_purity, current, previous});
+    }
     if (declaration.definition) {
       if (group.definition) return failure(duplicate_definition, group.definition);
       group.definition = declaration.prototype;
     }
+    if (!group.first_gnu_purity) group.first_gnu_purity = declaration.gnu_purity;
     if (!group.first_gnu_nothrow) group.first_gnu_nothrow = declaration.gnu_nothrow;
     return group;
   }
 
   auto identity = ast::mix(ast::seed("ycxx.c23.ordinary.file_function_group"), owner_);
   identity = ast::mix(ast::mix(identity, in_.names.fp(declaration.name)), std::to_underlying(linkage));
-  FunctionDeclarationGroup group{identity, linkage, declaration.prototype, std::nullopt, declaration.gnu_nothrow};
+  FunctionDeclarationGroup group{identity, linkage, declaration.prototype, std::nullopt,
+                                 declaration.gnu_nothrow, declaration.gnu_purity};
   if (declaration.definition) group.definition = declaration.prototype;
   groups_.emplace(declaration.name, group);
   return group;
