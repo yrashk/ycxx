@@ -2453,6 +2453,19 @@ void named_record_typedefs(const ast::Target& target) {
   check(first && other && (*first)[0] != (*other)[0] && (*first)[1] != (*other)[1] && (*first)[2] != (*other)[2],
         "a forward, self pointer, matching repeat and new alias yield one shape with TU-local anchors");
   const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  // The first View may be an ordinary synonym rather than a repeated
+  // body. Only its source anchor changes when that line appears or goes.
+  auto earlier = initial;
+  earlier.insert(earlier.rfind("typedef struct"), "typedef Cell View;\n");
+  const auto spelling = [&](const std::string& text) {
+    pl::Session fresh;
+    install(fresh, tu, text);
+    install(warm, tu, text);
+    return first && inspect(warm, tu, text, small) == first && inspect(fresh, tu, text, small) == first;
+  };
+  check(earlier.find("View") < initial.find("View") && spelling(earlier),
+        "the single View declaration follows the earlier synonym in warm and cold sessions");
+  check(spelling(initial), "removing the synonym restores View at the repeated body without changing its identity");
   const auto direct = specimen("char");
   install(warm, tu, direct);
   check(first && inspect(warm, tu, direct, small) == first, "the typedef definition can itself introduce the tag");

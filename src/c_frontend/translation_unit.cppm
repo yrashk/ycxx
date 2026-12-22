@@ -177,7 +177,8 @@ struct RecordMember {
 struct FileScopeRecord {
   ast::QualType type;
   ast::EntityId alias;
-  // name_token identifies the tag for a named definition, or the ordinary alias for a tagless typedef.
+  // For a bare synonym both tokens identify its ordinary declaration.
+  // Otherwise name_token identifies the tag or the tagless typedef name.
   ast::u32 struct_token, name_token;
   // A forward publishes only the declaration. A later definition
   // contributes its members in source order without moving the anchor.

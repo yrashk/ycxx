@@ -1221,6 +1221,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
         const auto bound = declare_alias(name_token, alias_type);
         if (!bound) return std::unexpected(bound.error());
+        // A later matching body keeps this first ordinary anchor (#3794).
+        if (record_alias && *bound != ast::EntityId::none)
+          result.records.push_back({in.canonical(alias_type), *bound, name_token, name_token, {}, std::nullopt, name_token});
         if (kind(pos++) == semi) break;
       }
       continue;
