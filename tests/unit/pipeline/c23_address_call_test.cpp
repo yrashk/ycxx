@@ -1264,7 +1264,8 @@ void callback_member_calls() {
         install(warm, text);
         const auto& front = warm.get<pl::TuFront>(tu);
         const bool matches = front.has_errors() && front.messages.size() == 1 && !object(warm) &&
-            front.messages.front().offset == text.rfind(marker) && front.messages.front().text.contains(diagnostic);
+            front.messages.front().offset == text.rfind(marker) && !front.messages.front().text.empty() &&
+            (diagnostic.empty() || front.messages.front().text.contains(diagnostic));
         check(matches, text);
         if (matches && !previous.empty()) {
           const auto& notes = front.messages.front().notes;
@@ -1304,6 +1305,17 @@ void callback_member_calls() {
       rejects(program("table->marker(right, Accent, left)"), "marker", bad_member, "marker;");
       rejects(program("table->unstable(right, Accent, left)"), "unstable", bad_member, "unstable;");
       rejects(program("direct(right, left)"), ");", arity);
+      rejects(program("table->selected(right,,left)"), ",left", {});
+      // Current callback argument subset only. The dead arm prevents an
+      // indeterminate read, so this is not a C constraint or runtime failure.
+      const auto guarded_local = [&](std::string_view declaration) {
+        return std::string(prefix) + std::format(
+            "{} if (0) return table->selected(saved, 9, left); return 0; }}\n", declaration);
+      };
+      rejects(guarded_local("int saved;"), "saved,", unsupported);
+      rejects(guarded_local("static int saved = 1;"), "saved,", unsupported);
+      install(warm, guarded_local("int saved = 1;"));
+      check(object(warm).has_value(), "the same guarded call accepts an initialized automatic slot");
       const auto local = std::string(prefix) +
           "int saved = right; return table->selected(saved, 9, left); }\n";
       install(warm, local);
