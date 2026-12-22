@@ -13,6 +13,7 @@ import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
 import ycxx.sema.closed_predicate;
+import ycxx.sema.integer_literal;
 
 namespace ycxx::c23 {
 namespace {
@@ -957,8 +958,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!prototype) return std::unexpected(prototype.error());
     const u32 attribute_begin = pos;
     std::vector<u32> nothrow_tokens;
-    // GNU declaration attributes do not give a C prototype a C++ exception
-    // specification. Consume only verified nothrow entries in this position.
+    std::vector<u32> nonnull_tokens;
+    std::vector<ast::NodeId> attribute_nodes;
+    ast::Builder builder(in, arena);
+    // These GNU attributes are declaration facts separate from the C function type.
     while (is_gnu_attribute(pos)) {
       ++pos;
       if (kind(pos) != l_paren) return failure(pos, invalid_gnu_function_attribute);
@@ -971,17 +974,53 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           continue;
         }
         if (kind(pos) != identifier) return failure(pos, invalid_gnu_function_attribute);
-        const auto spelling = region.name(tokens[pos]);
-        if (spelling != "nothrow" && spelling != "__nothrow__")
-          return failure(pos, unsupported_gnu_function_attribute);
-        // Reserve one builder entry for the attribute sequence.
-        if (nothrow_tokens.size() >= ast::max_node_index - 1) return failure(pos, unsupported_gnu_function_attribute);
-        nothrow_tokens.push_back(pos++);
-        if (kind(pos) == l_paren) {
+        const u32 attribute = pos++;
+        const auto spelling = region.name(tokens[attribute]);
+        std::vector<ast::Child> arguments;
+        if (spelling == "nothrow" || spelling == "__nothrow__") {
+          nothrow_tokens.push_back(attribute);
+          if (kind(pos) == l_paren) {
+            ++pos;
+            if (kind(pos) != r_paren) return failure(pos, gnu_nothrow_arguments);
+            ++pos;
+          }
+        } else if (spelling == "nonnull" || spelling == "__nonnull__") {
+          if (kind(pos) != l_paren) return failure(attribute, unsupported_gnu_nonnull_arguments);
           ++pos;
-          if (kind(pos) != r_paren) return failure(pos, gnu_nothrow_arguments);
+          // The GNU ordinal is one-based within the adjusted fixed parameters.
+          // This slice takes explicit integer literals and retains their types and source spans.
+          for (;;) {
+            if (kind(pos) != int_lit) return failure(pos, unsupported_gnu_nonnull_arguments);
+            const u32 argument = pos++;
+            const auto& literal = region.literal(tokens[argument]);
+            const auto type = sema::select_integer_literal_type(target, literal);
+            if (literal.bad || literal.ud_suffix != lex::no_name || !type)
+              return failure(argument, unsupported_gnu_nonnull_arguments);
+            const auto ordinal = literal.value;
+            if (ordinal == 0 || ordinal > prototype->parameters.size())
+              return failure(argument, gnu_nonnull_parameter_index);
+            if (!ast::is_pointer(in, prototype->parameters[ordinal - 1].object_type))
+              return failure(argument, gnu_nonnull_parameter_type);
+            // Keep room for the enclosing attribute and the declaration's sequence.
+            if (builder.draft_count() >= ast::max_node_index - 2)
+              return failure(argument, unsupported_gnu_nonnull_arguments);
+            const auto node = sema::integer_literal_node(in, target, *type, ordinal);
+            arguments.push_back({builder.add(node, 1), argument - attribute});
+            if (kind(pos) == r_paren) break;
+            if (kind(pos) != comma) return failure(pos, unsupported_gnu_nonnull_arguments);
+            ++pos;
+            if (kind(pos) == r_paren) return failure(pos, invalid_gnu_function_attribute);
+          }
           ++pos;
+          nonnull_tokens.push_back(attribute);
+        } else {
+          return failure(attribute, unsupported_gnu_function_attribute);
         }
+        if (builder.draft_count() >= ast::max_node_index - 1)
+          return failure(attribute, unsupported_gnu_function_attribute);
+        const auto scope = in.names.intern("gnu");
+        const ast::Attribute node{scope, name_at(attribute), builder.list(arguments)};
+        attribute_nodes.push_back(builder.add(node, pos - attribute));
         if (kind(pos) == comma) ++pos;
         else if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
       }
@@ -999,7 +1038,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (pos != attribute_begin) {
       const auto prior = functions.lookup(name);
-      if (definition || (!nothrow_tokens.empty() && prior && prior->definition))
+      if (definition || (!attribute_nodes.empty() && prior && prior->definition))
         return failure(attribute_begin, unsupported_gnu_function_attribute_position);
     }
     if ((definition && !first) || kind(pos) == l_square) return failure(pos, unsupported_declarator);
@@ -1035,15 +1074,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (function.variadic) flags |= sema::decl_flag::variadic;
     const auto entity = bind ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
     auto attributes = in.intern_seq(std::span<const ast::NodeId>{});
-    if (!nothrow_tokens.empty()) {
-      ast::Builder builder(in, arena);
-      std::vector<ast::NodeId> nodes;
-      nodes.reserve(nothrow_tokens.size());
-      const auto scope = in.names.intern("gnu");
-      for (const u32 token : nothrow_tokens)
-        nodes.push_back(builder.add(ast::Attribute{scope, name_at(token), builder.list({})}, 1));
-      attributes = builder.commit(builder.seq(std::span<const ast::NodeId>(nodes)));
-    }
+    if (!attribute_nodes.empty())
+      attributes = builder.commit(builder.seq(std::span<const ast::NodeId>(attribute_nodes)));
     const ast::DeclSema declaration{entity,
         prototype->function_type, ast::DeclKind::function, group->linkage, storage, ast::Access::none, flags,
         attributes, ast::NodeId::none, ast::ConstId::none, ast::NodeId::none,
@@ -1087,7 +1119,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++pos;
     }
     result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites,
-                                std::move(nothrow_tokens)});
+                                std::move(nothrow_tokens), std::move(nonnull_tokens)});
     return {};
   };
 
@@ -1597,7 +1629,12 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_gnu_function_attribute: return "malformed GNU attribute list on a C function";
       case unsupported_gnu_function_attribute: return "unsupported GNU attribute on a C function";
       case gnu_nothrow_arguments: return "the GNU nothrow attribute takes no arguments";
-      case unsupported_gnu_function_attribute_position: return "GNU nothrow is supported on C prototypes before a definition";
+      case unsupported_gnu_nonnull_arguments:
+        return "GNU nonnull currently requires explicit integer literal parameter indices";
+      case gnu_nonnull_parameter_index: return "GNU nonnull parameter index is outside the explicit parameter list";
+      case gnu_nonnull_parameter_type: return "GNU nonnull parameter index must select a pointer parameter";
+      case unsupported_gnu_function_attribute_position:
+        return "GNU function attributes are supported on C prototypes before a definition";
       case object_name_conflict: return "C object and a different ordinary declaration use the same name";
       case unsupported_mixed_object_linkage:
         return "mixed internal and external linkage for a C object is unsupported";

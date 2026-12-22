@@ -24,6 +24,9 @@ enum class TranslationUnitProblem {
   invalid_gnu_function_attribute,
   unsupported_gnu_function_attribute,
   gnu_nothrow_arguments,
+  unsupported_gnu_nonnull_arguments,
+  gnu_nonnull_parameter_index,
+  gnu_nonnull_parameter_type,
   unsupported_gnu_function_attribute_position,
   object_name_conflict,
   incompatible_object_type,
@@ -135,8 +138,9 @@ struct FileScopeFunction {
   // Retain repeated C function specifiers independently of C++ inline flags.
   // A list shares one set of specifiers, even for many repeated tokens.
   std::shared_ptr<const std::vector<ast::u32>> inline_sites{};
-  // In written order, parallel to the shared declaration attributes.
+  // Source anchors in written order within each attribute kind.
   std::vector<ast::u32> gnu_nothrow_tokens{};
+  std::vector<ast::u32> gnu_nonnull_tokens{};
   std::span<const ast::u32> inline_tokens() const {
     if (!inline_sites) return {};
     return *inline_sites;
