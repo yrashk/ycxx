@@ -614,7 +614,9 @@ private:
         if (pointer_param && admits_record_forwarding(in_, fn.ret) && kind() == Tk::identifier &&
             pos_ + 1 < end_ && (region_.tokens[pos_ + 1].kind == Tk::comma || region_.tokens[pos_ + 1].kind == Tk::r_paren))
           record_operand_site_ = at;
+        const auto outer_enumerator = std::exchange(allow_enumerator_, param == int_type);
         const auto arg = assignment(arg_depth);
+        allow_enumerator_ = outer_enumerator;
         record_operand_site_ = outer_argument;
         if (!arg) {
           const auto error = arg.error();
@@ -835,16 +837,24 @@ private:
     switch (kind()) {
       case Tk::identifier: {
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
-        // N3096 §§6.6/8, 6.7.2.2/11,14. Check names even on skipped
-        // paths. An ordinary enumerator denotes an int, not an object.
-        if (calls_ && calls_->lookup_enumerator) {
+        // N3096 §§6.2.1, 6.6/8, 6.7.2.2/11,14. An ordinary enumerator
+        // is an int value. Resolve it even in a skipped operand. Body
+        // bindings take precedence, including ones we cannot read.
+        const auto enumerator = [&]() -> std::optional<Expression> {
+          if (!allow_enumerator_ || !calls_->lookup_enumerator || (calls_->hidden && (*calls_->hidden)(name)))
+            return std::nullopt;
           const auto value = (*calls_->lookup_enumerator)(name, pos_);
           if (!value) return failure(value.error());
-          if (*value != ast::ConstId::none) {
-            ++pos_;
-            const auto type = ast::builtin(in_, ast::Builtin::int_);
-            return IntExpression{builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, *value}, 1), type};
-          }
+          if (*value == ast::ConstId::none) return std::nullopt;
+          const auto type = ast::builtin(in_, ast::Builtin::int_);
+          if (!in_.values.is<ast::VInt>(*value) || in_.values.get<ast::VInt>(*value).type != type)
+            return failure(unsupported_identifier_operand);
+          ++pos_;
+          const auto node = builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, *value}, 1);
+          return Expression(std::in_place, node, type);
+        };
+        if (constant_) {
+          if (auto value = enumerator()) return std::move(*value);
         }
         // Only an unevaluated sizeof operand can use an object's type.
         if (constant_ && !unevaluated_) return failure(unresolved_identifier);
@@ -885,8 +895,11 @@ private:
                                     : std::expected<u32, IntExpressionProblem>(std::unexpect, unresolved_identifier);
         if (!index) {
           // An unsupported local or self-reference still hides an outer object.
-          if (index.error() != unresolved_identifier || !calls_ || !calls_->lookup_object)
-            return failure(index.error());
+          if (index.error() != unresolved_identifier) return failure(index.error());
+          if (!constant_) {
+            if (auto value = enumerator()) return std::move(*value);
+          }
+          if (!calls_ || !calls_->lookup_object) return failure(index.error());
           const auto object = (*calls_->lookup_object)(name);
           if (!object) return failure(unresolved_identifier);
           // N3096 §6.3.2.1/3. File and block arrays use the same decay.
@@ -1883,6 +1896,7 @@ private:
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
+  bool allow_enumerator_ = calls_ && !calls_->enumerator_arguments_only;
   bool has_constant_comma_ = false;
   bool constant_ = false;
   bool unevaluated_ = false;

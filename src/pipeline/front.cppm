@@ -139,6 +139,7 @@ struct SemaResult {
   // Use and declaration tokens survive interning of equal int values.
   std::vector<std::pair<std::uint32_t, std::uint32_t>> assertion_enumerators;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> member_bound_enumerators;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> body_enumerators;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
@@ -4380,6 +4381,11 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   for (const auto& site : sema.member_bound_enumerators)
     place_enumerator(site, "C member bound enumerator");
   const bool bounds_full = full;
+  // Body uses normalize to integer literals. Their distinct source
+  // declarations still matter for navigation after value-only edits.
+  for (const auto& site : sema.body_enumerators)
+    place_enumerator(site, "C body enumerator");
+  const bool bodies_full = full;
   const auto& nodes = universe().in->ast;
   auto reference = sema.assertion_enumerators.begin();
   for (const auto& [token, node] : sema.static_assertions) {
@@ -4413,6 +4419,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   if (full) {
     if (prototypes_full) detail += truncated;
     else if (bounds_full) detail += "C bound trace truncated\n";
+    else if (bodies_full) detail += "C body trace truncated\n";
     else if (assertions_full) detail += assertion_truncated;
     else detail += "C enum trace truncated\n";
   }

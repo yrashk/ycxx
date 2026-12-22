@@ -15,6 +15,7 @@ export namespace ycxx::c23 {
 std::expected<ast::NodeId, DirectIntCallError> analyze_direct_int_call(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target, ast::NameId name,
     const ast::DeclSema& declaration, const pp::Region& region, ast::u32 begin, ast::u32 end,
-    std::optional<ResolveIntLocal> resolve = std::nullopt);
+    std::optional<ResolveIntLocal> resolve = std::nullopt,
+    std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt);
 
 }  // namespace ycxx::c23

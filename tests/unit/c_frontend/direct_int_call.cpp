@@ -347,6 +347,41 @@ int main() {
   check(no_arguments && builder.get<ast::Call>(*no_arguments).args.size == 0 &&
         builder.width(*no_arguments) == 3, "a C23 empty prototype admits a call with zero arguments");
 
+  // #4007, N3096 §§6.5.2.2 and 6.7.2.2. Adapt cf64090eb to the
+  // direct reader's existing transactional builder and fixed int slots.
+  const auto chosen = in.names.intern("CHOSEN");
+  const auto wide_name = in.names.intern("WIDE");
+  const auto enum_value = ast::int_value(in, target, int_type, 13);
+  const auto lookup = [&](ast::NameId operand, ast::u32) -> std::expected<ast::ConstId, c23::IntExpressionProblem> {
+    if (operand == chosen) return enum_value;
+    if (operand == wide_name) return ast::int_value(in, target, long_type, 13);
+    return ast::ConstId::none;
+  };
+  const auto enum_call = [&](const pp::Region& region) {
+    return analyze_direct_int_call(in, builder, target, name, decl, region, 1,
+                                   ast::u32(region.tokens.size() - 2), std::nullopt, c23::LookupIntEnumerator{lookup});
+  };
+  const auto drafts = builder.draft_count();
+  for (const auto& [text, marker] : std::array{
+           std::pair{"return callee(CHOSEN, 4.0);", "4.0"},
+           std::pair{"return callee(CHOSEN, WIDE);", "WIDE"}}) {
+    const auto tokens = pp::preprocess(session, text, "bad-enum-call.c");
+    const auto failed = enum_call(tokens.region);
+    check(tokens.diags.empty() && !failed && failed.error().problem == DirectIntCallProblem::unsupported_argument &&
+          tokens.region.site(failed.error().token).offset == std::string_view(text).find(marker) &&
+          builder.draft_count() == drafts, text);
+  }
+  const auto repaired = pp::preprocess(session, "return callee(CHOSEN, 4);", "bad-enum-call.c");
+  const auto fixed = enum_call(repaired.region);
+  check(repaired.diags.empty() && fixed, "the repaired call can commit after both rejected second arguments");
+  if (fixed) {
+    const auto node = builder.commit(*fixed);
+    const auto args = in.ast.children(in.ast.get<ast::Call>(node).args);
+    check(args.size() == 2 && args.front().at == 2 && in.ast.width(args.front().id) == 1 &&
+          in.ast.is<ast::Literal>(args.front().id) && in.ast.get<ast::Literal>(args.front().id).value == enum_value,
+          "the committed enumerator is a single typed constant at the original first argument");
+  }
+
   auto reject = [&](std::string_view expression, const ast::DeclSema& candidate, DirectIntCallProblem problem,
                     ast::u32 relative, std::optional<c23::ResolveIntLocal> locals = std::nullopt) {
     const auto input = pp::preprocess(session, std::format("return {};", expression), "reject.c");
