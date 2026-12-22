@@ -1215,8 +1215,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     auto type = specifiers.resolve(in);
     if (!type) return failure(type.error().token, type.error());
-    // N3096 §§6.2.1, 6.7.2.3, 6.7.6.1. A pointer can name an
-    // incomplete type. Publish a new tag before the ordinary alias.
+    // N3096 §§6.2.1, 6.7.2.3, 6.7.6.1, 6.7.8. Neither an alias
+    // nor a pointer needs a complete structure. Publish the tag first
+    // and let the ordinary typedef binder retain the same nominal type.
     const bool tag_specifier = is_typedef && kind(pos) == kw_struct;
     if (tag_specifier) {
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
@@ -1230,7 +1231,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         specifiers.add(kind(pos), pos);
         ++pos;
       }
-      if (kind(pos) != star) return failure(pos, unsupported_typedef_declarator);
+      const bool bare = kind(pos) == identifier && specifiers.qualifiers() == ast::Cv::none;
+      if (!bare && kind(pos) != star) return failure(pos, unsupported_typedef_declarator);
       *type = in.qualified(base, specifiers.qualifiers());
     }
     if (!*type) return failure(pos, missing_type_specifier);

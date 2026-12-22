@@ -6573,7 +6573,60 @@ void record_definitions() {
   reject("typedef struct First *Alias; typedef struct Second *Alias;", "Alias", conflicting_typedef_type, true);
   reject("typedef struct First *Alias; typedef const struct First *Alias;", "Alias", conflicting_typedef_type, true);
   reject("typedef struct First *const Alias; typedef struct First *Alias;", "Alias", conflicting_typedef_type, true);
-  reject("typedef struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  // #3641, N3096 §§6.2.3, 6.7.2.3, 6.7.6.1 and 6.7.8.
+  // Adapt 2269e9e9f without tying alias anchors to a particular record count.
+  {
+    constexpr std::string_view text =
+        "typedef struct Opaque Opaque;\n"
+        "typedef const Opaque *Cursor; int inspect(Cursor);\n"
+        "struct Opaque { int value; };\n"
+        "typedef struct Opaque Opaque; int inspect(Cursor);\n"
+        "typedef struct Opaque View;\n";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && !unit->records.empty() && unit->functions.size() == 2 &&
+          unit->objects.empty(), text);
+    if (unit && !unit->records.empty() && unit->functions.size() == 2) {
+      const auto nominal = unit->records.front().type;
+      const auto tag = in.types.get<ast::TClass>(nominal).entity;
+      std::vector<ast::u32> anchors;
+      unsigned declarations = 0, definitions = 0;
+      for (const auto& entry : unit->records) {
+        if (entry.declaration_token) {
+          ++declarations;
+          check(*entry.declaration_token == 2 && entry.type == nominal, "only the initial tag supplies its anchor");
+        }
+        if (!entry.members.empty()) {
+          ++definitions;
+          check(entry.type == nominal && entry.members.size() == 1, "the original incomplete tag acquires its body");
+        }
+        if (entry.alias != ast::EntityId::none) {
+          check(entry.alias != tag, "the ordinary alias and tag occupy separate namespaces");
+          anchors.push_back(entry.alias_token);
+        }
+      }
+      check(declarations == 1 && definitions == 1 && anchors.size() == 3 && anchors.front() == 3 &&
+            input.region.site(anchors[1]).offset == text.find("Cursor") &&
+            input.region.site(anchors[2]).offset == text.find("View"),
+            "a compatible repeat introduces neither a second anchor nor a second layout");
+      const auto& first = unit->functions.front();
+      const auto& repeat = unit->functions.back();
+      const auto params = in.seqs.elements(in.types.get<ast::TFunction>(first.declaration.type).params);
+      check(first.declaration.type == repeat.declaration.type && first.group.identity == repeat.group.identity &&
+            params.size() == 1 && params.front() == ast::pointer_to(in, in.qualified(nominal, ast::Cv::const_)),
+            "a pointer to the incomplete alias retains the same qualified pointee after completion");
+    }
+  }
+  reject("typedef struct First Alias; typedef struct Second Alias;", "Alias", conflicting_typedef_type, true);
+  reject("int Alias; typedef struct Tag Alias;", "Alias", object_name_conflict, true);
+  reject("typedef struct Tag Alias; int Alias(void);", "Alias", ordinary_name_conflict, true);
+  reject("typedef const struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  reject("typedef struct Tag Alias, View;", ",", unsupported_typedef_declarator);
+  reject("typedef struct Tag Alias; Alias value;", "Alias", unsupported_record_use);
   reject("typedef struct { int x; } Pair; typedef Pair *(*Factory)(void);", "(*Factory", unsupported_typedef_declarator);
   reject("typedef struct { int x; } Pair; typedef Pair **Alias;", "**", unsupported_typedef_declarator);
   reject("typedef struct { int x; } Pair; typedef Pair *Alias[2];", "[", unsupported_typedef_declarator);

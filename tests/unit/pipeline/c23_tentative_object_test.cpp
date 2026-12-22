@@ -41,6 +41,35 @@ struct PublishedTaggedAliasesProbe {
   }
 };
 
+// #3641. Inspect the immutable targets in the active Session, adapting
+// dcf6db691 and b93c0d4fb to include the derived pointer alias.
+struct PublishedRecordAliasProbe {
+  using Key = pl::TuId;
+  using Value = bool;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.has_errors() || front.declared.size() < 3) co_return false;
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    const auto tag = front.declared.front().first;
+    const auto* record = world.entities.find(tag);
+    if (!record || record->kind != ycxx::sema::EntityKind::class_) co_return false;
+    auto& in = world.ins;
+    const auto nominal = in.intern_type(ast::TClass{tag});
+    const auto pointer = ast::pointer_to(in, in.qualified(nominal, ast::Cv::const_));
+    unsigned aliases = 0;
+    for (const auto& [id, at] : front.declared) {
+      const auto* entry = world.entities.find(id);
+      if (!entry || entry->kind != ycxx::sema::EntityKind::type_alias) continue;
+      const auto name = in.names.spelling(entry->name);
+      if (entry->linkage != ast::Linkage::none || entry->type != (name == "Handle" ? pointer : nominal))
+        co_return false;
+      ++aliases;
+    }
+    co_return aliases == 2;
+  }
+};
+
 // #3582. Read the entity table inside the active universe (811efcdbd).
 struct PublishedEnumProbe {
   using Key = pl::TuId;
@@ -2639,6 +2668,81 @@ void pointer_alias_members(const ast::Target& target) {
   signature(warm, "int");
   check(first && inspect(warm, ast::Builtin::int_, ast::Cv::volatile_, 2) == first &&
         warm.get<pl::Tu>({tu}).object == object, "repair restores the original aliases, layout and native object");
+}
+
+// #3641, N3096 §§6.2.3, 6.7.2.3 and 6.7.8. Adapt 2269e9e9f
+// with both a tag-only first declaration and a previously defined tag.
+void opaque_record_typedef(const ast::Target& target) {
+  using Layout = c23_tentative_object_test::RecordLayoutProbe;
+  using Aliases = c23_tentative_object_test::PublishedRecordAliasProbe;
+  const auto install = [&](pl::Session& session, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "opaque.c", std::move(text), "opaque.o", {}, config);
+  };
+  using Ids = std::array<ast::Fp128, 3>;
+  const auto inspect = [&](pl::Session& session, const std::string& text, std::string_view tag,
+                           std::string_view alias, bool defined) -> std::optional<Ids> {
+    install(session, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (!session.get<Aliases>(tu) || front.declared.size() != (defined ? 4u : 3u) ||
+        !native.object || !native.object->symbols.empty() || !native.errors.empty()) return std::nullopt;
+    if (defined) {
+      if (front.shapes.classes.size() != 1 || front.shapes.classes.front().entity != front.declared.front().first ||
+          session.get<Layout>(tu) != Layout::Value{4, 4, 0}) return std::nullopt;
+    } else if (!front.shapes.classes.empty()) return std::nullopt;
+    const std::array offsets{text.find(tag), text.find(std::string(alias) + ";", text.find("typedef")),
+                             text.find("Handle")};
+    Ids ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      const auto site = std::ranges::find_if(front.declared, [&](const auto& declaration) {
+        return session.byte_offset(tu, declaration.second) == offsets[i];
+      });
+      if (site == front.declared.end()) return std::nullopt;
+      ids[i] = session.interners().entities.fp(site->first);
+    }
+    if (ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2]) return std::nullopt;
+    return ids;
+  };
+  const std::string opaque = "typedef struct State State;\ntypedef const State *Handle;\n";
+  const std::string body = "struct State { int value; };\n";
+  pl::Session warm;
+  const auto first = inspect(warm, opaque, "State", "State", false);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(first.has_value(), "publish both State anchors and a qualified pointer target before layout");
+  for (const auto& text : {"struct State;\n" + opaque + body, opaque + body, body + opaque,
+                           std::string{"typedef struct State { int value; } State;\ntypedef const struct State *Handle;\n"}}) {
+    pl::Session cold;
+    check(first && inspect(warm, text, "State", "State", true) == first &&
+          inspect(cold, text, "State", "State", true) == first,
+          "completion and equivalent tag spellings preserve the original alias targets and layout");
+  }
+  for (const bool complete : {false, true}) {
+    const auto specimen = [&](std::string_view name) {
+      return std::format("typedef struct {}{} Alias;\ntypedef const Alias *Handle;\n",
+                         name, complete ? " { int value; }" : "");
+    };
+    const auto initial = specimen("First");
+    const auto rebound = "\n" + specimen("Second");
+    const auto before = inspect(warm, initial, "First", "Alias", complete);
+    const auto after = inspect(warm, rebound, "Second", "Alias", complete);
+    pl::Session cold;
+    check(before && after && (*before)[0] != (*after)[0] && (*before)[1] != (*after)[1] &&
+          (*before)[2] != (*after)[2] && after == inspect(cold, rebound, "Second", "Alias", complete),
+          "retargeting the same ordinary names replaces both immutable aliases and moves their anchors");
+    install(warm, rebound + "typedef struct First Alias;\n");
+    const auto& bad = warm.get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.ends_with("opaque.c:4:22") &&
+          bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+          bad.messages.front().notes.front().source->first.line == 2 && !warm.get<pl::Tu>({tu}).object,
+          "the conflicting alias points back to the current target, suppressing native output");
+    check(before && inspect(warm, initial, "First", "Alias", complete) == before,
+          "restoration recovers both original type targets and their source locations");
+  }
+  check(first && inspect(warm, opaque, "State", "State", false) == first && warm.get<pl::Tu>({tu}).object == object,
+        "removing completion restores the opaque aliases and original declaration-only object");
 }
 
 // #3635, N3096 §§6.7.6.1 and 6.7.8. Two independent consumers
@@ -6131,6 +6235,7 @@ int main() {
     nested_record_edits(*target);
     forward_struct_tags(*target);
     pointer_array_member_edits(*target);
+    opaque_record_typedef(*target);
     named_record_typedefs(*target);
     named_pointer_alias_edits(*target);
     pointer_alias_members(*target);
