@@ -1153,11 +1153,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const u32 attribute_begin = pos;
     std::vector<u32> nothrow_tokens;
     std::vector<u32> nonnull_tokens;
+    std::vector<u32> const_tokens, pure_tokens;
+    std::optional<GnuPurityAttribute> gnu_purity;
     std::vector<ast::NodeId> attribute_nodes;
     ast::Builder builder(in, arena);
     // These GNU attributes are declaration facts separate from the C function type.
     const auto retain_attribute = [&](u32 token, u32 width, std::span<const ast::Child> arguments) {
-      const ast::Attribute node{in.names.intern("gnu"), name_at(token), builder.list(arguments)};
+      // Phase 7 promotes all three GNU const spellings to kw_const,
+      // which has no identifier payload. Keep its actual token site.
+      const auto attribute_name = in.names.intern(region.spelling(tokens[token]));
+      const ast::Attribute node{in.names.intern("gnu"), attribute_name, builder.list(arguments)};
       attribute_nodes.push_back(builder.add(node, width));
     };
     while (is_gnu_attribute(pos)) {
@@ -1167,9 +1172,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           ++pos;
           continue;
         }
-        if (kind(pos) != identifier) return failure(pos, invalid_gnu_function_attribute);
+        const bool gnu_const = kind(pos) == kw_const;
+        if (kind(pos) != identifier && !gnu_const) return failure(pos, invalid_gnu_function_attribute);
         const u32 attribute = pos++;
-        const auto spelling = region.name(tokens[attribute]);
+        const auto spelling = region.spelling(tokens[attribute]);
+        if (kind(pos) == coloncolon) return failure(pos, invalid_gnu_function_attribute);
         std::vector<ast::Child> arguments;
         if (spelling == "nothrow" || spelling == "__nothrow__") {
           nothrow_tokens.push_back(attribute);
@@ -1211,6 +1218,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
           ++pos;
           nonnull_tokens.push_back(attribute);
+        } else if (gnu_const || spelling == "pure" || spelling == "__pure__") {
+          if (!no_attribute_arguments()) return failure(pos, gnu_const ? gnu_const_arguments : gnu_pure_arguments);
+          if (ast::is_void(in, return_type))
+            return failure(attribute, gnu_const ? unsupported_gnu_const_void_return : unsupported_gnu_pure_void_return);
+          // GNU Common Attributes, const and pure. Neither implies the
+          // C23 unsequenced type property (N3096 §6.7.12.7).
+          const auto purity = gnu_const ? GnuPurityAttribute::Kind::const_ : GnuPurityAttribute::Kind::pure;
+          if (gnu_purity && gnu_purity->kind != purity) {
+            const auto prior = functions.lookup(name);
+            const auto initial = prior && prior->first_gnu_purity ? *prior->first_gnu_purity : *gnu_purity;
+            const auto at = initial.kind == purity ? gnu_purity->at : ast::Loc{source_item, attribute};
+            const auto type = prototype->function_type;
+            return failure(at.offset, FunctionDeclarationError{FunctionDeclarationProblem::conflicting_gnu_purity,
+                {type, at}, PrototypeSite{type, initial.at}}, initial.at);
+          }
+          if (!gnu_purity) gnu_purity = GnuPurityAttribute{purity, {source_item, attribute}};
+          (gnu_const ? const_tokens : pure_tokens).push_back(attribute);
         } else if (is_always_inline(spelling)) {
           return failure(attribute, unsupported_gnu_always_inline_position);
         } else {
@@ -1257,7 +1281,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<ast::Loc> nothrow;
     if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
     const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
-                                          storage, definition, nothrow});
+                                          storage, definition, nothrow, gnu_purity});
     if (!group) {
       const auto& error = group.error();
       const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
@@ -1338,7 +1362,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites,
                                 std::move(nothrow_tokens), std::move(nonnull_tokens),
                                 always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag,
-                                return_record_typedef, std::move(prototype->parameters)});
+                                return_record_typedef, std::move(prototype->parameters),
+                                std::move(const_tokens), std::move(pure_tokens)});
     return {};
   };
 
@@ -1970,6 +1995,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_gnu_function_attribute: return "malformed GNU attribute list on a C function";
       case unsupported_gnu_function_attribute: return "unsupported GNU attribute on a C function";
       case gnu_nothrow_arguments: return "the GNU nothrow attribute takes no arguments";
+      case gnu_pure_arguments: return "the GNU pure attribute takes no arguments";
+      case unsupported_gnu_pure_void_return: return "GNU pure on a C function returning void is not supported";
+      case gnu_const_arguments: return "the GNU const attribute takes no arguments";
+      case unsupported_gnu_const_void_return: return "GNU const on a C function returning void is not supported";
       case unsupported_gnu_nonnull_arguments:
         return "GNU nonnull currently requires explicit integer literal parameter indices";
       case gnu_nonnull_parameter_index: return "GNU nonnull parameter index is outside the explicit parameter list";
@@ -2022,6 +2051,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case conflicting_linkage: return "conflicting linkage for C function";
       case incompatible_type: return "incompatible declarations of C function";
       case duplicate_definition: return "redefinition of C function";
+      case conflicting_gnu_purity: return "combining GNU const and pure on the same C function is unsupported";
     }
   }
   if (const auto* problem = std::get_if<PrototypeError>(&failure)) {

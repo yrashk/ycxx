@@ -5462,3 +5462,31 @@ gcc_observed = "Pinned GCC 16.2.0 accepts both strict C23 redeclaration pairs on
 clang_observed = "Pinned Clang 23.1.6 rejects both strict C23 pairs on x86-64 Linux, AArch64 Linux and arm64 Darwin."
 limits = "Direct nondefining prototypes using an ordinary record typedef. Record calls, definitions and ABI are tracked under #3420 and #3424."
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp", "https://github.com/yrashk/ycxx/issues/3818#issuecomment-7650249591"]
+
+[[divergence]]
+id = "c23-gnu-pure-prototype"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU pure in the GCC Common Function Attributes manual. WG14 N3096 §6.7.12 and N3220 §6.7.13.1 distinguish C23 attribute syntax. #3657"
+probe = "Compile direct C prototypes with GNU pure, __pure__, empty parentheses, a nonempty argument, and a qualified GNU name under -std=c23 -pedantic-errors. Check declaration and definition placements with both pinned peers."
+spec = "Retain the written attribute on an admitted trailing non-void prototype before a definition. Diagnose arguments and leave typing, linkage and optimization unchanged."
+gcc = "Supports the shared prototype subset. Peer attribute effects and positions on or after definitions remain pending."
+clang = "Supports the shared prototype subset. Peer attribute effects and ignored-attribute warnings remain pending."
+gcc_observed = "GCC 16.2.0 accepts the two empty spellings and rejects a nonempty argument and a qualified name. It accepts late annotation silently, rejects a trailing definition annotation, and warns for a void result."
+clang_observed = "Clang 23.1.6 accepts the two empty spellings and rejects a nonempty argument and a qualified name. It warns at and after definitions and ignores the attribute with a warning on a void result."
+limits = "GNU trailing prototype syntax only. C23 bracket placement, other GNU placements and inferred memory or purity properties are deferred."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/own/c23/gnu-purity/interleaved-pure.run.c"]
+
+[[divergence]]
+id = "c23-gnu-const-prototype"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU const in GCC Common Attributes and the separate function-type attributes in N3096 §6.7.12.7 (#3805)"
+probe = "Compile non-void C prototypes with GNU const, __const and __const__, with and without empty parentheses. Check placement, conflicting pure declarations and argument diagnostics under strict C23."
+spec = "Retain the canonical GNU const name and its source site on a trailing direct non-void prototype before a definition. Diagnose arguments and combinations with GNU pure."
+gcc = "Admit the bounded shared prototype form and preserve C function types and lowering. Diagnose unsupported const/pure combinations."
+clang = "Admit the bounded shared prototype form and preserve C function types and lowering. Diagnose unsupported const/pure combinations."
+gcc_observed = "GCC 16.2.0 accepts all three spellings and empty arguments, diagnoses a nonempty argument, and warns on void results. It rejects trailing definition placement, accepts a late annotation, and warns while ignoring the second of const and pure."
+clang_observed = "Clang 23.1.6 accepts all three spellings and empty arguments, diagnoses a nonempty argument, and warns on void results, trailing definition placement and late annotation. It warns while ignoring pure when both names occur on one declaration and accepts the tested combination across declarations silently."
+limits = "GNU trailing declarations only. Bracket and prefix placements, compatibility warnings and optimizer use are deferred. The separate C23 unsequenced attribute has no mapping to this declaration fact."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp"]

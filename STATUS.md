@@ -88,6 +88,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   (#3546, #3550).
   GNU `nonnull` can identify fixed pointer parameters with explicit
   literal positions on a prototype. Call checks remain pending (#3559).
+  Non-void prototypes can record GNU `pure` or `const` before a
+  definition. Call optimization remains conservative (#3657, #3805).
   An internal C inline definition can carry a GNU `always_inline`
   prefix. Forced inlining remains pending (#3645).
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408

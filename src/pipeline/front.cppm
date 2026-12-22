@@ -92,6 +92,11 @@ struct PrototypeArraySite {
   std::optional<std::uint32_t> earlier_parameter;
 };
 
+struct PrototypeAttributeSite {
+  ast::NameId function;
+  std::uint32_t token;
+};
+
 // The parser resolves both sites in the TU's preprocessed token stream.
 // TuFront places them using the current snapshot, including macro sites.
 struct SourceDeclarationReference {
@@ -107,6 +112,7 @@ struct SemaResult {
   std::vector<std::pair<EntityId, ast::Loc>> declared;
   std::vector<BodyAt> bodies;
   std::vector<PrototypeArraySite> prototype_arrays;
+  std::vector<PrototypeAttributeSite> prototype_attributes;
   std::vector<SourceDeclarationReference> record_parameter_typedefs;
   std::vector<SourceDeclarationReference> record_result_typedefs;
   // Checked C declarations without a native entity, indexed by TU token.
@@ -4248,6 +4254,14 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
       detail.resize(start);
       full = true;
     }
+  }
+  for (const auto& attribute : sema.prototype_attributes) {
+    if (full) break;
+    const auto name = universe().in->names.spelling(attribute.function);
+    const auto spelling = region.spelling(region.tokens[attribute.token]);
+    full = !append(std::format("C prototype {} GNU attribute {} at {}\n",
+                              diagnostics::display_diagnostic_text(name), diagnostics::display_diagnostic_text(spelling),
+                              token_site(attribute.token)));
   }
   const auto place_record_typedef = [&](const SourceDeclarationReference& reference, std::string_view role) {
     out.declaration_references.push_back(reference);

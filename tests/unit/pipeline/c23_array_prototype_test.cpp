@@ -71,6 +71,79 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   return std::move(*linked);
 }
 
+// #3657, #3805. Adapt 7b4e6d9c1 to the shared trace and JSON checks.
+void gnu_const_prototype_trace() {
+  constexpr auto file = "/c23-gnu-const/caller.c";
+  constexpr auto header = "/c23-gnu-const/api.h";
+  constexpr std::string_view attributed =
+      "#define CONTRACT __attribute__((__const__))\n"
+      "extern int packet_value(int) __attribute__((__nothrow__)) CONTRACT;\n";
+  constexpr std::string_view plain = "extern int packet_value(int) __attribute__((__nothrow__));\n";
+  constexpr std::string_view root =
+      "#include \"api.h\"\nextern int packet_value(int);\n"
+      "int forward(int code) { return packet_value(code); }\n";
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &ast::x86_64_linux;
+    const auto prepare = [&](pl::Session& session, std::string text) {
+      session.set_source(c, file, std::string(root), "caller.o", {}, config);
+      session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+    };
+    const auto trace = [&](pl::Session& session) { return trace_value(session, c); };
+    pl::Session warm;
+    prepare(warm, std::string(attributed));
+    auto cpp_config = config;
+    cpp_config.standard = lex::SourceStandard::cxx26;
+    warm.set_source(cpp, "/c23-gnu-const/control.cpp", "extern \"C\" int packet_value(int);\n",
+                    "control.o", {}, cpp_config);
+    const auto cpp_object = warm.get<pl::Tu>({cpp}).object;
+    const auto detail = trace(warm);
+    const auto type = signature(warm, c, "packet_value");
+    const auto object = warm.get<pl::Tu>({c}).object;
+    check(type && object &&
+          std::ranges::count_if(object->symbols, [](const auto& symbol) {
+            return symbol.name_view() == "packet_value" && !symbol.defined();
+          }) == 1 &&
+          detail.contains("__nothrow__ at /c23-gnu-const/api.h:2:45") &&
+          detail.contains("const at /c23-gnu-const/api.h:2:59 (spelled at /c23-gnu-const/api.h:1:33)"),
+          "trace canonical const at both original sites and preserve the ordinary native call symbol");
+
+    auto pure = std::string(attributed);
+    pure.replace(pure.find("__const__"), 9, "__pure__");
+    warm.db().set<pp::FileContent>(pp::path_id(header), pure);
+    const auto pure_detail = trace(warm);
+    check(type && object && pure_detail.contains("__pure__ at /c23-gnu-const/api.h:2:59 "
+          "(spelled at /c23-gnu-const/api.h:1:33)") && !pure_detail.contains("const at ") &&
+          signature(warm, c, "packet_value") == type && warm.get<pl::Tu>({c}).object == object &&
+          cpp_object && warm.get<pl::Tu>({cpp}).object == cpp_object &&
+          signature(warm, cpp, "packet_value") == type && !trace_value(warm, cpp).contains("C prototype"),
+          "switching the GNU contract preserves the native call and the independent C++ declaration");
+    warm.db().set<pp::FileContent>(pp::path_id(header), pure +
+        "extern int packet_value(int) __attribute__((const));\n");
+    const auto& bad = warm.get<pl::TuFront>(c);
+    check(bad.has_errors() && bad.messages.size() == 1 &&
+          bad.messages.front().where.ends_with("api.h:3:45") && bad.messages.front().notes.size() == 1 &&
+          bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 2 &&
+          bad.messages.front().notes.front().source->first.column == 59 && !warm.get<pl::Tu>({c}).object,
+          "mixed purity diagnoses both the const token and the first macro invocation and clears old output");
+    warm.db().set<pp::FileContent>(pp::path_id(header), std::string(plain));
+    check(type && object && !trace(warm).contains("GNU attribute") && signature(warm, c, "packet_value") == type &&
+          warm.get<pl::Tu>({c}).object == object,
+          "removing const from the resident header preserves the native object and C function type");
+
+    const auto moved = "\n" + std::string(attributed);
+    warm.db().set<pp::FileContent>(pp::path_id(header), moved);
+    pl::Session cold;
+    prepare(cold, moved);
+    const auto restored = trace(warm);
+    check(object && restored.contains("const at /c23-gnu-const/api.h:3:59 (spelled at /c23-gnu-const/api.h:2:33)") &&
+          trace(cold) == restored && warm.get<pl::Tu>({c}).object == object && cold.get<pl::Tu>({c}).object == object,
+          "cold and resident traces agree on the attribute's moved sites and unchanged code generation");
+  }
+}
+
 // #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. A by-value result
 // declaration may precede completion without requiring an ABI lowering.
 void record_prototype_result_header(const ast::Target& target, ast::Compatibility mode) {
@@ -375,6 +448,7 @@ void prototype_trace_limits() {
 
 int main() {
   prototype_lists();
+  gnu_const_prototype_trace();
   prototype_trace_limits();
   const std::string named = "int inspect(int count, const int values[count]);\n";
   const std::string star = "int inspect(int count, const int values[*]);\n";

@@ -5357,3 +5357,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   nominal type and prototype compatibility policy. Test the same group
   before and after a header completes the record and check that the
   declaration emits no symbol. [#3818](https://github.com/yrashk/ycxx/issues/3818)
+
+- A GNU prototype can interleave `pure` with attributes that have different
+  argument grammar. Preserve the written attribute and optional empty
+  parentheses in the common AST without turning it into a function type flag.
+  Check qualified GNU syntax separately from C23 bracket syntax. Learned on #3657.
+
+- **Trace a GNU attribute whose name is a C keyword.** Preprocessing
+  promotes the three GNU const spellings to the qualifier token and clears
+  the identifier payload. In the attribute name slot, use the canonical
+  spelling and retain the token location. Check the macro use and spelling
+  sites and preserve the ordinary function type and object through an edit.
+  [#3805](https://github.com/yrashk/ycxx/issues/3805)
