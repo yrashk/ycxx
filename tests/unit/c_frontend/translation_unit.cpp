@@ -2685,6 +2685,97 @@ void for_storage_declarations() {
         "the typedef changes both sizeof operands and the body declaration without leaking past the loop");
 }
 
+// #3755 and #3769. N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.2, 6.5.16.1, 6.7.6.3 and 6.8.6.4.
+void wide_forwarding() {
+  constexpr auto path = "/c23-unit/count.c";
+  constexpr std::string_view text =
+      "typedef unsigned long Count; typedef struct Stream *Handle;\n"
+      "extern Count limit(Handle, Count);\n"
+      "static inline Count relay(Handle p, Count n) { return limit(p, n); }\n"
+      "unsigned long bound(struct Stream *p, unsigned long n) { return relay(p, n); }\n"
+      "int encode(unsigned char *, unsigned long *, const unsigned char *, unsigned long, int);\n"
+      "int pack(unsigned char *d, Count *len, const unsigned char *s, Count n, int level) {\n"
+      "  return encode(d, len, s, n, level);\n}\n"
+      "int plain(int); int old(int n) { return plain(n); }\n"
+      "unsigned long wide(unsigned long); Count scalar(Count n) { return wide(n); }\n";
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pp::Session session(host, config);
+      ast::Interners in;
+      std::pmr::monotonic_buffer_resource arena;
+      constexpr ast::ItemId item{1};
+      const auto analyze = [&](const pp::Region& region) {
+        return c23::analyze_translation_unit(in, *target, mode, ast::seed(path), item, region, &arena);
+      };
+      const auto input = pp::preprocess(session, text, path);
+      const auto parsed = analyze(input.region);
+      check(input.diags.empty() && parsed && parsed->functions.size() == 9, text);
+      if (!parsed || parsed->functions.size() != 9) continue;
+      const auto& functions = parsed->functions;
+      const auto count = ast::builtin(in, ast::Builtin::unsigned_long);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+      const auto parameters = in.seqs.elements(in.types.get<ast::TFunction>(functions[0].declaration.type).params);
+      check(parameters.size() == 2, "the external limit declaration takes the stream and its count");
+      if (parameters.size() != 2) continue;
+      const auto handle = parameters.front();
+      check(ast::is_pointer(in, handle) && in.types.is<ast::TClass>(ast::pointee_of(in, handle)) &&
+            in.types.is<ast::STypedef>(functions[1].written_return_type) &&
+            functions[1].declaration.linkage == ast::Linkage::internal &&
+            functions[2].written_return_type == count, "preserve the written alias on the internal wide relay");
+      const auto forwards = [&](unsigned index, ast::QualType result, const auto& types) {
+        const auto& wrapper = functions[index];
+        const auto& callee = functions[index - 1].declaration;
+        if (!wrapper.definition || wrapper.declaration.type != callee.type ||
+            callee.type != ast::function_type(in, result, types, {.linkage = ast::LangLinkage::c})) return false;
+        const auto expression = returned_expression(in, *wrapper.definition);
+        if (!in.ast.is<ast::Call>(expression)) return false;
+        const auto call = in.ast.get<ast::Call>(expression);
+        const auto args = in.ast.children(call.args);
+        if (call.function != callee.entity || call.info.type != result || args.size() != types.size()) return false;
+        for (unsigned i = 0; i < args.size(); ++i) {
+          if (args[i].at != 2 + 2 * i || !in.ast.is<ast::ImplicitConversion>(args[i].id)) return false;
+          const auto read = in.ast.get<ast::ImplicitConversion>(args[i].id);
+          if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != types[i] ||
+              !in.ast.is<ast::LocalRef>(read.operand.id)) return false;
+          const auto slot = in.ast.get<ast::LocalRef>(read.operand.id);
+          if (slot.local != i || in.canonical(slot.info.type) != types[i]) return false;
+        }
+        return true;
+      };
+      check(forwards(1, count, std::array{handle, count}) && forwards(2, count, std::array{handle, count}),
+            "the bound and inline relay return the original wide call without a narrowing conversion");
+      check(forwards(4, integer, std::array{ast::pointer_to(in, byte), ast::pointer_to(in, count),
+                                           ast::pointer_to(in, ast::with_cv(byte, ast::Cv::const_)), count, integer}),
+            "typed compression arguments preserve writable length, immutable bytes, wide count and level");
+      check(forwards(6, integer, std::array{integer}) && forwards(8, count, std::array{count}),
+            "ordinary int and unsigned long wrappers share the same slot conversions");
+
+      using enum c23::DirectIntCallProblem;
+      const auto reject = [&](std::string_view bad, c23::DirectIntCallProblem problem) {
+        const auto tokens = pp::preprocess(session, bad, path);
+        const auto unit = analyze(tokens.region);
+        const auto* error = unit ? nullptr : std::get_if<c23::IntReturnBodyError>(&unit.error().failure);
+        check(tokens.diags.empty() && error && has_return_problem(*error, problem) &&
+              unit.error().at.item == item && tokens.region.site(unit.error().at.offset).offset == bad.rfind("arg"), bad);
+      };
+      reject("struct A; struct B; unsigned long take(struct A *); "
+             "unsigned long f(struct B *arg) { return take(arg); }", incompatible_address_argument);
+      reject("struct A; unsigned long take(struct A *); "
+             "unsigned long f(const struct A *arg) { return take(arg); }", discarded_pointer_qualifiers);
+      reject("int take(unsigned char *); int f(const unsigned char *arg) { return take(arg); }",
+             discarded_pointer_qualifiers);
+      reject("int take(unsigned long *); int f(unsigned char *arg) { return take(arg); }",
+             incompatible_address_argument);
+    }
+  }
+}
+
 // N3096 §§6.7.6.1, 6.7.6.3, 6.5.2.2 and 6.8.6.4. Written
 // aliases survive declaration processing. The call uses the canonical result.
 void pointer_results() {
@@ -8610,6 +8701,7 @@ int main() {
   nested_pointer_objects();
   block_extern_objects();
   for_storage_declarations();
+  wide_forwarding();
   static_table_initializers();
   fixed_file_matrices();
   static_array_designators();
