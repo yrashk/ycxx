@@ -30,7 +30,7 @@ unverified = "The available evidence does not establish whether ycxx matches thi
 unavailable = "The case requires a language feature that ycxx has yet to implement. See limits."
 
 [modes]
-spec = "Pinned C++26 draft, applicable defect resolutions, and published target ABI."
+spec = "ISO/IEC 9899:2024 for C, the pinned C++26 draft for C++, applicable defect resolutions, and published target ABI."
 gcc = "GCC 16.2 for the behavior recorded here."
 clang = "Upstream Clang 23.1 for the behavior recorded here."
 
@@ -371,6 +371,20 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1.6 with a precompiled implementation partition diagnoses the export import declaration on x86-64 Linux."
 limits = "Named partition loading and semantic validation of a re-export are pending under #319."
 evidence = ["tests/draft/module/module.import-1.reject.cpp"]
+
+[[divergence]]
+id = "c23-direct-enum-prototype-composite"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §§6.2.7/1–4, 6.7/4, 6.7.2.2/12, 6.7.6.3/14. N3220 §§6.2.7/1–5, 6.7.1/5, 6.7.3.3/13, 6.7.7.4/14. #3852"
+probe = "Redeclare a direct C function with a bare enum typedef or its compatible integer formal in either order. A generic selection on the function address distinguishes the peer composite category. Test all six orders of two distinct tagless enums and the same compatible integer."
+spec = "Compare every adjusted source declaration and select the enum at a compatible mixed formal in the visible composite. This is YCXX's enum-preserving policy for the bounded slice pending reconciliation with the published text."
+gcc = "Keep the enum formal in a mixed composite and diagnose all two-enum chains."
+clang = "YCXX currently uses the specification-mode compatibility and composition rules. Matching the observed peer category and acceptance requires a separate compatibility decision."
+gcc_observed = "GCC 16.2.0 accepts all four individual enum and compatible integer pairs and diagnoses all six distinct-enum chains on x86-64 Linux. The two generic composite executables return 1, indicating the enum category independent of order."
+clang_observed = "Clang 23.1.6 accepts the same individual pairs and four chains. It rejects the two orders starting with the distinct enums. Both generic composite executables return 42, indicating the compatible integer category."
+limits = "Nondefining direct C prototypes with completed file-scope nonfixed tagless enum typedef formals. The generic selection is peer evidence about the category. The scope excludes native calls, definitions, callback signatures and general or cross-translation-unit composite rules."
+evidence = ["tests/own/c23/enum-prototype-formals/integer-bridge.reject.c", "tests/own/c23/enum-prototype-formals/multi-slot-merge.accept.c", "tests/own/c23/enum-prototype-formals/signed-reverse.accept.c", "tests/own/c23/enum-prototype-formals/unsigned-forward.accept.c", "https://github.com/yrashk/ycxx/issues/3852"]
 
 [[divergence]]
 id = "c23-repeated-struct-enum-member-type"

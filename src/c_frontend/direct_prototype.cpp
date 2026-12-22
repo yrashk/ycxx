@@ -31,10 +31,10 @@ public:
                   std::optional<LookupPrototypeTypedef> lookup_typedef,
                   std::optional<ResolveParameterRows> resolve_rows,
                   std::optional<LookupPrototypeStruct> lookup_struct, PrototypeContext context,
-                  std::optional<RecordTypedefSite> record_typedef_site)
+                  std::optional<NominalTypedefSite> nominal_typedef_site)
       : in_(in), tokens_(tokens), first_token_(first_token), lookup_typedef_(lookup_typedef),
         resolve_rows_(resolve_rows), lookup_struct_(lookup_struct), context_(context),
-        record_typedef_site_(record_typedef_site) {}
+        nominal_typedef_site_(nominal_typedef_site) {}
 
   std::expected<DirectPrototype, DirectPrototypeError> parse(ast::QualType ret, ast::Compatibility mode) {
     if (!take(Tk::l_paren)) return failure(PrototypeProblem::expected_open_paren, token());
@@ -169,7 +169,7 @@ private:
     };
     PrototypeParser nested(in_, tokens_.subspan(group.prototype_open), prototype_open,
                            LookupPrototypeTypedef{visible_typedef}, std::nullopt, std::nullopt,
-                           PrototypeContext::callback, record_typedef_site_);
+                           PrototypeContext::callback, nominal_typedef_site_);
     auto prototype = nested.parse(ret, mode);
     if (!prototype)
       return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, prototype.error());
@@ -233,17 +233,27 @@ private:
     }
 
     auto type = **base;
-    // N3096 §§6.7.6.1/1–2, 6.7.8/3, 6.9.1. For declarations and
-    // definitions alike, require one written star over the same named
-    // structure. Retain the typedef spelling on the parameter object.
-    std::optional<PrototypeRecordUse> record_typedef;
-    if (!struct_tag && in_.types.is<ast::TClass>(in_.canonical(type))) {
-      if (!alias_site || !record_typedef_site_) return failure(PrototypeProblem::unsupported_parameter_type, begin);
-      const auto declaration = (*record_typedef_site_)(*alias_site);
+    // N3096 §§6.7.6.1/1–2, 6.7.8/3, 6.9.1. Preserve the ordinary
+    // typedef spelling. Structs require a pointer and enums a direct
+    // by-value declarator in a nondefining prototype.
+    std::optional<PrototypeTypedefUse> record_typedef, enum_typedef;
+    const bool enumeration = in_.types.is<ast::TEnum>(in_.canonical(type));
+    if (!struct_tag && (enumeration || in_.types.is<ast::TClass>(in_.canonical(type)))) {
+      if (!alias_site || !nominal_typedef_site_) return failure(PrototypeProblem::unsupported_parameter_type, begin);
+      const auto declaration = (*nominal_typedef_site_)(*alias_site);
       if (!declaration) return failure(PrototypeProblem::unsupported_parameter_type, begin);
       if (context_ == PrototypeContext::callback)
         return failure(PrototypeProblem::unsupported_callback_signature, *alias_site);
-      record_typedef = PrototypeRecordUse{*alias_site, *declaration};
+      const PrototypeTypedefUse use{*alias_site, *declaration};
+      if (enumeration) {
+        if (context_ != PrototypeContext::direct_declaration)
+          return failure(PrototypeProblem::unsupported_parameter_type, *alias_site);
+        if (kind() == Tk::star || kind() == Tk::l_paren)
+          return failure(PrototypeProblem::unsupported_parameter_declarator, token(), *declaration);
+        enum_typedef = use;
+      } else {
+        record_typedef = use;
+      }
     }
     const auto record = struct_tag ? struct_tag : record_typedef;
     if (record && kind() != Tk::star)
@@ -290,6 +300,8 @@ private:
     // not the outer pointer introduced by parameter adjustment.
     if (!grouped && !restrict_tokens.empty() && kind() == Tk::l_square)
       return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
+    if (enum_typedef && (kind() == Tk::l_square || kind() == Tk::l_paren))
+      return failure(PrototypeProblem::unsupported_parameter_declarator, token(), enum_typedef->declaration_token);
     if (record && (kind() == Tk::l_square || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
     if (kind() == Tk::l_square) {
@@ -349,7 +361,8 @@ private:
     // without written brackets. Canonical adjustment keeps element cv.
     if (ast::is_array(in_, type)) type = ast::adjust_parameter(in_, type);
     return Result(std::in_place, type, begin, token(), name, std::nullopt, struct_tag,
-                  std::move(restrict_tokens), record_typedef);
+                  std::move(restrict_tokens), record_typedef, std::nullopt,
+                  std::vector<ParameterDeclaration>{}, enum_typedef);
   }
 
   ast::Interners& in_;
@@ -359,7 +372,7 @@ private:
   std::optional<ResolveParameterRows> resolve_rows_;
   std::optional<LookupPrototypeStruct> lookup_struct_;
   PrototypeContext context_;
-  std::optional<RecordTypedefSite> record_typedef_site_;
+  std::optional<NominalTypedefSite> nominal_typedef_site_;
   std::unordered_map<u32, ParameterBinding> names_;
   u32 pos_ = 0;
 };
@@ -388,9 +401,9 @@ std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     ast::Interners& in, ast::QualType return_type, ast::Compatibility compatibility,
     std::span<const Tok> tokens, u32 first_token, std::optional<LookupPrototypeTypedef> lookup_typedef,
     std::optional<ResolveParameterRows> resolve_rows, std::optional<LookupPrototypeStruct> lookup_struct,
-    bool allow_grouped_callback, std::optional<RecordTypedefSite> record_typedef_site) {
+    bool allow_grouped_callback, std::optional<NominalTypedefSite> nominal_typedef_site) {
   const auto context = allow_grouped_callback ? PrototypeContext::direct_declaration : PrototypeContext::ordinary;
-  return PrototypeParser(in, tokens, first_token, lookup_typedef, resolve_rows, lookup_struct, context, record_typedef_site)
+  return PrototypeParser(in, tokens, first_token, lookup_typedef, resolve_rows, lookup_struct, context, nominal_typedef_site)
       .parse(return_type, compatibility);
 }
 
