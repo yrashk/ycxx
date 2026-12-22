@@ -201,6 +201,57 @@ extern void *resize_region(void *base, Extent length) STABLE_CALL REPORT_RESULT;
   }
 }
 
+void gnu_noreturn_prototype_trace(const ast::Target& target) {
+  constexpr auto file = "/c23-gnu-noreturn/caller.c";
+  constexpr auto header = "/c23-gnu-noreturn/api.h";
+  constexpr std::string_view contracts =
+      "#define TERMINATES __attribute__((__noreturn__()))\n"
+      "extern int stop(int) __attribute__((__nothrow__)) TERMINATES;\n";
+  constexpr std::string_view root =
+      "#include \"api.h\"\nextern int stop(int);\nint forward(int n) { return stop(n); }\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    const auto prepare = [&](pl::Session& session, std::string text) {
+      session.set_source(c, file, std::string(root), "caller.o", {}, config);
+      session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+    };
+    const auto detail = [&](pl::Session& session) { return trace_value(session, c); };
+    pl::Session warm;
+    prepare(warm, std::string(contracts));
+    const auto first = detail(warm);
+    const auto type = signature(warm, c, "stop");
+    const auto object = warm.get<pl::Tu>({c}).object;
+    check(type && object && first.find("__nothrow__ at") < first.find("__noreturn__ at") &&
+          first.contains("__nothrow__ at /c23-gnu-noreturn/api.h:2:37") &&
+          first.contains("__noreturn__ at /c23-gnu-noreturn/api.h:2:51 (spelled at /c23-gnu-noreturn/api.h:1:35)"),
+          "trace both attributes and both macro locations through a plain redeclaration and direct call");
+
+    const auto plain = std::string(contracts).replace(contracts.rfind(" TERMINATES;"), sizeof(" TERMINATES") - 1, "");
+    warm.db().set<pp::FileContent>(pp::path_id(header), plain);
+    check(!detail(warm).contains("GNU attribute") && signature(warm, c, "stop") == type && warm.get<pl::Tu>({c}).object == object,
+          "the resident caller has the same type and object after the annotation is removed");
+
+    auto broken = std::string(contracts);
+    broken.insert(broken.find("__noreturn__()") + std::string_view("__noreturn__(").size(), "7");
+    warm.db().set<pp::FileContent>(pp::path_id(header), broken);
+    const auto& bad = warm.get<pl::TuFront>(c);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.ends_with("api.h:2:51") &&
+          !warm.get<pl::Tu>({c}).object, "a nonempty noreturn argument invalidates output at the macro invocation");
+
+    const auto moved = "\n" + std::string(contracts);
+    warm.db().set<pp::FileContent>(pp::path_id(header), moved);
+    pl::Session cold;
+    prepare(cold, moved);
+    const auto restored = detail(warm);
+    check(restored.contains("__noreturn__ at /c23-gnu-noreturn/api.h:3:51 (spelled at /c23-gnu-noreturn/api.h:2:35)") &&
+          detail(cold) == restored && warm.get<pl::Tu>({c}).object == object && cold.get<pl::Tu>({c}).object == object,
+          "cold and resident traces place the restored GNU attribute at the moved source locations");
+  }
+}
+
 // #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. A by-value result
 // declaration may precede completion without requiring an ABI lowering.
 void record_prototype_result_header(const ast::Target& target, ast::Compatibility mode) {
@@ -506,8 +557,10 @@ void prototype_trace_limits() {
 int main() {
   prototype_lists();
   gnu_const_prototype_trace();
-  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     gnu_warn_unused_result_prototype_trace(*target);
+    gnu_noreturn_prototype_trace(*target);
+  }
   prototype_trace_limits();
   const std::string named = "int inspect(int count, const int values[count]);\n";
   const std::string star = "int inspect(int count, const int values[*]);\n";

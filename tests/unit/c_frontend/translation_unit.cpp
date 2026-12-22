@@ -3433,6 +3433,121 @@ void discard_after_definition(int key)
   }
 }
 
+// #3781. GNU prototype suffixes only. Standard noreturn (N3096 §6.7.12.6)
+// and attributed pointer compatibility (#3780) have separate rules.
+void gnu_noreturn_prototypes() {
+  using enum c23::TranslationUnitProblem;
+  constexpr auto path = "/c23-unit/gnu-noreturn.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "#define TERMINATES __attribute__((__noreturn__()))\n"
+      "extern void die(const char *, unsigned int) __attribute__((__nothrow__)) TERMINATES;\n"
+      "extern void die(const char *, unsigned int);\n"
+      "extern int stop(int) __attribute__((noreturn));\n"
+      "extern int stop(int);\n"
+      "int forward(int code) { return stop(code); }\n";
+  const auto& target = ast::x86_64_linux;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 5,
+          "read both trailing GNU noreturn spellings and a later ordinary direct call");
+    if (parsed && parsed->functions.size() == 5) {
+      const auto verify = [&](std::size_t index, std::string_view spelling, std::size_t attributes_count,
+                              ast::u32 width, std::size_t written_at, std::size_t expanded_at) {
+        const auto& written = parsed->functions[index];
+        const auto& plain = parsed->functions[index + 1];
+        const auto& declaration = written.declaration;
+        const auto attributes = in.seqs.elements(declaration.attributes);
+        check(declaration.entity == plain.declaration.entity && declaration.type == plain.declaration.type &&
+              declaration.flags == plain.declaration.flags && declaration.linkage == plain.declaration.linkage &&
+              in.seqs.size(plain.declaration.attributes) == 0 && plain.gnu_noreturn_tokens.empty(),
+              "plain redeclarations retain C type, flags, linkage and identity");
+        check(attributes.size() == attributes_count && written.gnu_noreturn_tokens.size() == 1,
+              "retain each written GNU attribute once");
+        if (attributes.size() != attributes_count || written.gnu_noreturn_tokens.size() != 1) return;
+        const auto token = written.gnu_noreturn_tokens.front();
+        const auto attribute = in.ast.get<ast::Attribute>(attributes.back());
+        check(in.names.spelling(attribute.name) == spelling && in.names.spelling(attribute.scope) == "gnu" &&
+              in.ast.children(attribute.args).empty() && in.ast.width(attributes.back()) == width &&
+              input.region.locs[token].offset == written_at && input.region.site(token).offset == expanded_at,
+              "retain spelling, full token span, and source anchor");
+        if (attributes_count == 2)
+          check(in.names.spelling(in.ast.get<ast::Attribute>(attributes.front()).name) == "__nothrow__" &&
+                written.group.first_gnu_nothrow && written.group.first_gnu_nothrow == plain.group.first_gnu_nothrow,
+                "preserve the earlier nothrow occurrence through the plain declaration");
+      };
+      verify(0, "__noreturn__", 2, 3, source.find("__noreturn__"), source.rfind("TERMINATES"));
+      const auto bare = source.rfind("noreturn");
+      verify(2, "noreturn", 1, 1, bare, bare);
+      check(parsed->functions.back().definition.has_value(), "retain the ordinary direct call body");
+    }
+    constexpr std::string_view repeated =
+        "int halt(int) __attribute__((noreturn(), nothrow, __noreturn__)), resume(int);";
+    const auto list = pp::preprocess(session, repeated, path);
+    const auto result = analyze(list.region);
+    check(list.diags.empty() && result && result->functions.size() == 2, repeated);
+    if (result && result->functions.size() == 2) {
+      const auto& first = result->functions.front();
+      const auto& sibling = result->functions.back();
+      const auto attrs = in.seqs.elements(first.declaration.attributes);
+      check(first.gnu_noreturn_tokens.size() == 2 && first.gnu_nothrow_tokens.size() == 1 &&
+            sibling.gnu_noreturn_tokens.empty() && sibling.gnu_nothrow_tokens.empty() &&
+            in.seqs.size(sibling.declaration.attributes) == 0 && attrs.size() == 3 &&
+            in.names.spelling(in.ast.get<ast::Attribute>(attrs[0]).name) == "noreturn" &&
+            in.names.spelling(in.ast.get<ast::Attribute>(attrs[1]).name) == "nothrow" &&
+            in.names.spelling(in.ast.get<ast::Attribute>(attrs[2]).name) == "__noreturn__" &&
+            list.region.site(first.gnu_noreturn_tokens[0]).offset == repeated.find("noreturn") &&
+            list.region.site(first.gnu_noreturn_tokens[1]).offset == repeated.find("__noreturn__"),
+            "keep each written suffix in order on its own declarator");
+    }
+    const auto reject = [&](std::string_view text, c23::TranslationUnitProblem reason, std::string_view anchor) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto rejected = analyze(input.region);
+      const auto* problem = rejected ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejected.error().failure);
+      check(input.diags.empty() && problem && *problem == reason && rejected.error().at.item == item &&
+            input.region.site(rejected.error().at.offset).offset == text.find(anchor), text);
+    };
+    constexpr std::string_view object = "int status __attribute__((noreturn));";
+    const auto misplaced = pp::preprocess(session, object, path);
+    const auto object_result = analyze(misplaced.region);
+    check(misplaced.diags.empty() && !object_result && object_result.error().at.item == item &&
+          misplaced.region.site(object_result.error().at.offset).offset == object.find("__attribute__"),
+          "the GNU prototype suffix remains unavailable on an object declarator");
+    constexpr std::string_view conflict =
+        "int stop(int) __attribute__((noreturn)); int stop(unsigned int);";
+    const auto changed = pp::preprocess(session, conflict, path);
+    const auto incompatible = analyze(changed.region);
+    const auto* error = incompatible ? nullptr : std::get_if<c23::FunctionDeclarationError>(&incompatible.error().failure);
+    check(changed.diags.empty() && error && error->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+          changed.region.site(incompatible.error().at.offset).offset == conflict.rfind("stop") &&
+          incompatible.error().previous &&
+          changed.region.site(incompatible.error().previous->offset).offset == conflict.find("stop"),
+          "a changed parameter type diagnoses the later name and cites the annotated prototype");
+    reject("__attribute__((noreturn)) void f(void);", unsupported_declaration_specifier, "__attribute__");
+    reject("int f(void) { return 1; } int f(void) __attribute__((noreturn));",
+           unsupported_gnu_function_attribute_position, "__attribute__");
+    reject("int f(void) __attribute__((__noreturn__(2)));", gnu_noreturn_arguments, "2");
+    reject("int f(void) __attribute__((noreturn(1)));", gnu_noreturn_arguments, "1");
+    reject("int f(void) __attribute__((noreturn());", invalid_gnu_function_attribute, ";");
+    reject("int f(void) __attribute__((noreturn)) __attribute__((__cold__));",
+           unsupported_gnu_function_attribute, "__cold__");
+    reject("int f(void) __attribute__((noreturn)) { return 1; }",
+           unsupported_gnu_function_attribute_position, "__attribute__");
+  }
+}
+
 // #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. Adapt cdcb695cc to
 // the current record definitions and supported GNU attribute set.
 void file_scope_record_value_prototypes(const ast::Target& target) {
@@ -10029,6 +10144,7 @@ int main() {
   gnu_pure_prototypes();
   gnu_const_prototypes();
   gnu_warn_unused_result_prototypes();
+  gnu_noreturn_prototypes();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_parameters(*target);
     record_null_comparisons(*target);
