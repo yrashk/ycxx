@@ -564,6 +564,13 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
 
 namespace {
 
+// Shape widths are dense in field order when any named field is a
+// bit-field. Leave ordinary records without a width vector.
+void publish_bit_widths(ClassShape& shape, const auto& fields) {
+  if (std::ranges::any_of(fields, [](const sema::FieldRec& field) { return field.bit_width != 0; }))
+    for (const sema::FieldRec& field : fields) shape.bit_widths.push_back(field.bit_width);
+}
+
 SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const pp::Region& region,
                             const items::Items& items, pp::FileId file, std::string_view name) {
   SemaResult out;
@@ -670,6 +677,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     ClassShape shape;
     shape.entity = in.types.get<ast::TClass>(definition.type).entity;
     shape.union_ = definition.union_;
+    publish_bit_widths(shape, definition.members);
     if (definition.declaration_token && !declare_at(shape.entity, *definition.declaration_token)) return false;
     for (const auto& member : definition.members) {
       if (const auto& tag = member.introduced_tag; tag && !declare_at(tag->entity, tag->token)) return false;
@@ -1007,8 +1015,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         shape.has_mutable_field |= f.mutable_;
       }
       shape.unnamed_bit_fields = record.unnamed_bit_fields;
-      if (std::ranges::any_of(fields, [](const sema::FieldRec& f) { return f.bit_width != 0; }))
-        for (const sema::FieldRec& f : fields) shape.bit_widths.push_back(f.bit_width);
+      publish_bit_widths(shape, fields);
       if (std::ranges::any_of(fields, [](const sema::FieldRec& f) { return f.wide_bit_width != 0; }))
         for (const sema::FieldRec& f : fields)
           shape.wide_bit_fields.push_back({f.wide_bit_width,

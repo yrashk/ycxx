@@ -723,6 +723,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (array) result.array_aliases.push_back({name, alias, entity, token});
     return entity;
   };
+  const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||
+                             target.triple == ast::aarch64_darwin.triple;
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent)
       -> std::expected<void, TranslationUnitError> {
@@ -747,8 +749,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §§6.2.3, 6.7.2.1, 6.7.8. Resolve an ordinary typedef
       // only until the type is known. The member can reuse that spelling.
       auto type_site = start;
+      bool explicit_signed = false;
       while (specs.add(kind(pos), pos, LookupTypedef{lookup_typedef})) {
         if (kind(pos) == identifier) type_site = pos;
+        if (kind(pos) == kw_signed) explicit_signed = true;
         ++pos;
       }
       const auto type = specs.resolve(in);
@@ -851,12 +855,43 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!ast::is_pointer(in, member_type) &&
           !pointer_declarator(in, member_type, tokens, pos, RowPointers::reject, 1))
         return failure(declarator, unsupported_member_declarator);
+      if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
       if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
       const auto token = pos++;
       const auto name = name_at(token);
       if (!placement) placement = types.fixed_scalar_placement(member_type);
       if (!placement) return failure(token, unsupported_record_member);
-      if (kind(pos) == l_square) {
+      if (kind(pos) == colon) {
+        const auto colon_at = pos++;
+        if (is_union) return failure(colon_at, unsupported_union_bit_field);
+        if (!native_layout) return failure(colon_at, unsupported_bit_field_target);
+        const auto builtin = ast::builtin_of(in, member_type);
+        if (kind(type_site) == identifier || !in.types.is<ast::TBuiltin>(member_type) ||
+            (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int))
+          return failure(colon_at, unsupported_bit_field_type);
+
+        // N3096 §6.7.2.1/4–5. A named field has a positive width no
+        // greater than its base width. Only literal widths are admitted.
+        if (kind(pos) != int_lit) return failure(pos, unsupported_bit_field_width);
+        const auto& literal = region.literal(tokens[pos]);
+        if (literal.bad || literal.overflow) return failure(pos, invalid_bit_field_width);
+        if (literal.ud_suffix != lex::no_name ||
+            sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10).empty())
+          return failure(pos, unsupported_bit_field_width);
+        if (!literal.value || literal.value > ast::width_of(target, *builtin))
+          return failure(pos, invalid_bit_field_width);
+        ++pos;
+        if (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace)
+          return failure(pos, unsupported_bit_field_width);
+        placement->bit_width = ast::u8(literal.value);
+
+        // N3096 §6.7.2/7. Only plain int follows the implementation
+        // choice. AMD64 psABI Bit-Field Ranges specifies unsigned.
+        // The pinned peers and AArch64 use signed plain int.
+        if (*builtin == ast::Builtin::int_ && !explicit_signed && compatibility == ast::Compatibility::spec &&
+            target.architecture == ast::Architecture::x86_64)
+          member_type = ast::builtin(in, ast::Builtin::unsigned_int, ast::cv_of(member_type));
+      } else if (kind(pos) == l_square) {
         if (!allows_array) return failure(pos, unsupported_member_declarator);
         // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
         // members. Evaluate the bound as a file-scope ICE before layout.
@@ -868,7 +903,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
       const auto [prior, fresh] = names.emplace(name, token);
       if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, prior->second});
-      members.push_back({name, member_type, ast::EntityId::none, token, introduced_tag, inline_record});
+      members.push_back({{.name = name, .type = member_type, .bit_width = placement->bit_width},
+                         token, introduced_tag, inline_record});
       placements.push_back(*placement);
       ++pos;
     }
@@ -896,7 +932,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // one member spells a tag directly and the other uses a synonym.
       const auto& first = records[prior->second.index];
       const auto matches = [&](const RecordMember& a, const RecordMember& b) {
-        return a.name == b.name && in.same_type(a.type, b.type);
+        return a.name == b.name && a.bit_width == b.bit_width && in.same_type(a.type, b.type);
       };
       if (!std::ranges::equal(first.members, members, matches))
         return failure(name_token, is_union ? incompatible_union_definition : incompatible_struct_definition,
@@ -1336,9 +1372,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       continue;
     }
     if (kind(pos) == kw_enum && kind(pos + 1) == l_brace) {
-      if (target.triple != ast::x86_64_linux.triple && target.triple != ast::aarch64_linux.triple &&
-          target.triple != ast::aarch64_darwin.triple)
-        return failure(pos, unsupported_enum_target);
+      if (!native_layout) return failure(pos, unsupported_enum_target);
       const u32 enum_token = pos;
       pos += 2;
       std::vector<PendingEnumerator> pending;
@@ -1832,6 +1866,13 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_record_member: return "expected a supported C record member type";
       case incomplete_record_member: return "C record member has incomplete type";
       case record_nesting_too_deep: return "C structure nesting by value exceeds 64 levels";
+      case unsupported_unnamed_bit_field: return "unnamed C bit-fields are not supported";
+      case unsupported_union_bit_field: return "C union bit-fields are not supported";
+      case unsupported_bit_field_target: return "C bit-field layout is unavailable on this target";
+      case unsupported_bit_field_type:
+        return "C bit-fields currently require a directly written signed, unsigned or plain int base";
+      case unsupported_bit_field_width: return "C bit-field width currently requires one ordinary integer literal";
+      case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
       case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
       case unsupported_flexible_member: return "flexible C array members are not yet supported";
       case unsupported_member_array_rank: return "multidimensional C array members are not yet supported";

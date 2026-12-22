@@ -32,6 +32,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   ordinary member at offset zero (#3639).
   A named union can have a forward tag, a separate alias or a typedef
   on its definition (#3661, #3824).
+  Named structure bit-fields with direct int bases and positive literal
+  widths share the C++ layout path on native targets (#3664). Access,
+  unnamed fields and bit-field argument passing remain pending in C.
   Both kinds of tagless typedef can define a tagless structure or union
   inline as a named field, one level deep (#3648).
   Standalone named structure definitions use the same layout and accept

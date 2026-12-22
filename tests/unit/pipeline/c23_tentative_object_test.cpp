@@ -180,6 +180,39 @@ struct RecordLayoutProbe {
   }
 };
 
+// The Linux C++ controls also publish a target va_list record. Select
+// the unique record with bit-fields independently of publication order.
+const pl::ClassShape* only_bit_field_record(const pl::Shapes& shapes) {
+  const pl::ClassShape* result = nullptr;
+  for (const auto& shape : shapes.classes) {
+    if (shape.bit_widths.empty()) continue;
+    if (result) return nullptr;
+    result = &shape;
+  }
+  return result;
+}
+
+struct RecordBitFieldProbe {
+  using Key = pl::TuId;
+  using Value = std::vector<std::array<std::uint64_t, 3>>;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
+    const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
+    const auto* record = only_bit_field_record(shapes);
+    if (!record) co_return Value{};
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    const auto& shape = *record;
+    const auto type = pl::universe().world_for(*source.config.target)->ins.intern_type(ast::TClass{shape.entity});
+    pl::QueryLayout layout(cx, shapes, index, *source.config.target, source.config.compatibility);
+    Value result;
+    for (std::uint32_t member = 0; member < shape.fields.size(); ++member) {
+      const auto field = layout.step(type, {ycxx::ir::Step::field, member});
+      result.push_back({field.offset, field.bit_field.shift, field.bit_field.width});
+    }
+    co_return result;
+  }
+};
+
 // #3648. Ask the shared layout engine for each completed child and
 // its enclosing record; a parent layout alone can mask a bad child offset.
 struct InlineRecordLayoutsProbe {
@@ -3149,6 +3182,214 @@ void opaque_record_typedef(const ast::Target& target) {
   }
   check(first && inspect(warm, opaque, "State", "State", false) == first && warm.get<pl::Tu>({tu}).object == object,
         "removing completion restores the opaque aliases and original declaration-only object");
+}
+
+// #3664, N3096 §§6.2.7, 6.7.2/7, 6.7.2.1/4–5,11–14.
+// Adapt 0909d1c33 to the registered Session test and its shared record probe.
+void bit_field_source(pl::Session& session, std::string text, const ast::Target& target,
+                      ast::Compatibility mode = ast::Compatibility::spec) {
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  session.set_source(tu, "/c23-named-int-bit-fields/status.c", std::move(text), "status.o", {}, config);
+}
+
+const pl::ClassShape* bit_field_shape(pl::Session& session, pl::TuId unit) {
+  return c23_tentative_object_test::only_bit_field_record(session.get<pl::UnitShapes>(unit));
+}
+
+void named_int_bit_fields(const ast::Target& target, ast::Compatibility mode) {
+  using c23_tentative_object_test::RecordBitFieldProbe;
+  using c23_tentative_object_test::RecordLayoutProbe;
+  constexpr auto header = "/c23-named-int-bit-fields/bit-field-width.h";
+  const std::string initial = "#define FLAG_WIDTH 24\n";
+  const std::string updated = "#define FLAG_WIDTH 25U\n";
+  const std::string record = "#include \"bit-field-width.h\"\n"
+      "struct Status { int lead; const int flag:FLAG_WIDTH; char mark[1]; long next; };\n";
+  const auto set_root = [&](pl::Session& session, const std::string& width) {
+    bit_field_source(session, record, target, mode);
+    session.db().set<pp::FileContent>(pp::path_id(header), width);
+  };
+  pl::Session warm;
+  set_root(warm, initial);
+  const auto* first = bit_field_shape(warm, tu);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  const auto first_layout = RecordLayoutProbe::Value{16, 8, 0, 4, 7, 8};
+  const auto first_fields = RecordBitFieldProbe::Value{{0, 0, 0}, {4, 0, 24}, {7, 0, 0}, {8, 0, 0}};
+  check(first && first->fields.size() == 4 && first->bit_widths == std::vector<ast::u8>{0, 24, 0, 0} &&
+        warm.get<RecordLayoutProbe>(tu) == first_layout && warm.get<RecordBitFieldProbe>(tu) == first_fields &&
+        object && object->symbols.empty(), "publish dense bit widths and use the physical end of the 24-bit field");
+  if (!first || first->fields.size() != 4) return;
+  const auto entity = first->entity;
+  const auto& declarations = warm.get<pl::TuFront>(tu).declared;
+  const auto field = declarations.size() == 5 ? declarations[2].first : ast::EntityId::none;
+  check(declarations.size() == 5 && warm.byte_offset(tu, declarations[2].second) == record.find("flag"),
+        "keep the bit-field declaration anchored to its written identifier");
+
+  const bool unsigned_plain = mode == ast::Compatibility::spec && target.architecture == ast::Architecture::x86_64;
+  const auto plain = unsigned_plain ? ast::Builtin::unsigned_int : ast::Builtin::int_;
+  auto& in = warm.interners();
+  check(first->fields[0] == ast::builtin(in, ast::Builtin::int_) &&
+        first->fields[1] == ast::builtin(in, plain, ast::Cv::const_),
+        "choose the target/profile plain-int bit-field type without changing ordinary int or dropping CV");
+
+  warm.db().set<pp::FileContent>(pp::path_id(header), updated);
+  pl::Session cold;
+  set_root(cold, updated);
+  const auto* changed = bit_field_shape(warm, tu);
+  const auto new_layout = RecordLayoutProbe::Value{24, 8, 0, 4, 8, 16};
+  const auto new_fields = RecordBitFieldProbe::Value{{0, 0, 0}, {4, 0, 25}, {8, 0, 0}, {16, 0, 0}};
+  const auto& moved = warm.get<pl::TuFront>(tu).declared;
+  check(moved.size() == 5 && moved[2].first == field, "a width-only edit keeps the declared field identity");
+  check(changed && changed->entity == entity && changed->bit_widths == std::vector<ast::u8>{0, 25, 0, 0} &&
+        warm.get<RecordLayoutProbe>(tu) == new_layout && cold.get<RecordLayoutProbe>(tu) == new_layout &&
+        warm.get<RecordBitFieldProbe>(tu) == new_fields && cold.get<RecordBitFieldProbe>(tu) == new_fields &&
+        warm.get<pl::Tu>({tu}).object == object && cold.get<pl::Tu>({tu}).object == object,
+        "a resident header width edit recomputes geometry with the same tag and empty native object");
+
+  warm.db().set<pp::FileContent>(pp::path_id(header), std::string("#define FLAG_WIDTH 0\n"));
+  check(warm.get<pl::UnitShapes>(tu).classes.empty() && !warm.get<pl::Tu>({tu}).object, "a zero-width header edit discards the named field shape");
+  warm.db().set<pp::FileContent>(pp::path_id(header), initial);
+  const auto* restored = bit_field_shape(warm, tu);
+  check(restored && restored->entity == entity && warm.get<RecordLayoutProbe>(tu) == first_layout &&
+        warm.get<RecordBitFieldProbe>(tu) == first_fields && warm.get<pl::Tu>({tu}).object == object,
+        "restoring the width restores the original resident shape");
+
+  bit_field_source(warm, "struct Groups { unsigned first:3; signed int second:5; unsigned int next:24; "
+                   "int spill:7; int last:1; char tail; };\n", target, mode);
+  check(warm.get<RecordLayoutProbe>(tu) == RecordLayoutProbe::Value{8, 4, 0, 0, 1, 4, 4, 5} &&
+        warm.get<RecordBitFieldProbe>(tu) == RecordBitFieldProbe::Value{
+            {0, 0, 3}, {0, 3, 5}, {1, 0, 24}, {4, 0, 7}, {4, 7, 1}, {5, 0, 0}},
+        "keep byte-relative shifts within the same allocation unit and start a new one at the boundary");
+  bit_field_source(warm, "struct Spill { unsigned first:27; signed int second:7; char tail; };\n", target, mode);
+  check(warm.get<RecordLayoutProbe>(tu) == RecordLayoutProbe::Value{8, 4, 0, 4, 5} &&
+        warm.get<RecordBitFieldProbe>(tu) == RecordBitFieldProbe::Value{{0, 0, 27}, {4, 0, 7}, {5, 0, 0}},
+        "do not straddle allocation units when the remaining bits cannot fit the next field");
+  bit_field_source(warm, "struct Full { volatile unsigned all:32U; };\n", target, mode);
+  const auto* full = bit_field_shape(warm, tu);
+  check(full && full->fields == std::vector{ast::builtin(in, ast::Builtin::unsigned_int, ast::Cv::volatile_)} &&
+        warm.get<RecordLayoutProbe>(tu) == RecordLayoutProbe::Value{4, 4, 0} &&
+        warm.get<RecordBitFieldProbe>(tu) == RecordBitFieldProbe::Value{{0, 0, 32}},
+        "accept the full width of unsigned int and preserve volatile");
+
+  const std::string definition = "struct Repeat { const int field:24; char tail; };\n";
+  const std::string signed_repeat = "struct Repeat { signed const int field:24; char tail; };\n";
+  const std::string unsigned_repeat = "struct Repeat { unsigned const int field:24; char tail; };\n";
+  bit_field_source(warm, definition + (unsigned_plain ? unsigned_repeat : signed_repeat), target, mode);
+  check(bit_field_shape(warm, tu) && !warm.get<pl::TuFront>(tu).has_errors(),
+        "same-tag compatibility uses the normalized plain-int bit-field type");
+  for (const auto& repeat : {unsigned_plain ? signed_repeat : unsigned_repeat,
+                            std::string("struct Repeat { const int field:23; char tail; };\n")}) {
+    bit_field_source(warm, definition + repeat, target, mode);
+    const auto& invalid = warm.get<pl::TuFront>(tu);
+    check(invalid.has_errors() && invalid.messages.size() == 1 && invalid.messages.front().source &&
+          invalid.messages.front().source->first.line == 2 && invalid.messages.front().notes.size() == 1 &&
+          invalid.messages.front().notes.front().source && invalid.messages.front().notes.front().source->first.line == 1 &&
+          warm.get<pl::UnitShapes>(tu).classes.empty() && !warm.get<pl::Tu>({tu}).object,
+          "same tag and geometry still conflict when the corresponding bit-field type or width differs");
+  }
+}
+
+// N3096 §6.7.2/7 and AMD64 psABI e1ce098, Bit-Field Ranges.
+// Layout alone cannot distinguish these modes. Keep a C++26 owner of
+// the same physical header live while changing only the C root's profile.
+void bit_field_profile_edits(const ast::Target& target) {
+  using c23_tentative_object_test::RecordBitFieldProbe;
+  using c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId cpp{1};
+  constexpr auto path = "/c23-named-int-bit-fields/bits.h";
+  const std::string header = "struct Bits { int plain:24; signed int s:24; unsigned int u:24; };\n";
+  const std::string include = "#include \"bits.h\"\n";
+  const auto load_header = [&](pl::Session& session) {
+    session.db().set<pp::FileContent>(pp::path_id(path), header);
+  };
+  const auto matches = [&](pl::Session& session, pl::TuId id, bool plain_unsigned) {
+    const auto* shape = bit_field_shape(session, id);
+    if (!shape || shape->bit_widths != std::vector<ast::u8>{24, 24, 24}) return false;
+    auto& in = session.interners();
+    const auto signed_type = ast::builtin(in, ast::Builtin::int_);
+    const auto unsigned_type = ast::builtin(in, ast::Builtin::unsigned_int);
+    return shape->fields == std::vector{plain_unsigned ? unsigned_type : signed_type, signed_type, unsigned_type} &&
+           session.get<RecordBitFieldProbe>(id) == RecordBitFieldProbe::Value{{0, 0, 24}, {4, 0, 24}, {8, 0, 24}};
+  };
+  using Ids = std::array<ast::Fp128, 4>;
+  const auto inspect = [&](pl::Session& session, bool plain_unsigned) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (front.has_errors() || front.declared.size() != 4 || !object || !object->symbols.empty() ||
+        !matches(session, tu, plain_unsigned) ||
+        session.get<RecordLayoutProbe>(tu) != RecordLayoutProbe::Value{12, 4, 0, 4, 8}) return std::nullopt;
+    constexpr std::array names{"Bits", "plain", "s:24", "u:24"};
+    Ids ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      if (session.byte_offset(tu, front.declared[i].second) != header.find(names[i])) return std::nullopt;
+      ids[i] = session.interners().entities.fp(front.declared[i].first);
+    }
+    return ids;
+  };
+  pl::Session warm;
+  load_header(warm);
+  pp::Config config;
+  config.target = &target;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  warm.set_source(cpp, "/c23-named-int-bit-fields/control.cpp", include, "control.o", {}, config);
+  const auto* control = bit_field_shape(warm, cpp);
+  const auto cpp_id = control ? control->entity : ast::EntityId::none;
+  check(control && matches(warm, cpp, false), "the C++ control has a signed plain int bit-field");
+  Ids original{};
+  bool first_profile = true;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc,
+                          ast::Compatibility::clang, ast::Compatibility::spec}) {
+    const bool plain_unsigned = mode == ast::Compatibility::spec && target.architecture == ast::Architecture::x86_64;
+    bit_field_source(warm, include, target, mode);
+    pl::Session cold;
+    load_header(cold);
+    bit_field_source(cold, include, target, mode);
+    const auto current = inspect(warm, plain_unsigned);
+    check(current && current == inspect(cold, plain_unsigned) &&
+          warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          std::format("a profile-only edit matches cold bit-field types, owners, sites and object on {}", target.triple));
+    const auto* c_shape = bit_field_shape(warm, tu);
+    const auto* cpp_shape = bit_field_shape(warm, cpp);
+    check(c_shape && cpp_shape && cpp_shape->entity == cpp_id && c_shape->entity != cpp_id && matches(warm, cpp, false),
+          "changing C signedness does not rebind the shared header's C++ type");
+    warm.db().reset_stats();
+    check(inspect(warm, plain_unsigned) == current && warm.db().stats().executed == 0,
+          "an unchanged bit-field request reuses the current profile");
+    if (!current) return; // The cold comparison above already reported the missing result.
+    if (first_profile) {
+      original = *current;
+      first_profile = false;
+    } else if (mode == ast::Compatibility::spec) {
+      check(original == *current, "returning to spec restores the initial record and member identities");
+    }
+  }
+}
+
+void named_int_bit_field_constraints() {
+  pl::Session session;
+  const auto reject = [&](const std::string& spelling, const std::string_view marker, std::string_view message,
+                          const ast::Target& target = ast::x86_64_linux) {
+    bit_field_source(session, spelling, target);
+    const auto& invalid = session.get<pl::TuFront>(tu);
+    check(invalid.has_errors() && invalid.messages.size() == 1 && invalid.messages.front().text == message &&
+          invalid.messages.front().source && invalid.messages.front().source->first.column == spelling.find(marker) + 1 &&
+          session.get<pl::UnitShapes>(tu).classes.empty() && !session.get<pl::Tu>({tu}).object, spelling);
+  };
+  constexpr auto invalid = "named C bit-field width must be positive and not exceed its declared type width";
+  constexpr auto deferred = "C bit-field width currently requires one ordinary integer literal";
+  reject("struct Bad { int field:0; };\n", "0", invalid);
+  reject("struct Bad { unsigned int field:33; };\n", "33", invalid);
+  reject("struct Bad { int field:-1; };\n", "-", deferred);
+  reject("struct Bad { int field:1+2; };\n", "+", deferred);
+  reject("struct Bad { int : 3; };\n", ":", "unnamed C bit-fields are not supported");
+  reject("typedef union { int field:3; } Bad;\n", ":", "C union bit-fields are not supported");
+  reject("struct Bad { _Bool field:1; };\n", ":",
+         "C bit-fields currently require a directly written signed, unsigned or plain int base");
+  reject("typedef int Word; struct Bad { Word field:3; };\n", ":",
+         "C bit-fields currently require a directly written signed, unsigned or plain int base");
+  reject("struct Bad { int field:3; };\n", ":", "C bit-field layout is unavailable on this target", ast::wasm32_unknown);
 }
 
 // #3661, #3824. N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.
@@ -6984,6 +7225,9 @@ int main() {
   resident_static_locals(true);
   for_typedef_scope();
   cpp_static_local_controls();
+  named_int_bit_field_constraints();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    bit_field_profile_edits(*target);
   for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
     internal_inline_edits(mode);
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
@@ -6996,6 +7240,7 @@ int main() {
       initializer_scope(*target, mode, true);
       tagless_union_layout(*target, mode);
       named_union_layout(*target, mode);
+      named_int_bit_fields(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
       record_extent_edits(*target, mode, false);

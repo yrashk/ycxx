@@ -5434,3 +5434,17 @@ gcc_observed = "GCC 16.2.0 selects const int (*)[2] without a diagnostic on Linu
 clang_observed = "Clang 23.1.6 warns with -Wpointer-type-mismatch and selects void * on Linux x86-64. With -pedantic-errors it rejects the conditional."
 limits = "Fixed arrays of the same shape differing only in const qualification. Pointer associations in _Generic are used only in the peer probe. The choice of type is independent of warning settings. GCC command-line rejection of Clang-specific warning switches is outside this semantic comparison."
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp", "tests/daemon/c23_native_activation.py", "tests/own/c23/array-address/conditional.run.c"]
+
+[[divergence]]
+id = "c23-plain-int-named-bit-field-layout"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "N3096 §§6.7.2/7, 6.7.2.1/4–5,11 and 6.2.7/1, N3220 §§6.7.3.1, 6.7.3.2, AMD64 psABI e1ce098 §3.1.2 Bit-Field Ranges, AAPCS64 2025Q1, Arm C and C++ Language Mappings: Bit-fields, #3664"
+probe = "Compare plain, explicit signed and explicit unsigned int bit-fields. Use representable values and exact record sizes, member offsets and initialized data masks from peer compilers. Edit width and check compatible repeated declarations."
+spec = "Implementation-defined plain-int bit-fields are unsigned on x86-64 Linux following the pinned AMD64 psABI table and signed on AArch64 Linux and arm64 Darwin. Explicit signedness follows the declaration."
+gcc = "Plain int bit-fields are signed for the measured default GCC configurations."
+clang = "Plain int bit-fields are signed for the measured default Clang configurations."
+gcc_observed = "GCC 16.2.0 Linux x86-64/AArch64 accepts a representable negative plain int:24, matches explicit signed int on a compatible repeated tag and applies natural field allocation."
+clang_observed = "Clang 23.1.6 Linux x86-64/AArch64 and arm64 Darwin agrees in the same strict C23 controls."
+limits = "Only declaration and shared layout of named struct fields with direct plain, signed or unsigned int and one positive in-range integer literal width are covered on the three native targets. Unnamed fields, union bit-fields, other bases, general constant expressions, member operations, by-value ABI and Wasm layout are pending."
+evidence = ["tests/unit/pipeline/c23_tentative_object_test.cpp"]

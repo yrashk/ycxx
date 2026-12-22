@@ -65,6 +65,12 @@ enum class TranslationUnitProblem {
   incomplete_record_member,
   record_nesting_too_deep,
   unsupported_member_declarator,
+  unsupported_unnamed_bit_field,
+  unsupported_union_bit_field,
+  unsupported_bit_field_target,
+  unsupported_bit_field_type,
+  unsupported_bit_field_width,
+  invalid_bit_field_width,
   unsupported_member_array_bound,
   unsupported_flexible_member,
   unsupported_member_array_rank,
@@ -192,10 +198,8 @@ struct ImplicitTag {
   ast::u32 token;
 };
 
-struct RecordMember {
-  ast::NameId name;
-  ast::QualType type;
-  ast::EntityId entity;
+// Keep the shared semantic field and add the C declaration sites.
+struct RecordMember : sema::FieldRec {
   ast::u32 name_token;
   std::optional<ImplicitTag> introduced_tag;
   std::optional<ast::u32> inline_record{};  // Index into the enclosing record's inline_records.
