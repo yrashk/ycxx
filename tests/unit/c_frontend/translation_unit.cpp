@@ -6574,6 +6574,13 @@ void record_definitions() {
   reject("typedef struct First *Alias; typedef const struct First *Alias;", "Alias", conflicting_typedef_type, true);
   reject("typedef struct First *const Alias; typedef struct First *Alias;", "Alias", conflicting_typedef_type, true);
   reject("typedef struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  reject("typedef struct { int x; } Pair; typedef Pair *(*Factory)(void);", "(*Factory", unsupported_typedef_declarator);
+  reject("typedef struct { int x; } Pair; typedef Pair **Alias;", "**", unsupported_typedef_declarator);
+  reject("typedef struct { int x; } Pair; typedef Pair *Alias[2];", "[", unsupported_typedef_declarator);
+  reject("typedef struct { int x; } Pair; typedef Pair *Link; typedef Pair *const Link;",
+         "Link", conflicting_typedef_type, true);
+  reject("typedef struct { int x; } Pair; typedef struct { int x; } Other; "
+         "typedef Pair *Link; typedef Other *Link;", "Link", conflicting_typedef_type, true);
   reject("typedef struct Tag **Alias;", "**", unsupported_typedef_declarator);
   reject("typedef struct Tag (*Alias);", "(", unsupported_typedef_declarator);
   reject("typedef struct Tag *Alias[2];", "[", unsupported_typedef_declarator);
@@ -9949,6 +9956,53 @@ int main() {
           in.canonical(params[0].type) == canonical && slots.size() == 1 && slots[0].type == canonical,
           "the adjusted parameter retains the written alias and uses its canonical pointer in the body");
   }
+
+  // #3635, N3096 §§6.7.6.1 and 6.7.8. Adapt c0f5615bb to the
+  // separate ordinary anchor for the pointer typedef.
+  const auto record_pointer_input = pp::preprocess(session,
+      "typedef struct { int value; } StreamImage; "
+      "typedef const StreamImage *volatile StreamView; "
+      "int read_stream(StreamView source); "
+      "typedef StreamImage const *volatile StreamView; int read_stream(StreamView);",
+      "/c23-unit/record-alias-pointer-typedef.c");
+  const auto record_pointer = c23::analyze_translation_unit(
+      in, target, ast::Compatibility::spec, owner, item, record_pointer_input.region, &arena);
+  check(record_pointer_input.diags.empty() && record_pointer && record_pointer->records.size() == 2 &&
+        record_pointer->functions.size() == 2 && record_pointer->objects.empty(),
+        "derive one pointer alias from a complete anonymous record without creating another definition or an object");
+  if (record_pointer && record_pointer->records.size() == 2 && record_pointer->functions.size() == 2) {
+    const auto& first = record_pointer->functions[0];
+    const auto& repeat = record_pointer->functions[1];
+    const auto& record = record_pointer->records.front();
+    const auto params = in.seqs.elements(first.declaration.params);
+    check(first.declaration.type == repeat.declaration.type && first.group.identity == repeat.group.identity,
+          "compatible pointer alias repeats preserve the function entity and canonical type");
+    if (record.members.size() == 1 && record_pointer->records.back().members.empty() &&
+        record_pointer->records.back().alias != ast::EntityId::none && params.size() == 1 && in.types.is<ast::STypedef>(params[0].type)) {
+      const auto written = in.types.get<ast::STypedef>(params[0].type).type;
+      const auto canonical_params = in.seqs.elements(in.types.get<ast::TFunction>(first.declaration.type).params);
+      check(in.types.is<ast::TPointer>(written) && ast::cv_of(written) == ast::Cv::volatile_ &&
+            canonical_params.size() == 1 &&
+            canonical_params.front() == ast::pointer_to(in, in.qualified(record.type, ast::Cv::const_)),
+            "preserve written pointer qualification and adjust the canonical parameter");
+      if (in.types.is<ast::TPointer>(written)) {
+        const auto pointee = in.types.get<ast::TPointer>(written).pointee;
+        check(in.types.is<ast::STypedef>(pointee) &&
+              in.canonical(pointee) == in.qualified(record.type, ast::Cv::const_),
+              "retain the written pointee typedef, qualifier and original anonymous record identity");
+      }
+    } else {
+      check(false, "preserve the complete record and the written parameter alias");
+    }
+  }
+  const auto mixed_aliases = pp::preprocess(session,
+      "typedef struct Entry { int value; } Entry; typedef Entry Copy, *const Link, *Next; "
+      "typedef const Copy *View; typedef const struct Entry *View; "
+      "int check(Link, View); int check(Next, const struct Entry *);", "/c23-unit/entry-alias.c");
+  const auto linked = analyze(mixed_aliases.region, owner);
+  check(mixed_aliases.diags.empty() && linked && linked->size() == 2 &&
+        linked->front().declaration.type == linked->back().declaration.type,
+        "each comma starts with the original record type and both tag and synonym identify its pointee");
 
   // N3096 §§6.7.6.1, 6.7.6.3 and 6.7.8. Pointer and pointee
   // qualifiers participate differently in function compatibility.

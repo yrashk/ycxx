@@ -38,6 +38,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   the definition repeats a compatible body (#3595).
   A typedef can name a pointer to a complete or incomplete structure
   and supply a parameter or result in a function declaration (#3544).
+  A pointer typedef can also use an earlier typedef for a complete
+  structure as its pointee (#3635).
   Direct pointer parameters can name an earlier structure tag, even
   before its definition. The same tag works through a typedef (#3551).
   Direct prototype parameters preserve outermost `restrict` on the

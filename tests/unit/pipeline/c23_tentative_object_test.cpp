@@ -2641,6 +2641,75 @@ void pointer_alias_members(const ast::Target& target) {
         warm.get<pl::Tu>({tu}).object == object, "repair restores the original aliases, layout and native object");
 }
 
+// #3635, N3096 §§6.7.6.1 and 6.7.8. Two independent consumers
+// share one header, but the anonymous record identities belong to their TUs.
+void record_pointer_alias_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId sibling{1};
+  const auto install = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/image/a.c", "#include \"image.h\"\nint read_image(View view);\n", "a.o", {}, config);
+    session.set_source(sibling, "/image/b.c", "#include \"image.h\"\nint size_image(View);\n", "b.o", {}, config);
+  };
+  const auto edit = [](pl::Session& session, std::string header) {
+    session.db().set<pp::FileContent>(pp::path_id("/image/image.h"), std::move(header));
+  };
+  struct Snapshot {
+    ast::Fp128 record, type;
+    ycxx::obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto snapshot = [&](pl::Session& session, pl::TuId id) -> std::optional<Snapshot> {
+    const auto& sema = session.get<pl::TuSema>(id);
+    const auto& native = session.get<pl::Tu>({id});
+    if (sema.has_errors() || sema.shapes.classes.size() != 1 || sema.unit.entities.size() != 1 ||
+        !native.object || !native.object->symbols.empty() || !native.errors.empty()) return std::nullopt;
+    auto& in = session.interners();
+    const auto record = sema.shapes.classes.front().entity;
+    const auto image = in.intern_type(ast::TClass{record});
+    const auto view = ast::pointer_to(in, in.qualified(image, ast::Cv::const_));
+    const auto type = ast::function_type(in, ast::builtin(in, ast::Builtin::int_), std::array{view},
+                                         {.linkage = ast::LangLinkage::c});
+    if (in.canonical(sema.unit.entities.front().type) != type) return std::nullopt;
+    return Snapshot{in.entities.fp(record), in.types.fp(type), *native.object};
+  };
+  const std::string body = "typedef struct { int value; } Image;\n";
+  const auto initial = body + "typedef const Image *volatile View;\n";
+  const auto reordered = body + "typedef Image const *volatile View;\n";
+  const std::string conflict = "typedef Image *volatile View;\n";
+  pl::Session warm;
+  install(warm);
+  edit(warm, initial);
+  const auto a = snapshot(warm, tu), b = snapshot(warm, sibling);
+  check(a && b && a->record != b->record && a->type != b->type,
+        "a shared anonymous record yields distinct local identities and zero-symbol objects");
+  for (const auto& text : {reordered, reordered + conflict, initial}) {
+    pl::Session cold;
+    install(cold);
+    edit(cold, text);
+    edit(warm, text);
+    for (const auto id : {tu, sibling}) {
+      const auto& expected = id == tu ? a : b;
+      if (!text.ends_with(conflict)) {
+        check(expected && snapshot(warm, id) == expected && snapshot(cold, id) == expected,
+              "moving const across the record alias and restoring it preserves the C signature and object");
+        continue;
+      }
+      for (auto* session : {&warm, &cold}) {
+        const auto& front = session->get<pl::TuFront>(id);
+        check(front.has_errors() && front.messages.size() == 1 &&
+              front.messages.front().text == "conflicting types for C typedef" &&
+              front.messages.front().where.ends_with(std::format("image.h:3:{}", conflict.find("View") + 1)) &&
+              front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+              front.messages.front().notes.front().source->first.line == 2 && !session->get<pl::Tu>({id}).object,
+              "an incompatible pointee cites both header typedefs and suppresses output in both units");
+      }
+    }
+  }
+}
+
 // #3554, N3096 §§6.7.3/2 and 6.7.6.3/14. Removing the outer
 // qualification must leave both the inner pointer CV and pointee CV intact.
 void prototype_restrict_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -6020,6 +6089,7 @@ int main() {
       first_block_extern(*target, mode);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
+      record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
       direct_tag_parameter_edits(*target, mode);
       nothrow_header_edits(*target, mode);
