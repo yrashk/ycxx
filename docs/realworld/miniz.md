@@ -58,10 +58,27 @@ to every opposite peer consumer and vice versa. Each YCXX consumer exchanges
 all four streams both ways with each of eight peer consumers. A missing
 provider leaves dependent rows in the denominator.
 
-Resident executables must match cold hashes. In six additional edits and
-six restorations, a private consumer header changes the expected successful
-exit from 0 to 43 and back. Each build checks the engine JSON trace and
-runs the short case. The driver records wall seconds per row, cumulative
+Nine `provider-pair` rows compare cold and resident SHA-256 digests for
+each provider and profile. Missing objects fail their pairs. A mismatch
+fails the gate independently of the 18 compile results and the linked
+image comparisons, since linking can discard differing object metadata.
+
+Each resident consumer must match its cold executable. Across six
+profile/language combinations, a private header changes the successful
+exit from 0 to 43 and back. The driver runs the short case after each
+edit, unchanged repeat and restoration, checking provider hashes before
+and after each build. JSON traces must show an executed Build on both
+changes and a reused Build with zero execution on the repeat. The edited
+image must change, repeat byte-for-byte, then return to its cold hash.
+
+The consumer link reads objects. To check reuse of the provider builds,
+the driver also replays all three original provider requests between the
+repeat and restoration while the edit is active. These 18 `provider-reuse`
+rows each require a reused Build with zero execution and identical output
+bytes. Unavailable pairs, edits, repeats, replays and restorations count
+as failures.
+
+The driver records wall seconds per row, cumulative
 maximum RSS among finished child processes and the resident daemon's peak
 RSS from Linux procfs in KiB. Separate warmup and memory rows check that
 the same daemon served the resident builds. Missing memory data fails the
