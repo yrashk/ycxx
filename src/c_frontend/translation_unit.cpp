@@ -658,9 +658,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto prior = file_tags.find(name); prior != file_tags.end()) return prior->second;
     return file_tags.emplace(name, FileTag{record_entity(name, true), token, std::nullopt}).first->second;
   };
-  const auto record_pointer = [&](ast::QualType type) {
-    return ast::is_pointer(in, type) && types.is_class(ast::pointee_of(in, type));
-  };
   // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
   // an anchor. A tagless definition always introduces a distinct type,
   // even when recovery would intern it under the same alias spelling.
@@ -677,7 +674,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return ast::EntityId::none;
     }
     const bool array = ast::is_array(in, type);
-    const auto entity = array || types.is_class(type) || record_pointer(type) ? bind_alias(name, type)
+    const auto entity = array || types.is_class(type) || record_pointer(in, type) ? bind_alias(name, type)
         : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
     const auto alias = in.intern_type(ast::STypedef{type, entity});
     typedefs.emplace(name, TypedefBinding{alias, {source_item, token}});
@@ -1400,7 +1397,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!pointer_declarator(in, alias_type, tokens, pos, RowPointers::reject, 1))
             return failure(start, unsupported_typedef_declarator);
         }
-        const bool pointer_alias = record_pointer(alias_type);
+        const bool pointer_alias = record_pointer(in, alias_type);
         if ((record_alias || pointer_alias) && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
         const auto site = file_name(alias_type, expected_typedef_name);
         if (!site) return std::unexpected(site.error());

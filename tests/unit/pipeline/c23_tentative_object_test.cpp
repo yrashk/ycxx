@@ -2940,6 +2940,59 @@ void prototype_restrict_edits(const ast::Target& target, ast::Compatibility mode
   check(first && snapshot(warm) == first, "repair restores the original declaration and object");
 }
 
+// #3656, N3096 §§6.3.2.1, 6.5.2.2 and 6.5.16.1. Keep the
+// receiving declaration fixed while editing the second argument's type.
+void record_pointer_forwarding(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId provider{1};
+  const std::string body = "int relay(int value, Observe const slot) { return inspect(value, slot); }";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/relay/caller.c",
+        "#include \"view.h\"\nstruct Beacon;\nint inspect(int, const struct Beacon *);\n" + body +
+        "\nint main(void) { return relay(29, 0); }\n", "caller.o", {}, config);
+    session.set_source(provider, "/relay/provider.c",
+        "struct Beacon; int inspect(int value, const struct Beacon *input) { return value; }\n",
+        "provider.o", {}, config);
+  };
+  const auto edit = [](pl::Session& session, std::string header) {
+    session.db().set<pp::FileContent>(pp::path_id("/relay/view.h"), std::move(header));
+  };
+  const std::string original = "typedef const struct Beacon *Observe;\n";
+  const std::string equivalent = "typedef struct Beacon const *Observe;\n";
+  const std::string conflict = "typedef const struct Other *Observe;\n";
+  pl::Session warm;
+  setup(warm);
+  edit(warm, original);
+  const auto first = warm.get<pl::Tu>({tu}).object;
+  const auto receiver = warm.get<pl::Tu>({provider}).object;
+  check(first && receiver, "emit both the two-slot forwarding caller and its provider");
+  if (first && receiver && &target == &ast::x86_64_linux)
+    check(pl::link_executable(std::array{*first, *receiver}, "relay").has_value(),
+          "link a null call through the record pointer relay to the separate provider");
+  for (const auto& header : {equivalent, conflict, original}) {
+    pl::Session fresh;
+    setup(fresh);
+    for (auto* session : {&warm, &fresh}) {
+      edit(*session, header);
+      const auto& front = session->get<pl::TuFront>(tu);
+      const auto& native = session->get<pl::Tu>({tu});
+      if (header == conflict) {
+        check(front.has_errors() && front.messages.size() == 1 &&
+              front.messages.front().where.ends_with(std::format("caller.c:4:{}", body.rfind("slot") + 1)) &&
+              front.messages.front().text == "C address argument needs a matching pointer parameter" && !native.object,
+              "a mismatched header tag diagnoses the second argument and suppresses the old object");
+      } else {
+        check(first && !front.has_errors() && native.errors.empty() && native.object == first,
+              "equivalent qualification and restoration yield identical cold and resident objects");
+      }
+    }
+    check(receiver && warm.get<pl::Tu>({provider}).object == receiver, "the provider is independent of view.h");
+  }
+}
+
 // #3551, N3096 §§6.2.1, 6.7.2.3 and 6.7.6.3. Only the included
 // header changes. A later completion cannot make the tag visible earlier.
 void direct_tag_parameter_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -6322,6 +6375,7 @@ int main() {
       tagless_union_layout(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
+      record_pointer_forwarding(*target, mode);
       direct_tag_parameter_edits(*target, mode);
       gnu_prototype_header_edits(*target, mode);
       declaration_only_pointer_arrays(*target, mode);

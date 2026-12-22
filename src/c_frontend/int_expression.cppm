@@ -162,6 +162,9 @@ struct IntCallContext {
   std::optional<ReportWarning> warn = std::nullopt;
 };
 
+// A direct pointer to a nominal record may be passed without access to
+// its pointee. It is not yet a general scalar expression operand.
+bool record_pointer(const ast::Interners& in, ast::QualType type);
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
 // One past the full phase-5 run, including continued source tokens.
 std::optional<ast::u32> ordinary_string_end(const pp::Region& region, ast::u32 at);
