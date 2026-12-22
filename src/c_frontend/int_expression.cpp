@@ -497,6 +497,32 @@ private:
     return DirectName{name, cursor};
   }
 
+  std::expected<const ast::DeclSema*, DirectIntCallProblem> visible_function(ast::NameId name) const {
+    using enum DirectIntCallProblem;
+    if (!calls_ || !calls_->lookup || (calls_->hidden && (*calls_->hidden)(name)))
+      return std::unexpected(unsupported_designator);
+    const auto* decl = (*calls_->lookup)(name);
+    if (!decl || decl->entity == ast::EntityId::none) return std::unexpected(unresolved_function);
+    if (decl->kind != ast::DeclKind::function ||
+        (decl->linkage != ast::Linkage::internal && decl->linkage != ast::Linkage::external) ||
+        !ast::is_function(in_, decl->type))
+      return std::unexpected(unsupported_prototype);
+    return decl;
+  }
+
+  // N3096 §§6.3.2.1/4, 6.9/3,5. Calls and stores retain the same named
+  // function beneath decay. Unevaluated uses require no definition.
+  ast::NodeId decay_function(ast::NameId name, const ast::DeclSema& decl, u32 begin, u32 token) {
+    if (!unevaluated_ && calls_->note_use) (*calls_->note_use)(name, token, decl.linkage);
+    const auto type = in_.canonical(decl.type);
+    const ast::ExprInfo function{type, ast::ValueCategory::lvalue, 0};
+    auto ref = builder_.add(ast::DeclRef{function, decl.entity}, 1);
+    for (u32 i = begin; i < token; ++i)
+      ref = builder_.add(ast::Paren{function, {ref, 1}, ast::GroupingForm::parenthesized}, builder_.width(ref) + 2);
+    return builder_.add(ast::builtin_conversion(ref, ast::ConversionKind::function_to_pointer,
+                                                ast::pointer_to(in_, type)), builder_.width(ref));
+  }
+
   Expression call(u32& depth, DirectName designator) {
     using enum DirectIntCallProblem;
     const auto fail = [](u32 at, DirectIntCallProblem problem) {
@@ -506,16 +532,12 @@ private:
     if ((constant_ && !unevaluated_) || !calls_ || !calls_->lookup)
       return failure(IntExpressionProblem::unsupported_nested_call);
     const auto name = in_.names.intern(region_.name(region_.tokens[designator.token]));
-    if (calls_->hidden && (*calls_->hidden)(name)) return fail(designator.token, unsupported_designator);
-    const auto* decl = (*calls_->lookup)(name);
-    if (!decl || decl->entity == ast::EntityId::none) return fail(designator.token, unresolved_function);
+    const auto resolved = visible_function(name);
+    if (!resolved) return fail(designator.token, resolved.error());
+    const auto* decl = *resolved;
     if (designator.after == end_ || region_.tokens[designator.after].kind != Tk::l_paren)
       return fail(designator.after, expected_open_paren);
     const auto type = in_.canonical(decl->type);
-    if (decl->kind != ast::DeclKind::function ||
-        (decl->linkage != ast::Linkage::internal && decl->linkage != ast::Linkage::external) ||
-        !in_.types.is<ast::TFunction>(type))
-      return fail(designator.token, unsupported_prototype);
     const auto fn = in_.types.get<ast::TFunction>(type);
     const bool returns_void = ast::is_void(in_, fn.ret);
     const bool discarded_void = returns_void && accepts_void(begin);
@@ -632,17 +654,7 @@ private:
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
     }
-    // Calls in non-VLA sizeof operands must type-check but require no
-    // definition (N3096 §6.9/3,5) and cannot interfere with sibling arguments.
-    if (!unevaluated_ && calls_->note_use) (*calls_->note_use)(name, designator.token, decl->linkage);
-
-    // Keep the named designator under its function conversion (N3096 §6.3.2.1/4).
-    const ast::ExprInfo function{type, ast::ValueCategory::lvalue, 0};
-    auto ref = builder_.add(ast::DeclRef{function, decl->entity}, 1);
-    for (u32 i = begin; i < designator.token; ++i)
-      ref = builder_.add(ast::Paren{function, {ref, 1}, ast::GroupingForm::parenthesized}, builder_.width(ref) + 2);
-    const auto callee = builder_.add(ast::builtin_conversion(ref, ast::ConversionKind::function_to_pointer,
-                                                              ast::pointer_to(in_, type)), builder_.width(ref));
+    const auto callee = decay_function(name, *decl, begin, designator.token);
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
     // A nested call, update or assignment can change a value read by another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
@@ -1021,7 +1033,8 @@ private:
       const bool character_pointer = ast::is_pointer(in_, type) &&
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
           !sema::Types::is_volatile(ast::pointee_of(in_, type));
-      if (member->field.bit_width || sema::Types::is_volatile(type) || (!integer && !character_pointer))
+      if (member->field.bit_width || sema::Types::is_volatile(type) ||
+          (!integer && !character_pointer && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
     if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
@@ -1426,6 +1439,25 @@ private:
     return {common, common};
   }
 
+  // #4027. The two prototypes already carry adjusted parameter types.
+  // Require exact identity before decay, without the object-pointer
+  // conversions or null constants accepted for other fields.
+  Expression callback_designator(const IntExpression& field) {
+    using enum IntExpressionProblem;
+    if (kind() != Tk::identifier || (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind != Tk::comma))
+      return failure(unsupported_callback_assignment_value);
+    const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
+    const auto decl = visible_function(name);
+    if (!decl) return failure(unsupported_callback_assignment_value);
+    const auto type = in_.canonical((*decl)->type);
+    if (in_.types.get<ast::TFunction>(type).linkage != ast::LangLinkage::c ||
+        !in_.same_type(type, ast::pointee_of(in_, field.type)))
+      return Expression(std::unexpect, pos_, incompatible_callback_assignment_value,
+                        std::nullopt, std::nullopt, field.member_declaration);
+    const auto token = pos_++;
+    return IntExpression{decay_function(name, **decl, token, token), field.type};
+  }
+
   // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
   // iteratively. Each store consumes the converted result of the inner
   // assignment, including when the outermost result is discarded.
@@ -1446,16 +1478,24 @@ private:
       const auto op = sema::Sema::assignment_node_operator(*written);
       const auto type = value->type;
       const bool offset = op != A::assign && ast::is_pointer(in_, type);
-      if (!modifiable_scalar(in_, *value) || (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
+      const bool member = ast::kind_of(value->node) == ast::Nodes::index_of<ast::Member>();
+      const bool callback_store = member && discarded_root_ == start && op == A::assign && callback_pointer(type) &&
+                                  value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
+      if ((!callback_store && !modifiable_scalar(in_, *value)) ||
+          (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
       if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);
       if (stores.size() == max_depth) return failure_at(stores.front().operator_at, nested_too_deeply);
       stores.push_back({*value, op, start, pos_, depth});
       start = ++pos_;
+      if (callback_store) {
+        value = callback_designator(*value);
+        depth = 1;
+        break;
+      }
       // #4020. Constrain the integer field operand to a signed or
       // grouped literal. The ordinary expression path checks the groups
       // and computes the value before conversion to the field type.
-      const bool member = ast::kind_of(value->node) == ast::Nodes::index_of<ast::Member>();
       if (member && !ast::is_pointer(in_, type)) {
         auto at = start;
         const auto token = [&] { return at < end_ ? region_.tokens[at].kind : Tk::eof; };
@@ -1484,9 +1524,11 @@ private:
       auto computation = type;
       ast::NodeId converted;
       if (pointer && target.op == A::assign) {
-        const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
-        value = pointer_store_value(*value, type, rhs, member);
-        if (!value) return value;
+        if (!callback_pointer(type)) {
+          const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
+          value = pointer_store_value(*value, type, rhs, member);
+          if (!value) return value;
+        }
         converted = value->node;
       } else if (target.op == A::add && boolean_destination(type) && ast::is_pointer(in_, value->type) &&
                  !ast::is_void(in_, ast::pointee_of(in_, value->type))) {

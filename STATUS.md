@@ -91,9 +91,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   constants to `char *` or `const char *` fields (#3916, #4020, #4022).
   An `if` can guard these stores alongside early returns (#4025).
   A guard can test a function pointer field through a structure
-  pointer parameter with `!`, `==` or `!=` (#3886, #4023). Calling
-  through the field, general record objects and bit-field stores
-  remain pending.
+  pointer parameter with `!`, `==` or `!=` (#3886, #4023). A mutable
+  field can receive a visible function with the same adjusted C
+  signature (#4027). Calls through the field, general record objects
+  and bit-field stores remain pending.
 - Direct C prototypes retain the GNU `nothrow` suffix as a declaration
   attribute. It does not affect C type compatibility or unwind behavior
   (#3546, #3550).
