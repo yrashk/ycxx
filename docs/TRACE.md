@@ -44,7 +44,7 @@ for no cell.
 
 A `stopped` query was cancelled before it could publish. It carries no value or retained bytes.
 
-## C prototype bounds
+## C prototype references
 
 In JSON and the interactive browser, open the `TuFront` value for
 `int sum(int n, int a[n]);`. The trace shows the written suffix
@@ -57,6 +57,15 @@ supply the brackets and bound together. The trace distinguishes the
 invocation from the spelling location when they differ. For an open
 header, supply a C compilation command for that header, for example
 a compilation database entry with `-x c` (#3509).
+
+When a parameter names a structure through a typedef, the trace
+shows the written alias and the location of its declaration (#3652).
+For example, in `typedef struct Node Link; int visit(Link *item);`,
+go-to-definition on `Link` in the prototype takes you to the typedef.
+This also works inside a callback typedef. If one macro invocation
+references several different declarations, navigation returns no
+target. This includes a macro that supplies both a typedef and a
+reference to an earlier parameter as an array bound.
 
 Prototype detail is limited to 64 KiB per translation unit. A truncation
 notice replaces the first entry that does not fit and all remaining

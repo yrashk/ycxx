@@ -289,6 +289,55 @@ def compile_commands(env):
     expect(len(ed.diagnostics(b, 2, 'b.cpp relisted') or []), 1, 'the database read again after a change')
     expect(ed.finish(), 0, '`ycxx lsp` after shutdown and exit')
     db.unlink()
+
+
+def typedef_navigation(env):
+    """A parameter refers to the ordinary typedef in the included C header (#3652)."""
+    d = env.scope.resolve() / 'aliases'
+    d.mkdir()
+    header, unit = d / 'types.h', d / 'uses.c'
+    types = 'typedef struct Device Port;\ntypedef struct Buffer Block;\n'
+    header.write_text(types)
+    lines = [
+        '#include "types.h"',
+        'int inspect(Port *p);',
+        'typedef int (*Action)(Port *p);',
+        '#define ONE Port',
+        '#define TWO Port *p, Block *b',
+        '#define MIX Port *p, int values[count]',
+        'int start(ONE *p);',
+        'int transfer(TWO);',
+        'int collect(int count, MIX);',
+        'int sum(int count, int values[count]);',
+    ]
+    unit.write_text('\n'.join(lines) + '\n')
+    db = d.parent / 'compile_commands.json'
+    db.write_text(json.dumps([{'directory': str(d), 'file': path.name,
+                               'arguments': ['cc', '-x', 'c', '-std=c23', '-c', path.name]}
+                              for path in (header, unit)]))
+    ed = Editor(env, d)
+    ed.open(unit, unit.read_text())
+
+    def references(row, what):
+        expect(ed.diagnostics(unit, 1, what), [], what)
+        target = (header.as_uri(), row, types.index('Port'))
+        for line, token in ((1, 'Port'), (2, 'Port'), (6, 'ONE')):
+            column = lines[line].index(token) + (1 if token == 'Port' else 0)
+            expect(ed.definition(unit, line, column, what), target, f'{what}: {lines[line]}')
+
+    references(0, 'disk typedef')
+    for line, token in ((7, 'TWO'), (8, 'MIX')):
+        expect(ed.definition(unit, line, lines[line].index(token), token), None, f'{token} has two destinations')
+    expect(ed.definition(unit, 9, lines[9].rindex('count'), 'array bound'),
+           (unit.as_uri(), 9, lines[9].index('count')), 'an independent bound retains its binding')
+    ed.open(header, '\n' + types)
+    references(1, 'unsaved typedef relocation')
+    ed.notify('textDocument/didClose', {'textDocument': {'uri': header.as_uri()}})
+    references(0, 'restored header')
+    expect(ed.finish(), 0, 'LSP after C typedef navigation')
+    db.unlink()
+
+
 def definitions(env):
     """Go-to-definition and a header's diagnostics (#170): F12 on a call of a function a header
     declares lands on its declarator there, F12 in unsaved text follows it, and a message located
@@ -497,7 +546,7 @@ def main():
         if env.cxx(['-fsyntax-only', 'first.cpp'], env.scope, env.daemon)[0] != 0 or env.pid() is None:
             fail('the first request through the daemon failed: no test can run')
             return 1
-        for test in (editing, definitions, compile_commands, symlinked, unlisted_language_aliases,
+        for test in (editing, definitions, compile_commands, typedef_navigation, symlinked, unlisted_language_aliases,
                      concurrent_build, crossing, exit_status):
             t0 = time.monotonic()
             pid = env.pid()

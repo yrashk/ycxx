@@ -5346,3 +5346,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   tag occurrence, test earlier parameter hiding, and verify the signature and symbol-free object
   across completion of the same header record. Both use and declaration tokens are available
   in the C frontend result. Trace and editor placement remains under #3417 (#3650).
+
+- **Resolve prototype source references together at a macro invocation.** An expansion can
+  contain both a record typedef use and an earlier array-bound parameter reference. Navigate
+  only when all references at that physical point agree on one declaration. Place trace and
+  editor targets against the current header snapshot (#3509, #3652).

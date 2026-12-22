@@ -635,6 +635,8 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     return out;
   }
   out.static_assertions = std::move(analyzed->static_assertions);
+  for (const auto& reference : analyzed->record_parameter_typedefs)
+    out.record_parameter_typedefs.push_back({reference.use_token, reference.declaration_token});
   const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {
     if (const auto* item = item_at(token)) return ast::Loc{item_id(*item), token - item->begin};
     error(token, "C declaration could not be mapped to its source item");

@@ -33,8 +33,8 @@ std::string trace_value(pl::Session& session, pl::TuId tu) {
   const auto json = trace::json_line(*end);
   for (const auto line : std::views::split(end->value, '\n')) {
     const std::string_view detail(line);
-    if (detail.contains("C prototype inspect ["))
-      check(json.contains(detail), "interactive and JSON events contain the same placed array bound");
+    if (detail.starts_with("C prototype "))
+      check(json.contains(detail), "interactive and JSON events contain the same placed prototype detail");
   }
   return end->value;
 }
@@ -56,10 +56,10 @@ void inputs(pl::Session& session, std::string header) {
   session.db().set<pp::FileContent>(pp::path_id(header_path), std::move(header));
 }
 
-std::optional<ast::QualType> signature(pl::Session& session, pl::TuId tu) {
+std::optional<ast::QualType> signature(pl::Session& session, pl::TuId tu, std::string_view name = "inspect") {
   const auto& unit = session.get<pl::TuUnit>(tu);
   for (const auto& entity : unit.entities)
-    if (entity.name == "inspect") return session.interners().canonical(entity.type);
+    if (entity.name == name) return session.interners().canonical(entity.type);
   return std::nullopt;
 }
 
@@ -69,6 +69,104 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   auto linked = pl::link_executable(std::span(&*native.object, 1), "array-prototype");
   if (!linked) return std::nullopt;
   return std::move(*linked);
+}
+
+// #3652. N3096 §§6.2.1, 6.2.3, 6.7.6.3 and 6.7.8.
+// Adapt b5468e704 to exercise both kinds of prototype references.
+void record_typedef_references(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/c23-record-references/register-prototypes.c";
+  constexpr auto header_file = "/c23-record-references/register-types.h";
+  constexpr std::string_view root =
+      "#include \"register-types.h\"\n\n"
+      "int read_register(RegisterAlias const *value);\n"
+      "typedef int (*RegisterCallback)(SINGLE_RECORD *);\n"
+      "int register_callback(RegisterCallback callback);\n"
+      "int split(TWO_RECORDS);\n"
+      "int array_reference(int count, int values[count]);\n"
+      "int collide(RECORD_AND_BOUND);\n"
+      "int same(SAME_RECORD);\n";
+  constexpr std::string_view header =
+      "typedef struct RegisterNode RegisterAlias;\n"
+      "typedef struct StorageNode StorageAlias;\n"
+      "#define SINGLE_RECORD RegisterAlias\n"
+      "#define TWO_RECORDS RegisterAlias *first, StorageAlias *second\n"
+      "#define RECORD_AND_BOUND RegisterAlias *record, int size, int values[size]\n"
+      "#define SAME_RECORD RegisterAlias *left, RegisterAlias *right\n";
+  const auto set_header = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header_file), std::move(text));
+  };
+  const auto setup = [&](pl::Session& session, std::string text) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(c, file, std::string(root), "record-references.o", {}, std::move(config));
+    set_header(session, std::move(text));
+  };
+  const auto refers_to = [&](pl::Session& session, std::size_t cursor, std::string_view path, std::size_t at) {
+    const auto destination = definition(session, c, file, cursor);
+    return destination && destination->path == path && destination->offset == at;
+  };
+  const auto direct = root.find("RegisterAlias const");
+  const auto grouped = root.find("SINGLE_RECORD");
+  const auto declared = header.find("RegisterAlias;");
+  pl::Session resident;
+  setup(resident, std::string(header));
+  const auto first = trace_value(resident, c);
+  const auto canonical = signature(resident, c, "read_register");
+  const auto object = resident.get<pl::Tu>({c}).object;
+  check(canonical && object && object->symbols.empty() &&
+        first.contains("C prototype record typedef RegisterAlias at /c23-record-references/register-prototypes.c:3:19 "
+                       "declared at /c23-record-references/register-types.h:1:29") &&
+        first.contains("C prototype record typedef RegisterAlias at /c23-record-references/register-prototypes.c:4:33 "
+                       "(spelled at /c23-record-references/register-types.h:3:23) "
+                       "declared at /c23-record-references/register-types.h:1:29"),
+        "direct and grouped typedef trace records carry the physical use and included declaration");
+  check(refers_to(resident, direct + 3, header_file, declared) && refers_to(resident, grouped, header_file, declared) &&
+        !definition(resident, c, file, direct + std::string_view{"RegisterAlias"}.size()),
+        "navigate inside a written typedef or at its macro site, with no binding after the identifier");
+  check(!definition(resident, c, file, root.find("TWO_RECORDS")) &&
+        !definition(resident, c, file, root.find("RECORD_AND_BOUND")) &&
+        refers_to(resident, root.find("SAME_RECORD"), header_file, declared) &&
+        refers_to(resident, root.find("count]") + 2, file, root.find("count,")),
+        "multiple distinct targets at one macro anchor suppress navigation while a plain bound still resolves");
+
+  const auto analyzed = resident.db().runs<pl::TuSema>(c);
+  const auto moved_header = "\n\n" + std::string(header);
+  set_header(resident, moved_header);
+  pl::Session cold;
+  setup(cold, moved_header);
+  const auto updated = trace_value(resident, c);
+  check(updated.contains("declared at /c23-record-references/register-types.h:3:29") &&
+        refers_to(resident, direct, header_file, declared + 2) &&
+        refers_to(resident, grouped, header_file, declared + 2) &&
+        refers_to(cold, grouped, header_file, declared + 2) && trace_value(cold, c) == updated &&
+        signature(resident, c, "read_register") == canonical &&
+        resident.get<pl::Tu>({c}).object == object && cold.get<pl::Tu>({c}).object == object &&
+        resident.db().runs<pl::TuSema>(c) == analyzed,
+        "moving the included typedef updates both editor sites and agrees with a cold trace and native object");
+
+  set_header(resident, std::string(header));
+  check(trace_value(resident, c) == first && refers_to(resident, grouped, header_file, declared),
+        "restoring the included declaration restores its original trace and navigation");
+}
+
+// A short macro invocation may expand to a very long typedef name.
+// Rendering may stop before the final parameter. Navigation must not.
+void record_reference_limit() {
+  const std::string alias(1024, 'R');
+  std::string text = "typedef struct Entry " + alias + ";\n#define REF " + alias + "\nint visit(";
+  for (unsigned i = 0; i < 80; ++i)
+    text += std::format("{}REF *item{}", i ? ", " : "", i);
+  text += ");\n";
+  pl::Session session;
+  inputs(session, text);
+  const auto rendered = trace_value(session, c);
+  const auto destination = definition(session, c, header_path, text.rfind("REF"));
+  check(!session.get<pl::TuFront>(c).has_errors() && rendered.size() <= 65536 &&
+        rendered.contains("C prototype trace truncated") && destination &&
+        destination->path == header_path && destination->offset == text.find(alias),
+        "the trace limit bounds repeated typedef spellings without losing the last navigation target");
 }
 
 // N3096 §§6.7, 6.7.6.3 and 6.9.1 (#4340). Only the declarator
@@ -294,5 +392,9 @@ int main() {
         array_trace.contains(definition_site) && !pointer_trace.contains(definition_site) &&
         array_trace.contains("C prototype inspect [count] at /c23-array-prototype/inspect.h:1:40"),
         "the array definition adds its own bracket site while preserving the header prototype and cold image");
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+      record_typedef_references(*target, mode);
+  record_reference_limit();
   return ycxx::unit::result("pipeline.c23_array_prototype");
 }
