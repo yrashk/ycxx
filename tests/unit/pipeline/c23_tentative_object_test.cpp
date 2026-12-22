@@ -3837,6 +3837,35 @@ void alias_result_edits(const ast::Target& target, ast::Compatibility mode) {
           inspect(cold, text, ast::Cv::const_, layout) == initial,
           "completion and layout edits retain the canonical pointer, current declaration sites and cold object");
   }
+  // #3663, N3096 §6.7.6/1,6. Change the declaration name's
+  // grouping and source position without changing its type or entity.
+  const std::string grouped = "extern const Handle *(open_port)(int) __attribute__((nothrow));\n";
+  const std::string raw = "const struct Port *(open_port)(int);\n";
+  for (const auto& spelling : {grouped + prototype, raw + grouped, prototype + grouped}) {
+    pl::Session fresh;
+    install(fresh);
+    check(initial && inspect(warm, alias + spelling, ast::Cv::const_, {}) == initial &&
+          inspect(fresh, alias + spelling, ast::Cv::const_, {}) == initial,
+          "grouping a prototype name retains its C function identity, current identifier and cold object");
+  }
+  const std::string mismatch = "const Handle *(open_port)(unsigned);\n";
+  pl::Session failed;
+  install(failed);
+  for (auto* session : {&warm, &failed}) {
+    edit(*session, alias + grouped + mismatch);
+    const auto& bad = session->get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 &&
+          bad.messages.front().text == "incompatible declarations of C function" &&
+          bad.messages.front().where.ends_with(std::format("api.h:3:{}", mismatch.find("open_port") + 1)) &&
+          bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+          bad.messages.front().notes.front().source->file == header &&
+          bad.messages.front().notes.front().source->first.line == 2 &&
+          bad.messages.front().notes.front().source->first.column == grouped.find("open_port") + 1 &&
+          !session->get<pl::Tu>({tu}).object,
+          "a grouped prototype mismatch points to both identifiers and suppresses output cold and resident");
+    check(initial && inspect(*session, alias + grouped + raw, ast::Cv::const_, {}) == initial,
+          "repairing the second declaration recovers the grouped prototype and symbol-free object");
+  }
   const auto adjusted = alias + "volatile Handle *open_port(int);\n";
   pl::Session cold;
   install(cold);

@@ -68,6 +68,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   structure. The pointee retains its qualifiers across completion
   of the structure (#3561). A typedef for the same tagged structure
   can supply the pointee before or after completion (#3662).
+  A direct prototype can enclose the function name in one pair of
+  parentheses without changing its type or linkage (#3663).
   Direct prototype parameters preserve outermost `restrict` on the
   written pointer. Function types ignore this qualifier (#3554).
   Pointer typedefs, including callbacks, work as direct fields or as

@@ -5335,3 +5335,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the tag is complete. Keep its ordinary-name source occurrence alongside
   the written type while canonicalizing the same nominal pointee for
   compatible redeclarations. Learned on #3662.
+
+- A literal pair of parentheses enclosing only a C function identifier
+  leaves the name and type unchanged. Use the identifier as the declaration
+  site so conflict diagnostics and their prior notes name the same token
+  as the corresponding ungrouped declaration. Learned on #3663.

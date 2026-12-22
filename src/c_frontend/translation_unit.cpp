@@ -1112,17 +1112,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 
   // N3096 §§6.7, 6.7.6.3, 6.9.1. Each function declarator has its
   // own parameter scope. Only a sole declarator may introduce a body.
-  const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
+  const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 name_token, u32 begin, bool first,
                                     const std::shared_ptr<const std::vector<u32>>& inline_sites,
                                     const std::optional<AlwaysInlinePrefix>& always_inline,
                                     const std::optional<PrototypeStructTagUse>& return_struct_tag,
                                     const std::optional<PrototypeRecordUse>& return_record_typedef)
       -> std::expected<void, TranslationUnitError> {
     const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
-    if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
-      return failure(inline_tokens.front(), hosted_inline_main);
-    const u32 name_token = pos++;
     const auto name = name_at(name_token);
+    if (!inline_tokens.empty() && hosted && in.names.spelling(name) == "main")
+      return failure(inline_tokens.front(), hosted_inline_main);
+    const bool grouped_name = pos != name_token;
+    ++pos;  // past the identifier or its closing parenthesis
     if (const auto prior = lookup_enumerator(name)) return failure(name_token, enumerator_name_conflict, prior);
     if (const auto* object = linked_object(name))
       return failure(name_token, object_name_conflict, ast::Loc{source_item, object->first_token});
@@ -1211,6 +1212,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (always_inline && !definition)
       return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
     if (definition) {
+      if (grouped_name) return failure(name_token - 1, unsupported_declarator);
       for (const auto& parameter : prototype->parameters) {
         if (parameter.callback) {
           const auto token = parameter.callback->open;
@@ -1551,6 +1553,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return_record_typedef = PrototypeRecordUse{*alias_specifier, alias.at.offset};
     }
     if (is_typedef && !inline_tokens.empty()) return failure(inline_tokens.front(), inline_requires_function);
+    // N3096 §6.7.6/1,6. Only a single pair around the identifier
+    // is transparent here. A grouped star changes the derivation.
+    const auto grouped_function_name = [&](u32 at) {
+      return kind(at) == l_paren && kind(at + 1) == identifier &&
+             kind(at + 2) == r_paren && kind(at + 3) == l_paren;
+    };
     // N3096 §§6.7.6.1–2, 6.7.8. An object and its typedef use the
     // same declarator. Bind grouped stars around the checked row before
     // deciding whether the declared name itself denotes an array.
@@ -1560,6 +1568,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto start = pos;
       if (!pointer_declarator(in, declared, tokens, pos, RowPointers::bind) || kind(pos) == l_square)
         return failure(pos, unsupported);
+      if (!is_typedef && grouped_function_name(pos)) {
+        pos += 2;  // Leave pos on the last token, but return the identifier site.
+        return pos - 1;
+      }
       // N3096 §§6.7.6.1, 6.7.6.3. Only a function suffix binds
       // inside this grouped star. Leave (*p) and (*p)[n] to object_name.
       if (is_typedef && kind(pos) == l_paren) {
@@ -1654,7 +1666,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Require exactly one unqualified layer for every tagged result.
       if (record_alias) {
         if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
-        if (kind(pos + 1) != identifier) return failure(pos + 1, unsupported_declarator);
+        if (kind(pos + 1) != identifier && !grouped_function_name(pos + 1))
+          return failure(pos + 1, unsupported_declarator);
       }
       const auto site = file_name(object_type, declarator == first ? expected_function_name : expected_object_declarator);
       if (!site) return std::unexpected(site.error());
@@ -1674,7 +1687,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       if (is_function) {
         if (array_alias) return failure(pos, unsupported_declarator);
-        const auto function = analyze_function(object_type, storage, declarator == first ? begin : declarator,
+        const auto function = analyze_function(object_type, storage, *site, declarator == first ? begin : declarator,
                                                declarator == first, inline_sites, always_inline, return_struct_tag,
                                                return_record_typedef);
         if (!function) return std::unexpected(function.error());
