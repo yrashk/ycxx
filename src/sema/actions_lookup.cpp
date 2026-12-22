@@ -291,12 +291,19 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
       if (is_type(s.kind) || !elaborated) take(s);
       if (!elaborated && !is_type(s.kind)) break;
     }
+  // A non-type in an inner namespace must not end type-only lookup
+  // before it reaches an outer tag ([basic.lookup.elab]).
+  if (!has_found && elaborated && !aliases) {
+    for (const auto& d : q_->qualifier_decls(name, std::nullopt, directives(), /*type_only=*/true))
+      if (d.entity != EntityId::none && is_type(d.kind) && !is_special(d)) take(d);
+  }
   if (member_introduction && member_introduction->name == name &&
       (!has_found || elaborated || w_->entities.rec(found.entity).scope !=
                                        w_->entities.rec(member_introduction->sema.entity).scope))
     take(member_introduction->sema);
   if (!has_found && !elaborated && aliases) return builtin_type_name(name);
   if (!has_found || !is_type(found.kind)) return std::nullopt;
+  if (elaborated && !aliases) prefer_class_tag(found, name);
   if (found.kind == ast::DeclKind::type_alias && !aliases) return std::nullopt;
   // A class template's name needs its arguments outside the template ([temp.names]).
   if (found.flags & decl_flag::template_) return std::nullopt;
