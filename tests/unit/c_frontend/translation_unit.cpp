@@ -7771,6 +7771,9 @@ void file_scope_va_list_aliases() {
                        unsupported_va_list_parameter, 7);
       reject_parameter("typedef __builtin_va_list List; int collect(List payload) { return 0; }",
                        unsupported_va_list_parameter, 7);
+      reject_parameter("typedef __builtin_va_list List; int collect(List payload) "
+                       "__attribute__((nothrow)) { return 0; }",
+                       unsupported_va_list_parameter, 7);
       reject_parameter("typedef __builtin_va_list List; int apply(int (*handler)(List));",
                        unsupported_va_list_parameter, 13);
       reject_parameter("typedef __builtin_va_list List; int collect(int List, List hidden);",
