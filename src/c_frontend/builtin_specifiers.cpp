@@ -51,9 +51,13 @@ ast::u32 pointer_depth(const ast::Interners& in, ast::QualType type) {
   return count;
 }
 
+bool restrict_qualifier(Tk kind) {
+  return kind == Tk::kw_restrict || kind == Tk::kw___restrict || kind == Tk::kw___restrict__;
+}
+
 bool pointer_declarator(ast::Interners& in, ast::QualType& type,
                         std::span<const lex::Tok> tokens, ast::u32& pos,
-                        RowPointers rows, ast::u32 depth_limit) {
+                        RowPointers rows, ast::u32 depth_limit, std::vector<ast::u32>* outer_restrict) {
   if (pos >= tokens.size() || tokens[pos].kind != Tk::star) return true;
   if (rows == RowPointers::reject && ast::is_array(in, type)) return false;
   auto depth = pointer_depth(in, type);
@@ -66,10 +70,19 @@ bool pointer_declarator(ast::Interners& in, ast::QualType& type,
     type = ast::pointer_to(in, type);
     while (pos < tokens.size()) {
       const auto kind = tokens[pos].kind;
-      if (kind != Tk::kw_const && kind != Tk::kw_volatile) break;
-      type = ast::with_cv(type, kind == Tk::kw_const ? ast::Cv::const_ : ast::Cv::volatile_);
+      if (kind == Tk::kw_const || kind == Tk::kw_volatile)
+        type = ast::with_cv(type, kind == Tk::kw_const ? ast::Cv::const_ : ast::Cv::volatile_);
+      else if (outer_restrict && restrict_qualifier(kind))
+        outer_restrict->push_back(pos);
+      else
+        break;
       ++pos;
     }
+    // N3096 §§6.7.3/2, 6.7.6.3/14. Do not discard inner qualification
+    // or allow restrict to qualify a pointer to a function.
+    if (outer_restrict && !outer_restrict->empty() &&
+        ((pos < tokens.size() && tokens[pos].kind == Tk::star) || ast::is_function(in, ast::pointee_of(in, type))))
+      return false;
   } while (pos < tokens.size() && tokens[pos].kind == Tk::star);
   return true;
 }

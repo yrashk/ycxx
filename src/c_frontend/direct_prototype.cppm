@@ -30,6 +30,7 @@ struct ParameterDeclaration {
   std::optional<ast::u32> name;
   std::optional<ParameterArray> array = std::nullopt;
   std::optional<ParameterStructTag> struct_tag = std::nullopt;
+  std::vector<ast::u32> restrict_tokens{};
 };
 
 struct DirectPrototype {
@@ -45,6 +46,8 @@ enum class PrototypeProblem {
   unsupported_parameter_type,
   unknown_parameter_struct_tag,
   unsupported_parameter_declarator,
+  unsupported_parameter_restrict,
+  unsupported_restrict_parameter_definition,
   invalid_array_element_type,
   unsupported_array_bound,
   invalid_array_bound,

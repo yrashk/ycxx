@@ -2641,6 +2641,69 @@ void pointer_alias_members(const ast::Target& target) {
         warm.get<pl::Tu>({tu}).object == object, "repair restores the original aliases, layout and native object");
 }
 
+// #3554, N3096 §§6.7.3/2 and 6.7.6.3/14. Removing the outer
+// qualification must leave both the inner pointer CV and pointee CV intact.
+void prototype_restrict_edits(const ast::Target& target, ast::Compatibility mode) {
+  const auto install = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/reader/use.c", "#include \"api.h\"\n", "use.o", {}, config);
+  };
+  const auto edit = [](pl::Session& session, std::string header) {
+    session.db().set<pp::FileContent>(pp::path_id("/reader/api.h"), std::move(header));
+  };
+  struct Snapshot {
+    ast::Fp128 entity, type;
+    ycxx::obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto snapshot = [&](pl::Session& session) -> std::optional<Snapshot> {
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (sema.has_errors() || sema.unit.entities.size() != 1 || !native.object ||
+        !native.object->symbols.empty() || !native.errors.empty()) return std::nullopt;
+    const auto& fn = sema.unit.entities.front();
+    auto& in = session.interners();
+    const auto inner = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_), ast::Cv::const_);
+    const auto context = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto type = ast::function_type(in, ast::builtin(in, ast::Builtin::int_),
+                                         std::array{ast::pointer_to(in, inner), context}, {.linkage = ast::LangLinkage::c});
+    if (in.canonical(fn.type) != type) return std::nullopt;
+    return Snapshot{in.entities.fp(fn.id), in.types.fp(type), *native.object};
+  };
+  const std::string plain = "int read_text(const char *const *, void *);\n";
+  pl::Session warm;
+  install(warm);
+  edit(warm, plain);
+  const auto first = snapshot(warm);
+  check(first.has_value(), "the plain prototype preserves nested pointer qualification");
+  for (const auto spelling : {"restrict", "__restrict", "__restrict__"}) {
+    const auto text = std::format("#define OUTER {}\nint read_text(const char *const *OUTER src, void *{});\n",
+                                  spelling, spelling) + plain;
+    pl::Session cold;
+    install(cold);
+    edit(cold, text);
+    edit(warm, text);
+    check(first && snapshot(warm) == first && snapshot(cold) == first,
+          "raw and macro outer spellings preserve the C entity, nested CV and declaration-only object");
+  }
+  const std::string bad = "int read_text(const char *const restrict *src, void *);\n";
+  pl::Session failed;
+  install(failed);
+  for (auto* session : {&warm, &failed}) {
+    edit(*session, bad);
+    const auto& front = session->get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().where.ends_with(std::format("api.h:1:{}", bad.find("restrict") + 1)) &&
+          front.messages.front().text == "C restrict is supported only on the outermost pointer in a direct prototype parameter" &&
+          !session->get<pl::Tu>({tu}).object, "an inner restriction must be diagnosed at the qualifier");
+  }
+  edit(warm, plain);
+  check(first && snapshot(warm) == first, "repair restores the original declaration and object");
+}
+
 // #3551, N3096 §§6.2.1, 6.7.2.3 and 6.7.6.3. Only the included
 // header changes. A later completion cannot make the tag visible earlier.
 void direct_tag_parameter_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -5957,6 +6020,7 @@ int main() {
       first_block_extern(*target, mode);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
+      prototype_restrict_edits(*target, mode);
       direct_tag_parameter_edits(*target, mode);
       nothrow_header_edits(*target, mode);
       declaration_only_pointer_arrays(*target, mode);

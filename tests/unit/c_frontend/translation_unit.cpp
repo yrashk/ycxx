@@ -10126,6 +10126,36 @@ int main() {
           "macro tag originates in the expansion and written pointer volatility stays on the parameter object");
   }
 
+  // #3554, N3096 §§6.7.3 and 6.7.6.3. Adapt d53ed53ad for the C session.
+  const auto restricted_input = pp::preprocess(session,
+      "#define RESTRICT __restrict__\n"
+      "struct Reading;\n"
+      "int inspect(const struct Reading *RESTRICT value, void *__restrict opaque);\n"
+      "int inspect(const struct Reading *, void *);\n"
+      "int read(int *__restrict cell);\n"
+      "int read(int *cell) { return *cell; }\n",
+      "/c23-unit/restrict-prototype.c");
+  const auto restricted = analyze(restricted_input.region, owner);
+  check(restricted_input.diags.empty() && restricted && restricted->size() == 4,
+        "accept macro-produced outer qualifiers in compatible C prototypes followed by a plain definition");
+  if (restricted && restricted->size() == 4) {
+    check((*restricted)[0].declaration.type == (*restricted)[1].declaration.type &&
+          (*restricted)[0].group.identity == (*restricted)[1].group.identity &&
+          (*restricted)[2].declaration.type == (*restricted)[3].declaration.type && (*restricted)[3].definition,
+          "outermost restrict does not split prototype types or change plain-body compilation");
+    const auto token = (*restricted)[0].begin + 7;
+    check(restricted_input.region.locs[token].expansion != 0 &&
+          restricted_input.region.spelling(restricted_input.region.tokens[token]) == "__restrict__",
+          "the GNU spelling retains the invocation's macro expansion");
+  }
+  const auto restricted_callback = pp::preprocess(session,
+      "typedef int (*Handler)(int *restrict p); int invoke(Handler); "
+      "typedef int (*Plain)(int *p); int invoke(Plain);", "/c23-unit/restrict-handler.c");
+  const auto handlers = analyze(restricted_callback.region, owner);
+  check(restricted_callback.diags.empty() && handlers && handlers->size() == 2 &&
+        handlers->front().declaration.type == handlers->back().declaration.type,
+        "a callback signature adjusts its own outer restriction independently of the accepting function");
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem,
                                                     std::optional<ast::u32> primary_token = std::nullopt) {
@@ -10350,6 +10380,27 @@ int main() {
       return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
     });
   }
+  reject.operator()<c23::PrototypeError>("int f(int *__restrict cell) { return *cell; }", "__restrict", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_restrict_parameter_definition;
+  });
+  reject.operator()<c23::PrototypeError>("int f(int *__restrict *cell);", "__restrict", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_restrict;
+  });
+  for (const auto text : {"int f(restrict int n);", "int f(int *restrict rows[2]);",
+                          "typedef int *P; int f(restrict P p);", "typedef int *P; int f(P restrict p);",
+                          "typedef int (*F)(int); int f(F restrict cb);"}) {
+    reject.operator()<c23::PrototypeError>(text, "restrict", {}, [](auto error) {
+      return error.problem == c23::PrototypeProblem::unsupported_parameter_restrict;
+    });
+  }
+  reject.operator()<c23::PrototypeError>(
+      "int f(int i, int *__restrict__ restrict cell) { return i; }", "__restrict__", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_restrict_parameter_definition;
+      });
+  reject.operator()<c23::FunctionDeclarationError>(
+      "int f(const int *restrict p); int f(int *p);", "f", 4, [](auto error) {
+        return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
+      });
   // #3544. Neither an extra pointer nor parameter array adjustment
   // may expose an unsupported record operand in an unevaluated bound.
   for (const auto parameter : {"P *pp", "P pp[]"}) {

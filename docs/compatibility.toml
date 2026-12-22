@@ -49,6 +49,20 @@ limits = "Selecting the observable member type and layout for Clang compatibilit
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp"]
 
 [[divergence]]
+id = "c23-repeated-prototype-restrict"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §§6.7.3/6, 6.7.6.3/14; N3220 §§6.7.4.1/6, 6.7.7.4/14; #3554"
+probe = "Compile `int read_values(int *restrict restrict);` under strict C23."
+spec = "Accept the repeated qualifier on this pointer parameter and adjust away the outer qualifier in the function type."
+gcc = "Accept the repeated qualifier without a warning."
+clang = "Accept the repeated qualifier. The duplicate-declaration-specifier warning is pending."
+gcc_observed = "GCC 16.2.0 accepts under -std=c23 -pedantic-errors without a warning."
+clang_observed = "Clang 23.1.6 accepts under -std=c23 -pedantic-errors and warns with -Wduplicate-decl-specifier."
+limits = "The current C implementation handles the outermost qualifier on direct prototypes. Nested qualified types and the definition's object and aliasing semantics are tracked in #3423."
+evidence = ["tests/unit/c_frontend/direct_prototype.cpp"]
+
+[[divergence]]
 id = "c23-repeated-internal-inline"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
