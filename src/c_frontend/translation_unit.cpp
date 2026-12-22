@@ -1231,11 +1231,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ++pos;
       }
       if (kind(pos) != star) return failure(pos, unsupported_typedef_declarator);
-      auto pointer = in.qualified(base, specifiers.qualifiers());
-      const auto start = pos;
-      if (!pointer_declarator(in, pointer, tokens, pos, RowPointers::reject, 1))
-        return failure(start, unsupported_typedef_declarator);
-      *type = pointer;
+      *type = in.qualified(base, specifiers.qualifiers());
     }
     if (!*type) return failure(pos, missing_type_specifier);
     // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies the
@@ -1301,9 +1297,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Each comma starts another declarator over the original
       // specifiers. Pointer qualifiers and bounds apply to that alias alone.
       for (;;) {
-        const bool pointer_alias = record_pointer(**type);
-        if ((record_alias || pointer_alias) && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
         auto alias_type = **type;
+        // N3096 §§6.7.6.1, 6.7.8. A tag and its typedef supply the
+        // same pointee. Derive each pointer from the original specifiers.
+        if (record_alias && kind(pos) == star) {
+          const auto start = pos;
+          if (!pointer_declarator(in, alias_type, tokens, pos, RowPointers::reject, 1))
+            return failure(start, unsupported_typedef_declarator);
+        }
+        const bool pointer_alias = record_pointer(alias_type);
+        if ((record_alias || pointer_alias) && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
         const auto site = file_name(alias_type, expected_typedef_name);
         if (!site) return std::unexpected(site.error());
         if (array_alias && alias_type != **type &&
