@@ -653,6 +653,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Placed placement;
     u32 depth;
     bool union_;
+    std::unordered_map<ast::NameId, u32> ordinals;
   };
   struct FileTag {
     ast::EntityId entity;
@@ -899,8 +900,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
       }
       if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
-      const auto [prior, fresh] = names.emplace(name, token);
-      if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, prior->second});
+      const auto [prior, fresh] = names.emplace(name, u32(members.size()));
+      if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
       members.push_back({{.name = name, .type = member_type, .bit_width = placement->bit_width},
                          token, introduced_tag, inline_record});
       placements.push_back(*placement);
@@ -962,7 +963,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     else if (binding->first == name_token) declaration = name_token;
     records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
                        std::move(children)});
-    completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union});
+    completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union,
+                                              std::move(names)});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
@@ -983,6 +985,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto tag = named_records.find(types.class_of(type));
     if (tag == named_records.end()) return std::nullopt;
     return tag->second;
+  };
+  // N3096 §§6.2.3, 6.5.2.3. Resolve only a currently visible complete
+  // tagged structure. Its member namespace already indexes the published
+  // fields, including fields preceding the requested one in layout order.
+  const auto lookup_member = [&](ast::QualType record, ast::NameId name)
+      -> std::expected<StructMember, IntExpressionProblem> {
+    using enum IntExpressionProblem;
+    if (named_record_kind(record) != kw_struct) return std::unexpected(unsupported_member_assignment_base);
+    const auto found = completed.find(types.class_of(record));
+    if (found == completed.end()) return std::unexpected(unsupported_member_assignment_base);
+    const auto& definition = found->second;
+    const auto index = definition.ordinals.find(name);
+    if (index == definition.ordinals.end()) return std::unexpected(unknown_assignment_member);
+    const auto& member = result.records[definition.index].members[index->second];
+    return StructMember{member, index->second, member.name_token};
   };
   const auto record_typedef_site = [&](u32 token) -> std::optional<u32> {
     const auto alias = typedefs.find(name_at(token));
@@ -1353,8 +1370,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
-                                                             remaining_table_bytes, source_item, warn, declare_extern});
-      if (!sema) return failure(sema.error().token, sema.error());
+                                                             remaining_table_bytes, source_item, warn, declare_extern},
+                                          LookupStructMember{lookup_member});
+      if (!sema) {
+        const auto previous = sema.error().prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
+        return failure(sema.error().token, sema.error(), previous);
+      }
       body = FunctionDefinition{*sema, pos, std::move(static_locals)};
       pos = end;
     } else {
@@ -2180,6 +2201,22 @@ std::string describe(const TranslationUnitFailure& failure) {
   }
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
     if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
+    switch (*problem) {
+      using enum IntExpressionProblem;
+      case unsupported_member_assignment_base:
+        return "C member assignment currently requires a named pointer parameter to a complete tagged struct";
+      case expected_assignment_member: return "expected a member name after C '->'";
+      case unknown_assignment_member: return "no such C struct member in assignment";
+      case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
+      case unsupported_assignment_member_type:
+        return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, or char pointer field";
+      case expected_member_assignment_operator: return "C member assignment currently requires '='";
+      case unsupported_member_assignment_value:
+        return "C pointer member assignment currently requires a null pointer constant";
+      case unsupported_integer_member_assignment_value:
+        return "C integer member assignment currently requires an integer literal";
+      default: break;
+    }
     if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;
     if (*problem == IntExpressionProblem::invalid_void_conditional)
       return "both operands of a C conditional must have void type if either does";

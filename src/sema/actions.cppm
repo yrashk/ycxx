@@ -3028,10 +3028,7 @@ public:
   Ex conversion_member(Ex object, bool arrow, QualType target, u32 end, u32 op_at, u32 name_at);
 
   QualType field_access_type(const FieldRec& field, QualType object) {
-    if (types().is_reference(field.type)) return types().referee(field.type);
-    Cv cv = Types::cv(object);
-    if (field.mutable_) cv = Types::is_volatile(object) ? Cv::volatile_ : Cv::none;
-    return types().add_cv(field.type, cv);
+    return sema::field_access_type(types(), field, object);
   }
 
   // ------------------------------------------------------------ initialization ([dcl.init])

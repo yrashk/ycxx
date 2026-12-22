@@ -437,10 +437,13 @@ private:
     return IntExpression{builder_.add(conversion, prefix + builder_.width(value.node)), to};
   }
 
-  Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at) {
+  Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at, bool null_only = false) {
     using enum IntExpressionProblem;
     const auto type = ast::without_cv(destination);
     if (const auto converted = null_pointer(value, type)) return *converted;
+    // #4022. Member stores share all C null pointer constants with
+    // comparisons, but do not yet accept ordinary pointer values.
+    if (null_only) return failure_at(at, unsupported_member_assignment_value);
     if (value.constant_token) return failure_at(*value.constant_token, nonzero_pointer_assignment);
     if (!ast::is_pointer(in_, value.type)) return failure_at(at, unsupported_pointer_assignment);
     const auto from = ast::pointee_of(in_, value.type);
@@ -752,9 +755,9 @@ private:
           if (slot && *slot < calls_->locals.size()) {
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
-            // N3096 §§6.3.2.1/2, 6.5.2.2/2,6, 6.5.9. A direct call
+            // N3096 §§6.3.2.1/2, 6.5.2.2–3, 6.5.9. A direct call
             // or null comparison can read the pointer without a layout.
-            // Neither permits indirection or indexing, even in sizeof.
+            // Arrow access separately requires a completed definition.
             if (record_pointer(in_, type)) {
               if (record_operand_site_ != pos_ || !(local.flags & sema::local_flag::parameter) ||
                   !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_))
@@ -949,8 +952,54 @@ private:
     return IntExpression{builder_.add(node, pos_ - begin), type};
   }
 
+  // N3096 §§6.5.2.3/4, 6.5.16/2. An arrow designates a field of
+  // the pointed-to object. Its receiver is read once, without loading
+  // the enclosing aggregate. Keep the field lvalue for assignment().
+  Expression arrow_member(IntExpression receiver, u32 begin, u32& depth) {
+    using enum IntExpressionProblem;
+    if (!record_pointer(in_, receiver.type) || !calls_ || !calls_->lookup_member)
+      return failure_at(begin, unsupported_member_assignment_base);
+    ++pos_;  // ->
+    if (kind() != Tk::identifier) return failure(expected_assignment_member);
+    const auto member_at = pos_++;
+    if (kind() != Tk::equal) return failure(expected_member_assignment_operator);
+    const auto record = in_.canonical(ast::pointee_of(in_, receiver.type));
+    const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
+    const auto member = (*calls_->lookup_member)(record, name);
+    if (!member) return failure_at(member.error() == unknown_assignment_member ? member_at : begin, member.error());
+    const auto reject = [&](IntExpressionProblem problem) {
+      return Expression(std::unexpect, member_at, problem, std::nullopt, std::nullopt, member->declaration_token);
+    };
+    sema::Types types(in_, target_);
+    const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
+    if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
+    const auto builtin = ast::builtin_of(in_, type);
+    const bool integer = builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_int ||
+                         builtin == ast::Builtin::unsigned_long;
+    const bool character_pointer = ast::is_pointer(in_, type) &&
+        ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
+        !sema::Types::is_volatile(ast::pointee_of(in_, type));
+    if (member->field.bit_width || sema::Types::is_volatile(type) || (!integer && !character_pointer))
+      return reject(unsupported_assignment_member_type);
+    if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
+    const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0};
+    const auto node = sema::field_access_node(info, member->field, member->ordinal, true, false,
+                                              {pointer_value(receiver).node, 0});
+    return IntExpression{builder_.add(node, pos_ - begin), type, info.category};
+  }
+
   Expression postfix(u32& depth) {
     const auto begin = pos_;
+    // Admit just a named incoming receiver at the root of a discarded
+    // operation. Prefixes, chained access and arbitrary reads stay outside.
+    if (discarded_root_ == begin && kind() == Tk::identifier && begin + 1 < end_ &&
+        region_.tokens[begin + 1].kind == Tk::arrow) {
+      const auto saved = std::exchange(record_operand_site_, begin);
+      auto receiver = primary(depth);
+      record_operand_site_ = saved;
+      if (!receiver) return failure_at(begin, IntExpressionProblem::unsupported_member_assignment_base);
+      return arrow_member(*receiver, begin, depth);
+    }
     auto left = primary(depth);
     while (left && (kind() == Tk::l_square || step(kind()))) {
       if (step(kind())) {
@@ -1340,9 +1389,26 @@ private:
       if (stores.size() == max_depth) return failure_at(stores.front().operator_at, nested_too_deeply);
       stores.push_back({*value, op, start, pos_, depth});
       start = ++pos_;
+      // #4020. Constrain the integer field operand to a signed or
+      // grouped literal. The ordinary expression path checks the groups
+      // and computes the value before conversion to the field type.
+      const bool member = ast::kind_of(value->node) == ast::Nodes::index_of<ast::Member>();
+      if (member && !ast::is_pointer(in_, type)) {
+        auto at = start;
+        const auto token = [&] { return at < end_ ? region_.tokens[at].kind : Tk::eof; };
+        while (token() == Tk::l_paren || token() == Tk::plus || token() == Tk::minus) ++at;
+        if (token() != Tk::int_lit) return failure_at(at, unsupported_integer_member_assignment_value);
+        ++at;
+        while (token() == Tk::r_paren) ++at;
+        if (token() != Tk::eof && token() != Tk::comma)
+          return failure_at(at, unsupported_integer_member_assignment_value);
+      }
       if (kind() == Tk::comma || kind() == Tk::eof) return failure(expected_expression);
       depth = 0;
       value = expression(depth);
+      if (!value && member && ast::is_pointer(in_, type) &&
+          (value.error().problem == nonzero_null_pointer_cast || value.error().problem == unsupported_body_int_cast_type))
+        return failure_at(start, unsupported_member_assignment_value);
     }
     if (!value || stores.empty()) return value;
     if (!unevaluated_) ++effects_;
@@ -1355,7 +1421,8 @@ private:
       auto computation = type;
       ast::NodeId converted;
       if (pointer && target.op == A::assign) {
-        value = pointer_store_value(*value, type, rhs);
+        const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
+        value = pointer_store_value(*value, type, rhs, member);
         if (!value) return value;
         converted = value->node;
       } else if (target.op == A::add && boolean_destination(type) && ast::is_pointer(in_, value->type) &&

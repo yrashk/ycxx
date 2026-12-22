@@ -172,7 +172,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
     LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use,
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
-    std::optional<StaticLocalContext> statics) {
+    std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -313,11 +313,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
-                          statics ? statics->warn : std::nullopt};
+                          statics ? statics->warn : std::nullopt, lookup_member};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call};
-    return IntReturnBodyError{error.token, error.problem};
+    return IntReturnBodyError{error.token, error.problem, {}, error.prior_token};
   };
   // The parameter names share the outer block. Each inner block records only
   // the bindings it shadows. Slot identities survive scope exit in BodySema.
