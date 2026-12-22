@@ -691,13 +691,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // changes this analysis's layout, never the immutable nominal entity.
   // Track the nominal kind even through ordinary alias chains and
   // before completion, when there is no layout to consult.
-  std::unordered_set<ast::EntityId> named_unions;
+  std::unordered_map<ast::EntityId, lex::Tk> named_records;
   const auto bind_tag = [&](u32 token) -> FileTag& {
     const auto name = name_at(token);
     if (const auto prior = file_tags.find(name); prior != file_tags.end()) return prior->second;
     const auto key = kind(token - 1);
     const auto entity = record_entity(name, true, key == kw_union);
-    if (key == kw_union) named_unions.insert(entity);
+    named_records.emplace(entity, key);
     return file_tags.emplace(name, FileTag{entity, token, key}).first->second;
   };
   // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
@@ -1115,7 +1115,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
                                     const std::shared_ptr<const std::vector<u32>>& inline_sites,
                                     std::optional<AlwaysInlinePrefix> always_inline,
-                                    std::optional<PrototypeStructTagUse> return_struct_tag)
+                                    std::optional<PrototypeStructTagUse> return_struct_tag,
+                                    std::optional<PrototypeRecordUse> return_record_typedef)
       -> std::expected<void, TranslationUnitError> {
     const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
     if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
@@ -1312,7 +1313,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites,
                                 std::move(nothrow_tokens), std::move(nonnull_tokens),
                                 always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag,
-                                std::move(prototype->parameters)});
+                                return_record_typedef, std::move(prototype->parameters)});
     return {};
   };
 
@@ -1454,6 +1455,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     bool is_typedef = false;
     std::vector<u32> inline_tokens;
     std::optional<AlwaysInlinePrefix> always_inline;
+    std::optional<u32> alias_specifier;
     BuiltinSpecifiers specifiers;
     for (;;) {
       const auto token = kind(pos);
@@ -1489,6 +1491,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(pos, unsupported_declaration_specifier);
       } else if (!specifiers.add(token, pos, LookupTypedef{lookup_typedef})) {
         break;
+      } else if (token == identifier) {
+        alias_specifier = pos;
       }
       ++pos;
     }
@@ -1530,8 +1534,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies the
     // element qualifiers and bound. Further derivations are separate.
     const bool array_alias = ast::is_array(in, **type);
-    const bool record_alias = in.types.is<ast::TClass>(in.canonical(**type));
-    if (record_alias && !is_typedef && !return_struct_tag) return failure(begin, unsupported_record_use);
+    const bool record_alias = types.is_class(**type);
+    std::optional<lex::Tk> record_kind;
+    if (record_alias) {
+      const auto tag = named_records.find(types.class_of(**type));
+      if (tag != named_records.end()) record_kind = tag->second;
+    }
+    // N3096 §§6.2.3/1, 6.7.6.1, 6.7.8/3. Keep the ordinary alias
+    // spelling on the pointee. Only the nominal type determines whether
+    // it names a tagged structure, including through a chain of aliases.
+    std::optional<PrototypeRecordUse> return_record_typedef;
+    if (record_alias && !is_typedef && !return_struct_tag) {
+      if (record_kind != kw_struct || !alias_specifier || kind(pos) != star)
+        return failure(begin, unsupported_record_use);
+      const auto& alias = typedefs.at(name_at(*alias_specifier));
+      return_record_typedef = PrototypeRecordUse{*alias_specifier, alias.at.offset};
+    }
     if (is_typedef && !inline_tokens.empty()) return failure(inline_tokens.front(), inline_requires_function);
     // N3096 §§6.7.6.1–2, 6.7.8. An object and its typedef use the
     // same declarator. Bind grouped stars around the checked row before
@@ -1577,7 +1595,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
       // Each comma starts another declarator over the original
       // specifiers. Pointer qualifiers and bounds apply to that alias alone.
-      const bool named_union = record_alias && named_unions.contains(types.class_of(**type));
+      const bool named_union = record_kind == kw_union;
       for (;;) {
         auto alias_type = **type;
         // N3096 §§6.7.6.1, 6.7.8. A tag and its typedef supply the
@@ -1634,14 +1652,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto base_type = object_type;
       // The shared declarator parser binds each star independently.
       // Require exactly one unqualified layer for every tagged result.
-      if (return_struct_tag) {
+      if (record_alias) {
         if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
         if (kind(pos + 1) != identifier) return failure(pos + 1, unsupported_declarator);
       }
       const auto site = file_name(object_type, declarator == first ? expected_function_name : expected_object_declarator);
       if (!site) return std::unexpected(site.error());
       const bool is_function = kind(pos + 1) == l_paren;
-      if (return_struct_tag && !is_function) return failure(*site, unsupported_record_use);
+      if (record_alias && !is_function) return failure(*site, unsupported_record_use);
       if (always_inline && !is_function)
         return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
@@ -1657,7 +1675,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (is_function) {
         if (array_alias) return failure(pos, unsupported_declarator);
         const auto function = analyze_function(object_type, storage, declarator == first ? begin : declarator,
-                                               declarator == first, inline_sites, always_inline, return_struct_tag);
+                                               declarator == first, inline_sites, always_inline, return_struct_tag,
+                                               return_record_typedef);
         if (!function) return std::unexpected(function.error());
         if (kind(pos - 1) == comma) continue;
         break;

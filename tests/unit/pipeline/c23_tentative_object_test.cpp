@@ -3773,6 +3773,93 @@ void record_pointer_forwarding(const ast::Target& target, ast::Compatibility mod
   }
 }
 
+// #3662, N3096 §§6.2.3, 6.7.6.1, 6.7.6.3 and 6.7.8. A header
+// edit can change the written result without changing the C signature.
+void alias_result_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr auto header = "/ports/api.h";
+  const auto install = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/ports/use.c", "#include \"api.h\"\n", "use.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  struct Snapshot {
+    ast::Fp128 tag, alias, function, type;
+    ycxx::obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text, ast::Cv cv,
+                           const Probe::Value& layout) -> std::optional<Snapshot> {
+    edit(session, text);
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (sema.has_errors() || sema.unit.entities.size() != 1 || !sema.unit.functions.empty() ||
+        sema.declared.size() < 3 || !native.errors.empty() || !native.object || !native.object->symbols.empty() ||
+        std::ranges::any_of(native.object->sections, [](const auto& section) { return !section.relocs.empty(); }) ||
+        session.get<Probe>(tu) != layout) return std::nullopt;
+    const auto& tag = sema.declared[0];
+    const auto& alias = sema.declared[1];
+    const auto& fn = sema.unit.entities.front();
+    auto& in = session.interners();
+    const auto nominal = in.intern_type(ast::TClass{tag.first});
+    const auto pointer = ast::pointer_to(in, in.qualified(nominal, cv));
+    const auto expected = ast::function_type(in, pointer, std::array{ast::builtin(in, ast::Builtin::int_)},
+                                             {.linkage = ast::LangLinkage::c});
+    const auto site = std::ranges::find_if(sema.declared, [&](const auto& entry) { return entry.first == fn.id; });
+    if (in.canonical(fn.type) != expected || fn.lang != ast::LangLinkage::c || tag.first == alias.first ||
+        site == sema.declared.end() || session.byte_offset(tu, site->second) != text.find("open_port") ||
+        session.byte_offset(tu, tag.second) != text.find("Port") ||
+        session.byte_offset(tu, alias.second) != text.find("Handle")) return std::nullopt;
+    return Snapshot{in.entities.fp(tag.first), in.entities.fp(alias.first), in.entities.fp(fn.id),
+                    in.types.fp(expected), *native.object};
+  };
+  const std::string alias = "typedef struct Port Handle;\n";
+  const std::string prototype = "const Handle *open_port(int);\n";
+  const std::string body = "struct Port { int value; };\n";
+  const std::string equivalent = "const struct Port *open_port(int);\n"
+                                 "typedef const struct Port *Reader; Reader open_port(int);\n";
+  const std::string wide = "struct Port { long long value; };\n";
+  pl::Session warm;
+  install(warm);
+  const auto initial = inspect(warm, alias + prototype, ast::Cv::const_, {});
+  check(initial.has_value(), "a named opaque alias forms a qualified result with separate tag and typedef anchors");
+  for (const auto& [text, layout] : std::array{
+           std::pair{alias + prototype + body + equivalent, Probe::Value{4, 4, 0}},
+           std::pair{"\n" + alias + wide + equivalent + prototype, Probe::Value{8, 8, 0}}}) {
+    pl::Session cold;
+    install(cold);
+    check(initial && inspect(warm, text, ast::Cv::const_, layout) == initial &&
+          inspect(cold, text, ast::Cv::const_, layout) == initial,
+          "completion and layout edits retain the canonical pointer, current declaration sites and cold object");
+  }
+  const auto adjusted = alias + "volatile Handle *open_port(int);\n";
+  pl::Session cold;
+  install(cold);
+  const auto changed = inspect(warm, adjusted, ast::Cv::volatile_, {});
+  check(initial && changed && initial->tag == changed->tag && initial->alias == changed->alias &&
+        initial->type != changed->type && changed == inspect(cold, adjusted, ast::Cv::volatile_, {}),
+        "a qualifier-only header edit changes the signature and preserves the ordinary binding");
+  for (const std::string_view conflict : {"volatile Handle *open_port(int);", "const struct Other *open_port(int);"}) {
+    const auto text = alias + prototype + "struct Other;\n" + std::string(conflict) + "\n";
+    edit(warm, text);
+    const auto& bad = warm.get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().text == "incompatible declarations of C function" &&
+          bad.messages.front().where.ends_with(std::format("api.h:4:{}", conflict.find("open_port") + 1)) &&
+          bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+          bad.messages.front().notes.front().source->file == header &&
+          bad.messages.front().notes.front().source->first.line == 2 &&
+          bad.messages.front().notes.front().source->first.column == prototype.find("open_port") + 1 &&
+          !warm.get<pl::Tu>({tu}).object, "a return conflict cites both header names and removes the old object");
+    check(initial && inspect(warm, alias + prototype, ast::Cv::const_, {}) == initial,
+          "restoring the incomplete declaration recovers its original type, locations and native object");
+  }
+}
+
 // #3551, N3096 §§6.2.1, 6.7.2.3 and 6.7.6.3. Only the included
 // header changes. A later completion cannot make the tag visible earlier.
 void direct_tag_parameter_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -7311,6 +7398,7 @@ int main() {
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
       direct_tag_parameter_edits(*target, mode);
+      alias_result_edits(*target, mode);
       gnu_prototype_header_edits(*target, mode);
       declaration_only_pointer_arrays(*target, mode);
       omitted_tentative_array(*target, mode);

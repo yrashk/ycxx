@@ -18,10 +18,12 @@ struct ParameterArray {
   std::optional<ast::u32> static_token = std::nullopt;
 };
 
-struct PrototypeStructTagUse {
+struct PrototypeRecordUse {
   ast::u32 use_token;
   ast::u32 declaration_token;
 };
+
+using PrototypeStructTagUse = PrototypeRecordUse;
 
 struct GroupedCallbackDeclarator {
   ast::u32 open, star, prototype_open;
