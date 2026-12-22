@@ -825,11 +825,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   u32 pos = 0;
 
-  // The object-expression subset cannot yet represent a function
-  // designator reached through one or more pointer layers (§6.5.3.2).
-  const auto points_to_function = [&](ast::QualType type) {
+  // Prototype bounds are analyzed before the signature is validated.
+  // Do not expose a function or record through repeated indirection
+  // (including an adjusted array parameter) to scalar expressions.
+  const auto unsupported_leaf = [&](ast::QualType type) {
     while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
-    return ast::is_function(in, type);
+    return ast::is_function(in, type) || types.is_class(type);
   };
   const auto parse_prototype = [&](ast::QualType return_type) -> std::expected<DirectPrototype, TranslationUnitError> {
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
@@ -879,7 +880,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto id = name_at(*parameter.name);
           // Keep the parameter in scope even when its type cannot
           // participate in an expression, including inside sizeof.
-          if (points_to_function(parameter.object_type) || record_pointer(parameter.object_type)) {
+          if (unsupported_leaf(parameter.object_type)) {
             slots.emplace(id, std::nullopt);
             continue;
           }
@@ -1309,7 +1310,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // layout, not a load. Preserve cv on the element separately
         // from cv on its pointee. Decay adds one pointer level.
         const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth &&
-                                   !points_to_function(element);
+                                   !unsupported_leaf(element);
         const bool layout_only = pointer_array && !admitted_call_pointer(in, element);
         // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
         // element types as block statics, preserving element qualification.

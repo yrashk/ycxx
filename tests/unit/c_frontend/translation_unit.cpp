@@ -10181,6 +10181,22 @@ int main() {
       return error == c23::TranslationUnitProblem::conflicting_typedef_type;
     });
   }
+  // #3544. Neither an extra pointer nor parameter array adjustment
+  // may expose an unsupported record operand in an unevaluated bound.
+  for (const auto parameter : {"P *pp", "P pp[]"}) {
+    const auto text = std::format("typedef struct S *P; int reg({}, int a[sizeof((**pp)+1)]);", parameter);
+    reject.operator()<c23::PrototypeError>(text, "sizeof", {}, [](auto error) {
+      return error.problem == c23::PrototypeProblem::unsupported_array_bound;
+    });
+    const auto control = std::format("typedef int *P; int reg({}, int a[sizeof((**pp)+1)]);", parameter);
+    const auto input = pp::preprocess(session, control, "/c23-unit/adjusted-pointer.c");
+    check(input.diags.empty() && analyze(input.region, owner), control);
+  }
+  for (const auto text : {"typedef struct S *P; extern P slots[2];", "typedef struct S *P; extern P *slots[2];"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "[", {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_declarator;
+    });
+  }
   reject.operator()<c23::TranslationUnitProblem>(
       "typedef int (*F)(int); extern F slots[2];", "[", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_declarator;
