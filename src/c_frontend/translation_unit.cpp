@@ -731,7 +731,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
     const bool tagged = kind(keyword + 1) == identifier;
-    const auto binding = tagged ? std::optional{bind_tag(keyword + 1)} : std::nullopt;
+    // Member declarations can insert more tags. Rehashing file_tags
+    // preserves pointers to its elements ([unord.req]).
+    const auto* binding = tagged ? &bind_tag(keyword + 1) : nullptr;
     pos = keyword + (tagged ? 3 : 2);
     if (!region.possibly_packed.empty() || region.has_clang_attribute_pragma)
       return failure(keyword, unsupported_record_layout);
@@ -920,7 +922,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
       ++pos;
     }
-    const auto entity = tagged ? binding->entity : record_entity(name_at(name_token), false, is_union, parent);
+    const auto entity = binding ? binding->entity : record_entity(name_at(name_token), false, is_union, parent);
     const auto type = types.class_type(entity);
     bool repeated = false;
     if (const auto prior = completed.find(entity); tagged && prior != completed.end()) {
@@ -958,7 +960,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       member.entity = register_entity({.kind = sema::EntityKind::data_member, .name = member.name,
           .type = in.canonical(member.type), .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
     std::optional<u32> declaration;
-    if (!tagged) declaration = keyword;
+    if (!binding) declaration = keyword;
     else if (binding->first == name_token) declaration = name_token;
     records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
                        std::move(children)});
