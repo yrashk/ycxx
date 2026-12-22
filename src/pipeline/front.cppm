@@ -117,6 +117,8 @@ struct SemaResult {
   std::vector<SourceDeclarationReference> record_result_typedefs;
   // Checked C declarations without a native entity, indexed by TU token.
   std::vector<std::pair<std::uint32_t, ast::NodeId>> static_assertions;
+  // Use and declaration tokens survive interning of equal int values.
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> assertion_enumerators;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
@@ -4217,13 +4219,15 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     // Both expansion and spelling paths can contain control characters.
     return diagnostics::display_diagnostic_text(where);
   };
-  // A long name or macro spelling can recur in thousands of parameters.
+  // A long name or macro spelling can recur in thousands of references.
   // Limit only the presentation, keeping every source binding for the editor.
-  constexpr std::size_t prototype_limit = 64 * 1024;
+  constexpr std::size_t declaration_limit = 64 * 1024;
   constexpr std::string_view truncated = "C prototype trace truncated\n";
+  constexpr std::string_view assertion_truncated = "C assertion trace truncated\n";
+  constexpr auto marker_size = std::max(truncated.size(), assertion_truncated.size());
   auto& detail = out.source_declaration_trace;
   const auto append = [&](std::string_view piece) {
-    if (piece.size() > prototype_limit - truncated.size() - detail.size()) return false;
+    if (piece.size() > declaration_limit - marker_size - detail.size()) return false;
     detail += piece;
     return true;
   };
@@ -4273,13 +4277,28 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   };
   for (const auto& reference : sema.record_parameter_typedefs) place_record_typedef(reference, "");
   for (const auto& reference : sema.record_result_typedefs) place_record_typedef(reference, "result ");
-  if (full) detail += truncated;
+  const bool prototypes_full = full;
   const auto& nodes = universe().in->ast;
+  auto reference = sema.assertion_enumerators.begin();
   for (const auto& [token, node] : sema.static_assertions) {
-    const auto assertion = nodes.get<ast::StaticAssert>(node);
-    out.source_declaration_trace += std::format("C StaticAssert at {} through {}\n  condition at {} evaluated to true\n",
-        token_site(token), token_site(token + nodes.width(node) - 1), token_site(token + assertion.condition.at));
+    const auto last = token + nodes.width(node) - 1;
+    if (!full) {
+      const auto assertion = nodes.get<ast::StaticAssert>(node);
+      full = !append(std::format("C StaticAssert at {} through {}\n  condition at {} evaluated to true\n",
+                                 token_site(token), token_site(last), token_site(token + assertion.condition.at)));
+    }
+    // Both lists are in token order. Keep distinct declarations even
+    // when literal interning makes their normalized operands identical.
+    while (reference != sema.assertion_enumerators.end() && reference->first <= last) {
+      const auto [use, declaration] = *reference++;
+      out.declaration_references.push_back({use, declaration});
+      if (full) continue;
+      const auto name = region.name(region.tokens[use]);
+      full = !append(std::format("  C enumerator {} at {} declared at {}\n",
+                                 diagnostics::display_diagnostic_text(name), token_site(use), token_site(declaration)));
+    }
   }
+  if (full) detail += prototypes_full ? truncated : assertion_truncated;
   co_return out;
 }
 

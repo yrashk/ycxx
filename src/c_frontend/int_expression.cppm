@@ -176,6 +176,9 @@ struct StructMember {
 using LookupStructMember = std::function_ref<std::expected<StructMember, IntExpressionProblem>(
     ast::QualType, ast::NameId)>;
 
+// A visible int enumerator is a value, with a separate source binding.
+using LookupIntEnumerator = std::function_ref<ast::ConstId(ast::NameId, ast::u32)>;
+
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.
   std::optional<LookupReturnFunction> lookup = std::nullopt;
@@ -190,6 +193,7 @@ struct IntCallContext {
   ast::Compatibility compatibility = ast::Compatibility::spec;
   std::optional<ReportWarning> warn = std::nullopt;
   std::optional<LookupStructMember> lookup_member = std::nullopt;
+  std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt;
 };
 
 // A direct pointer to a nominal record may be passed without access to

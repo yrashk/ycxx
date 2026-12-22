@@ -103,6 +103,122 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   return std::move(*linked);
 }
 
+// #3597. N3096 §§6.2.1, 6.6, 6.7.2.2 and 6.7.11. Adapt f62063e7d
+// to distinguish each occurrence even when the closed value is shared.
+void enumerator_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId route{0};
+  constexpr auto root_path = "/c23-assert/routing.c";
+  constexpr auto enum_path = "/c23-assert/routing.h";
+  constexpr auto original = "enum { limit = 11U, backup = 11U };\n";
+  constexpr auto changed = "enum { limit = 12U, backup = 11U };\n";
+  constexpr auto use_limit =
+      "#include \"routing.h\"\n#define QUOTA limit\n"
+      "static_assert(QUOTA - 12 < 0, \"routing limit changed\");\n"
+      "static_assert(backup == 11);\nint main(void) { return 42; }\n";
+  constexpr auto use_backup =
+      "#include \"routing.h\"\n#define QUOTA backup\n"
+      "static_assert(QUOTA - 12 < 0, \"routing limit changed\");\n"
+      "static_assert(backup == 11);\nint main(void) { return 42; }\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto set_root = [&](pl::Session& session, const char* text) {
+    session.set_source(route, root_path, text, "routing.o", {}, config);
+  };
+  const auto set_header = [&](pl::Session& session, const char* text) {
+    session.db().set<pp::FileContent>(pp::path_id(enum_path), std::string(text));
+  };
+
+  const auto object = [&](pl::Session& session) { return session.get<pl::Tu>({route}).object; };
+  const auto refers = [&](pl::Session& session, std::string_view text, std::string_view name) {
+    const auto use = text.find("QUOTA -");
+    const auto site = session.get<pl::DefinitionAt>({route, pp::path_id(root_path), static_cast<ast::u32>(use)});
+    return site && site->path == enum_path && site->offset == std::string_view(original).find(name);
+  };
+  pl::Session warm;
+  set_root(warm, use_limit);
+  set_header(warm, original);
+  const auto first = object(warm);
+  const bool native = &target == &ast::x86_64_linux;
+  const auto executable = native ? image(warm) : std::nullopt;
+  const auto trace = [&](pl::Session& session) { return pl::TuFront::show(session.get<pl::TuFront>(route)); };
+  const auto initial_trace = trace(warm);
+  const auto first_use = initial_trace.find("C enumerator limit at /c23-assert/routing.c:3:15 "
+      "(spelled at /c23-assert/routing.c:2:15) declared at /c23-assert/routing.h:1:8");
+  const auto second_assertion = initial_trace.find("C StaticAssert at /c23-assert/routing.c:4:1");
+  const auto second_use = initial_trace.find("C enumerator backup at /c23-assert/routing.c:4:15 "
+      "declared at /c23-assert/routing.h:1:21");
+  check(first && (!native || executable) && first_use < second_assertion && second_assertion < second_use &&
+        second_use != std::string::npos && refers(warm, use_limit, "limit"),
+        "the assertion trace and macro navigation identify the earlier enumerator");
+
+  for (const bool fail : {true, false}) {
+    pl::Session cold;
+    set_root(cold, use_limit);
+    for (auto* session : {&warm, &cold}) {
+      set_header(*session, fail ? changed : original);
+      const auto& front = session->get<pl::TuFront>(route);
+      if (fail) {
+        check(front.has_errors() && front.messages.size() == 1 &&
+              front.messages.front().where.ends_with("routing.c:3:15") &&
+              front.messages.front().text == "static assertion failed: routing limit changed" &&
+              pl::TuFront::show(front).empty() && !object(*session),
+              "changing 11U to 12U invalidates the signed condition at the macro use and blocks emission");
+      } else {
+        check(first && object(*session) == first && trace(*session) == initial_trace &&
+              refers(*session, use_limit, "limit") && (!native || image(*session) == executable),
+              "repair restores the cold object, navigation, assertion trace and native image");
+      }
+    }
+  }
+
+  set_root(warm, use_backup);
+  pl::Session cold;
+  set_root(cold, use_backup);
+  set_header(cold, original);
+  const auto rebound = trace(warm);
+  check(first && object(warm) == first && object(cold) == first && rebound == trace(cold) &&
+        rebound.contains("C enumerator backup at /c23-assert/routing.c:3:15 "
+                         "(spelled at /c23-assert/routing.c:2:15) declared at /c23-assert/routing.h:1:21") &&
+        !rebound.contains("C enumerator limit at") && refers(warm, use_backup, "backup") &&
+        refers(cold, use_backup, "backup") && (!native || (image(warm) == executable && image(cold) == executable)),
+        "same-value rebinding moves only the declaration reference and keeps native output stable");
+  set_header(warm, changed);
+  check(first && object(warm) == first && refers(warm, use_backup, "backup"),
+        "the predicate remains true after a change to the previously referenced enumerator");
+
+  pl::Session declarations;
+  set_root(declarations, "#include \"routing.h\"\nstatic_assert(limit == backup);\n");
+  set_header(declarations, original);
+  const auto empty = object(declarations);
+  check(empty && empty->symbols.empty(), "enumerators and static assertions introduce no object symbols");
+}
+
+void assertion_trace_limits() {
+  constexpr auto path = "/c23-assert/limits.c";
+  const std::string name(1024, 'e');
+  auto source = "enum { " + name + " = 1, tail_check = 1 };\n#define CHECK " + name + "\n";
+  for (unsigned i = 0; i < 80; ++i) source += "static_assert(CHECK);\n";
+  source += "static_assert(tail_check);\n";
+
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.compatibility = ast::Compatibility::spec;
+  config.target = &ast::x86_64_linux;
+  pl::Session session;
+  session.set_source(program, path, source, "limits.o", {}, config);
+  const auto& front = session.get<pl::TuFront>(program);
+  const auto rendered = pl::TuFront::show(front);
+  check(!front.has_errors() && rendered.size() <= 65536 && rendered.contains("C assertion trace truncated") &&
+        !rendered.contains("C enumerator tail_check at"),
+        "repeated assertion expansions cap the displayed trace at 64 KiB and omit the final reference");
+  const auto last = session.get<pl::DefinitionAt>(
+      {program, pp::path_id(path), static_cast<ast::u32>(source.rfind("tail_check"))});
+  check(last && last->path == path && last->offset == source.find("tail_check"),
+        "the final assertion still navigates to its distinct equal-valued enumerator after trace truncation");
+}
+
 // N3096 §6.5.7 vs C++ [expr.shift]. Reuse the very same input path
 // and tokens in one session, changing only the effective language.
 void shift_language_controls() {
@@ -402,6 +518,7 @@ void fixed_array_typedef_byte_limits(const ast::Target& target) {
 }  // namespace
 
 int main() {
+  assertion_trace_limits();
   shift_language_controls();
   generic_header_edits();
   shift_compatibility_controls();
@@ -445,8 +562,10 @@ int main() {
         repaired_trace.contains("limits.h:3:1"),
         "repair restores cold native output and updates the assertion's location");
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
-    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      enumerator_edits(*target, mode);
       fixed_array_typedef_edits(*target, mode);
+    }
     fixed_array_typedef_byte_limits(*target);
   }
   return ycxx::unit::result("pipeline.c23_static_assertion");
