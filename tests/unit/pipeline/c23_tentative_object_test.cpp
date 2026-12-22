@@ -3337,7 +3337,8 @@ void bit_field_profile_edits(const ast::Target& target) {
   const auto* control = bit_field_shape(warm, cpp);
   const auto cpp_id = control ? control->entity : ast::EntityId::none;
   check(control && matches(warm, cpp, false), "the C++ control has a signed plain int bit-field");
-  std::optional<Ids> original;
+  Ids original{};
+  bool first_profile = true;
   for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc,
                           ast::Compatibility::clang, ast::Compatibility::spec}) {
     const bool plain_unsigned = mode == ast::Compatibility::spec && target.architecture == ast::Architecture::x86_64;
@@ -3356,9 +3357,13 @@ void bit_field_profile_edits(const ast::Target& target) {
     warm.db().reset_stats();
     check(inspect(warm, plain_unsigned) == current && warm.db().stats().executed == 0,
           "an unchanged bit-field request reuses the current profile");
-    if (!original) original = current;
-    else if (mode == ast::Compatibility::spec)
-      check(original == current, "returning to spec restores the initial record and member identities");
+    if (!current) return; // The cold comparison above already reported the missing result.
+    if (first_profile) {
+      original = *current;
+      first_profile = false;
+    } else if (mode == ast::Compatibility::spec) {
+      check(original == *current, "returning to spec restores the initial record and member identities");
+    }
   }
 }
 
