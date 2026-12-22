@@ -668,7 +668,12 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       ClassShape shape;
       shape.entity = in.types.get<ast::TClass>(record->type).entity;
       const bool has_alias = record->alias != ast::EntityId::none;
-      if (!declare_at(shape.entity, has_alias ? record->struct_token : record->name_token)) return false;
+      if (record->first_declaration && !declare_at(shape.entity, has_alias ? record->struct_token : record->name_token))
+        return false;
+      if (record->members.empty()) {
+        ++record;
+        continue;
+      }
       for (const auto& member : record->members) {
         if (!declare_at(member.entity, member.name_token)) return false;
         shape.fields.push_back(member.type);

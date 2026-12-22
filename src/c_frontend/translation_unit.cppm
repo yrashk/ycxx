@@ -174,7 +174,10 @@ struct FileScopeRecord {
   // name_token identifies the tag for a standalone definition (alias
   // is none), or the ordinary alias for a tagless typedef.
   ast::u32 struct_token, name_token;
+  // A forward publishes only the declaration. A later definition
+  // contributes its members in source order without moving the anchor.
   std::vector<RecordMember> members;
+  bool first_declaration;
 };
 
 struct FileScopeEnumeratorSource {

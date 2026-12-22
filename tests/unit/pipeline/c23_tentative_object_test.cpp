@@ -2188,6 +2188,92 @@ void nested_tag_mismatch(const ast::Target& target, ast::Compatibility mode) {
         "restoring the nested tag repairs the enclosing definition");
 }
 
+// N3096 §§6.2.3, 6.7.2.1/3 and 6.7.2.3 (#3535). Adapt 5fe65ffc3
+// to the current declaration, shape and native object queries.
+void forward_struct_tags(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId sibling{1};
+  const std::string forward = "struct Inner;\n";
+  const std::string definition = "struct Inner { int n; char tail; };\n";
+  const std::string use = "struct Outer { struct Inner field; char end; };\n";
+  const auto install = [&](pl::Session& session, pl::TuId id, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(id, id == tu ? "forward.c" : "sibling.c", std::move(text),
+                       id == tu ? "forward.o" : "sibling.o", {}, config);
+  };
+  pl::Session warm;
+  const auto incomplete = [&](pl::TuId id) -> std::optional<ast::EntityId> {
+    const auto& front = warm.get<pl::TuFront>(id);
+    const auto& native = warm.get<pl::Tu>({id});
+    if (front.has_errors() || front.declared.size() != 1 || front.declared.front().first == ast::EntityId::none ||
+        warm.byte_offset(id, front.declared.front().second) != forward.find("Inner") ||
+        !warm.get<pl::UnitShapes>(id).classes.empty() || !warm.get<Probe>(id).empty() ||
+        !native.errors.empty() || !native.object || !native.object->symbols.empty()) return std::nullopt;
+    return front.declared.front().first;
+  };
+  install(warm, tu, forward + forward);
+  install(warm, sibling, forward);
+  const auto inner = incomplete(tu);
+  const auto other = incomplete(sibling);
+  check(inner && other && inner != other, "forward tags have one TU-local source anchor, no layout and no symbol");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+
+  const auto interleaved = forward + "int Inner(void);\n" + forward + definition + forward + use;
+  install(warm, tu, interleaved);
+  const auto& ready = warm.get<pl::TuFront>(tu);
+  check(!ready.has_errors() && ready.shapes.classes.size() == 2 && ready.shapes.classes.front().entity == inner &&
+        ready.declared.size() == 7 && ready.declared.front().first == inner && ready.declared[1].first != inner &&
+        warm.byte_offset(tu, ready.declared.front().second) == interleaved.find("Inner") &&
+        warm.byte_offset(tu, ready.declared[1].second) == interleaved.find("Inner(void)") &&
+        warm.byte_offset(tu, ready.declared[2].second) == interleaved.find("n;"),
+        "the ordinary function interleaves the first tag anchor and the members introduced at completion");
+
+  const auto completed = forward + forward + definition + forward + use;
+  const auto inspect = [&](pl::Session& session, const std::string& text) -> std::optional<ast::Fp128> {
+    install(session, tu, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (front.has_errors() || front.shapes.classes.size() != 2 || front.declared.size() != 6 ||
+        front.shapes.classes.front().entity != front.declared.front().first ||
+        !inner || session.interners().entities.fp(front.shapes.classes.front().entity) !=
+                      warm.interners().entities.fp(*inner) ||
+        session.byte_offset(tu, front.declared.front().second) != text.find("Inner") ||
+        session.get<Probe>(tu) != Probe::Value{12, 4, 0, 8} || !native.object || !native.object->symbols.empty())
+      return std::nullopt;
+    return session.interners().entities.fp(front.shapes.classes.back().entity);
+  };
+  const auto outer = inspect(warm, completed);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(outer.has_value(), "forwards before and after completion retain one shape and usable nested layout");
+  const auto valid = forward + definition + use;
+  check(outer && inspect(warm, valid) == outer, "a single initial forward suffices");
+  pl::Session cold;
+  for (auto* session : {&warm, &cold}) {
+    install(*session, tu, forward + use + definition);
+    const auto& bad = session->get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.shapes.classes.empty() &&
+          bad.messages.front().where.ends_with("forward.c:2:16") &&
+          bad.messages.front().text == "C structure member has incomplete type" &&
+          bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+          bad.messages.front().notes.front().source->first.line == 1 &&
+          bad.messages.front().notes.front().source->first.column == 8 &&
+          session->get<Probe>(tu).empty() && !session->get<pl::Tu>({tu}).object,
+          "moving completion past a by-value use reports both sites and withdraws the layout and object");
+  }
+  check(outer && inspect(warm, valid) == outer, "moving completion before use repairs the record");
+  const auto no_forward = "\n" + definition + use;
+  pl::Session fresh;
+  check(outer && inspect(warm, no_forward) == outer && inspect(fresh, no_forward) == outer,
+        "removing the initial forward moves the anchor to the surviving definition without changing layout");
+  install(warm, tu, forward);
+  check(inner && incomplete(tu) == inner, "removing completion withdraws the stale shape but retains the tag");
+  check(outer && inspect(warm, completed) == outer && warm.get<pl::Tu>({tu}).object == object &&
+        other && incomplete(sibling) == other && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "restoring completion recovers the original object and leaves the sibling untouched");
+}
+
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
 // Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
 void declaration_only_pointer_arrays(const ast::Target& target, ast::Compatibility mode) {
@@ -5416,6 +5502,7 @@ int main() {
     member_typedef_edits(*target);
     record_layout_depth_limit(*target);
     nested_record_edits(*target);
+    forward_struct_tags(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
       nested_tag_mismatch(*target, mode);
     record_extent_edits(*target, false);

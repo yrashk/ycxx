@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1460 C23 cases under `tests/own/c23`
-(13 preprocessing, 92 acceptance, 700 rejection and 655 execution) and 219
+The [standalone runner][#3502] discovers 1466 C23 cases under `tests/own/c23`
+(13 preprocessing, 96 acceptance, 702 rejection and 655 execution) and 221
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1470 distinct fixtures to 105 clause entries. These include
-1459 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
+The inventory maps 1476 distinct fixtures to 105 clause entries. These include
+1465 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
 and two other multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
@@ -151,6 +151,10 @@ The [member typedef cases](../tests/own/c23/member-typedefs) use a
 prior scalar typedef as the base of an ordinary field, an array or a
 pointer. They check name lookup, qualification and compatible repeated
 definitions (N3096 §§6.2.3, 6.7.2.1, 6.7.2.3, 6.7.3 and 6.7.8).
+
+The [forward declarations](../tests/own/c23/forward-tags) check the first
+point of completeness, repeated declarations and the separate tag namespace
+(N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3).
 
 The [nested structure fields](../tests/own/c23/nested-fields) require a
 complete earlier tag for a field held by value. They check qualifications,
