@@ -632,7 +632,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §§6.2.3, 6.7.2.1, 6.7.2.3. Tags are independent of
   // ordinary names. A tagless definition is anchored by its sole typedef.
   struct CompleteRecord {
-    std::size_t index;
+    std::size_t index;  // Within the owning record list, used for tagged redeclarations.
     ast::Placed placement;
     u32 depth;
   };
@@ -644,12 +644,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // Completion belongs to this revision and source position. Tags and
   // typedefs name the same nominal entity, including after a forward.
   std::unordered_map<ast::EntityId, CompleteRecord> completed;
-  const auto record_entity = [&](ast::NameId name, bool tagged, bool is_union = false) {
+  const auto record_key = [&](ast::NameId name, bool tagged, bool is_union, ast::Fp128 scope) {
     // A layout edit preserves a record's nominal identity. Changing
     // a tagless definition from struct to union changes that identity.
     const auto domain = tagged ? ast::seed("ycxx.c23.struct_tag")
                                : ast::seed(is_union ? "ycxx.c23.unnamed_union" : "ycxx.c23.unnamed_struct");
-    const auto key = ast::mix(ast::mix(domain, owner), in.names.fp(name));
+    return ast::mix(ast::mix(domain, scope), in.names.fp(name));
+  };
+  const auto record_entity = [&](ast::NameId name, bool tagged, bool is_union = false,
+                                 std::optional<ast::Fp128> parent = {}) {
+    const auto key = record_key(name, tagged, is_union, parent.value_or(owner));
     return register_entity({.kind = sema::EntityKind::class_, .name = tagged ? name : in.names.intern(""),
         .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = key});
   };
@@ -683,7 +687,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (array) result.array_aliases.push_back({name, alias, entity, token});
     return entity;
   };
-  const auto record_definition = [&](u32& pos, u32 keyword) -> std::expected<void, TranslationUnitError> {
+  const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
+                                     std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent)
+      -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
     const bool tagged = kind(keyword + 1) == identifier;
@@ -692,6 +698,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!region.possibly_packed.empty() || region.has_clang_attribute_pragma)
       return failure(keyword, unsupported_record_layout);
     std::vector<RecordMember> members;
+    std::vector<FileScopeRecord> children;
+    std::optional<ast::Fp128> child_scope;
     std::vector<ast::Placed> placements;
     u32 depth = 1;
     std::unordered_map<ast::NameId, u32> names;
@@ -711,7 +719,33 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       std::optional<ImplicitTag> introduced_tag;
       std::optional<ast::Loc> record_declaration;
       ast::QualType member_type;
-      if (kind(pos) == kw_struct) {
+      std::optional<u32> inline_record;
+      if ((kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace) {
+        // N3096 §§6.7.2.1/2–3,15, 6.7.2.3/9. A named field owns a
+        // distinct tagless type. Look ahead once for the enclosing alias
+        // so its identity survives changes to layout or sibling order.
+        if (!has_alias || tagged || parent) return failure(pos, unsupported_record_member);
+        if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
+        if (!child_scope) {
+          u32 after = pos;
+          for (u32 braces = 1; braces; ++after) {
+            if (kind(after) == eof) return failure(after, unsupported_record_member);
+            if (kind(after) == l_brace) ++braces;
+            if (kind(after) == r_brace) --braces;
+          }
+          if (kind(after) != identifier) return failure(after, expected_typedef_name);
+          child_scope = record_key(name_at(after), false, is_union, owner);
+        }
+        type_site = pos;
+        if (auto child = parse(pos, pos, children, child_scope); !child) return std::unexpected(child.error());
+        inline_record = static_cast<u32>(children.size() - 1);
+        while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
+          specs.add(kind(pos), pos);
+          ++pos;
+        }
+        member_type = in.qualified(children.back().type, specs.qualifiers());
+        record_declaration = ast::Loc{source_item, type_site};
+      } else if (kind(pos) == kw_struct) {
         // N3096 §§6.7.2.1/3, 6.7.2.3. By-value fields need a complete
         // type here. Reuse its placement from this analysis, never from
         // a previous revision with the same nominal identity.
@@ -757,8 +791,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (record_declaration) {
         const auto prior = completed.find(types.class_of(member_type));
         if (prior == completed.end()) return failure(type_site, incomplete_record_member, record_declaration);
-        // Union layout currently covers scalar and fixed-array fields.
-        if (is_union) return failure(type_site, unsupported_record_member);
+        // Previously named by-value types in unions remain separate.
+        if (is_union && !inline_record) return failure(type_site, unsupported_record_member);
         // Bound the longest by-value path, even for one-byte records.
         constexpr u32 max_record_depth = 64;
         const auto& complete = prior->second;
@@ -796,7 +830,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
       const auto [prior, fresh] = names.emplace(name, token);
       if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, prior->second});
-      members.push_back({name, member_type, ast::EntityId::none, token, introduced_tag});
+      members.push_back({name, member_type, ast::EntityId::none, token, introduced_tag, inline_record});
       placements.push_back(*placement);
       ++pos;
     }
@@ -804,10 +838,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ++pos;
     if (has_alias && kind(pos) != identifier) return failure(pos, expected_typedef_name);
     const auto alias_token = has_alias ? pos++ : keyword;
-    const auto name_token = tagged ? keyword + 1 : alias_token;
-    if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
-    ++pos;
-    const auto entity = tagged ? binding->entity : record_entity(name_at(name_token), false, is_union);
+    auto name_token = tagged ? keyword + 1 : alias_token;
+    if (parent) {
+      // Leave the field qualifiers, declarator and semicolon to the caller.
+      name_token = pos;
+      while (kind(name_token) == kw_const || kind(name_token) == kw_volatile) ++name_token;
+      if (kind(name_token) != identifier) return failure(name_token, unsupported_member_declarator);
+    } else {
+      if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
+      ++pos;
+    }
+    const auto entity = tagged ? binding->entity : record_entity(name_at(name_token), false, is_union, parent);
     const auto type = types.class_type(entity);
     bool repeated = false;
     if (const auto prior = completed.find(entity); tagged && prior != completed.end()) {
@@ -815,7 +856,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // C23 permits matching complete definitions in one scope (N3096
       // §§6.2.7/1, 6.7.2.3/1,4). Compare canonical types even when
       // one member spells a tag directly and the other uses a synonym.
-      const auto& first = result.records[prior->second.index];
+      const auto& first = records[prior->second.index];
       const auto matches = [&](const RecordMember& a, const RecordMember& b) {
         return a.name == b.name && in.same_type(a.type, b.type);
       };
@@ -830,7 +871,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (repeated) {
       if (alias != ast::EntityId::none)
-        result.records.push_back({type, alias, keyword, name_token, {}, std::nullopt, alias_token});
+        records.push_back({type, alias, keyword, name_token, {}, std::nullopt, alias_token});
       return {};
     }
     // N3096 §6.7.2.1/16–19, N3220 §6.7.3.2. Natural union layout
@@ -846,8 +887,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<u32> declaration;
     if (!tagged) declaration = keyword;
     else if (binding->first == name_token) declaration = name_token;
-    result.records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union});
-    completed.emplace(entity, CompleteRecord{result.records.size() - 1, std::move(layout.placed), depth});
+    records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
+                       std::move(children)});
+    completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
@@ -1204,7 +1246,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const bool tagless = record_keyword != pos && (key == kw_struct || key == kw_union) &&
                          kind(record_keyword + 1) == l_brace;
     if (tagless || (key == kw_struct && kind(record_keyword + 1) == identifier && kind(record_keyword + 2) == l_brace)) {
-      if (const auto record = record_definition(pos, record_keyword); !record) return std::unexpected(record.error());
+      if (const auto record = record_definition(pos, record_keyword, result.records, std::nullopt); !record)
+        return std::unexpected(record.error());
       continue;
     }
     if (kind(pos) == kw_enum && kind(pos + 1) == l_brace) {

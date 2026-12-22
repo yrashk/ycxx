@@ -6822,6 +6822,48 @@ void record_definitions() {
   reject("struct Item { int x; }; struct Box { struct Item value[2]; };", "[", unsupported_member_declarator);
   reject("struct A { int x; }; struct B { int x; }; struct Box { struct A x; }; struct Box { struct B x; };",
          "Box", incompatible_struct_definition, true);
+  // #3648, N3096 §§6.2.3/1, 6.7.2.1/2–3,15–19 and 6.7.2.3/9.
+  // The outer field and each child have independent member namespaces.
+  {
+    constexpr std::string_view source_text =
+        "typedef struct { int key; const union { int key; } volatile first; "
+        "struct { int key; } second; } Pair;";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, source_text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 1 && unit->objects.empty(), source_text);
+    if (unit && unit->records.size() == 1) {
+      const auto& outer = unit->records.front();
+      check(outer.inline_records.size() == 2 && outer.members.size() == 3, "both named children belong to Pair");
+      if (outer.inline_records.size() == 2 && outer.members.size() == 3) {
+        const auto& left = outer.inline_records[0];
+        const auto& right = outer.inline_records[1];
+        check(!outer.members[0].inline_record && outer.members[1].inline_record == 0 &&
+              outer.members[2].inline_record == 1 && left.union_ && !right.union_ && left.type != right.type &&
+              outer.members[1].type == in.qualified(left.type, ast::Cv::const_volatile) &&
+              outer.members[2].type == right.type, "combine qualifiers around the child definition on the field");
+        check(left.declaration_token && right.declaration_token &&
+              input.region.site(*left.declaration_token).offset == source_text.find("union") &&
+              input.region.site(*right.declaration_token).offset == source_text.rfind("struct") &&
+              left.alias == ast::EntityId::none && right.alias == ast::EntityId::none &&
+              left.name_token == outer.members[1].name_token && right.name_token == outer.members[2].name_token &&
+              input.region.site(left.name_token).offset == source_text.find("first") &&
+              input.region.site(right.name_token).offset == source_text.find("second"),
+              "child definitions retain both keyword and declarator anchors without adding ordinary aliases");
+      }
+    }
+  }
+  reject("typedef struct { union { int code; int code; } child; } Box;", "code", duplicate_member, true);
+  reject("typedef union { struct { int x; } item; int item; } Box;", "item", duplicate_member, true);
+  reject("typedef struct { union { int x; }; } Box;", "; } Box", unsupported_member_declarator);
+  reject("typedef struct { union { int x; } *child; } Box;", "*child", unsupported_member_declarator);
+  reject("typedef struct { union { int x; } child[3]; } Box;", "[", unsupported_member_declarator);
+  reject("struct Box { union { int x; } child; };", "union", unsupported_record_member);
+  reject("typedef struct { union { struct { int x; } inner; } child; } Box;",
+         "struct { int", unsupported_record_member);
   // #3654. N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.
   // A prior ordinary alias supplies the source of an incomplete type.
   reject("typedef struct Item Element; struct Item { const Element self; };",

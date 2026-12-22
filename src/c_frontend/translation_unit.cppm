@@ -188,13 +188,14 @@ struct RecordMember {
   ast::EntityId entity;
   ast::u32 name_token;
   std::optional<ImplicitTag> introduced_tag;
+  std::optional<ast::u32> inline_record{};  // Index into the enclosing record's inline_records.
 };
 
 struct FileScopeRecord {
   ast::QualType type;
   ast::EntityId alias;
   // For a bare synonym both tokens identify its ordinary declaration.
-  // Otherwise name_token identifies the tag or the tagless typedef name.
+  // Otherwise name_token identifies the tag, typedef or inline member name.
   ast::u32 struct_token, name_token;
   // A forward publishes only the declaration. A later definition
   // contributes its members in source order without moving the anchor.
@@ -202,6 +203,7 @@ struct FileScopeRecord {
   std::optional<ast::u32> declaration_token;
   ast::u32 alias_token;  // Used only for a fresh alias.
   bool union_ = false;  // Layout discriminator for definitions with members.
+  std::vector<FileScopeRecord> inline_records{};
 };
 
 struct FileScopeEnumeratorSource {
