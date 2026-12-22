@@ -150,6 +150,7 @@ private:
 
   std::expected<ParameterDeclaration, DirectPrototypeError> read_parameter(
       std::span<const ParameterDeclaration> earlier) {
+    using Result = std::expected<ParameterDeclaration, DirectPrototypeError>;
     const u32 begin = token();
     BuiltinSpecifiers specifiers;
     // A completed parameter hides an outer typedef for the rest of the
@@ -158,14 +159,14 @@ private:
            specifiers.add(kind(), token(), lookup_typedef_)) ++pos_;
     if (restrict_qualifier(kind())) return failure(PrototypeProblem::unsupported_parameter_restrict, token());
     auto base = specifiers.resolve(in_);
-    if (!base) return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, base.error());
+    if (!base) return Result(std::unexpect, base.error());
     std::optional<PrototypeStructTagUse> struct_tag;
     // N3096 §§6.2.1/4, 6.2.3/1, 6.7.2.3/12–13. Ordinary names do
     // not hide tags. A first use here would introduce a prototype-scope
     // tag, so only look up tags already visible at this declaration.
     if (kind() == Tk::kw_struct) {
       if (*base)
-        return std::unexpected(DirectPrototypeError{BuiltinSpecifierError{token(), BuiltinSpecifierProblem::incompatible}});
+        return Result(std::unexpect, BuiltinSpecifierError{token(), BuiltinSpecifierProblem::incompatible});
       ++pos_;
       const auto use = token();
       if (!take(Tk::identifier)) return failure(PrototypeProblem::unsupported_parameter_type, use);
@@ -177,7 +178,7 @@ private:
       }
       if (restrict_qualifier(kind())) return failure(PrototypeProblem::unsupported_parameter_restrict, token());
       if (specifiers.add(kind(), token()))
-        return std::unexpected(DirectPrototypeError{BuiltinSpecifierError{token(), BuiltinSpecifierProblem::incompatible}});
+        return Result(std::unexpect, BuiltinSpecifierError{token(), BuiltinSpecifierProblem::incompatible});
       if (kind() != Tk::star)
         return failure(PrototypeProblem::unsupported_parameter_declarator, token(), tag->declaration_token);
       *base = in_.qualified(tag->type, specifiers.qualifiers());
@@ -260,8 +261,8 @@ private:
         const auto row = (*resolve_rows_)(type, dimensions, earlier, form);
         if (!row) return std::unexpected(row.error());
         if (grouped)
-          return ParameterDeclaration{bind_row_pointer(in_, *grouped, *row), begin, token(), name,
-                                      std::nullopt, std::nullopt, std::move(restrict_tokens)};
+          return Result(std::in_place, bind_row_pointer(in_, *grouped, *row), begin, token(), name,
+                        std::nullopt, std::nullopt, std::move(restrict_tokens));
         type = *row;
       }
       // Only the outer bound disappears in parameter adjustment.
@@ -270,12 +271,12 @@ private:
       // Adjustment uses the canonical array. Keep the written element
       // alias on the parameter object just as for a pointer declarator.
       if (in_.canonical(type) != type) adjusted = ast::pointer_to(in_, type);
-      return ParameterDeclaration{ast::with_cv(adjusted, qualifiers), begin, token(), name, outer};
+      return Result(std::in_place, ast::with_cv(adjusted, qualifiers), begin, token(), name, outer);
     }
     // N3096 §§6.7.3, 6.7.6.3/6. A typedef can supply the array
     // without written brackets. Canonical adjustment keeps element cv.
     if (ast::is_array(in_, type)) type = ast::adjust_parameter(in_, type);
-    return ParameterDeclaration{type, begin, token(), name, std::nullopt, struct_tag, std::move(restrict_tokens)};
+    return Result(std::in_place, type, begin, token(), name, std::nullopt, struct_tag, std::move(restrict_tokens));
   }
 
   ast::Interners& in_;
