@@ -18,12 +18,18 @@ struct ParameterArray {
   std::optional<ast::u32> static_token = std::nullopt;
 };
 
+struct ParameterStructTag {
+  ast::u32 use_token;
+  ast::u32 declaration_token;
+};
+
 struct ParameterDeclaration {
   ast::QualType object_type;
   ast::u32 begin;
   ast::u32 end;
   std::optional<ast::u32> name;
   std::optional<ParameterArray> array = std::nullopt;
+  std::optional<ParameterStructTag> struct_tag = std::nullopt;
 };
 
 struct DirectPrototype {
@@ -37,6 +43,7 @@ enum class PrototypeProblem {
   invalid_return_type,
   expected_parameter_type,
   unsupported_parameter_type,
+  unknown_parameter_struct_tag,
   unsupported_parameter_declarator,
   invalid_array_element_type,
   unsupported_array_bound,
@@ -63,6 +70,12 @@ struct PrototypeError {
 using DirectPrototypeError = std::variant<BuiltinSpecifierError, PrototypeError>;
 using LookupPrototypeTypedef = LookupTypedef;
 
+struct PrototypeStructBinding {
+  ast::QualType type;
+  ast::u32 declaration_token;
+};
+using LookupPrototypeStruct = std::function_ref<std::optional<PrototypeStructBinding>(ast::u32)>;
+
 // N3096 §6.7.6.3/6. Array parameters lose their outer extent, but a
 // pointer to a row keeps all dimensions. Only earlier parameters are in scope.
 enum class ParameterRowForm { adjusted, complete };
@@ -70,11 +83,12 @@ using ResolveParameterRows = std::function_ref<std::expected<ast::QualType, Prot
     ast::QualType, std::span<const ParameterArray>, std::span<const ParameterDeclaration>, ParameterRowForm)>;
 
 // The span begins at the opening parenthesis. Locations are region token indices beginning
-// with `first_token`. The declaration parser supplies the outside typedef scope by token.
+// with `first_token`. The declaration parser supplies the visible typedef and tag scopes by token.
 std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     ast::Interners& in, ast::QualType return_type, ast::Compatibility compatibility,
     std::span<const lex::Tok> tokens, ast::u32 first_token,
     std::optional<LookupPrototypeTypedef> lookup_typedef = std::nullopt,
-    std::optional<ResolveParameterRows> resolve_rows = std::nullopt);
+    std::optional<ResolveParameterRows> resolve_rows = std::nullopt,
+    std::optional<LookupPrototypeStruct> lookup_struct = std::nullopt);
 
 }  // namespace ycxx::c23

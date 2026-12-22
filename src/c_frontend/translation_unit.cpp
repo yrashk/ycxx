@@ -748,7 +748,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A pointer typedef already supplies the complete field or element
       // type, even for a function or incomplete pointee (N3096 §6.7.8).
       if (!ast::is_pointer(in, member_type) &&
-          (!pointer_declarator(in, member_type, tokens, pos) || pointer_depth(in, member_type) > 1))
+          !pointer_declarator(in, member_type, tokens, pos, RowPointers::reject, 1))
         return failure(declarator, unsupported_member_declarator);
       if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
       const auto token = pos++;
@@ -909,8 +909,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       return element;
     };
+    const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
+      const auto tag = file_tags.find(name_at(token));
+      if (tag == file_tags.end()) return std::nullopt;
+      return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
+    };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
-                                            LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows});
+                                            LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows},
+                                            LookupPrototypeStruct{prototype_struct});
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
         if (error->problem == PrototypeProblem::array_bound_too_large)
@@ -1220,7 +1226,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos) != star) return failure(pos, unsupported_typedef_declarator);
       auto pointer = in.qualified(base, specifiers.qualifiers());
       const auto start = pos;
-      if (!pointer_declarator(in, pointer, tokens, pos) || pointer_depth(in, pointer) != 1)
+      if (!pointer_declarator(in, pointer, tokens, pos, RowPointers::reject, 1))
         return failure(start, unsupported_typedef_declarator);
       *type = pointer;
     }
@@ -1639,6 +1645,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case array_bound_too_large: return "C array exceeds the target object-size limit";
       case invalid_array_bound: return "C array parameter bound must be positive";
       case unsupported_array_bound: return "unsupported C prototype array bound or qualifier";
+      case unknown_parameter_struct_tag: return "C struct pointer parameter needs a prior visible tag declaration";
       case unknown_array_bound_parameter: return "C array bound must name an earlier parameter in this prototype";
       case unsupported_array_bound_parameter_type: return "C array bound parameter requires plain int in this subset";
       case expected_static_array_bound: return "C static array parameter requires a minimum bound";

@@ -48,6 +48,34 @@ int main() {
           "normalize top-level qualifiers, preserve pointee const in the function type");
   }
 
+  // #3551, N3096 §§6.7.2.3 and 6.7.6.3. Adapt ea13be6c5 to the row-aware parser.
+  const auto record = in.intern_type(TClass{in.entities.add<EntityId>(seed("parameter-tag"))});
+  const auto lookup_struct = [&](u32 token) -> std::optional<ycxx::c23::PrototypeStructBinding> {
+    if (token == 13 || token == 20) return ycxx::c23::PrototypeStructBinding{record, 7};
+    return std::nullopt;
+  };
+  const Tok named_tokens[] = {{Tk::l_paren}, {Tk::kw_const}, {Tk::kw_struct}, {Tk::identifier, 0, 1},
+      {Tk::kw_volatile}, {Tk::star}, {Tk::kw_const}, {Tk::identifier, 0, 2}, {Tk::comma},
+      {Tk::kw_struct}, {Tk::identifier, 0, 1}, {Tk::kw_const}, {Tk::kw_volatile}, {Tk::star}, {Tk::r_paren}};
+  const auto named_tag = parse_direct_prototype(in, int_type, Compatibility::spec, named_tokens, 10,
+                                                std::nullopt, std::nullopt, ycxx::c23::LookupPrototypeStruct{lookup_struct});
+  check(named_tag && named_tag->parameters.size() == 2 && named_tag->next_token == 25,
+        "consume both named and unnamed parameters that point to the same visible struct tag");
+  if (named_tag && named_tag->parameters.size() == 2) {
+    const auto pointer = pointer_to(in, with_cv(record, Cv::const_volatile));
+    const auto& first = named_tag->parameters[0];
+    const auto& second = named_tag->parameters[1];
+    const auto signature = in.seqs.elements(function(named_tag->function_type).params);
+    check(first.begin == 11 && first.end == 18 && first.name == 17 && first.struct_tag &&
+          first.struct_tag->use_token == 13 && first.struct_tag->declaration_token == 7 &&
+          second.begin == 19 && second.end == 24 && !second.name && second.struct_tag &&
+          second.struct_tag->use_token == 20 && second.struct_tag->declaration_token == 7,
+          "retain the written parameter ranges and each resolved tag's declaration token");
+    check(first.object_type == with_cv(pointer, Cv::const_) && second.object_type == pointer &&
+          signature.size() == 2 && signature[0] == pointer && signature[1] == pointer,
+          "adjust both parameters with qualified pointees and keep the pointer qualifier on the written object");
+  }
+
   auto variadic_only = parse({{Tk::l_paren}, {Tk::ellipsis}, {Tk::r_paren}});
   auto typed_variadic = parse({{Tk::l_paren}, {Tk::kw_double}, {Tk::comma}, {Tk::ellipsis}, {Tk::r_paren}});
   check(variadic_only && variadic_only->parameters.empty() && function(variadic_only->function_type).variadic,

@@ -45,7 +45,7 @@ ast::u32 pointer_depth(const ast::Interners& in, ast::QualType type);
 enum class RowPointers { reject, bind };
 bool pointer_declarator(ast::Interners& in, ast::QualType& type,
                         std::span<const lex::Tok> tokens, ast::u32& pos,
-                        RowPointers rows = RowPointers::reject);
+                        RowPointers rows = RowPointers::reject, ast::u32 depth_limit = max_pointer_depth);
 
 // Apply the grouped stars to a checked fixed row in both named and
 // abstract declarators. The row replaces the original non-pointer base.

@@ -30,9 +30,10 @@ class PrototypeParser {
 public:
   PrototypeParser(ast::Interners& in, std::span<const Tok> tokens, u32 first_token,
                   std::optional<LookupPrototypeTypedef> lookup_typedef,
-                  std::optional<ResolveParameterRows> resolve_rows)
+                  std::optional<ResolveParameterRows> resolve_rows,
+                  std::optional<LookupPrototypeStruct> lookup_struct)
       : in_(in), tokens_(tokens), first_token_(first_token), lookup_typedef_(lookup_typedef),
-        resolve_rows_(resolve_rows) {}
+        resolve_rows_(resolve_rows), lookup_struct_(lookup_struct) {}
 
   std::expected<DirectPrototype, DirectPrototypeError> parse(ast::QualType ret, ast::Compatibility mode) {
     if (!take(Tk::l_paren)) return failure(PrototypeProblem::expected_open_paren, token());
@@ -153,6 +154,7 @@ private:
 
   std::expected<ParameterDeclaration, DirectPrototypeError> read_parameter(
       std::span<const ParameterDeclaration> earlier) {
+    using Result = std::expected<ParameterDeclaration, DirectPrototypeError>;
     const u32 begin = token();
     BuiltinSpecifiers specifiers;
     // A completed parameter hides an outer typedef for the rest of the
@@ -160,7 +162,30 @@ private:
     while (!(kind() == Tk::identifier && names_.contains(tokens_[pos_].payload)) &&
            specifiers.add(kind(), token(), lookup_typedef_)) ++pos_;
     auto base = specifiers.resolve(in_);
-    if (!base) return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, base.error());
+    if (!base) return Result(std::unexpect, base.error());
+    std::optional<ParameterStructTag> struct_tag;
+    // N3096 §§6.2.1/4, 6.2.3/1, 6.7.2.3/12–13. Ordinary names do
+    // not hide tags. A first use here would introduce a prototype-scope
+    // tag, so only look up tags already visible at this declaration.
+    if (kind() == Tk::kw_struct) {
+      if (*base)
+        return Result(std::unexpect, BuiltinSpecifierError{token(), BuiltinSpecifierProblem::incompatible});
+      ++pos_;
+      const auto use = token();
+      if (!take(Tk::identifier)) return failure(PrototypeProblem::unsupported_parameter_type, use);
+      const auto tag = lookup_struct_ ? (*lookup_struct_)(use) : std::nullopt;
+      if (!tag) return failure(PrototypeProblem::unknown_parameter_struct_tag, use);
+      while (kind() == Tk::kw_const || kind() == Tk::kw_volatile) {
+        specifiers.add(kind(), token());
+        ++pos_;
+      }
+      if (specifiers.add(kind(), token()))
+        return Result(std::unexpect, BuiltinSpecifierError{token(), BuiltinSpecifierProblem::incompatible});
+      if (kind() != Tk::star)
+        return failure(PrototypeProblem::unsupported_parameter_declarator, token(), tag->declaration_token);
+      *base = in_.qualified(tag->type, specifiers.qualifiers());
+      struct_tag = ParameterStructTag{use, tag->declaration_token};
+    }
     if (!*base) {
       const auto problem = kind() == Tk::eof || kind() == Tk::comma || kind() == Tk::r_paren
           ? PrototypeProblem::expected_parameter_type : PrototypeProblem::unsupported_parameter_type;
@@ -168,10 +193,11 @@ private:
     }
 
     auto type = **base;
-    if (in_.types.is<ast::TClass>(in_.canonical(type)))
+    if (!struct_tag && in_.types.is<ast::TClass>(in_.canonical(type)))
       return failure(PrototypeProblem::unsupported_parameter_type, begin);
-    if (!pointer_declarator(in_, type, tokens_, pos_, RowPointers::bind))
-      return failure(PrototypeProblem::unsupported_parameter_declarator, token());
+    if (!pointer_declarator(in_, type, tokens_, pos_, RowPointers::bind, struct_tag ? 1 : max_pointer_depth))
+      return failure(PrototypeProblem::unsupported_parameter_declarator, token(),
+                     struct_tag.transform([](auto tag) { return tag.declaration_token; }));
 
     // N3096 §§6.7.6.1–3, 6.7.7. In (*p)[n] and (*)[n], bind
     // the pointer layers after checking the complete row type.
@@ -189,6 +215,8 @@ private:
     } else if (take(Tk::identifier)) {
       name = token() - 1;
     }
+    if (struct_tag && (kind() == Tk::l_square || kind() == Tk::l_paren))
+      return failure(PrototypeProblem::unsupported_parameter_declarator, token(), struct_tag->declaration_token);
     if (kind() == Tk::l_square) {
       if (ast::is_array(in_, **base) && ast::is_pointer(in_, type))
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());
@@ -227,7 +255,7 @@ private:
         const auto form = grouped ? ParameterRowForm::complete : ParameterRowForm::adjusted;
         const auto row = (*resolve_rows_)(type, dimensions, earlier, form);
         if (!row) return std::unexpected(row.error());
-        if (grouped) return ParameterDeclaration{bind_row_pointer(in_, *grouped, *row), begin, token(), name};
+        if (grouped) return Result(std::in_place, bind_row_pointer(in_, *grouped, *row), begin, token(), name);
         type = *row;
       }
       // Only the outer bound disappears in parameter adjustment.
@@ -236,12 +264,12 @@ private:
       // Adjustment uses the canonical array. Keep the written element
       // alias on the parameter object just as for a pointer declarator.
       if (in_.canonical(type) != type) adjusted = ast::pointer_to(in_, type);
-      return ParameterDeclaration{ast::with_cv(adjusted, qualifiers), begin, token(), name, outer};
+      return Result(std::in_place, ast::with_cv(adjusted, qualifiers), begin, token(), name, outer);
     }
     // N3096 §§6.7.3, 6.7.6.3/6. A typedef can supply the array
     // without written brackets. Canonical adjustment keeps element cv.
     if (ast::is_array(in_, type)) type = ast::adjust_parameter(in_, type);
-    return ParameterDeclaration{type, begin, token(), name};
+    return Result(std::in_place, type, begin, token(), name, std::nullopt, struct_tag);
   }
 
   ast::Interners& in_;
@@ -249,6 +277,7 @@ private:
   u32 first_token_;
   std::optional<LookupPrototypeTypedef> lookup_typedef_;
   std::optional<ResolveParameterRows> resolve_rows_;
+  std::optional<LookupPrototypeStruct> lookup_struct_;
   std::unordered_map<u32, ParameterBinding> names_;
   u32 pos_ = 0;
 };
@@ -258,8 +287,9 @@ private:
 std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     ast::Interners& in, ast::QualType return_type, ast::Compatibility compatibility,
     std::span<const Tok> tokens, u32 first_token, std::optional<LookupPrototypeTypedef> lookup_typedef,
-                  std::optional<ResolveParameterRows> resolve_rows) {
-  return PrototypeParser(in, tokens, first_token, lookup_typedef, resolve_rows).parse(return_type, compatibility);
+    std::optional<ResolveParameterRows> resolve_rows, std::optional<LookupPrototypeStruct> lookup_struct) {
+  return PrototypeParser(in, tokens, first_token, lookup_typedef, resolve_rows, lookup_struct)
+      .parse(return_type, compatibility);
 }
 
 }  // namespace ycxx::c23
