@@ -43,6 +43,28 @@ struct FunctionAliasType {
   }
 };
 
+struct PublishedTypedefs {
+  using Key = pl::TuId;
+  // Entity fingerprints compare raw anchor identities across cold and resident sessions.
+  // The third field records whether the anchor denotes the target's builtin va_list type.
+  using Value = std::vector<std::tuple<std::string, ast::Fp128, bool>>;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    Value aliases;
+    for (const auto& [entity, at] : front.declared) {
+      const auto* binding = world.entities.find(entity);
+      if (!binding) co_return Value{};
+      if (binding->kind != ycxx::sema::EntityKind::type_alias) continue;
+      if (binding->linkage != ast::Linkage::none) co_return Value{};
+      aliases.emplace_back(world.ins.names.spelling(binding->name), world.ins.entities.fp(entity),
+                           world.ins.same_type(binding->type, world.builtin_va_list()));
+    }
+    co_return aliases;
+  }
+};
+
 }  // namespace c23_typedef_chain_test
 
 namespace {
@@ -395,6 +417,105 @@ void edit_callback_header(const ast::Target& target, ast::Compatibility mode) {
         "repair restores the original callback signature and native object");
 }
 
+// #3615. N3096 §7.16/4. Preserve the shipped header's partial-request protocol.
+using c23_typedef_chain_test::PublishedTypedefs;
+
+bool symbol_free(pl::Session& session, pl::TuId tu) {
+  const auto& native = session.get<pl::Tu>({tu});
+  return native.errors.empty() && native.object && native.object->symbols.empty() &&
+         std::ranges::all_of(native.object->sections, [](const auto& section) { return section.relocs.empty(); });
+}
+
+void stock_va_list_header() {
+  std::ifstream file(YCXX_C23_COMMON_INCLUDE "/stdarg.h");
+  const std::string header{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  check(!header.empty(), "load the shipped stdarg.h without adapting its declarations");
+  if (header.empty()) return;
+  constexpr auto full = "#include \"stdarg.h\"\ntypedef va_list Final;\n";
+  constexpr auto partial_then_full =
+      "#define __need___va_list\n#include \"stdarg.h\"\n"
+      "#define __need___va_list\n#include \"stdarg.h\"\n"
+      "#if defined(__need___va_list) || defined(va_start)\n#error partial include leaked macros\n#endif\n"
+      "typedef __gnuc_va_list BeforeFull;\n#include \"stdarg.h\"\n"
+      "#ifndef va_start\n#error full include did not publish macros\n#endif\n"
+      "typedef va_list AfterFull;\n";
+  const auto exercise = [&](const ast::Target& target, ast::Compatibility mode) {
+    pl::Session session;
+    session.db().set<pp::FileContent>(pp::path_id("/c23-va-list/stdarg.h"), header);
+    source(session, consumer, "/c23-va-list/full.c", full, target, mode);
+    source(session, aliases_only, "/c23-va-list/partial.c", partial_then_full, target, mode);
+    const auto& ordinary = session.get<PublishedTypedefs>(consumer);
+    const auto& partial = session.get<PublishedTypedefs>(aliases_only);
+    const auto named_builtin = [](const auto& alias, std::string_view name) {
+      return std::get<0>(alias) == name && std::get<2>(alias);
+    };
+    check(ordinary.size() == 3 && named_builtin(ordinary[0], "va_list") &&
+          named_builtin(ordinary[1], "__gnuc_va_list") && named_builtin(ordinary[2], "Final"),
+          "full stdarg retains its two ABI aliases and the user's alias in source order");
+    check(partial.size() == 4 && named_builtin(partial[0], "__gnuc_va_list") &&
+          named_builtin(partial[1], "BeforeFull") && named_builtin(partial[2], "va_list") &&
+          named_builtin(partial[3], "AfterFull"), "repeated partial requests preserve the first alias across full inclusion");
+    check(ordinary.size() == 3 && partial.size() == 4 && std::get<1>(ordinary[1]) != std::get<1>(partial[0]),
+          "the same header alias has separate anchors in distinct C translation units");
+    const auto& front = session.get<pl::TuFront>(consumer);
+    check(front.declared.size() == 3 && front.shapes.classes.empty() &&
+          session.byte_offset(consumer, front.declared.front().second) == header.find("va_list;"),
+          "the published anchor locates the alias name in the shipped header without declaring an ABI record");
+    check(symbol_free(session, consumer) && symbol_free(session, aliases_only),
+          "header-only builtin va_list declarations emit no native symbols");
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+      exercise(*target, mode);
+}
+
+void edit_va_list_alias(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto initial = "typedef __builtin_va_list Value;\n";
+  constexpr auto changed = "typedef struct { int element; } Value;\n";
+  constexpr auto edit_path = "/c23-va-list/edit.h";
+  constexpr auto root = "#include \"edit.h\"\n";
+  const auto set_header = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(edit_path), std::move(text));
+  };
+  pl::Session resident;
+  set_header(resident, initial);
+  source(resident, consumer, "/c23-va-list/edit.c", root, target, mode);
+  const auto first = resident.get<PublishedTypedefs>(consumer);
+  const auto original = resident.get<pl::Tu>({consumer}).object;
+  check(first.size() == 1 && std::get<2>(first.front()) && symbol_free(resident, consumer),
+        "publish the C ABI alias without emitting native symbols");
+
+  set_header(resident, changed);
+  const auto record = resident.get<PublishedTypedefs>(consumer);
+  pl::Session cold;
+  set_header(cold, changed);
+  source(cold, consumer, "/c23-va-list/edit.c", root, target, mode);
+  check(first.size() == 1 && record.size() == 1 && !std::get<2>(record.front()) &&
+        std::get<1>(record.front()) != std::get<1>(first.front()) && record == cold.get<PublishedTypedefs>(consumer) &&
+        symbol_free(resident, consumer), "rebinding to a user record publishes the current type in warm and cold sessions");
+
+  set_header(resident, "typedef int Value;\n");
+  check(resident.get<PublishedTypedefs>(consumer).empty() && symbol_free(resident, consumer),
+        "rebinding to an ordinary scalar typedef removes the former published ABI alias");
+
+  set_header(resident, "typedef __builtin_va_list Value;\ntypedef int Value;\n");
+  const auto& invalid = resident.get<pl::TuFront>(consumer);
+  check(invalid.has_errors() && invalid.messages.size() == 1 && invalid.declared.empty() &&
+        invalid.messages.front().where.ends_with("edit.h:2:13") && invalid.messages.front().notes.size() == 1 &&
+        invalid.messages.front().notes.front().source && invalid.messages.front().notes.front().source->file == edit_path &&
+        invalid.messages.front().notes.front().source->first.line == 1 &&
+        invalid.messages.front().notes.front().source->first.column == 27 &&
+        invalid.messages.front().text == "conflicting types for C typedef" && !resident.get<pl::Tu>({consumer}).object,
+        "an incompatible redeclaration reports the new header name without publishing a stale alias");
+
+  set_header(resident, initial);
+  set_header(cold, initial);
+  check(first.size() == 1 && resident.get<PublishedTypedefs>(consumer) == first &&
+        cold.get<PublishedTypedefs>(consumer) == first && symbol_free(resident, consumer) &&
+        resident.get<pl::Tu>({consumer}).object == original && cold.get<pl::Tu>({consumer}).object == original,
+        "repair restores the same ABI alias and symbol-free object in both engine paths");
+}
+
 // #3815, N3096 §§6.7.6.3 and 6.7.8. Adapt 151ce1e25 and fab1573b0.
 void edit_direct_function_typedef_header() {
   using Probe = c23_typedef_chain_test::FunctionAliasType;
@@ -491,6 +612,7 @@ void edit_direct_function_typedef_header() {
 }  // namespace
 
 int main() {
+  stock_va_list_header();
   edit_direct_function_typedef_header();
   edit_header();
   edit_sizeof_header();
@@ -500,7 +622,9 @@ int main() {
   edit_pointer_header();
   edit_narrow_prototype();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
-    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       edit_callback_header(*target, mode);
+      edit_va_list_alias(*target, mode);
+    }
   return ycxx::unit::result("pipeline.c23_typedef_chain");
 }

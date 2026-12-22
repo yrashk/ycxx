@@ -629,7 +629,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   };
   auto analyzed = c23::analyze_translation_unit(in, world.target, source.config.compatibility, owner,
       unit_item, region, &arena, c23::BindFileFunction(bind), hosted, c23::BindFileIntObject(bind_object),
-      c23::BindEntity(bind_entity), warn);
+      c23::BindEntity(bind_entity), warn, world.builtin_va_list());
   if (!analyzed) {
     const auto& problem = analyzed.error();
     const auto* declaration = std::get_if<c23::FunctionDeclarationError>(&problem.failure);
