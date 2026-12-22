@@ -24,6 +24,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   that fit in `int` (#3582). Using the enumerators in expressions is separate.
 - A file-scope C typedef for an unnamed structure can include fixed arrays
   of builtin scalars with a single positive integer literal bound (#3507).
+  Tagless union typedefs share the native layout rules and place each
+  ordinary member at offset zero (#3639).
   Standalone named structure definitions use the same layout and accept
   matching complete definitions in the same file scope (#3521).
   A field can also be a pointer to a builtin type, including `void`, with
@@ -31,6 +33,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   Prior builtin typedefs can supply the field’s base type (#3526).
   A complete earlier structure tag can supply a field held by value
   (#3530). Clang compatibility for differing nested tags is pending (#4405).
+  A field held by value can use a typedef for a complete structure or
+  tagless union, preserving the field qualifiers (#3654).
   File-scope forward declarations preserve the tag through completion (#3535).
   Structure pointers can refer to the enclosing type or introduce a tag.
   Pointer fields also admit a fixed array bound (#3538, #3542).
@@ -40,6 +44,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   and supply a parameter or result in a function declaration (#3544).
   A pointer typedef can also use an earlier typedef for a complete
   structure as its pointee (#3635).
+  An unqualified alias can name a structure before its definition,
+  including in a derived pointer typedef (#3641).
+  An `int` or `unsigned long` function can forward a structure pointer to
+  a matching direct call without requiring the structure layout (#3656, #3755).
   Direct pointer parameters can name an earlier structure tag, even
   before its definition. The same tag works through a typedef (#3551).
   Direct prototype parameters preserve outermost `restrict` on the
@@ -50,6 +58,10 @@ What is true of the code today. Work in progress and its owners are tracked in
 - Direct C prototypes retain the GNU `nothrow` suffix as a declaration
   attribute. It does not affect C type compatibility or unwind behavior
   (#3546, #3550).
+  GNU `nonnull` can identify fixed pointer parameters with explicit
+  literal positions on a prototype. Call checks remain pending (#3559).
+  An internal C inline definition can carry a GNU `always_inline`
+  prefix. Forced inlining remains pending (#3645).
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
   standalone C expectations in spec and 1,387/1,408 in each peer profile,
   both cold and resident. All 206 C++ controls passed in both modes.

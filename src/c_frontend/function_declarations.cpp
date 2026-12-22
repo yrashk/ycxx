@@ -7,11 +7,9 @@ import ycxx.c23.int_expression;
 namespace ycxx::c23 {
 namespace {
 
-bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_void, bool declaration) {
-  // An opaque record pointer has a known ABI before its pointee has
-  // a layout. Restrict it to direct declarations for now.
-  if (declaration && ast::is_pointer(in, type) &&
-      in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)))) return true;
+bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_void, bool admits_record_pointer) {
+  // An opaque record pointer has a known ABI before its pointee has a layout.
+  if (admits_record_pointer && record_pointer(in, type)) return true;
   type = in.canonical(type);
   while (in.types.is<ast::TPointer>(type)) {
     type = in.canonical(in.types.get<ast::TPointer>(type).pointee);
@@ -25,31 +23,36 @@ bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_vo
       ast::is_standard_floating(*builtin);
 }
 
-bool supported_prototype(ast::Interners& in, ast::QualType type, bool direct_declaration) {
+enum class PrototypeUse { declaration, definition, callback };
+
+bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse use) {
+  const bool direct_declaration = use == PrototypeUse::declaration;
   const auto canonical = in.canonical(type);
   if (!in.types.is<ast::TFunction>(canonical)) return false;
   const auto fn = in.types.get<ast::TFunction>(canonical);
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
       fn.noexcept_ != ast::bool_value(in, false) || !supported_type(in, fn.ret, true, direct_declaration))
     return false;
+  const bool record_parameters = direct_declaration ||
+      (use == PrototypeUse::definition && admits_record_forwarding(in, fn.ret));
   return std::ranges::all_of(in.seqs.elements(fn.params), [&](ast::QualType parameter) {
     if (ast::is_pointer(in, parameter) && ast::is_array(in, ast::pointee_of(in, parameter)))
       return admitted_call_pointer(in, parameter);
-    if (supported_type(in, parameter, false, direct_declaration)) return true;
+    if (supported_type(in, parameter, false, record_parameters)) return true;
     // A declaration may take a direct pointer to an otherwise supported C
     // prototype (N3096 §§6.7.6.1, 6.7.6.3). Body parameters and signatures
     // nested more deeply remain outside this slice.
     const auto canonical_parameter = in.canonical(parameter);
     if (!direct_declaration || !in.types.is<ast::TPointer>(canonical_parameter)) return false;
     const auto pointee = in.types.get<ast::TPointer>(canonical_parameter).pointee;
-    return supported_prototype(in, pointee, false);
+    return supported_prototype(in, pointee, PrototypeUse::callback);
   });
 }
 
 }  // namespace
 
 bool supported_scalar_prototype(ast::Interners& in, ast::QualType type) {
-  return supported_prototype(in, type, false);
+  return supported_prototype(in, type, PrototypeUse::callback);
 }
 
 // N3096 and N3220 §6.2.2/3–5. With no storage class only a function
@@ -67,7 +70,8 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     return std::unexpected(FunctionDeclarationError{problem, declaration.prototype, previous});
   };
 
-  if (!supported_prototype(in_, declaration.prototype.type, !declaration.definition))
+  const auto use = declaration.definition ? PrototypeUse::definition : PrototypeUse::declaration;
+  if (!supported_prototype(in_, declaration.prototype.type, use))
     return failure(unsupported_type);
   const auto storage = declaration.storage;
   if (storage != ast::Storage::none && storage != ast::Storage::extern_ && storage != ast::Storage::static_)

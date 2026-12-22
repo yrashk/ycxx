@@ -225,7 +225,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // 6.7.6.3/14, N3220 §§6.3.2.1/2, 6.7.7.4/14). Stores check the slot type.
   for (const auto& param : prototype.parameters) {
     const auto type = in.canonical(param.object_type);
-    if (!admitted_scalar_object(in, type)) {
+    const bool forwardable = param.name && admits_record_forwarding(in, function.ret) &&
+                             record_pointer(in, type) && sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
+    if (!forwardable && !admitted_scalar_object(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }

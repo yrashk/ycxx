@@ -2685,6 +2685,97 @@ void for_storage_declarations() {
         "the typedef changes both sizeof operands and the body declaration without leaking past the loop");
 }
 
+// #3755 and #3769. N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.2, 6.5.16.1, 6.7.6.3 and 6.8.6.4.
+void wide_forwarding() {
+  constexpr auto path = "/c23-unit/count.c";
+  constexpr std::string_view text =
+      "typedef unsigned long Count; typedef struct Stream *Handle;\n"
+      "extern Count limit(Handle, Count);\n"
+      "static inline Count relay(Handle p, Count n) { return limit(p, n); }\n"
+      "unsigned long bound(struct Stream *p, unsigned long n) { return relay(p, n); }\n"
+      "int encode(unsigned char *, unsigned long *, const unsigned char *, unsigned long, int);\n"
+      "int pack(unsigned char *d, Count *len, const unsigned char *s, Count n, int level) {\n"
+      "  return encode(d, len, s, n, level);\n}\n"
+      "int plain(int); int old(int n) { return plain(n); }\n"
+      "unsigned long wide(unsigned long); Count scalar(Count n) { return wide(n); }\n";
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pp::Session session(host, config);
+      ast::Interners in;
+      std::pmr::monotonic_buffer_resource arena;
+      constexpr ast::ItemId item{1};
+      const auto analyze = [&](const pp::Region& region) {
+        return c23::analyze_translation_unit(in, *target, mode, ast::seed(path), item, region, &arena);
+      };
+      const auto input = pp::preprocess(session, text, path);
+      const auto parsed = analyze(input.region);
+      check(input.diags.empty() && parsed && parsed->functions.size() == 9, text);
+      if (!parsed || parsed->functions.size() != 9) continue;
+      const auto& functions = parsed->functions;
+      const auto count = ast::builtin(in, ast::Builtin::unsigned_long);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+      const auto parameters = in.seqs.elements(in.types.get<ast::TFunction>(functions[0].declaration.type).params);
+      check(parameters.size() == 2, "the external limit declaration takes the stream and its count");
+      if (parameters.size() != 2) continue;
+      const auto handle = parameters.front();
+      check(ast::is_pointer(in, handle) && in.types.is<ast::TClass>(ast::pointee_of(in, handle)) &&
+            in.types.is<ast::STypedef>(functions[1].written_return_type) &&
+            functions[1].declaration.linkage == ast::Linkage::internal &&
+            functions[2].written_return_type == count, "preserve the written alias on the internal wide relay");
+      const auto forwards = [&](unsigned index, ast::QualType result, const auto& types) {
+        const auto& wrapper = functions[index];
+        const auto& callee = functions[index - 1].declaration;
+        if (!wrapper.definition || wrapper.declaration.type != callee.type ||
+            callee.type != ast::function_type(in, result, types, {.linkage = ast::LangLinkage::c})) return false;
+        const auto expression = returned_expression(in, *wrapper.definition);
+        if (!in.ast.is<ast::Call>(expression)) return false;
+        const auto call = in.ast.get<ast::Call>(expression);
+        const auto args = in.ast.children(call.args);
+        if (call.function != callee.entity || call.info.type != result || args.size() != types.size()) return false;
+        for (unsigned i = 0; i < args.size(); ++i) {
+          if (args[i].at != 2 + 2 * i || !in.ast.is<ast::ImplicitConversion>(args[i].id)) return false;
+          const auto read = in.ast.get<ast::ImplicitConversion>(args[i].id);
+          if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != types[i] ||
+              !in.ast.is<ast::LocalRef>(read.operand.id)) return false;
+          const auto slot = in.ast.get<ast::LocalRef>(read.operand.id);
+          if (slot.local != i || in.canonical(slot.info.type) != types[i]) return false;
+        }
+        return true;
+      };
+      check(forwards(1, count, std::array{handle, count}) && forwards(2, count, std::array{handle, count}),
+            "the bound and inline relay return the original wide call without a narrowing conversion");
+      check(forwards(4, integer, std::array{ast::pointer_to(in, byte), ast::pointer_to(in, count),
+                                           ast::pointer_to(in, ast::with_cv(byte, ast::Cv::const_)), count, integer}),
+            "typed compression arguments preserve writable length, immutable bytes, wide count and level");
+      check(forwards(6, integer, std::array{integer}) && forwards(8, count, std::array{count}),
+            "ordinary int and unsigned long wrappers share the same slot conversions");
+
+      using enum c23::DirectIntCallProblem;
+      const auto reject = [&](std::string_view bad, c23::DirectIntCallProblem problem) {
+        const auto tokens = pp::preprocess(session, bad, path);
+        const auto unit = analyze(tokens.region);
+        const auto* error = unit ? nullptr : std::get_if<c23::IntReturnBodyError>(&unit.error().failure);
+        check(tokens.diags.empty() && error && has_return_problem(*error, problem) &&
+              unit.error().at.item == item && tokens.region.site(unit.error().at.offset).offset == bad.rfind("arg"), bad);
+      };
+      reject("struct A; struct B; unsigned long take(struct A *); "
+             "unsigned long f(struct B *arg) { return take(arg); }", incompatible_address_argument);
+      reject("struct A; unsigned long take(struct A *); "
+             "unsigned long f(const struct A *arg) { return take(arg); }", discarded_pointer_qualifiers);
+      reject("int take(unsigned char *); int f(const unsigned char *arg) { return take(arg); }",
+             discarded_pointer_qualifiers);
+      reject("int take(unsigned long *); int f(unsigned char *arg) { return take(arg); }",
+             incompatible_address_argument);
+    }
+  }
+}
+
 // N3096 §§6.7.6.1, 6.7.6.3, 6.5.2.2 and 6.8.6.4. Written
 // aliases survive declaration processing. The call uses the canonical result.
 void pointer_results() {
@@ -6566,6 +6657,44 @@ void record_definitions() {
                      input.region.site(result.error().previous->offset).offset == text.find(prior.empty() ? token : prior))),
           text);
   };
+  // #3639, N3096 §6.7.2.1. Adapt 352649bb8 to the shared record representation.
+  {
+    pp::Session session(host, config);
+    ast::Interners in;
+    sema::Types types(in, target);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto inspect = [&](bool overlap) -> std::optional<ast::QualType> {
+      const auto text = std::format("typedef {} {{ unsigned char bytes[9]; unsigned long long word; }} Overlay;",
+                                    overlap ? "union" : "struct");
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                      item, input.region, &arena);
+      if (!input.diags.empty() || !unit || unit->records.size() != 1 || !unit->objects.empty()) return std::nullopt;
+      const auto& record = unit->records.front();
+      if (record.union_ != overlap || record.members.size() != 2 || !in.types.is<ast::TClass>(record.type) ||
+          input.region.site(record.struct_token).offset != text.find(overlap ? "union" : "struct")) return std::nullopt;
+      const auto bytes = types.fixed_scalar_placement(record.members[0].type);
+      const auto word = types.fixed_scalar_placement(record.members[1].type);
+      if (!bytes || !word) return std::nullopt;
+      const auto entity = in.types.get<ast::TClass>(record.type).entity;
+      const auto layout = ast::record_layout({}, std::array{*bytes, *word}, record.union_, true, std::to_underlying(entity));
+      if (layout.overflow || layout.size != (overlap ? 16u : 24u) || layout.align != 8 ||
+          layout.offsets != std::vector<std::uint64_t>{0, overlap ? 0u : 16u}) return std::nullopt;
+      return record.type;
+    };
+    const auto overlay = inspect(true);
+    const auto sequential = inspect(false);
+    check(overlay && sequential && *overlay != *sequential,
+          "the same members overlap in the union and occupy separate offsets in the distinct struct");
+  }
+  reject("typedef union { int code; long code; } Value;", "code", duplicate_member, true);
+  reject("typedef union { int value; char tail[]; } Value;", "[", unsupported_flexible_member);
+  reject("struct Opaque; typedef union { struct Opaque entry; int id; } Value;",
+         "struct Opaque entry", incomplete_record_member, true, "Opaque;");
+  reject("struct Ready { int n; }; typedef union { struct Ready entry; } Value;",
+         "struct Ready entry", unsupported_record_member);
+  reject("typedef union { int n; } Value; typedef union { int n; } Value;", "Value", conflicting_typedef_type, true);
+  reject("typedef union { int n; } Value; typedef struct { int n; } Value;", "Value", conflicting_typedef_type, true);
   reject("typedef struct { int x; long x; } Pair;", "x", duplicate_member, true);
   // N3096 §§6.7.2.3, 6.7.8 (#3595). Reconcile the body and the ordinary alias separately.
   reject("struct Frame { int value; }; typedef struct Frame { long value; } Image;",
@@ -6573,7 +6702,60 @@ void record_definitions() {
   reject("typedef struct First *Alias; typedef struct Second *Alias;", "Alias", conflicting_typedef_type, true);
   reject("typedef struct First *Alias; typedef const struct First *Alias;", "Alias", conflicting_typedef_type, true);
   reject("typedef struct First *const Alias; typedef struct First *Alias;", "Alias", conflicting_typedef_type, true);
-  reject("typedef struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  // #3641, N3096 §§6.2.3, 6.7.2.3, 6.7.6.1 and 6.7.8.
+  // Adapt 2269e9e9f without tying alias anchors to a particular record count.
+  {
+    constexpr std::string_view text =
+        "typedef struct Opaque Opaque;\n"
+        "typedef const Opaque *Cursor; int inspect(Cursor);\n"
+        "struct Opaque { int value; };\n"
+        "typedef struct Opaque Opaque; int inspect(Cursor);\n"
+        "typedef struct Opaque View;\n";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && !unit->records.empty() && unit->functions.size() == 2 &&
+          unit->objects.empty(), text);
+    if (unit && !unit->records.empty() && unit->functions.size() == 2) {
+      const auto nominal = unit->records.front().type;
+      const auto tag = in.types.get<ast::TClass>(nominal).entity;
+      std::vector<ast::u32> anchors;
+      unsigned declarations = 0, definitions = 0;
+      for (const auto& entry : unit->records) {
+        if (entry.declaration_token) {
+          ++declarations;
+          check(*entry.declaration_token == 2 && entry.type == nominal, "only the initial tag supplies its anchor");
+        }
+        if (!entry.members.empty()) {
+          ++definitions;
+          check(entry.type == nominal && entry.members.size() == 1, "the original incomplete tag acquires its body");
+        }
+        if (entry.alias != ast::EntityId::none) {
+          check(entry.alias != tag, "the ordinary alias and tag occupy separate namespaces");
+          anchors.push_back(entry.alias_token);
+        }
+      }
+      check(declarations == 1 && definitions == 1 && anchors.size() == 3 && anchors.front() == 3 &&
+            input.region.site(anchors[1]).offset == text.find("Cursor") &&
+            input.region.site(anchors[2]).offset == text.find("View"),
+            "a compatible repeat introduces neither a second anchor nor a second layout");
+      const auto& first = unit->functions.front();
+      const auto& repeat = unit->functions.back();
+      const auto params = in.seqs.elements(in.types.get<ast::TFunction>(first.declaration.type).params);
+      check(first.declaration.type == repeat.declaration.type && first.group.identity == repeat.group.identity &&
+            params.size() == 1 && params.front() == ast::pointer_to(in, in.qualified(nominal, ast::Cv::const_)),
+            "a pointer to the incomplete alias retains the same qualified pointee after completion");
+    }
+  }
+  reject("typedef struct First Alias; typedef struct Second Alias;", "Alias", conflicting_typedef_type, true);
+  reject("int Alias; typedef struct Tag Alias;", "Alias", object_name_conflict, true);
+  reject("typedef struct Tag Alias; int Alias(void);", "Alias", ordinary_name_conflict, true);
+  reject("typedef const struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  reject("typedef struct Tag Alias, View;", ",", unsupported_typedef_declarator);
+  reject("typedef struct Tag Alias; Alias value;", "Alias", unsupported_record_use);
   reject("typedef struct { int x; } Pair; typedef Pair *(*Factory)(void);", "(*Factory", unsupported_typedef_declarator);
   reject("typedef struct { int x; } Pair; typedef Pair **Alias;", "**", unsupported_typedef_declarator);
   reject("typedef struct { int x; } Pair; typedef Pair *Alias[2];", "[", unsupported_typedef_declarator);
@@ -6648,6 +6830,52 @@ void record_definitions() {
   reject("struct Item { int x; }; struct Box { struct Item value[2]; };", "[", unsupported_member_declarator);
   reject("struct A { int x; }; struct B { int x; }; struct Box { struct A x; }; struct Box { struct B x; };",
          "Box", incompatible_struct_definition, true);
+  // #3654. N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.
+  // A prior ordinary alias supplies the source of an incomplete type.
+  reject("typedef struct Item Element; struct Item { const Element self; };",
+         "Element self", incomplete_record_member, true, "Element;");
+  reject("typedef struct Tag Item; typedef Item Copy; struct Box { Copy value; }; struct Tag { int n; };",
+         "Copy value", incomplete_record_member, true, "Copy;");
+  reject("typedef struct { int n; } Item; struct Box { Item *value; };", "*value", unsupported_member_declarator);
+  reject("typedef struct { int n; } Item; struct Box { Item values[2]; };", "[", unsupported_member_declarator);
+  reject("typedef struct { int n; } Item; typedef union { Item value; } Box;", "Item value", unsupported_record_member);
+  reject("typedef struct Item { int n; } Alias; struct Box { const Alias member; }; "
+         "struct Box { struct Item member; };", "Box", incompatible_struct_definition, true);
+  reject("typedef struct { int n; } First; typedef struct { int n; } Second; "
+         "struct Box { First member; }; struct Box { Second member; };", "Box", incompatible_struct_definition, true);
+  {
+    constexpr std::string_view text =
+        "typedef struct Label { int size; } Payload; typedef const Payload ReadOnly; "
+        "struct Row { int ReadOnly; ReadOnly volatile cell; }; "
+        "struct Row { int ReadOnly; volatile const struct Label cell; };";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && !unit->records.empty() && unit->records.back().members.size() == 2, text);
+    if (unit && !unit->records.empty() && unit->records.back().members.size() == 2) {
+      const auto& cell = unit->records.back().members[1];
+      check(in.types.is<ast::STypedef>(cell.type) &&
+            in.canonical(cell.type) == in.qualified(unit->records.front().type, ast::Cv::const_volatile) &&
+            input.region.site(cell.name_token).offset == text.find("cell"),
+            "the member name leaves the outer typedef visible and the first spelling retains both qualifiers");
+    }
+  }
+  {
+    std::string chain = "typedef union { int value; char bytes[4]; } Alias1;\n";
+    for (unsigned i = 2; i <= 64; ++i)
+      chain += std::format("typedef struct {{ Alias{} child; }} Alias{};\n", i - 1, i);
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, chain, file);
+    check(input.diags.empty() && c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                                item, input.region, &arena),
+          "a union leaf and 63 enclosing record synonyms fit the by-value depth limit");
+    reject(chain + "struct Excess { const Alias64 field; };", "Alias64 field", record_nesting_too_deep);
+  }
   // #3530. Count the leaf in the longest by-value path, not the sum
   // of sibling depths, the last field's depth or the number of tags.
   {
@@ -6715,6 +6943,20 @@ void record_definitions() {
     const auto* problem = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
     check(input.diags.empty() && problem && *problem == expected, text);
   };
+  // The immediate frontend check must also overlap fields. Each
+  // member fits, but their sum would cross the Clang profile's limit.
+  check_limit("typedef struct { char x[576460752303423488]; char y[576460752303423488]; } Big;",
+              unsupported_record_layout);
+  {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session,
+        "typedef union { char x[576460752303423488]; char y[576460752303423488]; } Big;", file);
+    check(input.diags.empty() && c23::analyze_translation_unit(in, target, ast::Compatibility::clang, ast::seed(file),
+                                                                item, input.region, &arena),
+          "immediate record limits apply to the union's largest extent");
+  }
   check_limit("typedef struct { char x[1152921504606846976]; } Big;", unsupported_record_layout);
   check_limit("typedef struct { char x[2305843009213693952]; } Big;", object_array_bound_too_large);
 
@@ -8154,6 +8396,122 @@ void prototype_declarator_lists() {
   }
 }
 
+// #3645. Adapt 722476a11 and 74c117635. Reconcile C linkage under
+// N3096 §§6.2.2, 6.7.4 and 6.9 before admitting the GNU extension.
+void gnu_always_inline_prefixes() {
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  constexpr auto path = "/c23-unit/always-inline.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "#define FAST static __inline__ __attribute__((__always_inline__))\n"
+      "static int inherited(int value);\n"
+      "FAST int macro_body(int value) { return value; }\n"
+      "extern __inline __attribute__((always_inline())) int inherited(int value) { return value; }\n"
+      "static inline int __attribute__((always_inline)) after_type(int value) { return value; }\n"
+      "int caller(void) { return macro_body(42); }\n"
+      "int trailing(int *value) __attribute__((nonnull(1), nothrow));\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 6,
+          "accept all admitted GNU prefix spellings along with existing prototype attributes");
+    if (parsed && parsed->functions.size() == 6) {
+      const auto& functions = parsed->functions;
+      const std::array expected_sites{source.find("FAST int"), source.find("always_inline()"),
+                                      source.rfind("always_inline")};
+      const std::array widths{1u, 3u, 1u};
+      for (std::size_t index = 0; index < widths.size(); ++index) {
+        const auto& function = functions[index + 1];
+        const auto attributes = in.seqs.elements(function.declaration.attributes);
+        check(function.definition && function.gnu_always_inline_token && attributes.size() == 1 &&
+              function.declaration.linkage == ast::Linkage::internal &&
+              (function.declaration.flags & sema::decl_flag::inline_) == 0,
+              "record the prefix on an internal definition without setting C++ inline flags");
+        if (!function.gnu_always_inline_token || attributes.size() != 1) continue;
+        const auto token = *function.gnu_always_inline_token;
+        const auto node = attributes.front();
+        if (!in.ast.is<ast::Attribute>(node)) {
+          check(false, "publish the GNU prefix as an attribute node");
+          continue;
+        }
+        const auto attr = in.ast.get<ast::Attribute>(node);
+        check(in.names.spelling(attr.scope) == "gnu" &&
+              in.names.spelling(attr.name) == input.region.spelling(input.region.tokens[token]) &&
+              in.ast.children(attr.args).empty() && in.ast.width(node) == widths[index] &&
+              input.region.site(token).offset == expected_sites[index] &&
+              (input.region.locs[token].expansion != 0) == (index == 0),
+              "preserve the written name, optional empty parentheses and macro or physical site");
+      }
+      check(functions[0].declaration.entity == functions[2].declaration.entity &&
+            functions[0].declaration.type == functions[2].declaration.type &&
+            functions[2].declaration.storage == ast::Storage::extern_,
+            "the annotated extern inline definition inherits the earlier static declaration");
+      const auto plain = pp::preprocess(session, "static inline int macro_body(int value) { return value; }", path);
+      const auto comparison = analyze(plain.region);
+      check(plain.diags.empty() && comparison && comparison->functions.size() == 1 &&
+            comparison->functions.front().declaration.entity == functions[1].declaration.entity &&
+            comparison->functions.front().declaration.type == functions[1].declaration.type &&
+            comparison->functions.front().declaration.flags == functions[1].declaration.flags &&
+            !comparison->functions.front().gnu_always_inline_token,
+            "removing the annotation preserves C entity identity, type and flags");
+      if (functions[4].definition) {
+        const auto call = returned_expression(in, *functions[4].definition);
+        check(in.ast.is<ast::Call>(call) && in.ast.get<ast::Call>(call).function == functions[1].declaration.entity,
+              "retain the native direct call to the attributed definition");
+      } else {
+        check(false, "retain the calling definition");
+      }
+      check(!functions[5].gnu_always_inline_token && functions[5].gnu_nothrow_tokens.size() == 1 &&
+            functions[5].gnu_nonnull_tokens.size() == 1,
+            "leave trailing nothrow and nonnull on their existing prototype path");
+    }
+
+    using enum c23::TranslationUnitProblem;
+    const auto reject = [&](std::string_view text, c23::TranslationUnitProblem reason, std::string_view anchor) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto invalid = analyze(input.region);
+      const auto* problem = invalid ? nullptr : std::get_if<c23::TranslationUnitProblem>(&invalid.error().failure);
+      check(input.diags.empty() && problem && *problem == reason &&
+            input.region.site(invalid.error().at.offset).offset == text.find(anchor), text);
+    };
+    reject("static inline __attribute__((always_inline(7))) int f(void) { return 1; }",
+           gnu_always_inline_arguments, "7");
+    reject("static inline __attribute__((__always_inline__(0))) int f(void) { return 1; }",
+           gnu_always_inline_arguments, "0");
+    reject("static inline __attribute__((always_inline) int f(void) { return 1; }",
+           invalid_gnu_function_attribute, "int f");
+    reject("static inline __attribute__((always_inline, used)) int f(void) { return 1; }",
+           unsupported_gnu_always_inline_position, ",");
+    reject("static inline __attribute__((always_inline())) __attribute__((always_inline)) int f(void) { return 1; }",
+           unsupported_gnu_always_inline_position, "__attribute__((always_inline))");
+    reject("static inline __attribute__((always_inline)) int f(void);",
+           unsupported_gnu_always_inline_position, "__attribute__");
+    reject("static inline int f(void) __attribute__((always_inline));",
+           unsupported_gnu_always_inline_position, "always_inline");
+    reject("static __attribute__((__always_inline__)) int f(void) { return 1; }",
+           unsupported_gnu_always_inline_position, "__attribute__");
+    reject("inline __attribute__((always_inline)) int f(void) { return 1; }",
+           unsupported_gnu_always_inline_position, "__attribute__");
+    reject("static inline __attribute__((always_inline)) int first(void), second(void);",
+           unsupported_gnu_always_inline_position, "__attribute__");
+    reject("static __attribute__((always_inline)) int object;",
+           unsupported_gnu_always_inline_position, "__attribute__");
+    reject("static inline __attribute__((nothrow)) int f(void) { return 1; }",
+           unsupported_declaration_specifier, "__attribute__");
+  }
+}
+
 // N3096 §§6.2.2, 6.7.4 and 6.9, N3220 §§6.7.5 and 6.9.1. See #3610.
 void internal_inline_declarations() {
   ast::Interners in;
@@ -8379,6 +8737,7 @@ int main() {
   file_scope_assertions();
   prototype_declarator_lists();
   internal_inline_declarations();
+  gnu_always_inline_prefixes();
   hosted_main_arguments();
   direct_call_statements();
   sizeof_typedef_names();
@@ -8388,6 +8747,7 @@ int main() {
   nested_pointer_objects();
   block_extern_objects();
   for_storage_declarations();
+  wide_forwarding();
   static_table_initializers();
   fixed_file_matrices();
   static_array_designators();
@@ -10097,7 +10457,7 @@ int main() {
 
   // #3546, N3096 §§6.7.6.3 and 6.7.12. GNU suffixes are declaration facts.
   // Adapt the raw and expanded prototype controls from bc5b254a6.
-  const auto attributes_input = pp::preprocess(session,
+  const auto attributes_input = pp::preprocess(pointer_session,
       "#define PROMISE __attribute__((__nothrow__))\n"
       "int annotated(void) __attribute__((,__nothrow__(),nothrow,)) __attribute((nothrow));\n"
       "int annotated(void);\n"
@@ -10116,6 +10476,7 @@ int main() {
     const auto& empty = (*attributed)[4];
     const auto attrs = in.seqs.elements(first.declaration.attributes);
     check(first.gnu_nothrow_tokens.size() == 3 && attrs.size() == 3 &&
+          in.ast.width(attrs[0]) == 3 && in.ast.width(attrs[1]) == 1 && in.ast.width(attrs[2]) == 1 &&
           in.names.spelling(in.ast.get<ast::Attribute>(attrs[0]).name) == "__nothrow__" &&
           in.names.spelling(in.ast.get<ast::Attribute>(attrs[1]).name) == "nothrow" &&
           in.names.spelling(in.ast.get<ast::Attribute>(attrs[2]).scope) == "gnu" &&
@@ -10180,6 +10541,44 @@ int main() {
           "macro tag originates in the expansion and written pointer volatility stays on the parameter object");
   }
 
+  // #3656, N3096 §§6.3.2.1, 6.5.2.2 and 6.7.6.3. Adapt 97794d497
+  // and e4a4f12c3 to the shared expression parser's typed call arguments.
+  constexpr std::string_view pointer_forward_source =
+      "typedef const struct Beacon *Observe;\n"
+      "int inspect(int, Observe);\n"
+      "int relay(int value, Observe const input) { return inspect(value, input); }\n";
+  const auto pointer_forward_input = pp::preprocess(pointer_session, pointer_forward_source, "/c23-unit/pointer-relay.c");
+  const auto pointer_forward = analyze(pointer_forward_input.region, owner);
+  check(pointer_forward_input.diags.empty() && pointer_forward && pointer_forward->size() == 2 &&
+        pointer_forward->back().definition, "an incomplete record pointer can be forwarded through a typed C call");
+  if (pointer_forward && pointer_forward->size() == 2 && pointer_forward->back().definition) {
+    const auto& definition = *pointer_forward->back().definition;
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, definition));
+    const auto arguments = in.ast.children(call.args);
+    check(call.function == pointer_forward->front().declaration.entity && arguments.size() == 2,
+          "forward the int and the second-slot pointer to the original declaration");
+    if (arguments.size() == 2) {
+      const auto integer = in.ast.get<ast::ImplicitConversion>(arguments[0].id);
+      const auto integer_slot = in.ast.get<ast::LocalRef>(integer.operand.id);
+      check(integer.conversion == ast::ConversionKind::lvalue_to_rvalue && integer_slot.local == 0 &&
+            ast::builtin_of(in, integer.info.type) == ast::Builtin::int_, "forward the first int slot unchanged");
+      const auto read = in.ast.get<ast::ImplicitConversion>(arguments[1].id);
+      const auto slot = in.ast.get<ast::LocalRef>(read.operand.id);
+      check(read.conversion == ast::ConversionKind::lvalue_to_rvalue && slot.local == 1 &&
+            ast::cv_of(slot.info.type) == ast::Cv::const_ && ast::is_pointer(in, read.info.type) &&
+            read.info.type == ast::without_cv(slot.info.type) &&
+            ast::cv_of(ast::pointee_of(in, read.info.type)) == ast::Cv::const_,
+            "read the second pointer slot, dropping only its own const and preserving pointee const");
+    }
+  }
+  const auto direct_forward = pp::preprocess(pointer_session,
+      "struct Known; int take(struct Known *); int f(struct Known *v) { return take(v); }",
+      "/c23-unit/direct-forward.c");
+  const auto direct_relay = analyze(direct_forward.region, owner);
+  check(direct_forward.diags.empty() && direct_relay && direct_relay->size() == 2 &&
+        direct_relay->back().definition && direct_relay->back().declaration.type == direct_relay->front().declaration.type,
+        "the same direct tagged pointer passes through the first slot without a complete definition");
+
   // #3554, N3096 §§6.7.3 and 6.7.6.3. Adapt d53ed53ad for the C session.
   const auto restricted_input = pp::preprocess(pointer_session,
       "#define RESTRICT __restrict__\n"
@@ -10219,6 +10618,71 @@ int main() {
         handlers->front().declaration.type == handlers->back().declaration.type,
         "a callback signature adjusts its own outer restriction independently of the accepting function");
 
+  // #3559. GNU nonnull is a declaration extension distinct from N3096
+  // §6.7.12. Apply §6.7.6.3 parameter adjustment before indexing (5ed1e6399).
+  const auto nonnull_input = pp::preprocess(pointer_session,
+      "struct Sensor;\n"
+      "#define SLOT 3U\n"
+      "#define POINTER_INDICES(...) __attribute__((__nonnull__(__VA_ARGS__)))\n"
+      "int guarded(const char *, int, const struct Sensor *) "
+      "__attribute__((nothrow, nonnull(3, 1, 3))) POINTER_INDICES(SLOT);\n"
+      "int guarded(const char *, int, const struct Sensor *);\n"
+      "int array_slot(int samples[*], void *) __attribute__((nonnull(1, 2)));\n",
+      "/c23-unit/gnu-nonnull.c");
+  const auto nonnull = analyze(nonnull_input.region, owner);
+  check(nonnull_input.diags.empty() && nonnull && nonnull->size() == 3,
+        "accept raw and macro-produced nonnull indices on fixed pointer slots, including adjusted arrays");
+  if (nonnull && nonnull->size() == 3) {
+    const auto& first = (*nonnull)[0];
+    const auto& plain = (*nonnull)[1];
+    const auto attrs = in.seqs.elements(first.declaration.attributes);
+    check(first.gnu_nothrow_tokens.size() == 1 && first.gnu_nonnull_tokens.size() == 2 && attrs.size() == 3 &&
+          first.declaration.type == plain.declaration.type && first.group.identity == plain.group.identity &&
+          plain.gnu_nonnull_tokens.empty() && in.seqs.size(plain.declaration.attributes) == 0,
+          "keep nothrow and nonnull source facts separate without changing the plain prototype type or entity");
+    if (attrs.size() == 3 && first.gnu_nonnull_tokens.size() == 2) {
+      const auto written = in.ast.get<ast::Attribute>(attrs[1]);
+      const auto args = in.ast.children(written.args);
+      const std::array<ast::u64, 3> expected{3, 1, 3};
+      check(in.names.spelling(written.name) == "nonnull" && args.size() == expected.size() &&
+            in.ast.width(attrs[1]) == 8, "preserve the nonnull argument list and full attribute span");
+      if (args.size() == expected.size()) {
+        for (std::size_t index = 0; index < args.size(); ++index) {
+          const auto argument = in.ast.get<ast::Literal>(args[index].id);
+          check(args[index].at == 2 + index * 2 && ast::int_bits(in, argument.value).lo == expected[index] &&
+                in.ast.width(args[index].id) == 1, "retain an ordinary shared literal at each written ordinal token");
+        }
+      }
+      const auto expanded = in.ast.get<ast::Attribute>(attrs[2]);
+      const auto macro_args = in.ast.children(expanded.args);
+      const auto attribute_token = first.gnu_nonnull_tokens.back();
+      check(in.names.spelling(expanded.name) == "__nonnull__" && macro_args.size() == 1 &&
+            nonnull_input.region.locs[attribute_token].expansion != 0,
+            "retain the GNU macro-origin attribute spelling");
+      if (macro_args.size() == 1) {
+        const auto literal = in.ast.get<ast::Literal>(macro_args.front().id);
+        const auto argument_token = attribute_token + macro_args.front().at;
+        check(literal.info.type == ast::builtin(in, ast::Builtin::unsigned_int) &&
+              ast::int_bits(in, literal.value).lo == 3 &&
+              nonnull_input.region.locs[argument_token].expansion != 0 &&
+              nonnull_input.region.spelling(nonnull_input.region.tokens[argument_token]) == "3U",
+              "preserve the macro-produced ordinal's ordinary C literal type and source token");
+      }
+    }
+  }
+
+  const auto callback_slots = pp::preprocess(pointer_session,
+      "typedef int (*Callback)(int); "
+      "int accept(Callback, int, int *restrict) __attribute__((nonnull(3, 1))), sibling(Callback); "
+      "int accept(Callback, int, int *);", "/c23-unit/nonnull-callback.c");
+  const auto callback_list = analyze(callback_slots.region, owner);
+  check(callback_slots.diags.empty() && callback_list && callback_list->size() == 3 &&
+        callback_list->front().gnu_nonnull_tokens.size() == 1 &&
+        callback_list->front().declaration.type == callback_list->back().declaration.type &&
+        (*callback_list)[1].gnu_nonnull_tokens.empty() && callback_list->back().gnu_nonnull_tokens.empty() &&
+        in.seqs.size((*callback_list)[1].declaration.attributes) == 0,
+        "a callback pointer is eligible and the adjacent declarator inherits no annotation");
+
   // C23 promotes restrict to a keyword. Keep legacy token fixtures on their original session.
   auto reject = [&]<class Problem, bool c23_tokens = false, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem,
@@ -10238,6 +10702,59 @@ int main() {
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  // #3559. Both ordinals name pointers. Diagnose missing separators
+  // and missing operands at the offending token, even for consecutive commas.
+  for (const auto& [args, token, at] : std::array{
+           std::tuple{"1,,3", ",", 18u}, std::tuple{",1", ",", 16u}, std::tuple{"1 3", "3", 17u}}) {
+    const auto text = std::format("int f(int *, int, int *) __attribute__((nonnull({})));", args);
+    reject.operator()<c23::TranslationUnitProblem, true>(text, token, {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+    }, at);
+  }
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull(1,)));", ")", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+      }, 13);
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull(0)));", "0", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::gnu_nonnull_parameter_index;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull(4294967297UL)));", "4294967297UL", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::gnu_nonnull_parameter_index;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *, int) __attribute__((nonnull(2)));", "2", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::gnu_nonnull_parameter_type;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *, ...) __attribute__((nonnull(2)));", "2", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::gnu_nonnull_parameter_index;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull));", "nonnull", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_nonnull_arguments;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull(1 + 0)));", "+", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_nonnull_arguments;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *p) __attribute__((nonnull(1))) { return 0; }", "__attribute__", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute_position;
+      });
+  for (const auto& [args, token] : std::array{
+           std::pair{"()", ")"}, std::pair{"(-1)", "-"}, std::pair{"(1.5)", "1.5"},
+           std::pair{"(18446744073709551617ULL)", "18446744073709551617ULL"}}) {
+    const auto text = std::format("int f(int *) __attribute__((nonnull{}));", args);
+    reject.operator()<c23::TranslationUnitProblem, true>(text, token, {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_gnu_nonnull_arguments;
+    }, 11);
+  }
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull(1));", ";", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+      });
   reject.operator()<c23::TranslationUnitProblem>("int f(void) __attribute__((nothrow(1)));", "1", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::gnu_nothrow_arguments;
   });
@@ -10433,10 +10950,31 @@ int main() {
       "struct Known; int f(struct Known *v, int a[sizeof((*v)+1)]);", "sizeof", {}, [](auto error) {
         return error.problem == c23::PrototypeProblem::unsupported_array_bound;
       });
-  reject.operator()<c23::FunctionDeclarationError>(
-      "struct Known; int f(struct Known *v) { return 1; }", "f", {}, [](auto error) {
-        return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
-      });
+  const auto reject_forward = [&](std::string_view text, std::string_view site, auto expected) {
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/forward-error.c");
+    const auto result = analyze(input.region, owner);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(input.diags.empty() && error && has_return_problem(*error, expected) &&
+          result.error().at.item == item && input.region.site(result.error().at.offset).offset == text.rfind(site), text);
+  };
+  reject_forward("typedef struct First *FirstPtr; typedef struct Second *SecondPtr; "
+                 "int take(FirstPtr); int relay(SecondPtr slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::incompatible_address_argument);
+  reject_forward("typedef struct First *FirstPtr; int take(FirstPtr); "
+                 "int relay(FirstPtr volatile slot) { return take(slot); }",
+                 "FirstPtr", c23::IntReturnBodyProblem::unsupported_pointer_parameter);
+  reject_forward("struct S; int f(struct S *) { return 0; }",
+                 "struct S *", c23::IntReturnBodyProblem::unsupported_pointer_parameter);
+  reject_forward("struct S; int take(struct S *); int f(const struct S *slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  reject_forward("struct S; int take(const struct S *); int f(struct S *slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::unsupported_argument);
+  reject_forward("struct S; int take(void *); int f(struct S *slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::unsupported_argument);
+  reject_forward("struct S; int f(struct S *slot) { return *slot; }",
+                 "slot", c23::IntReturnBodyProblem::unsupported_indirection);
+  reject_forward("struct S; int f(struct S *slot) { return sizeof(slot + 1); }",
+                 "slot", c23::IntExpressionProblem::unsupported_identifier_operand);
   for (const std::string_view text : {
            "struct A; struct B; int use(struct A *); int use(struct B *);",
            "struct A; int use(struct A *); int use(const struct A *);"}) {
