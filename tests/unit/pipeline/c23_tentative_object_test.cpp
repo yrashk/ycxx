@@ -1864,9 +1864,9 @@ void record_typedef_edits(const ast::Target& target) {
   check(first && inspect(warm, tu, original, initial) == first, "repair restores the original identities and layout");
 }
 
-// N3096 §§6.7.2.1, 6.7.6.2 (#3507). For byte arrays, the padding
+// N3096 §§6.6, 6.7.2.1, 6.7.6.2 (#3507, #3770). For byte arrays, the padding
 // absorbs a one-element edit. Layout equality alone cannot prove reuse safe.
-void record_extent_edits(const ast::Target& target, bool bytes) {
+void record_extent_edits(const ast::Target& target, ast::Compatibility mode, bool bytes) {
   using Probe = c23_tentative_object_test::RecordLayoutProbe;
   constexpr pl::TuId sibling{1};
   const std::string definition = bytes ? "typedef struct { unsigned char words[WIDTH]; int tag; } Key;\n"
@@ -1876,6 +1876,7 @@ void record_extent_edits(const ast::Target& target, bool bytes) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
     config.target = &target;
+    config.compatibility = mode;
     session.set_source(tu, "/c23-record/key.c", root, "key.o", {}, config);
     session.set_source(sibling, "/c23-record/other.c", "typedef int Other;\n", "other.o", {}, config);
   };
@@ -1911,23 +1912,42 @@ void record_extent_edits(const ast::Target& target, bool bytes) {
   const auto runs = warm.db().runs<pl::TuSema>(sibling);
   edit(warm, "2U");
   check(original && inspect(warm, 2) == original, "a suffix edit preserves canonical field type and all identities");
-  edit(warm, "3");
+  edit(warm, "sizeof(int) >> 1");
+  check(original && inspect(warm, 2) == original,
+        "a computed extent equal to the literal retains both field and canonical array identities");
+  edit(warm, "sizeof(int) - 1");
   const auto changed = inspect(warm, 3);
   {
     pl::Session fresh;
     setup(fresh);
+    edit(fresh, "sizeof(int) - 1");
+    check(changed && inspect(fresh, 3) == changed, "the computed bound agrees with an independent cold result");
     edit(fresh, "3");
     check(changed && inspect(fresh, 3) == changed, "edited member type, layout and identities match a cold session");
   }
   check(original && changed && original->record == changed->record && original->alias == changed->alias &&
         original->tag == changed->tag && original->words != changed->words && original->array != changed->array,
         "changing only the bound refreshes the array type and member identity even when padding hides the change");
+  for (const auto& [expression, message] : std::array{
+           std::pair{"1 + (9 / 0)", "division by zero"},
+           std::pair{"sizeof(int) - 4", "a C array bound must be positive"}}) {
+    pl::Session fresh;
+    setup(fresh);
+    for (auto* session : {&warm, &fresh}) {
+      edit(*session, expression);
+      const auto& front = session->get<pl::TuFront>(tu);
+      check(front.has_errors() && front.messages.size() == 1 && front.shapes.classes.empty() &&
+            front.messages.front().offset == root.find("WIDTH") && front.messages.front().text.contains(message) &&
+            session->get<Probe>(tu).empty() && !session->get<pl::Tu>({tu}).object,
+            "a failed computed extent reports the macro use and invalidates the shape and native object");
+    }
+  }
   edit(warm, "0");
   const auto& bad = warm.get<pl::TuFront>(tu);
   check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset == root.find("WIDTH") &&
         bad.shapes.classes.empty() && warm.get<Probe>(tu).empty() && !warm.get<pl::Tu>({tu}).object,
         "a zero bound diagnoses the macro use and withdraws the old shape and native object");
-  edit(warm, "2");
+  edit(warm, "2 + 1 - 1");
   setup(cold);
   edit(cold, "2");
   check(original && inspect(warm, 2) == original && inspect(cold, 2) == original,
@@ -6627,6 +6647,8 @@ int main() {
       tagless_union_layout(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
+      record_extent_edits(*target, mode, false);
+      record_extent_edits(*target, mode, true);
       inline_record_members(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
@@ -6676,8 +6698,6 @@ int main() {
     pointer_alias_members(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
       nested_tag_mismatch(*target, mode);
-    record_extent_edits(*target, false);
-    record_extent_edits(*target, true);
   }
   auto synthetic = ast::x86_64_linux;
   synthetic.pointer_size = 4;

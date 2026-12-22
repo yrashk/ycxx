@@ -23,7 +23,8 @@ What is true of the code today. Work in progress and its owners are tracked in
 - Standalone anonymous C enums admit literal values and implicit successors
   that fit in `int` (#3582). Using the enumerators in expressions is separate.
 - A file-scope C typedef for an unnamed structure can include fixed arrays
-  of builtin scalars with a single positive integer literal bound (#3507).
+  of builtin scalars (#3507). Member array bounds can use integer
+  arithmetic and `sizeof` on builtin integer types (#3770).
   Tagless union typedefs share the native layout rules and place each
   ordinary member at offset zero (#3639).
   Both kinds of tagless typedef can define a tagless structure or union

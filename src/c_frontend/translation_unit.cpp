@@ -585,11 +585,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     return complete_static_array(in, target, type, elements);
   };
-  const auto fixed_array = [&](ast::QualType element, u32& next, bool alias, bool rows = false, u32 rank = 0)
+  enum class ArraySite { object, alias, member };
+  const auto fixed_array = [&](ast::QualType element, u32& next, ArraySite site, bool rows = false, u32 rank = 0)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
     // binding. Check the original signed value before forming the
     // shared size_t extent. Only objects incur a storage charge.
+    const bool alias = site == ArraySite::alias;
+    const bool member = site == ArraySite::member;
+    const auto unsupported = alias ? unsupported_array_typedef_bound
+                                   : member ? unsupported_member_array_bound : unsupported_object_array_bound;
     std::vector<ast::ConstId> extents;
     ast::u64 elements = 1;
     // N3096 §§6.7.6.2, 6.7.8. A typedef can supply the complete inner row.
@@ -599,21 +604,26 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (rank + extents.size() >= max_fixed_array_rank)
         return failure(next, alias ? unsupported_typedef_declarator : unsupported_declarator);
       const u32 open = next++;
-      if (kind(next) == r_square) return failure(open, alias ? expected_array_typedef_bound : unsupported_object_array_bound);
+      if (kind(next) == r_square) {
+        if (member) return failure(open, unsupported_flexible_member);
+        return failure(open, alias ? expected_array_typedef_bound : unsupported_object_array_bound);
+      }
       const u32 start = next;
-      if (!scan_array_bound(tokens, next))
+      if (!scan_array_bound(tokens, next)) {
+        if (member) return failure(next, expected_member_array_close);
         return failure(next, alias ? expected_array_typedef_close_bracket : unsupported_object_array_bound);
+      }
       // Limit draft nodes as for static assertions. The nesting limit
       // alone does not bound a wide, balanced expression.
-      if (next - start > ast::max_node_index / 8)
-        return failure(start, alias ? unsupported_array_typedef_bound : unsupported_object_array_bound);
-      const auto bound = evaluate_scalar(std::nullopt, start, next, file_scope);
+      if (next - start > ast::max_node_index / 8) return failure(start, unsupported);
+      auto bound = evaluate_scalar(std::nullopt, start, next, file_scope);
       if (!bound) {
         const auto at = bound.error().token;
-        if (!alias) return failure(at, unsupported_object_array_bound);
-        if (kind(at) == identifier && !prior_ordinary(name_at(at)))
+        if (member && !bound.error().detail.empty())
+          return failure(at, MemberArrayBoundEvaluationError{std::move(bound.error().detail)});
+        if (alias && kind(at) == identifier && !prior_ordinary(name_at(at)))
           return failure(at, undeclared_array_typedef_bound_name);
-        return failure(at, unsupported_array_typedef_bound);
+        return failure(at, unsupported);
       }
       if (!layout) return failure(open, alias ? unsupported_array_typedef_element : unsupported_declarator);
       const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size * elements);
@@ -815,14 +825,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto name = name_at(token);
       if (kind(pos) == l_square) {
         if (placement) return failure(pos, unsupported_member_declarator);
-        // N3096 §§6.7.2.1, 6.7.6.2. Admit one literal extent here.
-        // Use the same ICE, target limits and canonical type as file objects.
-        if (kind(pos + 1) == r_square) return failure(pos, unsupported_flexible_member);
-        if (kind(pos + 1) != int_lit) return failure(pos + 1, unsupported_member_array_bound);
-        const auto close = kind(pos + 2);
-        if (close == semi || close == r_brace || close == eof) return failure(pos + 2, expected_member_array_close);
-        if (close != r_square) return failure(pos + 2, unsupported_member_array_bound);
-        const auto array = fixed_array(member_type, pos, false);
+        // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
+        // members. Evaluate the bound as a file-scope ICE before layout.
+        const auto array = fixed_array(member_type, pos, ArraySite::member);
         if (!array) return std::unexpected(array.error());
         member_type = *array;
         if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
@@ -1452,7 +1457,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto element = in.canonical(outer);
         if (!admitted_integer_object(in, element)) return failure(pos + 1, unsupported);
         auto suffix = pos + 1;
-        const auto row = fixed_array(element, suffix, is_typedef, true);
+        const auto row = fixed_array(element, suffix, is_typedef ? ArraySite::alias : ArraySite::object, true);
         if (!row) return std::unexpected(row.error());
         if (!declarator_end(suffix) && (is_typedef || kind(suffix) != equal)) return failure(suffix, unsupported);
         declared = bind_row_pointer(in, declared, *row);
@@ -1492,7 +1497,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             return failure(name_token, unsupported_typedef_declarator);
           if (!admitted_integer_value(in, ast::without_cv(element)) && !admitted_array_element(in, element))
             return failure(pos, unsupported_array_typedef_element);
-          const auto fixed = fixed_array(alias_type, pos, true, admitted_integer_object(in, element));
+          const auto fixed = fixed_array(alias_type, pos, ArraySite::alias, admitted_integer_object(in, element));
           if (!fixed) return std::unexpected(fixed.error());
           alias_type = *fixed;
         }
@@ -1595,7 +1600,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (types.is_array(inner)) character_array = false;
           if (kind(pos) == l_square) {
             if (!integer_array) return failure(pos, unsupported_declarator);
-            const auto row = fixed_array(inner, pos, false, true, 1);
+            const auto row = fixed_array(inner, pos, ArraySite::object, true, 1);
             if (!row) return std::unexpected(row.error());
             inner = *row;
             character_array = false;
@@ -1609,7 +1614,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } else {
           const auto start = suffix ? pos + 1 : name_token;
           if (suffix) {
-            const auto fixed = fixed_array(in.canonical(object_type), pos, false, integer_array);
+            const auto fixed = fixed_array(in.canonical(object_type), pos, ArraySite::object, integer_array);
             if (!fixed) return std::unexpected(fixed.error());
             object_type = *fixed;
           }
@@ -1713,6 +1718,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 
 std::string describe(const TranslationUnitFailure& failure) {
   constexpr auto excess_elements = "excess elements in C array initializer";
+  if (const auto* bound = std::get_if<MemberArrayBoundEvaluationError>(&failure))
+    return "C array member bound is not an integer constant expression: " + bound->detail;
   if (const auto* initializer = std::get_if<ObjectInitializerError>(&failure)) {
     if (initializer->address) return "C address initializer: " + initializer->detail;
     return "C file-scope initializer is not an integer constant expression: " + initializer->detail;
@@ -1741,7 +1748,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_record_member: return "expected a supported C record member type";
       case incomplete_record_member: return "C record member has incomplete type";
       case record_nesting_too_deep: return "C structure nesting by value exceeds 64 levels";
-      case unsupported_member_array_bound: return "C array member bound currently requires one integer literal";
+      case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
       case unsupported_flexible_member: return "flexible C array members are not yet supported";
       case unsupported_member_array_rank: return "multidimensional C array members are not yet supported";
       case expected_member_array_close: return "expected ']' after C array member bound";
