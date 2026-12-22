@@ -8577,9 +8577,19 @@ void record_array_bounds() {
         return field.entity;
       };
       constexpr auto constants = "enum { Dictionary = 32768, Match = 258 }; ";
-      const auto computed = inspect("Dictionary + Match - 1", 33025, constants);
-      check(computed && computed == inspect("33025", 33025, constants),
-            "a bound using two prior enumerators matches the literal member identity, type and padded layout");
+      if (target == &ast::wasm32_unknown) {
+        const auto source = pp::preprocess(session, constants, file);
+        const auto result = analyze(source.region);
+        const auto* issue = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+        check(source.diags.empty() && issue && *issue == c23::TranslationUnitProblem::unsupported_enum_target &&
+              source.region.site(result.error().at.offset).offset == 0,
+              "the WebAssembly guard still diagnoses the enum declaration");
+        check(inspect("33025", 33025).has_value(), "literal control remains available on WebAssembly");
+      } else {
+        const auto computed = inspect("Dictionary + Match - 1", 33025, constants);
+        check(computed && computed == inspect("33025", 33025, constants),
+              "a bound using two prior enumerators matches the literal member identity, type and padded layout");
+      }
       const auto literal = inspect("16UL", 16);
       for (const auto bound : {"5 * sizeof(int) - (1 << 2)", "1 ? 16 : 7 / 0", "2 * sizeof(int[2])"})
         check(literal && inspect(bound, 16) == literal, bound);
