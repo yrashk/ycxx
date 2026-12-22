@@ -6607,8 +6607,10 @@ void tag_type_identity(const ast::Target& target, ast::Compatibility mode) {
       "struct Reading { int value; };\n"
       "struct Other { int value; };\n"
       "enum State : unsigned short;\n"
-      "enum Spare : unsigned short;\n"
-      "enum { Reading = -1, Found };\n"
+      "enum Spare : unsigned short;\n" +
+      // Anonymous enum layout is native-only (#3582). Keep the third
+      // enum and same-spelled ordinary name on the WebAssembly models.
+      (target.is_wasm() ? "enum Status : int; typedef int Reading;\n" : "enum { Reading = -1, Found };\n") +
       "typedef struct {\n"
       "  struct { struct Reading first; struct Other second; } payload;\n"
       "} Envelope;\n";
