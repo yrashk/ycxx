@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1466 C23 cases under `tests/own/c23`
-(13 preprocessing, 96 acceptance, 702 rejection and 655 execution) and 221
+The [standalone runner][#3502] discovers 1477 C23 cases under `tests/own/c23`
+(13 preprocessing, 102 acceptance, 707 rejection and 655 execution) and 223
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1476 distinct fixtures to 105 clause entries. These include
-1465 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
+The inventory maps 1487 distinct fixtures to 105 clause entries. These include
+1476 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
 and two other multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
@@ -140,6 +140,10 @@ The [pointer field fixtures](../tests/own/c23/record-pointers) distinguish
 a complete pointer to `void` from an incomplete `void` member. They check
 qualifiers on both sides of the star (N3096 §§6.2.5, 6.7.2.1, 6.7.3 and
 6.7.6.1). The C++ controls cover the same distinction.
+
+The [pointer arrays](../tests/own/c23/pointer-fields) check self pointers,
+implicit and explicit tag declarations, cv-qualified elements, compatible
+completions and invalid bounds (N3096 §§6.2.1, 6.7.2.3 and 6.7.6.1–2).
 
 The [fixed array field fixtures](../tests/own/c23/record-fields) check a
 one-element array, several arrays of different scalar types in one

@@ -674,6 +674,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
       std::optional<ast::Placed> placement;
+      std::optional<ImplicitTag> introduced_tag;
       ast::QualType member_type;
       if (kind(pos) == kw_struct) {
         // N3096 §§6.7.2.1/3, 6.7.2.3. By-value fields need a complete
@@ -683,25 +684,32 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (*type) return failure(keyword_at, BuiltinSpecifierError{keyword_at, BuiltinSpecifierProblem::incompatible});
         if (kind(pos) != identifier || kind(pos + 1) == l_brace)
           return failure(keyword_at, unsupported_record_member);
-        const auto tag = name_at(pos++);
+        const auto tag_token = pos++;
         while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
           specs.add(kind(pos), pos);
           ++pos;
         }
-        if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
-        const auto prior = file_tags.find(tag);
-        if (prior == file_tags.end())
-          return failure(keyword_at, incomplete_record_member);
-        if (!prior->second.definition)
-          return failure(keyword_at, incomplete_record_member, ast::Loc{source_item, prior->second.first});
-        const auto& complete = *prior->second.definition;
-        member_type = in.qualified(result.records[complete.index].type, specs.qualifiers());
-        // A fresh layout query can recurse through every by-value edge,
-        // even for a chain of one-byte records. Bound the longest path.
-        constexpr u32 max_record_depth = 64;
-        if (complete.depth >= max_record_depth) return failure(keyword_at, record_nesting_too_deep);
-        depth = std::max(depth, complete.depth + 1);
-        placement = complete.placement;
+        if (kind(pos) == star) {
+          // N3096 §§6.2.1, 6.7.2.3. Only the pointer must be complete.
+          // A previously unseen tag enters file scope at this specifier.
+          const auto& pointee = bind_tag(tag_token);
+          if (pointee.first == tag_token) introduced_tag = ImplicitTag{pointee.entity, tag_token};
+          member_type = in.qualified(types.class_type(pointee.entity), specs.qualifiers());
+        } else {
+          if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+          const auto prior = file_tags.find(name_at(tag_token));
+          if (prior == file_tags.end()) return failure(keyword_at, incomplete_record_member);
+          if (!prior->second.definition)
+            return failure(keyword_at, incomplete_record_member, ast::Loc{source_item, prior->second.first});
+          const auto& complete = *prior->second.definition;
+          member_type = in.qualified(result.records[complete.index].type, specs.qualifiers());
+          // A fresh layout query can recurse through every by-value edge,
+          // even for a chain of one-byte records. Bound the longest path.
+          constexpr u32 max_record_depth = 64;
+          if (complete.depth >= max_record_depth) return failure(keyword_at, record_nesting_too_deep);
+          depth = std::max(depth, complete.depth + 1);
+          placement = complete.placement;
+        }
       } else {
         if (!*type || !ast::builtin_of(in, **type)) return failure(start, unsupported_record_member);
         member_type = **type;
@@ -715,7 +723,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto token = pos++;
       const auto name = name_at(token);
       if (kind(pos) == l_square) {
-        if (placement || types.is_pointer(member_type)) return failure(pos, unsupported_member_declarator);
+        if (placement) return failure(pos, unsupported_member_declarator);
         // N3096 §§6.7.2.1, 6.7.6.2. Admit one literal extent here.
         // Use the same ICE, target limits and canonical type as file objects.
         if (kind(pos + 1) == r_square) return failure(pos, unsupported_flexible_member);
@@ -733,7 +741,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
       const auto [prior, fresh] = names.emplace(name, token);
       if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, prior->second});
-      members.push_back({name, member_type, ast::EntityId::none, token});
+      members.push_back({name, member_type, ast::EntityId::none, token, introduced_tag});
       placements.push_back(*placement);
       ++pos;
     }

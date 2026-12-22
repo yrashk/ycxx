@@ -161,11 +161,17 @@ struct FileScopeArrayAlias {
   ast::u32 first_token;
 };
 
+struct ImplicitTag {
+  ast::EntityId entity;
+  ast::u32 token;
+};
+
 struct RecordMember {
   ast::NameId name;
   ast::QualType type;
   ast::EntityId entity;
   ast::u32 name_token;
+  std::optional<ImplicitTag> introduced_tag;
 };
 
 struct FileScopeRecord {

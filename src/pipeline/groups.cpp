@@ -675,6 +675,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
         continue;
       }
       for (const auto& member : record->members) {
+        if (const auto& tag = member.introduced_tag; tag && !declare_at(tag->entity, tag->token)) return false;
         if (!declare_at(member.entity, member.name_token)) return false;
         shape.fields.push_back(member.type);
         shape.field_names.push_back(member.name);
