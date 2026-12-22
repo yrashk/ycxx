@@ -53,12 +53,12 @@ ast::u32 pointer_depth(const ast::Interners& in, ast::QualType type) {
 
 bool pointer_declarator(ast::Interners& in, ast::QualType& type,
                         std::span<const lex::Tok> tokens, ast::u32& pos,
-                        RowPointers rows) {
+                        RowPointers rows, ast::u32 depth_limit) {
   if (pos >= tokens.size() || tokens[pos].kind != Tk::star) return true;
   if (rows == RowPointers::reject && ast::is_array(in, type)) return false;
   auto depth = pointer_depth(in, type);
   do {
-    if (depth >= max_pointer_depth) return false;
+    if (depth >= std::min(depth_limit, max_pointer_depth)) return false;
     ++depth;
     ++pos;
     // N3096 §6.7.6.1/1–2, N3220 §6.7.7.2/1–2. Preserve the written

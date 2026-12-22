@@ -10095,6 +10095,37 @@ int main() {
           "only left inherits the nothrow promise across inline and plain declarations");
   }
 
+  // #3551, N3096 §§6.2.1, 6.7.2.3 and 6.7.6.3. Adapt ea13be6c5.
+  const auto direct_tag_input = pp::preprocess(session,
+      "#define SENSOR struct Sensor\n"
+      "struct Sensor; typedef const struct Sensor *Handle;\n"
+      "int observe(Handle);\n"
+      "int observe(SENSOR const *volatile sample);\n"
+      "struct Sensor { int level; };\n"
+      "int observe(const struct Sensor *);\n"
+      "int separate(int Sensor, struct Sensor *value);\n",
+      "/c23-unit/known-prototype-tag.c");
+  const auto direct_tag = analyze(direct_tag_input.region, owner);
+  check(direct_tag_input.diags.empty() && direct_tag && direct_tag->size() == 4,
+        "reuse a visible tag in macro-expanded and raw pointer parameters before and after completion");
+  if (direct_tag && direct_tag->size() == 4) {
+    const auto& alias = (*direct_tag)[0];
+    const auto& before = (*direct_tag)[1];
+    const auto& after = (*direct_tag)[2];
+    check(alias.declaration.type == before.declaration.type && alias.declaration.type == after.declaration.type &&
+          alias.group.identity == before.group.identity && alias.group.identity == after.group.identity,
+          "the alias and direct parameter declarations reconcile to one C type and function entity");
+    const auto object_params = in.seqs.elements(before.declaration.params);
+    const auto raw_params = in.seqs.elements(after.declaration.params);
+    const auto& region = direct_tag_input.region;
+    check(object_params.size() == 1 && raw_params.size() == 1 &&
+          in.names.spelling(object_params[0].name) == "sample" &&
+          object_params[0].type == ast::with_cv(raw_params[0].type, ast::Cv::volatile_) &&
+          region.locs[before.begin + 4].expansion != 0 &&
+          region.spelling(region.tokens[before.begin + 4]) == "Sensor",
+          "macro tag originates in the expansion and written pointer volatility stays on the parameter object");
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem,
                                                     std::optional<ast::u32> primary_token = std::nullopt) {
@@ -10285,6 +10316,38 @@ int main() {
                                       "typedef int (*Method)(int); typedef long (*Method)(int);"}) {
     reject.operator()<c23::TranslationUnitProblem>(text, "Method", text.find("Method"), [](auto error) {
       return error == c23::TranslationUnitProblem::conflicting_typedef_type;
+    });
+  }
+  reject.operator()<c23::PrototypeError>(
+      "int f(struct Late *value); struct Late { int value; };", "Late", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unknown_parameter_struct_tag;
+      });
+  reject.operator()<c23::PrototypeError>("struct Known; int f(struct Known value);", "value", 7, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
+  });
+  reject.operator()<c23::PrototypeError>("struct Known; int f(struct Known **value);", "*", 7, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
+  });
+  for (const auto& [text, token] : std::array{
+           std::pair{"struct Known; int f(struct Known *v[2]);", "["},
+           std::pair{"struct Known; int f(struct Known (*v));", "("}}) {
+    reject.operator()<c23::PrototypeError>(text, token, 7, [](auto error) {
+      return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
+    });
+  }
+  reject.operator()<c23::PrototypeError>(
+      "struct Known; int f(struct Known *v, int a[sizeof((*v)+1)]);", "sizeof", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_array_bound;
+      });
+  reject.operator()<c23::FunctionDeclarationError>(
+      "struct Known; int f(struct Known *v) { return 1; }", "f", {}, [](auto error) {
+        return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
+      });
+  for (const std::string_view text : {
+           "struct A; struct B; int use(struct A *); int use(struct B *);",
+           "struct A; int use(struct A *); int use(const struct A *);"}) {
+    reject.operator()<c23::FunctionDeclarationError>(text, "use", text.find("use"), [](auto error) {
+      return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
     });
   }
   // #3544. Neither an extra pointer nor parameter array adjustment

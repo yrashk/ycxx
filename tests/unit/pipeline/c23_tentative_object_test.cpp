@@ -2641,6 +2641,75 @@ void pointer_alias_members(const ast::Target& target) {
         warm.get<pl::Tu>({tu}).object == object, "repair restores the original aliases, layout and native object");
 }
 
+// #3551, N3096 §§6.2.1, 6.7.2.3 and 6.7.6.3. Only the included
+// header changes. A later completion cannot make the tag visible earlier.
+void direct_tag_parameter_edits(const ast::Target& target, ast::Compatibility mode) {
+  const auto install = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/frames/use.c", "#include \"api.h\"\n", "use.o", {}, config);
+  };
+  const auto edit = [](pl::Session& session, std::string header) {
+    session.db().set<pp::FileContent>(pp::path_id("/frames/api.h"), std::move(header));
+  };
+  struct Snapshot {
+    ast::Fp128 tag, function, type;
+    ycxx::obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto snapshot = [&](pl::Session& session, ast::Cv cv, bool complete) -> std::optional<Snapshot> {
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (sema.has_errors() || sema.declared.empty() || sema.unit.entities.size() != 1 ||
+        !native.object || !native.object->symbols.empty() || !native.errors.empty()) return std::nullopt;
+    auto& in = session.interners();
+    const auto tag = sema.declared.front().first;
+    if (complete) {
+      if (sema.shapes.classes.size() != 1 || sema.shapes.classes.front().entity != tag) return std::nullopt;
+    } else if (!sema.shapes.classes.empty()) return std::nullopt;
+    const auto& fn = sema.unit.entities.front();
+    const auto param = ast::pointer_to(in, ast::with_cv(in.intern_type(ast::TClass{tag}), cv));
+    const auto type = ast::function_type(in, ast::builtin(in, ast::Builtin::long_), std::array{param},
+                                         {.linkage = ast::LangLinkage::c});
+    if (in.canonical(fn.type) != type) return std::nullopt;
+    return Snapshot{in.entities.fp(tag), in.entities.fp(fn.id), in.types.fp(type), *native.object};
+  };
+  const std::string forward = "struct Frame;\n";
+  const std::string body = "struct Frame { int ticks; };\n";
+  const std::string use = "extern long tick(struct Frame *volatile value) __attribute__((__nothrow__));\n";
+  pl::Session warm;
+  install(warm);
+  edit(warm, forward + use);
+  const auto first = snapshot(warm, ast::Cv::none, false);
+  check(first.has_value(), "a visible forward suffices for a direct pointer parameter and emits no symbols");
+  for (const auto& text : {forward + use + body, body + use}) {
+    pl::Session cold;
+    install(cold);
+    edit(cold, text);
+    edit(warm, text);
+    check(first && snapshot(warm, ast::Cv::none, true) == first && snapshot(cold, ast::Cv::none, true) == first,
+          "completion on either side of the prototype preserves tag, C signature, external entity and object");
+  }
+  pl::Session missing;
+  install(missing);
+  for (auto* session : {&warm, &missing}) {
+    edit(*session, use + body);
+    const auto& front = session->get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().where.ends_with(std::format("api.h:1:{}", use.find("Frame") + 1)) &&
+          front.messages.front().text == "C struct pointer parameter needs a prior visible tag declaration" &&
+          !session->get<pl::Tu>({tu}).object, "a trailing definition cannot repair missing prototype scope lookup");
+  }
+  edit(warm, forward + "extern long tick(const struct Frame *);\n");
+  const auto qualified = snapshot(warm, ast::Cv::const_, false);
+  check(first && qualified && first->tag == qualified->tag && first->type != qualified->type,
+        "changing pointee qualification changes the function type and retains the tag");
+  edit(warm, forward + use);
+  check(first && snapshot(warm, ast::Cv::none, false) == first, "restoring the header recovers the original result");
+}
+
 // #3546, N3096 §6.7.6.3. Editing only the GNU promise in the header
 // must not change the external C entity, its type or the declaration-only object.
 void nothrow_header_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -5888,6 +5957,7 @@ int main() {
       first_block_extern(*target, mode);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
+      direct_tag_parameter_edits(*target, mode);
       nothrow_header_edits(*target, mode);
       declaration_only_pointer_arrays(*target, mode);
       omitted_tentative_array(*target, mode);
