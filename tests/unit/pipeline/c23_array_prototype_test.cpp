@@ -125,10 +125,40 @@ void prototype_lists() {
   check(combined && image(warm) == combined, "restoring the prototype list restores the linked executable");
 }
 
+// #3509. The rendered trace is bounded independently of the full
+// navigation table. A long function name repeats once per array formal.
+void prototype_trace_limits() {
+  pl::Session session;
+  std::string many = "int " + std::string(1024, 'f') + "(int count";
+  for (unsigned i = 0; i < 80; ++i) many += std::format(", int a{}[count]", i);
+  many += ");\n";
+  inputs(session, many);
+  const auto rendered = trace_value(session, c);
+  check(!session.get<pl::TuFront>(c).has_errors() && rendered.size() <= 65536 &&
+        rendered.contains("C prototype trace truncated"),
+        "repeated function names cannot amplify prototype trace output past 64 KiB");
+  const auto final_bound = definition(session, c, header_path, many.rfind("count"));
+  check(final_bound && final_bound->path == header_path && final_bound->offset == many.find("count"),
+        "navigation reaches the last bound even when its trace line is omitted");
+
+  // N3096 §5.1.1.2 phase 2. The physical identifier extends past
+  // its logical spelling length, stopping just before the bracket.
+  for (const auto splice : {"\\\n", "\\\r\n"}) {
+    const std::string text = std::string("int inspect(int count, const int values[co") + splice + "unt]);\n";
+    session.db().set<pp::FileContent>(pp::path_id(header_path), text);
+    const auto end = text.find(']');
+    const auto last = definition(session, c, header_path, end - 1);
+    check(!session.get<pl::TuFront>(c).has_errors() && last && last->path == header_path &&
+          last->offset == text.find("count") && !definition(session, c, header_path, end),
+          "a spliced bound navigates on the final letter and excludes the following bracket");
+  }
+}
+
 }  // namespace
 
 int main() {
   prototype_lists();
+  prototype_trace_limits();
   const std::string named = "int inspect(int count, const int values[count]);\n";
   const std::string star = "int inspect(int count, const int values[*]);\n";
   const std::string omitted = "int inspect(int count, const int values[]);\n";

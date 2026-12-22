@@ -58,6 +58,10 @@ invocation from the spelling location when they differ. For an open
 header, supply a C compilation command for that header, for example
 a compilation database entry with `-x c` (#3509).
 
+Prototype detail is limited to 64 KiB per translation unit. A truncation
+notice replaces the first entry that does not fit and all remaining
+entries. Go-to-definition retains the complete set of bindings.
+
 ## Source spans
 
 A cell that corresponds to source says where it is (#638). Its kind's `trace_span` hook

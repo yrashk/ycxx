@@ -4204,22 +4204,38 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     // Both expansion and spelling paths can contain control characters.
     return diagnostics::display_diagnostic_text(where);
   };
-  for (const auto& array : out.prototype_arrays) {
-    auto& text = out.source_declaration_trace;
+  // A long name or macro spelling can recur in thousands of parameters.
+  // Limit only the presentation, keeping every source binding for the editor.
+  constexpr std::size_t prototype_limit = 64 * 1024;
+  constexpr std::string_view truncated = "C prototype trace truncated\n";
+  auto& detail = out.source_declaration_trace;
+  const auto append = [&](std::string_view piece) {
+    if (piece.size() > prototype_limit - truncated.size() - detail.size()) return false;
+    detail += piece;
+    return true;
+  };
+  const auto render_array = [&](const PrototypeArraySite& array) {
     const auto name = universe().in->names.spelling(array.function);
-    text += std::format("C prototype {} ", diagnostics::display_diagnostic_text(name));
+    if (!append("C prototype ") || !append(diagnostics::display_diagnostic_text(name)) || !append(" ")) return false;
     for (auto i = array.open; i <= array.close; ++i) {
       const auto token = region.tokens[i];
       if (i > array.open + 1 && i < array.close &&
-          (i <= array.bound_token || token.has(lex::tok_flag::whitespace))) text += ' ';
-      text += diagnostics::display_diagnostic_text(region.spelling(token));
+          (i <= array.bound_token || token.has(lex::tok_flag::whitespace)) && !append(" ")) return false;
+      if (!append(diagnostics::display_diagnostic_text(region.spelling(token)))) return false;
     }
-    text += std::format(" at {} through {}\n", token_site(array.open), token_site(array.close));
-    if (array.bound_token == array.close) continue;
-    text += std::format("  bound at {}", token_site(array.bound_token));
-    if (array.earlier_parameter)
-      text += std::format(" refers to parameter at {}", token_site(*array.earlier_parameter));
-    text += '\n';
+    if (!append(std::format(" at {} through {}\n", token_site(array.open), token_site(array.close)))) return false;
+    if (array.bound_token == array.close) return true;
+    if (!append(std::format("  bound at {}", token_site(array.bound_token)))) return false;
+    if (array.earlier_parameter &&
+        !append(std::format(" refers to parameter at {}", token_site(*array.earlier_parameter)))) return false;
+    return append("\n");
+  };
+  for (const auto& array : out.prototype_arrays) {
+    const auto start = detail.size();
+    if (render_array(array)) continue;
+    detail.resize(start);
+    detail += truncated;
+    break;
   }
   const auto& nodes = universe().in->ast;
   for (const auto& [token, node] : sema.static_assertions) {
@@ -4289,7 +4305,7 @@ engine::query_task<std::optional<FileOffset>> DefinitionAt::run(engine::Ctx& cx,
     if (loc.file != *f) continue;
     if (region.locs[bound].expansion != 0) {
       if (loc.offset != k.offset) continue;
-    } else if (tok != bound || k.offset >= loc.offset + region.spelling(region.tokens[bound]).size()) {
+    } else if (tok != bound || !SourceLocations(cx, source, file, region, items).contains(loc, k.offset)) {
       continue;
     }
     if (parameter && parameter != array.earlier_parameter) co_return std::nullopt;
