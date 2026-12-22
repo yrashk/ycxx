@@ -17,6 +17,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   parameter bounds and internal inline definitions. Fixed rows support
   inferred outer bounds, chained designators and string initializers.
   C and C++ share array parameter adjustment and array rank calculation.
+  The C prototype trace retains the written array suffix. A named
+  bound links to the earlier parameter in the same prototype (#3509).
 - C function pointer typedefs use the direct prototype rules for array
   adjustment and parameter scope. A declaration can use such a callback
   parameter (#3590) or spell out a grouped function pointer in the

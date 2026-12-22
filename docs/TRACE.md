@@ -44,6 +44,20 @@ for no cell.
 
 A `stopped` query was cancelled before it could publish. It carries no value or retained bytes.
 
+## C prototype bounds
+
+In JSON and the interactive browser, open the `TuFront` value for
+`int sum(int n, int a[n]);`. The trace shows the written suffix
+and the declaration of `n` in this prototype. The forms `[]` and
+`[*]` have bracket locations but no bound declaration. The adjusted
+type in all three signatures is `int *`.
+
+Go-to-definition on the bound follows that parameter. A macro can
+supply the brackets and bound together. The trace distinguishes the
+invocation from the spelling location when they differ. For an open
+header, supply a C compilation command for that header, for example
+a compilation database entry with `-x c` (#3509).
+
 ## Source spans
 
 A cell that corresponds to source says where it is (#638). Its kind's `trace_span` hook

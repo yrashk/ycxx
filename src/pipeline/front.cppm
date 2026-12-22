@@ -83,6 +83,15 @@ struct ModuleArtifactDependency {
   Fp128 declaration_fingerprint;
 };
 
+// The outer array suffix is lost in parameter adjustment (N3096
+// §6.7.6.3/6). Keep its TU token indices outside the canonical signature.
+struct PrototypeArraySite {
+  ast::NameId function;
+  std::uint32_t open, close;
+  std::uint32_t bound_token;  // after qualifiers, at ] for an omitted bound
+  std::optional<std::uint32_t> earlier_parameter;
+};
+
 // The analysis of a unit (#947, slice 0): what `TuFront` was, less placing messages in files.
 struct SemaResult {
   std::vector<SemaMessage> messages;  // in order of position in the unit
@@ -91,6 +100,7 @@ struct SemaResult {
   Shapes shapes;                      // its classes and enumerations, for `layout` (#115)
   std::vector<std::pair<EntityId, ast::Loc>> declared;
   std::vector<BodyAt> bodies;
+  std::vector<PrototypeArraySite> prototype_arrays;
   // Checked C declarations without a native entity, indexed by TU token.
   std::vector<std::pair<std::uint32_t, ast::NodeId>> static_assertions;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
@@ -114,6 +124,7 @@ struct FrontResult {
   // declarator, else its item's start), in item order, and the analysed function bodies.
   std::vector<std::pair<EntityId, ast::Loc>> declared;
   std::vector<BodyAt> bodies;
+  std::vector<PrototypeArraySite> prototype_arrays;
   std::string source_declaration_trace;
   bool has_errors() const {
     return std::ranges::any_of(messages, [](const Message& m) { return m.error; });
@@ -187,7 +198,8 @@ struct TuFront {
 // Go-to-definition (#170, ast.md §8.5): the entity named at a byte offset of a file of a unit (the
 // main file or a header it includes), and the place it is first declared in the unit, as a file
 // (absolute) and a byte offset. Names in function bodies so far: a name that resolved to an entity
-// (`DeclRef`), a member (`Member`) or a called function (`Call`).
+// (`DeclRef`), a member (`Member`) or a called function (`Call`). A named C prototype
+// array bound resolves directly to its earlier parameter in the same declarator.
 struct DefinitionKey {
   TuId tu;
   pp::PathId file;
@@ -4181,6 +4193,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   out.shapes = sema.shapes;
   out.declared = sema.declared;
   out.bodies = sema.bodies;
+  out.prototype_arrays = sema.prototype_arrays;
   const auto token_site = [&](std::uint32_t index) {
     const auto loc = region.locs[index];
     auto where = locations.at(region.site(index));
@@ -4191,6 +4204,23 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     // Both expansion and spelling paths can contain control characters.
     return diagnostics::display_diagnostic_text(where);
   };
+  for (const auto& array : out.prototype_arrays) {
+    auto& text = out.source_declaration_trace;
+    const auto name = universe().in->names.spelling(array.function);
+    text += std::format("C prototype {} ", diagnostics::display_diagnostic_text(name));
+    for (auto i = array.open; i <= array.close; ++i) {
+      const auto token = region.tokens[i];
+      if (i > array.open + 1 && i < array.close &&
+          (i <= array.bound_token || token.has(lex::tok_flag::whitespace))) text += ' ';
+      text += diagnostics::display_diagnostic_text(region.spelling(token));
+    }
+    text += std::format(" at {} through {}\n", token_site(array.open), token_site(array.close));
+    if (array.bound_token == array.close) continue;
+    text += std::format("  bound at {}", token_site(array.bound_token));
+    if (array.earlier_parameter)
+      text += std::format(" refers to parameter at {}", token_site(*array.earlier_parameter));
+    text += '\n';
+  }
   const auto& nodes = universe().in->ast;
   for (const auto& [token, node] : sema.static_assertions) {
     const auto assertion = nodes.get<ast::StaticAssert>(node);
@@ -4247,6 +4277,28 @@ engine::query_task<std::optional<FileOffset>> DefinitionAt::run(engine::Ctx& cx,
     const pp::TokLoc l = region.site(t);
     if (l.file != *f || l.offset > k.offset) continue;
     if (!tok || region.site(*tok).offset < l.offset) tok = t;
+  }
+  // N3096 §6.2.1/4,7. Use the parser's binding, not a global
+  // name lookup. A macro can put several brackets and identifiers at
+  // the same physical site. Accept its start only for a unique target.
+  std::optional<std::uint32_t> parameter;
+  for (const auto& array : front.prototype_arrays) {
+    if (!array.earlier_parameter) continue;
+    const auto bound = array.bound_token;
+    const auto loc = region.site(bound);
+    if (loc.file != *f) continue;
+    if (region.locs[bound].expansion != 0) {
+      if (loc.offset != k.offset) continue;
+    } else if (tok != bound || k.offset >= loc.offset + region.spelling(region.tokens[bound]).size()) {
+      continue;
+    }
+    if (parameter && parameter != array.earlier_parameter) co_return std::nullopt;
+    parameter = array.earlier_parameter;
+  }
+  if (parameter) {
+    const auto loc = region.site(*parameter);
+    if (region.files[loc.file].starts_with('<')) co_return std::nullopt;
+    co_return FileOffset{absolute(region.files[loc.file]), loc.offset};
   }
   // A name: an identifier the cursor is on (a macro's tokens sit at its name, of another length).
   if (!tok || region.tokens[*tok].kind != lex::Tk::identifier) co_return std::nullopt;

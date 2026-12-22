@@ -5,18 +5,43 @@ import ycxx.lex;
 import ycxx.obj;
 import ycxx.pipeline;
 import ycxx.pp;
+import ycxx.trace;
 import ycxx.unit;
 
 namespace ast = ycxx::ast;
 namespace lex = ycxx::lex;
 namespace pl = ycxx::pipeline;
 namespace pp = ycxx::pp;
+namespace trace = ycxx::trace;
 using ycxx::unit::check;
 
 namespace {
 
 constexpr pl::TuId c{0}, cpp{1};
 constexpr auto header_path = "/c23-array-prototype/inspect.h";
+
+// #3509, N3096 §§6.2.1/4,7, 6.7.6.2/4–5 and 6.7.6.3/6.
+// Retain the placed trace and navigation controls from 43e454b52.
+std::string trace_value(pl::Session& session, pl::TuId tu) {
+  trace::Live capture;
+  session.get<pl::TuFront>(tu, &capture);
+  const auto events = capture.take();
+  const auto end = std::ranges::find_if(events, [](const trace::Event& event) {
+    return event.kind == "TuFront" && !event.running;
+  });
+  if (end == events.end()) return {};
+  const auto json = trace::json_line(*end);
+  for (const auto line : std::views::split(end->value, '\n')) {
+    const std::string_view detail(line);
+    if (detail.contains("C prototype inspect ["))
+      check(json.contains(detail), "interactive and JSON events contain the same placed array bound");
+  }
+  return end->value;
+}
+
+auto definition(pl::Session& session, pl::TuId tu, std::string_view path, std::size_t byte) {
+  return session.get<pl::DefinitionAt>({tu, pp::path_id(path), static_cast<std::uint32_t>(byte)});
+}
 
 void inputs(pl::Session& session, std::string header) {
   pp::Config config;
@@ -105,8 +130,9 @@ void prototype_lists() {
 int main() {
   prototype_lists();
   const std::string named = "int inspect(int count, const int values[count]);\n";
-  const std::string omitted = "int inspect(int count, const int values[]);\n";
   const std::string star = "int inspect(int count, const int values[*]);\n";
+  const std::string omitted = "int inspect(int count, const int values[]);\n";
+  const std::string macro = "#define BOUND count\nint inspect(int count, const int values[BOUND]);\n";
   pl::Session resident;
   inputs(resident, named);
   const auto adjusted = signature(resident, c);
@@ -116,18 +142,93 @@ int main() {
   const auto& object = resident.get<pl::Tu>({c}).object;
   check(before && object && object->symbols.size() == 1 && object->symbols.front().name_view() == "main",
         "prototype-only bounds emit no extra symbols and the ordinary body links");
+  const pl::Codegen::Key main_code{{c, resident.get<pl::TuUnit>(c).main}};
+  const auto code_runs = resident.db().runs<pl::Codegen>(main_code);
+  check(code_runs > 0, "the initial native build populates the main code generation cell");
+  const auto named_trace = trace_value(resident, c);
+  check(named_trace.contains("C prototype inspect [count] at /c23-array-prototype/inspect.h:1:40") &&
+        named_trace.contains("bound at /c23-array-prototype/inspect.h:1:41 refers to parameter at /c23-array-prototype/inspect.h:1:17") &&
+        !trace_value(resident, cpp).contains("C prototype"), "the named prototype bound and reference are placed in the included header");
+  const auto named_target = definition(resident, c, header_path, named.rfind("count") + 2);
+  check(named_target && named_target->path == header_path && named_target->offset == named.find("count"),
+        "the LSP definition query points into the earlier parameter in the same prototype");
+
+  constexpr pl::TuId other{2};
+  constexpr auto other_path = "/c23-array-prototype/other.c";
+  const std::string other_text = "int inspect(int    count, const int values[count]);\n";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &ast::x86_64_linux;
+  resident.set_source(other, other_path, other_text, "other.o", {}, config);
+  const auto other_target = definition(resident, other, other_path, other_text.rfind("count"));
+  check(other_target && other_target->path == other_path && other_target->offset == other_text.find("count"),
+        "the same function and parameter names in another TU retain independent locations");
+
+  const std::string repeated = named + "int inspect(int    count, const int values[const count]);\n";
+  resident.set_source(other, other_path, repeated, "other.o", {}, config);
+  const auto local = definition(resident, other, other_path, repeated.rfind("count"));
+  const auto earlier = definition(resident, other, other_path, named.rfind("count"));
+  check(local && local->path == other_path && local->offset == repeated.find("count", named.size()) &&
+        earlier && earlier->path == other_path && earlier->offset == named.find("count") &&
+        trace_value(resident, other).contains("C prototype inspect [const count]") &&
+        signature(resident, other) == adjusted,
+        "each compatible prototype has its own bound scope even after bracket qualification");
+  const std::string missing = named + "int inspect(int length, const int values[count]);\n";
+  resident.set_source(other, other_path, missing, "other.o", {}, config);
+  check(resident.get<pl::TuFront>(other).has_errors() && !definition(resident, other, other_path, missing.rfind("count")),
+        "a renamed formal cannot resolve a stale bound through the preceding declaration");
+  resident.set_source(other, other_path, repeated, "other.o", {}, config);
+  const auto repaired = definition(resident, other, other_path, repeated.rfind("count"));
+  check(repaired && local && repaired->offset == local->offset && repaired->path == other_path,
+        "repair resolves the current prototype's own formal again");
 
   resident.db().set<pp::FileContent>(pp::path_id(header_path), star);
   const auto after = image(resident);
   check(adjusted && signature(resident, c) == adjusted && before && after == before,
         "editing a named bound to star preserves the type and emits identical machine code");
+  const auto star_trace = trace_value(resident, c);
+  check(star_trace.contains("C prototype inspect [*]") && !star_trace.contains("refers to parameter") &&
+        !definition(resident, c, header_path, star.find('*')), "a star has a trace location and no name binding");
   pl::Session cold;
   inputs(cold, star);
-  check(after && image(cold) == after, "cold and resident output match after editing the array prototype");
+  check(after && image(cold) == after && trace_value(cold, c) == star_trace,
+        "cold and resident output and placed traces match after editing the array prototype");
 
   resident.db().set<pp::FileContent>(pp::path_id(header_path), omitted);
-  check(adjusted && signature(resident, c) == adjusted && before && image(resident) == before,
-        "an omitted bound also preserves the adjusted signature and executable");
+  const auto no_bound = trace_value(resident, c);
+  check(no_bound.contains("C prototype inspect []") && !no_bound.contains("bound at") &&
+        signature(resident, c) == adjusted && image(resident) == before,
+        "the omitted bound has its own trace spelling without changing the adjusted type or image");
+  resident.db().set<pp::FileContent>(pp::path_id(header_path), macro);
+  const auto macro_trace = trace_value(resident, c);
+  const auto macro_target = definition(resident, c, header_path, macro.rfind("BOUND"));
+  check(macro_trace.contains("C prototype inspect [count]") &&
+        macro_trace.contains("bound at /c23-array-prototype/inspect.h:2:41 (spelled at /c23-array-prototype/inspect.h:1:15)") &&
+        macro_target && macro_target->path == header_path && macro_target->offset == macro.rfind("int count") + 4 &&
+        signature(resident, c) == adjusted && image(resident) == before &&
+        resident.db().runs<pl::Codegen>(main_code) == code_runs,
+        "the macro's expansion and spelling are distinct and native code is reused across all spelling edits");
+  const auto sema_runs = resident.db().runs<pl::TuSema>(c);
+  const std::string moved_macro = '\n' + macro;
+  resident.db().set<pp::FileContent>(pp::path_id(header_path), moved_macro);
+  const auto moved = trace_value(resident, c);
+  const auto moved_target = definition(resident, c, header_path, moved_macro.rfind("BOUND"));
+  check(moved.contains("bound at /c23-array-prototype/inspect.h:3:41 (spelled at /c23-array-prototype/inspect.h:2:15)") &&
+        moved_target && macro_target && moved_target->offset == macro_target->offset + 1 &&
+        image(resident) == before && resident.db().runs<pl::TuSema>(c) == sema_runs,
+        "a location-only header edit refreshes trace and navigation without rerunning semantic analysis");
+
+  const std::string suffix = "#define LIMIT [count]\nint inspect(int count, const int values LIMIT);\n";
+  resident.db().set<pp::FileContent>(pp::path_id(header_path), suffix);
+  const auto target = definition(resident, c, header_path, suffix.rfind("LIMIT"));
+  pl::Session suffix_cold;
+  inputs(suffix_cold, suffix);
+  const auto placed = trace_value(resident, c);
+  check(target && target->path == header_path && target->offset == suffix.rfind("count") &&
+        placed.contains("C prototype inspect [count]") && trace_value(suffix_cold, c) == placed &&
+        image(resident) == before && image(suffix_cold) == before &&
+        resident.db().runs<pl::Codegen>(main_code) == code_runs && signature(resident, cpp) == adjusted,
+        "an unambiguous macro supplying both brackets navigates to its formal and matches a cold trace");
 
   resident.db().set<pp::FileContent>(pp::path_id(header_path), "int inspect(int count, int values[*]);\n");
   const auto& incompatible = resident.get<pl::TuFront>(c);
@@ -135,8 +236,8 @@ int main() {
         incompatible.messages.front().text == "incompatible declarations of C function" &&
         !image(resident), "a changed element qualifier conflicts with the compatible pointer redeclaration");
   resident.db().set<pp::FileContent>(pp::path_id(header_path), named);
-  check(before && image(resident) == before, "repair restores the original executable");
-
+  check(before && image(resident) == before && trace_value(resident, c) == named_trace,
+        "repair restores the original executable and trace attribution");
   // N3096 §6.7.6.3. Exercise adjustment on a definition through native
   // emission, with the existing pointer consumer and a local address argument.
   const auto define = [](pl::Session& session, std::string_view parameter) {
@@ -149,6 +250,7 @@ int main() {
   };
   define(resident, "*values");
   const auto pointer_image = image(resident);
+  const auto pointer_trace = trace_value(resident, c);
   define(resident, "values[]");
   const auto array_image = image(resident);
   check(pointer_image && array_image && adjusted && signature(resident, c) == adjusted,
@@ -156,6 +258,11 @@ int main() {
   pl::Session fresh;
   inputs(fresh, named);
   define(fresh, "values[]");
-  check(array_image && image(fresh) == array_image, "cold and edited array definitions emit identical executables");
+  const auto array_trace = trace_value(resident, c);
+  constexpr auto definition_site = "C prototype inspect [] at /c23-array-prototype/caller.c:2:40";
+  check(array_image && image(fresh) == array_image && array_trace == trace_value(fresh, c) &&
+        array_trace.contains(definition_site) && !pointer_trace.contains(definition_site) &&
+        array_trace.contains("C prototype inspect [count] at /c23-array-prototype/inspect.h:1:40"),
+        "the array definition adds its own bracket site while preserving the header prototype and cold image");
   return ycxx::unit::result("pipeline.c23_array_prototype");
 }
