@@ -2684,6 +2684,58 @@ void for_storage_declarations() {
         "the typedef changes both sizeof operands and the body declaration without leaking past the loop");
 }
 
+// #3882. N3096 §§6.3.2.1, 6.3.2.3/3 and 6.5.9/2–6.
+// The common comparison is boolean. C exposes an int result, and the
+// null operand converts to the precise type read from the second slot.
+void record_null_comparisons(const ast::Target& target) {
+  constexpr auto path = "/c23-unit/record-null.c";
+  constexpr ast::ItemId item{1};
+  HeaderHost host;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    for (const auto& [prefix, formal] : std::array{
+             std::pair{"struct Node;", "const struct Node *const"},
+             std::pair{"typedef struct Node { int value; } Node;", "const Node *const"},
+             std::pair{"typedef const struct Node *Link;", "Link const"}}) {
+      for (const bool left : {false, true}) {
+        for (const bool keyword : {false, true}) {
+          const auto null = keyword ? "(nullptr)" : "(0UL)";
+          const auto text = std::format("{} int check(int key, {} slot) {{ return {} {} {}; }}",
+                                        prefix, formal, left ? null : "slot", keyword ? "==" : "!=", left ? "slot" : null);
+          const auto input = pp::preprocess(session, text, path);
+          const auto unit = c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, input.region, &arena);
+          if (!input.diags.empty() || !unit || unit->records.empty() || unit->functions.size() != 1 ||
+              !unit->functions.front().definition) {
+            check(false, text);
+            continue;
+          }
+          const auto& fn = *unit->functions.front().definition;
+          const auto pointer = ast::pointer_to(in, in.qualified(unit->records.front().type, ast::Cv::const_));
+          const auto result = in.ast.get<ast::ImplicitConversion>(returned_expression(in, fn));
+          const auto compare = in.ast.get<ast::Binary>(result.operand.id);
+          const auto read = in.ast.get<ast::ImplicitConversion>((left ? compare.rhs : compare.lhs).id);
+          const auto slot = in.ast.get<ast::LocalRef>(read.operand.id);
+          const auto converted = in.ast.get<ast::ImplicitConversion>((left ? compare.lhs : compare.rhs).id);
+          check(result.conversion == ast::ConversionKind::integral && result.info.type == ast::builtin(in, ast::Builtin::int_) &&
+                compare.info.type == ast::builtin(in, ast::Builtin::bool_) &&
+                compare.op == (keyword ? ast::BinaryOp::eq : ast::BinaryOp::ne) &&
+                compare.lhs.at == 0 && compare.rhs.at == (left ? 4u : 2u) && in.ast.width(result.operand.id) == 5 &&
+                slot.local == 1 && in.canonical(slot.info.type) == ast::with_cv(pointer, ast::Cv::const_) &&
+                read.conversion == ast::ConversionKind::lvalue_to_rvalue && in.canonical(read.info.type) == pointer &&
+                converted.conversion == ast::ConversionKind::null_pointer && in.canonical(converted.info.type) == pointer &&
+                in.ast.is<ast::Paren>(converted.operand.id), text);
+        }
+      }
+    }
+  }
+}
+
 // #3650, N3096 §§6.2.1/4,7, 6.2.3, 6.2.7, 6.7.6.1–3 and 6.7.8.
 // Adapt c863b216e to distinct tag and alias anchors.
 void record_typedef_parameters(const ast::Target& target) {
@@ -9836,6 +9888,7 @@ int main() {
   gnu_warn_unused_result_prototypes();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_parameters(*target);
+    record_null_comparisons(*target);
     file_scope_record_value_prototypes(*target);
   }
   nested_pointer_objects();
@@ -12314,6 +12367,14 @@ int main() {
                  "slot", c23::DirectIntCallProblem::unsupported_argument);
   reject_forward("struct S; int take(void *); int f(struct S *slot) { return take(slot); }",
                  "slot", c23::DirectIntCallProblem::unsupported_argument);
+  for (const auto expression : {"slot == (7U)", "7U != slot"})
+    reject_forward(std::format("typedef struct S View; int f(View *slot) {{ return {}; }}", expression),
+                   "7U", c23::IntExpressionProblem::invalid_pointer_equality_operand);
+  for (const auto body : {"return (slot + 1) == 0;", "return 0 == slot + 1;", "return 1 + slot == 0;",
+                          "return sizeof(0 == (slot)[1]);", "return 0 == (slot)[1];",
+                          "if (slot) return 1; return 0;", "return slot == other;"})
+    reject_forward(std::format("typedef struct S View; int f(View *slot, void *other) {{ {} }}", body),
+                   "slot", c23::IntExpressionProblem::unsupported_identifier_operand);
   reject_forward("struct S; int f(struct S *slot) { return *slot; }",
                  "slot", c23::IntReturnBodyProblem::unsupported_indirection);
   reject_forward("struct S; int f(struct S *slot) { return sizeof(slot + 1); }",

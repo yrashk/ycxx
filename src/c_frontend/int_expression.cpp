@@ -516,12 +516,12 @@ private:
         u32 arg_depth = 0;
         // Permit an opaque parameter only as a whole argument of an
         // int-returning call. A nested call has its own argument sites.
-        const auto outer_argument = forwarding_site_;
+        const auto outer_argument = record_operand_site_;
         if (pointer_param && fn.ret == ast::builtin(in_, ast::Builtin::int_) && kind() == Tk::identifier &&
             pos_ + 1 < end_ && (region_.tokens[pos_ + 1].kind == Tk::comma || region_.tokens[pos_ + 1].kind == Tk::r_paren))
-          forwarding_site_ = at;
+          record_operand_site_ = at;
         const auto arg = assignment(arg_depth);
-        forwarding_site_ = outer_argument;
+        record_operand_site_ = outer_argument;
         if (!arg) {
           const auto error = arg.error();
           if (error.call) return arg;
@@ -752,11 +752,11 @@ private:
           if (slot && *slot < calls_->locals.size()) {
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
-            // N3096 §§6.3.2.1/2, 6.5.2.2/2,6. The call performs
-            // ordinary lvalue conversion. Keep all other uses, even
-            // unevaluated indirection or indexing, outside this subset.
+            // N3096 §§6.3.2.1/2, 6.5.2.2/2,6, 6.5.9. A direct call
+            // or null comparison can read the pointer without a layout.
+            // Neither permits indirection or indexing, even in sizeof.
             if (record_pointer(in_, type)) {
-              if (forwarding_site_ != pos_ || !(local.flags & sema::local_flag::parameter) ||
+              if (record_operand_site_ != pos_ || !(local.flags & sema::local_flag::parameter) ||
                   !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_))
                 return failure(unsupported_identifier_operand);
               ++pos_;
@@ -1514,10 +1514,35 @@ private:
     return IntExpression{node, type};
   }
 
+  // N3096 §§6.3.2.3/3, 6.5.9/2–6. Grant access only to a whole
+  // operand, optionally parenthesized. A tighter operator on either side
+  // (as in 1 + p == 0 or 0 == p[1]) must not gain a record operand.
+  std::optional<u32> equality_name(unsigned minimum_precedence) const {
+    constexpr auto equality = std::to_underlying(BinaryPrecedence::equality);
+    if (constant_ || minimum_precedence > equality + 1) return std::nullopt;
+    const auto name = direct_name();
+    if (!name) return std::nullopt;
+    const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
+    const auto op = sema::common_binary_operator(next);
+    if (minimum_precedence <= equality) {
+      if (op && op->precedence == BinaryPrecedence::equality) return name->token;
+    } else {
+      // The RHS of equality is parsed at equality + 1.
+      if (op ? std::to_underlying(op->precedence) <= equality
+             : next == Tk::eof || next == Tk::comma || next == Tk::r_paren || next == Tk::r_square ||
+               next == Tk::question || next == Tk::colon)
+        return name->token;
+    }
+    return std::nullopt;
+  }
+
   // Equal precedence groups on the left (N3096 §§6.5.5–6, 6.5.8–14).
   Expression binary_operands(u32& depth, unsigned minimum_precedence) {
     const u32 begin = pos_;
+    const auto saved_site = record_operand_site_;
+    if (!saved_site) record_operand_site_ = equality_name(minimum_precedence);
     auto left = unary(depth);
+    record_operand_site_ = saved_site;
     if (!left) return left;
     while (const auto op = sema::common_binary_operator(kind())) {
       const auto precedence = std::to_underlying(op->precedence);
@@ -1532,6 +1557,15 @@ private:
       bool lp = ast::is_pointer(in_, left->type);
       bool rp = ast::is_pointer(in_, right->type);
       if (op->precedence == BinaryPrecedence::equality && (lp || rp)) {
+        // Two pointer values would bypass the null conversion. A cast
+        // of integer constant zero to void * retains its constant site.
+        if (lp && rp && !left->constant_token && !right->constant_token) {
+          if (record_pointer(in_, left->type) || record_pointer(in_, right->type)) {
+            auto site = record_pointer(in_, left->type) ? begin : right_at;
+            while (site < pos_ && region_.tokens[site].kind == Tk::l_paren) ++site;
+            return failure_at(site, IntExpressionProblem::unsupported_identifier_operand);
+          }
+        }
         if (!convert_null_operand(*left, *right)) {
           const auto& constant = lp ? *right : *left;
           return failure_at(constant.constant_token.value_or(lp ? right_at : begin),
@@ -1605,7 +1639,7 @@ private:
   u32 frames_ = 0;
   u32 root_ = 0;
   std::optional<u32> address_name_;
-  std::optional<u32> forwarding_site_;
+  std::optional<u32> record_operand_site_;
   std::optional<u32> discarded_root_;
   std::optional<VoidContext> void_context_;
 };
