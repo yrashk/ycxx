@@ -1114,9 +1114,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // own parameter scope. Only a sole declarator may introduce a body.
   const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
                                     const std::shared_ptr<const std::vector<u32>>& inline_sites,
-                                    std::optional<AlwaysInlinePrefix> always_inline,
-                                    std::optional<PrototypeStructTagUse> return_struct_tag,
-                                    std::optional<PrototypeRecordUse> return_record_typedef)
+                                    const std::optional<AlwaysInlinePrefix>& always_inline,
+                                    const std::optional<PrototypeStructTagUse>& return_struct_tag,
+                                    const std::optional<PrototypeRecordUse>& return_record_typedef)
       -> std::expected<void, TranslationUnitError> {
     const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
     if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
