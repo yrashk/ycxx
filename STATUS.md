@@ -24,6 +24,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   that fit in `int` (#3582). Using the enumerators in expressions is separate.
 - A file-scope C typedef for an unnamed structure can include fixed arrays
   of builtin scalars with a single positive integer literal bound (#3507).
+  Tagless union typedefs share the native layout rules and place each
+  ordinary member at offset zero (#3639).
   Standalone named structure definitions use the same layout and accept
   matching complete definitions in the same file scope (#3521).
   A field can also be a pointer to a builtin type, including `void`, with
@@ -38,6 +40,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   the definition repeats a compatible body (#3595).
   A typedef can name a pointer to a complete or incomplete structure
   and supply a parameter or result in a function declaration (#3544).
+  A pointer typedef can also use an earlier typedef for a complete
+  structure as its pointee (#3635).
+  An unqualified alias can name a structure before its definition,
+  including in a derived pointer typedef (#3641).
   Direct pointer parameters can name an earlier structure tag, even
   before its definition. The same tag works through a typedef (#3551).
   Direct prototype parameters preserve outermost `restrict` on the

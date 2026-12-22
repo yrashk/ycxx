@@ -6566,6 +6566,44 @@ void record_definitions() {
                      input.region.site(result.error().previous->offset).offset == text.find(prior.empty() ? token : prior))),
           text);
   };
+  // #3639, N3096 §6.7.2.1. Adapt 352649bb8 to the shared record representation.
+  {
+    pp::Session session(host, config);
+    ast::Interners in;
+    sema::Types types(in, target);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto inspect = [&](bool overlap) -> std::optional<ast::QualType> {
+      const auto text = std::format("typedef {} {{ unsigned char bytes[9]; unsigned long long word; }} Overlay;",
+                                    overlap ? "union" : "struct");
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                      item, input.region, &arena);
+      if (!input.diags.empty() || !unit || unit->records.size() != 1 || !unit->objects.empty()) return std::nullopt;
+      const auto& record = unit->records.front();
+      if (record.union_ != overlap || record.members.size() != 2 || !in.types.is<ast::TClass>(record.type) ||
+          input.region.site(record.struct_token).offset != text.find(overlap ? "union" : "struct")) return std::nullopt;
+      const auto bytes = types.fixed_scalar_placement(record.members[0].type);
+      const auto word = types.fixed_scalar_placement(record.members[1].type);
+      if (!bytes || !word) return std::nullopt;
+      const auto entity = in.types.get<ast::TClass>(record.type).entity;
+      const auto layout = ast::record_layout({}, std::array{*bytes, *word}, record.union_, true, std::to_underlying(entity));
+      if (layout.overflow || layout.size != (overlap ? 16u : 24u) || layout.align != 8 ||
+          layout.offsets != std::vector<std::uint64_t>{0, overlap ? 0u : 16u}) return std::nullopt;
+      return record.type;
+    };
+    const auto overlay = inspect(true);
+    const auto sequential = inspect(false);
+    check(overlay && sequential && *overlay != *sequential,
+          "the same members overlap in the union and occupy separate offsets in the distinct struct");
+  }
+  reject("typedef union { int code; long code; } Value;", "code", duplicate_member, true);
+  reject("typedef union { int value; char tail[]; } Value;", "[", unsupported_flexible_member);
+  reject("struct Opaque; typedef union { struct Opaque entry; int id; } Value;",
+         "struct Opaque entry", incomplete_record_member, true, "Opaque;");
+  reject("struct Ready { int n; }; typedef union { struct Ready entry; } Value;",
+         "struct Ready entry", unsupported_record_member);
+  reject("typedef union { int n; } Value; typedef union { int n; } Value;", "Value", conflicting_typedef_type, true);
+  reject("typedef union { int n; } Value; typedef struct { int n; } Value;", "Value", conflicting_typedef_type, true);
   reject("typedef struct { int x; long x; } Pair;", "x", duplicate_member, true);
   // N3096 §§6.7.2.3, 6.7.8 (#3595). Reconcile the body and the ordinary alias separately.
   reject("struct Frame { int value; }; typedef struct Frame { long value; } Image;",
@@ -6573,7 +6611,67 @@ void record_definitions() {
   reject("typedef struct First *Alias; typedef struct Second *Alias;", "Alias", conflicting_typedef_type, true);
   reject("typedef struct First *Alias; typedef const struct First *Alias;", "Alias", conflicting_typedef_type, true);
   reject("typedef struct First *const Alias; typedef struct First *Alias;", "Alias", conflicting_typedef_type, true);
-  reject("typedef struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  // #3641, N3096 §§6.2.3, 6.7.2.3, 6.7.6.1 and 6.7.8.
+  // Adapt 2269e9e9f without tying alias anchors to a particular record count.
+  {
+    constexpr std::string_view text =
+        "typedef struct Opaque Opaque;\n"
+        "typedef const Opaque *Cursor; int inspect(Cursor);\n"
+        "struct Opaque { int value; };\n"
+        "typedef struct Opaque Opaque; int inspect(Cursor);\n"
+        "typedef struct Opaque View;\n";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && !unit->records.empty() && unit->functions.size() == 2 &&
+          unit->objects.empty(), text);
+    if (unit && !unit->records.empty() && unit->functions.size() == 2) {
+      const auto nominal = unit->records.front().type;
+      const auto tag = in.types.get<ast::TClass>(nominal).entity;
+      std::vector<ast::u32> anchors;
+      unsigned declarations = 0, definitions = 0;
+      for (const auto& entry : unit->records) {
+        if (entry.declaration_token) {
+          ++declarations;
+          check(*entry.declaration_token == 2 && entry.type == nominal, "only the initial tag supplies its anchor");
+        }
+        if (!entry.members.empty()) {
+          ++definitions;
+          check(entry.type == nominal && entry.members.size() == 1, "the original incomplete tag acquires its body");
+        }
+        if (entry.alias != ast::EntityId::none) {
+          check(entry.alias != tag, "the ordinary alias and tag occupy separate namespaces");
+          anchors.push_back(entry.alias_token);
+        }
+      }
+      check(declarations == 1 && definitions == 1 && anchors.size() == 3 && anchors.front() == 3 &&
+            input.region.site(anchors[1]).offset == text.find("Cursor") &&
+            input.region.site(anchors[2]).offset == text.find("View"),
+            "a compatible repeat introduces neither a second anchor nor a second layout");
+      const auto& first = unit->functions.front();
+      const auto& repeat = unit->functions.back();
+      const auto params = in.seqs.elements(in.types.get<ast::TFunction>(first.declaration.type).params);
+      check(first.declaration.type == repeat.declaration.type && first.group.identity == repeat.group.identity &&
+            params.size() == 1 && params.front() == ast::pointer_to(in, in.qualified(nominal, ast::Cv::const_)),
+            "a pointer to the incomplete alias retains the same qualified pointee after completion");
+    }
+  }
+  reject("typedef struct First Alias; typedef struct Second Alias;", "Alias", conflicting_typedef_type, true);
+  reject("int Alias; typedef struct Tag Alias;", "Alias", object_name_conflict, true);
+  reject("typedef struct Tag Alias; int Alias(void);", "Alias", ordinary_name_conflict, true);
+  reject("typedef const struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  reject("typedef struct Tag Alias, View;", ",", unsupported_typedef_declarator);
+  reject("typedef struct Tag Alias; Alias value;", "Alias", unsupported_record_use);
+  reject("typedef struct { int x; } Pair; typedef Pair *(*Factory)(void);", "(*Factory", unsupported_typedef_declarator);
+  reject("typedef struct { int x; } Pair; typedef Pair **Alias;", "**", unsupported_typedef_declarator);
+  reject("typedef struct { int x; } Pair; typedef Pair *Alias[2];", "[", unsupported_typedef_declarator);
+  reject("typedef struct { int x; } Pair; typedef Pair *Link; typedef Pair *const Link;",
+         "Link", conflicting_typedef_type, true);
+  reject("typedef struct { int x; } Pair; typedef struct { int x; } Other; "
+         "typedef Pair *Link; typedef Other *Link;", "Link", conflicting_typedef_type, true);
   reject("typedef struct Tag **Alias;", "**", unsupported_typedef_declarator);
   reject("typedef struct Tag (*Alias);", "(", unsupported_typedef_declarator);
   reject("typedef struct Tag *Alias[2];", "[", unsupported_typedef_declarator);
@@ -6708,6 +6806,20 @@ void record_definitions() {
     const auto* problem = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
     check(input.diags.empty() && problem && *problem == expected, text);
   };
+  // The immediate frontend check must also overlap fields. Each
+  // member fits, but their sum would cross the Clang profile's limit.
+  check_limit("typedef struct { char x[576460752303423488]; char y[576460752303423488]; } Big;",
+              unsupported_record_layout);
+  {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session,
+        "typedef union { char x[576460752303423488]; char y[576460752303423488]; } Big;", file);
+    check(input.diags.empty() && c23::analyze_translation_unit(in, target, ast::Compatibility::clang, ast::seed(file),
+                                                                item, input.region, &arena),
+          "immediate record limits apply to the union's largest extent");
+  }
   check_limit("typedef struct { char x[1152921504606846976]; } Big;", unsupported_record_layout);
   check_limit("typedef struct { char x[2305843009213693952]; } Big;", object_array_bound_too_large);
 
@@ -9949,6 +10061,53 @@ int main() {
           in.canonical(params[0].type) == canonical && slots.size() == 1 && slots[0].type == canonical,
           "the adjusted parameter retains the written alias and uses its canonical pointer in the body");
   }
+
+  // #3635, N3096 §§6.7.6.1 and 6.7.8. Adapt c0f5615bb to the
+  // separate ordinary anchor for the pointer typedef.
+  const auto record_pointer_input = pp::preprocess(session,
+      "typedef struct { int value; } StreamImage; "
+      "typedef const StreamImage *volatile StreamView; "
+      "int read_stream(StreamView source); "
+      "typedef StreamImage const *volatile StreamView; int read_stream(StreamView);",
+      "/c23-unit/record-alias-pointer-typedef.c");
+  const auto record_pointer = c23::analyze_translation_unit(
+      in, target, ast::Compatibility::spec, owner, item, record_pointer_input.region, &arena);
+  check(record_pointer_input.diags.empty() && record_pointer && record_pointer->records.size() == 2 &&
+        record_pointer->functions.size() == 2 && record_pointer->objects.empty(),
+        "derive one pointer alias from a complete anonymous record without creating another definition or an object");
+  if (record_pointer && record_pointer->records.size() == 2 && record_pointer->functions.size() == 2) {
+    const auto& first = record_pointer->functions[0];
+    const auto& repeat = record_pointer->functions[1];
+    const auto& record = record_pointer->records.front();
+    const auto params = in.seqs.elements(first.declaration.params);
+    check(first.declaration.type == repeat.declaration.type && first.group.identity == repeat.group.identity,
+          "compatible pointer alias repeats preserve the function entity and canonical type");
+    if (record.members.size() == 1 && record_pointer->records.back().members.empty() &&
+        record_pointer->records.back().alias != ast::EntityId::none && params.size() == 1 && in.types.is<ast::STypedef>(params[0].type)) {
+      const auto written = in.types.get<ast::STypedef>(params[0].type).type;
+      const auto canonical_params = in.seqs.elements(in.types.get<ast::TFunction>(first.declaration.type).params);
+      check(in.types.is<ast::TPointer>(written) && ast::cv_of(written) == ast::Cv::volatile_ &&
+            canonical_params.size() == 1 &&
+            canonical_params.front() == ast::pointer_to(in, in.qualified(record.type, ast::Cv::const_)),
+            "preserve written pointer qualification and adjust the canonical parameter");
+      if (in.types.is<ast::TPointer>(written)) {
+        const auto pointee = in.types.get<ast::TPointer>(written).pointee;
+        check(in.types.is<ast::STypedef>(pointee) &&
+              in.canonical(pointee) == in.qualified(record.type, ast::Cv::const_),
+              "retain the written pointee typedef, qualifier and original anonymous record identity");
+      }
+    } else {
+      check(false, "preserve the complete record and the written parameter alias");
+    }
+  }
+  const auto mixed_aliases = pp::preprocess(session,
+      "typedef struct Entry { int value; } Entry; typedef Entry Copy, *const Link, *Next; "
+      "typedef const Copy *View; typedef const struct Entry *View; "
+      "int check(Link, View); int check(Next, const struct Entry *);", "/c23-unit/entry-alias.c");
+  const auto linked = analyze(mixed_aliases.region, owner);
+  check(mixed_aliases.diags.empty() && linked && linked->size() == 2 &&
+        linked->front().declaration.type == linked->back().declaration.type,
+        "each comma starts with the original record type and both tag and synonym identify its pointee");
 
   // N3096 §§6.7.6.1, 6.7.6.3 and 6.7.8. Pointer and pointee
   // qualifiers participate differently in function compatibility.
