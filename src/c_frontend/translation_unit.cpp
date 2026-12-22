@@ -1003,11 +1003,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   u32 pos = 0;
 
   // Prototype bounds are analyzed before the signature is validated.
-  // Do not expose a function or record through repeated indirection
+  // Do not expose a function, record or enum through repeated indirection
   // (including an adjusted array parameter) to scalar expressions.
   const auto unsupported_leaf = [&](ast::QualType type) {
     while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
-    return ast::is_function(in, type) || types.is_class(type);
+    return ast::is_function(in, type) || types.is_class(type) || types.is_enum(type);
   };
   const auto named_record_kind = [&](ast::QualType type) -> std::optional<lex::Tk> {
     if (!types.is_class(type)) return std::nullopt;

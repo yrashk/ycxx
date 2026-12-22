@@ -8728,6 +8728,28 @@ void file_scope_enum_typedefs(const ast::Target& target) {
             input.region.site(view.first_token).offset == source.find("View;"),
             "retain the synonym spelling and both independent typedef declaration anchors");
     }
+    // N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3. Neither spelling of
+    // the adjusted pointer exposes enum arithmetic through an unevaluated bound.
+    for (const auto parameter : {"E *p", "E p[]"}) {
+      const auto suffix = std::format(" int f({}, int a[sizeof(1 ? *p : 0)]);", parameter);
+      const auto control = "typedef int E;" + suffix;
+      const auto ordinary = pp::preprocess(session, control, path);
+      check(ordinary.diags.empty() && analyze(ordinary.region).has_value(), control);
+      const auto deferred = "typedef enum { A } E;" + suffix;
+      const auto tokens = pp::preprocess(session, deferred, path);
+      const auto parsed = analyze(tokens.region);
+      const auto* error = parsed ? nullptr : std::get_if<c23::PrototypeError>(&parsed.error().failure);
+      check(tokens.diags.empty() && error && error->problem == c23::PrototypeProblem::unsupported_array_bound &&
+            parsed.error().at.item == item && tokens.region.site(parsed.error().at.offset).offset == deferred.find("sizeof"),
+            deferred);
+    }
+    constexpr std::string_view shadow =
+        "typedef enum { A } E; int f(int *E, int a[sizeof(1 ? *E : 0)]); typedef E Again;";
+    const auto shadowed = pp::preprocess(session, shadow, path);
+    const auto recovered = analyze(shadowed.region);
+    check(shadowed.diags.empty() && recovered && recovered->standalone_aliases.size() == 2 &&
+          in.same_type(recovered->standalone_aliases.front().type, recovered->standalone_aliases.back().type),
+          "an ordinary pointer parameter hides the enum alias only until the end of the prototype");
     for (const auto& [text, expected, anchor, first] : invalid) {
       const auto input = pp::preprocess(session, text, path);
       const auto result = analyze(input.region);
