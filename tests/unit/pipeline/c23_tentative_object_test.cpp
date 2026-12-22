@@ -3889,6 +3889,93 @@ void alias_result_edits(const ast::Target& target, ast::Compatibility mode) {
   }
 }
 
+// #3650, N3096 §§6.2.7, 6.7.6.1, 6.7.6.3 and 6.7.8.
+// Adapt c863b216e to the resident record and prototype probes.
+void edit_record_parameter_header(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto root = "#include \"number.h\"\nint close(const Port *);\n";
+  constexpr auto path = "/c23-alias/record-parameter.c";
+  constexpr auto opaque = "typedef struct Holder Port;\n";
+  constexpr auto complete = "typedef struct Holder { int index; } Port;\n";
+  const auto install = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, path, root, "record-parameter.o", {}, config);
+  };
+  const auto header = [](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id("/c23-alias/number.h"), std::move(text));
+  };
+  const auto signature = [](pl::Session& session) -> std::optional<ast::Fp128> {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.entities.size() != 1) return std::nullopt;
+    const auto& in = session.interners();
+    const auto type = in.canonical(unit.entities.front().type);
+    const auto function = in.types.get<ast::TFunction>(type);
+    const auto params = in.seqs.elements(function.params);
+    if (function.linkage != ast::LangLinkage::c || params.size() != 1 || !ast::is_pointer(in, params.front()))
+      return std::nullopt;
+    const auto pointee = ast::pointee_of(in, params.front());
+    if (!in.types.is<ast::TClass>(pointee) || ast::cv_of(pointee) != ast::Cv::const_) return std::nullopt;
+    return in.types.fp(type);
+  };
+  pl::Session resident;
+  install(resident);
+  header(resident, opaque);
+  const auto original_type = signature(resident);
+  const auto original_object = resident.get<pl::Tu>({tu}).object;
+  check(original_type && original_object && original_object->symbols.empty(),
+        "publish a const pointer-to-opaque record prototype without a native symbol");
+
+  header(resident, complete);
+  pl::Session fresh;
+  install(fresh);
+  header(fresh, complete);
+  check(original_type && signature(resident) == original_type && signature(fresh) == original_type &&
+        resident.get<pl::Tu>({tu}).object == original_object &&
+        fresh.get<pl::Tu>({tu}).object == original_object,
+        "completing the tagged record at the original include path keeps its exact pointer signature and object");
+
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  check(resident.get<Probe>(tu) == Probe::Value{4, 4, 0} && fresh.get<Probe>(tu) == Probe::Value{4, 4, 0},
+        "both sessions expose the completed nominal pointee layout");
+  const std::string equivalent = std::string(opaque) +
+      "typedef const struct Holder *View;\nint close(View);\nint close(const struct Holder *);\n";
+  header(resident, equivalent);
+  check(original_type && signature(resident) == original_type && resident.get<Probe>(tu).empty() &&
+        resident.get<pl::Tu>({tu}).object == original_object,
+        "pointer typedef, ordinary alias and raw tag reconcile after removing the complete definition");
+  const std::string changed = "typedef struct Alternate Port;\n";
+  header(resident, changed);
+  pl::Session cold;
+  install(cold);
+  header(cold, changed);
+  const auto retargeted = signature(resident);
+  check(original_type && retargeted && retargeted != original_type && retargeted == signature(cold) &&
+        resident.get<pl::Tu>({tu}).object == original_object && cold.get<pl::Tu>({tu}).object == original_object,
+        "a different opaque tag changes the signature even with identical pointer geometry and no symbols");
+  const std::string conflict = std::string(opaque) + "int close(volatile Port *);\n";
+  header(resident, conflict);
+  const auto& bad = resident.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.ends_with("record-parameter.c:2:5") &&
+        bad.messages.front().text == "incompatible declarations of C function" &&
+        bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+        bad.messages.front().notes.front().source->file == "/c23-alias/number.h" &&
+        bad.messages.front().notes.front().source->first.line == 2 &&
+        bad.messages.front().notes.front().source->first.column == 5 && !resident.get<pl::Tu>({tu}).object,
+        "a pointee CV conflict cites the root and previous header name and suppresses stale output");
+
+  header(resident, "struct Holder;\n");
+  const auto& missing = resident.get<pl::TuFront>(tu);
+  check(missing.has_errors() && missing.messages.size() == 1 &&
+        missing.messages.front().where.ends_with("record-parameter.c:2:17") &&
+        !resident.get<pl::Tu>({tu}).object, "the tag alone cannot bind the missing ordinary typedef use");
+
+  header(resident, opaque);
+  check(original_type && signature(resident) == original_type && resident.get<pl::Tu>({tu}).object == original_object,
+        "restoring the typedef recovers the original canonical signature and symbol-free native object");
+}
+
 // #3551, N3096 §§6.2.1, 6.7.2.3 and 6.7.6.3. Only the included
 // header changes. A later completion cannot make the tag visible earlier.
 void direct_tag_parameter_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -7427,6 +7514,7 @@ int main() {
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
       direct_tag_parameter_edits(*target, mode);
+      edit_record_parameter_header(*target, mode);
       alias_result_edits(*target, mode);
       gnu_prototype_header_edits(*target, mode);
       declaration_only_pointer_arrays(*target, mode);

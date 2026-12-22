@@ -2684,6 +2684,133 @@ void for_storage_declarations() {
         "the typedef changes both sizeof operands and the body declaration without leaking past the loop");
 }
 
+// #3650, N3096 §§6.2.1/4,7, 6.2.3, 6.2.7, 6.7.6.1–3 and 6.7.8.
+// Adapt c863b216e to distinct tag and alias anchors.
+void record_typedef_parameters(const ast::Target& target) {
+  ast::Interners in;
+  HeaderHost host;
+  constexpr auto path = "/c23-unit/record-typedef-parameters.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "typedef struct Handle Alias;\n"
+      "#define REC Alias\n"
+      "int inspect(const Alias *const input);\n"
+      "int inspect(struct Handle const *);\n"
+      "int observe(REC volatile *);\n"
+      "typedef int (*Callback)(Alias *value);\n"
+      "typedef int (*Callback)(struct Handle *);\n"
+      "int subscribe(Callback callback);\n"
+      "int hide(int Alias, struct Handle *);\n"
+      "typedef struct Complete { int member; } Ready;\n"
+      "int finished(Ready *);\n";
+
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 6 && parsed->records.size() == 3 &&
+          parsed->record_parameter_typedefs.size() == 4,
+          "resolve named record aliases in direct parameters and in one grouped callback prototype");
+    if (parsed && parsed->functions.size() == 6 && parsed->records.size() == 3 &&
+        parsed->record_parameter_typedefs.size() == 4) {
+      const auto& functions = parsed->functions;
+      const auto& alias = parsed->records[1];
+      const auto nominal = parsed->records.front().type;
+      const auto formal = [&](const c23::FileScopeFunction& function) {
+        const auto signature = in.types.get<ast::TFunction>(function.declaration.type);
+        const auto parameters = in.seqs.elements(signature.params);
+        return parameters.size() == 1 ? parameters.front() : ast::QualType{};
+      };
+      const auto expected_const_pointer = ast::pointer_to(in, in.qualified(nominal, ast::Cv::const_));
+      check(functions[0].declaration.type == functions[1].declaration.type &&
+            functions[0].group.identity == functions[1].group.identity && formal(functions[0]) == expected_const_pointer &&
+            functions[0].written_parameters.size() == 1 &&
+            ast::cv_of(functions[0].written_parameters.front().object_type) == ast::Cv::const_ &&
+            formal(functions[2]) == ast::pointer_to(in, in.qualified(nominal, ast::Cv::volatile_)) &&
+            formal(functions[5]) == ast::pointer_to(in, parsed->records.back().type),
+            "remove only top-level pointer CV from the common type and retain the original nominal pointee");
+      const auto callback = formal(functions[3]);
+      if (ast::is_pointer(in, callback) && ast::is_function(in, ast::pointee_of(in, callback))) {
+        const auto callback_function = in.types.get<ast::TFunction>(ast::pointee_of(in, callback));
+        const auto parameters = in.seqs.elements(callback_function.params);
+        check(callback_function.linkage == ast::LangLinkage::c && parameters.size() == 1 &&
+              parameters.front() == ast::pointer_to(in, nominal),
+              "agree with the raw tag spelling and keep C language linkage in the grouped signature");
+      } else {
+        check(false, "preserve the grouped function pointer in the outer declaration");
+      }
+      const auto& uses = parsed->record_parameter_typedefs;
+      const auto& region = input.region;
+      const auto& written = functions[0].written_parameters;
+      check(written.size() == 1 && written.front().record_typedef &&
+            written.front().record_typedef->use_token == uses[0].use_token &&
+            written.front().record_typedef->declaration_token == alias.alias_token &&
+            functions[1].written_parameters.size() == 1 && !functions[1].written_parameters.front().record_typedef &&
+            region.site(alias.alias_token).offset == source.find("Alias") &&
+            region.site(parsed->records.back().alias_token).offset == source.find("Ready;"),
+            "only the ordinary spelling links its written parameter to the declaring alias");
+      check(alias.alias != ast::EntityId::none && alias.type == nominal && uses[0].declaration_token == alias.alias_token &&
+            uses[1].declaration_token == alias.alias_token && uses[2].declaration_token == alias.alias_token &&
+            parsed->records.back().alias != ast::EntityId::none &&
+            uses[3].declaration_token == parsed->records.back().alias_token &&
+            region.site(uses[0].use_token).offset == source.find("Alias *const") &&
+            region.site(uses[1].use_token).offset == source.find("REC volatile") &&
+            region.locs[uses[1].use_token].expansion != 0 &&
+            region.site(uses[2].use_token).offset == source.find("Alias *value") &&
+            region.site(uses[3].use_token).offset == source.find("Ready *"),
+            "preserve direct, macro-expanded, callback, and complete typedef source occurrences separately from tags");
+    }
+
+    constexpr std::string_view scoped =
+        "typedef struct Port Port; typedef int (*Read)(int Port, struct Port *); "
+        "int next(Port *); int next(struct Port *); int read(Read callback);";
+    const auto tokens = pp::preprocess(session, scoped, path);
+    const auto scope = analyze(tokens.region);
+    check(tokens.diags.empty() && scope && scope->functions.size() == 3 &&
+          scope->functions[0].declaration.type == scope->functions[1].declaration.type &&
+          scope->record_parameter_typedefs.size() == 1 &&
+          tokens.region.site(scope->record_parameter_typedefs[0].use_token).offset == scoped.find("Port *", scoped.find("next(")),
+          "the callback formal hides only the ordinary alias and cannot escape its prototype scope");
+
+    using enum c23::PrototypeProblem;
+    const auto reject = [&](std::string_view text, c23::PrototypeProblem reason,
+                            std::size_t at, std::optional<std::size_t> prior = std::nullopt) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto result = analyze(input.region);
+      const auto* problem = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
+      check(input.diags.empty() && problem && problem->problem == reason &&
+            input.region.site(result.error().at.offset).offset == at &&
+            result.error().previous.transform([&](ast::Loc loc) {
+              return std::size_t(input.region.site(loc.offset).offset);
+            }) == prior, text);
+    };
+    constexpr std::string_view hidden = "typedef struct H Alias; int f(int Alias, Alias *);";
+    reject(hidden, unsupported_parameter_type, hidden.rfind("Alias"));
+    constexpr std::string_view nested_hidden = "typedef struct H Alias; typedef int (*Fn)(int Alias, Alias *);";
+    reject(nested_hidden, unsupported_parameter_type, nested_hidden.rfind("Alias"));
+    constexpr std::string_view nested = "typedef struct H Alias; int f(int (*cb)(Alias *));";
+    reject(nested, unsupported_callback_signature, nested.rfind("Alias"));
+    constexpr std::string_view by_value = "typedef struct H { int x; } Alias; int f(Alias value);";
+    reject(by_value, unsupported_parameter_declarator, by_value.rfind("value"), by_value.find("Alias"));
+    constexpr std::string_view extra_star = "typedef struct H Alias; int f(Alias **);";
+    reject(extra_star, unsupported_parameter_declarator, extra_star.rfind('*'), extra_star.find("Alias"));
+    constexpr std::string_view array = "typedef struct H Alias; int f(Alias *values[]);";
+    reject(array, unsupported_parameter_declarator, array.find('['), array.find("Alias"));
+    constexpr std::string_view body = "typedef struct H Alias; int f(Alias *value) { return 0; }";
+    reject(body, unsupported_record_typedef_parameter_definition, body.rfind("Alias"), body.find("Alias"));
+    constexpr std::string_view tagless = "typedef struct { int x; } Alias; int f(Alias *);";
+    reject(tagless, unsupported_parameter_type, tagless.rfind("Alias"));
+  }
+}
+
 // #3663. N3096 §6.7.6/1,6. Adapt c6bdc7300 to the active
 // prototype parser, including grouped names after a record alias (#3662).
 void grouped_prototype_names(const ast::Target& target, ast::Compatibility mode) {
@@ -9170,6 +9297,8 @@ int main() {
   integer_typedef_casts();
   block_scalar_typedefs();
   grouped_object_declarators();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    record_typedef_parameters(*target);
   nested_pointer_objects();
   block_extern_objects();
   for_storage_declarations();

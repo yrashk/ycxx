@@ -47,6 +47,7 @@ struct ParameterDeclaration {
   std::optional<ParameterArray> array = std::nullopt;
   std::optional<PrototypeStructTagUse> struct_tag = std::nullopt;
   std::vector<ast::u32> restrict_tokens{};
+  std::optional<PrototypeRecordUse> record_typedef{};
   std::optional<GroupedCallbackDeclarator> callback{};
   std::vector<ParameterDeclaration> callback_parameters{};
 };
@@ -66,6 +67,7 @@ enum class PrototypeProblem {
   unsupported_parameter_declarator,
   unsupported_parameter_restrict,
   unsupported_restrict_parameter_definition,
+  unsupported_record_typedef_parameter_definition,
   restricted_callback_pointer,
   unsupported_callback_signature,
   unsupported_callback_parameter_definition,
@@ -93,6 +95,9 @@ struct PrototypeError {
 
 using DirectPrototypeError = std::variant<BuiltinSpecifierError, PrototypeError>;
 using LookupPrototypeTypedef = LookupTypedef;
+// Query the ordinary declaration only after prototype-scope lookup
+// accepted this spelling as a record typedef.
+using RecordTypedefSite = std::function_ref<std::optional<ast::u32>(ast::u32)>;
 
 struct PrototypeStructBinding {
   ast::QualType type;
@@ -114,6 +119,7 @@ std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     std::optional<LookupPrototypeTypedef> lookup_typedef = std::nullopt,
     std::optional<ResolveParameterRows> resolve_rows = std::nullopt,
     std::optional<LookupPrototypeStruct> lookup_struct = std::nullopt,
-    bool allow_grouped_callback = false);
+    bool allow_grouped_callback = false,
+    std::optional<RecordTypedefSite> record_typedef_site = std::nullopt);
 
 }  // namespace ycxx::c23

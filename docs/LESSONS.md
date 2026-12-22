@@ -5340,3 +5340,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   leaves the name and type unchanged. Use the identifier as the declaration
   site so conflict diagnostics and their prior notes name the same token
   as the corresponding ungrouped declaration. Learned on #3663.
+
+- **Scope C record typedef lookup to the consuming declarator.** Reuse the canonical record
+  pointer in ordinary and grouped prototypes. Keep the typedef occurrence separate from the
+  tag occurrence, test earlier parameter hiding, and verify the signature and symbol-free object
+  across completion of the same header record. Both use and declaration tokens are available
+  in the C frontend result. Trace and editor placement remains under #3417 (#3650).
