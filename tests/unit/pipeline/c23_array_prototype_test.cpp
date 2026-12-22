@@ -1,10 +1,13 @@
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.ir;
+import ycxx.ir.lower;
 import ycxx.lex;
 import ycxx.obj;
 import ycxx.pipeline;
 import ycxx.pp;
+import ycxx.sema;
 import ycxx.trace;
 import ycxx.unit;
 
@@ -14,6 +17,34 @@ namespace pl = ycxx::pipeline;
 namespace pp = ycxx::pp;
 namespace trace = ycxx::trace;
 using ycxx::unit::check;
+
+namespace c23_array_prototype_test {
+
+// #3855. Ask the same layout query about the named and tagless definitions.
+struct EnumFieldLayouts {
+  using Key = pl::TuId;
+  using Value = std::vector<std::vector<std::uint64_t>>;
+
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
+    const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    pl::QueryLayout layout(cx, shapes, index, *source.config.target, source.config.compatibility);
+    Value result;
+    for (const auto& shape : shapes.classes) {
+      const auto type = world.ins.intern_type(ast::TClass{shape.entity});
+      const auto size = layout.type(type);
+      if (size.kind != ycxx::ir::TypeKind::record) co_return Value{};
+      result.push_back({size.size, size.align});
+      for (std::uint32_t i = 0; i < shape.fields.size(); ++i)
+        result.back().push_back(layout.step(type, {ycxx::ir::Step::field, i}).offset);
+    }
+    co_return result;
+  }
+};
+
+}  // namespace c23_array_prototype_test
 
 namespace {
 
@@ -69,6 +100,118 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   auto linked = pl::link_executable(std::span(&*native.object, 1), "array-prototype");
   if (!linked) return std::nullopt;
   return std::move(*linked);
+}
+
+// #3855. N3096 §§6.7.2.1–3 and 6.7.8. Adapt b6a53171e and 01e77ed26
+// to the published record and typedef sites in the current session.
+void enum_typedef_record_members(const ast::Target& target, ast::Compatibility mode) {
+  using c23_array_prototype_test::EnumFieldLayouts;
+  constexpr pl::TuId tu{0};
+  constexpr auto file = "/c23-enum-members/module.c";
+  constexpr auto header = "/c23-enum-members/fields.h";
+  const std::string definitions =
+      "typedef enum { latch_lo = -5, latch_hi = 6 } Latch;\n"
+      "typedef Latch LatchView;\n"
+      "typedef enum { phase_dry = 2, phase_wet = 6 } Phase;\n"
+      "struct Housing { char flag; const volatile LatchView latch; Phase phase; char end; };\n";
+  const std::string repeated =
+      "struct Housing { char flag; volatile const Latch latch; Phase phase; char end; };\n";
+  const std::string tagless = "typedef struct { char flag; Phase phase; char end; } PhaseBox;\n";
+  const auto initial = definitions + repeated + tagless;
+  auto edited = "\n" + initial;
+  edited.replace(edited.find("-5"), 2, " 5");
+  const auto set_header = [&](pl::Session& session, const std::string& content) {
+    session.db().set<pp::FileContent>(pp::path_id(header), content);
+  };
+  const auto init = [&](pl::Session& session, const std::string& content) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, file, "#include \"fields.h\"\n", "module.o", {}, std::move(config));
+    set_header(session, content);
+  };
+
+  struct Snapshot {
+    std::array<ast::Fp128, 4> identities;
+    std::array<ast::Fp128, 3> written_fields;
+    ast::Fp128 latch_compatible;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto observe = [&](pl::Session& session, ast::Builtin choice, std::string_view content) -> std::optional<Snapshot> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& enums = front.shapes.enums;
+    const auto& records = front.shapes.classes;
+    if (front.has_errors() || enums.size() != 2 || records.size() != 2 || records[0].fields.size() != 4 ||
+        records[1].fields.size() != 3) {
+      check(false, std::format("publish two enums, one repeated tag and one tagless record on {}", target.triple));
+      return std::nullopt;
+    }
+    auto& in = session.interners();
+    const auto latch = in.intern_type(ast::TEnum{enums[0].entity});
+    const auto phase = in.intern_type(ast::TEnum{enums[1].entity});
+    const auto written_as = [&](ast::QualType field, ast::QualType canonical, std::string_view name) {
+      if (!in.types.is<ast::STypedef>(field) || in.canonical(field) != canonical) return false;
+      const auto alias = in.types.get<ast::STypedef>(field).alias;
+      const auto declared = std::ranges::find_if(front.declared, [&](const auto& site) { return site.first == alias; });
+      return declared != front.declared.end() &&
+             session.byte_offset(tu, declared->second) == content.find(std::string(name) + ';');
+    };
+    const auto& named = records[0].fields;
+    const auto& anonymous = records[1].fields;
+    check(latch != phase && enums[0].underlying == ast::builtin(in, choice) &&
+          enums[1].underlying == ast::builtin(in, ast::Builtin::unsigned_int) &&
+          written_as(named[1], in.qualified(latch, ast::Cv::const_volatile), "LatchView") &&
+          written_as(named[2], phase, "Phase") && written_as(anonymous[1], phase, "Phase"),
+          "enum fields retain their written typedef and qualified nominal type independently of the compatible integer");
+    check(session.get<EnumFieldLayouts>(tu) == EnumFieldLayouts::Value{
+              {16, 4, 0, 4, 8, 12}, {12, 4, 0, 4, 8}},
+          "signed and unsigned enum fields use the chosen integer size and alignment in both record paths");
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    check(object && object->symbols.empty(), "type-only enum fields generate no native symbols");
+    return Snapshot{{in.entities.fp(enums[0].entity), in.entities.fp(enums[1].entity),
+                     in.entities.fp(records[0].entity), in.entities.fp(records[1].entity)},
+                    {in.types.fp(named[1]), in.types.fp(named[2]), in.types.fp(anonymous[1])}, in.types.fp(enums[0].underlying)};
+  };
+
+  pl::Session resident;
+  init(resident, initial);
+  const auto before = observe(resident, ast::Builtin::int_, initial);
+  const auto object = resident.get<pl::Tu>({tu}).object;
+  set_header(resident, edited);
+  const auto after = observe(resident, ast::Builtin::unsigned_int, edited);
+  pl::Session cold;
+  init(cold, edited);
+  check(before && after && before->identities == after->identities && before->written_fields == after->written_fields &&
+        before->latch_compatible != after->latch_compatible &&
+        after == observe(cold, ast::Builtin::unsigned_int, edited) && resident.get<pl::Tu>({tu}).object == object &&
+        cold.get<pl::Tu>({tu}).object == object,
+        "a source and value edit preserves enum and record identities and agrees with an isolated compilation");
+
+  const auto reject = [&](const std::string& input, std::string_view diagnostic, std::string_view site,
+                          std::uint32_t prior_line, std::uint32_t prior_column) {
+    set_header(resident, input);
+    const auto& invalid = resident.get<pl::TuFront>(tu);
+    check(invalid.has_errors() && invalid.shapes.classes.empty() && invalid.messages.size() == 1 &&
+          invalid.messages.front().text.contains(diagnostic) && invalid.messages.front().where.ends_with(site) &&
+          invalid.messages.front().notes.size() == 1 && invalid.messages.front().notes.front().source &&
+          invalid.messages.front().notes.front().source->file == header &&
+          invalid.messages.front().notes.front().source->first.line == prior_line &&
+          invalid.messages.front().notes.front().source->first.column == prior_column &&
+          !resident.get<pl::Tu>({tu}).object, "a conflicting enum field points to both declarations and removes the record");
+  };
+  reject(definitions + "typedef enum { lower = -5, upper = 6 } Other;\n"
+                       "struct Housing { char flag; const volatile Other latch; Phase phase; char end; };\n",
+         "incompatible", "fields.h:6:8", 4, 8);
+  reject(definitions + "struct Housing { char flag; const volatile int latch; Phase phase; char end; };\n",
+         "incompatible", "fields.h:5:8", 4, 8);
+  reject("typedef enum { gate_closed = -1, gate_open = 1 } Gate;\n"
+         "struct Valve {\n    Gate inlet;\n    volatile Gate inlet;\n};\n",
+         "duplicate C record member name", "fields.h:4:19", 3, 10);
+  set_header(resident, initial);
+  check(before && observe(resident, ast::Builtin::int_, initial) == before && object &&
+        resident.get<pl::Tu>({tu}).object == object,
+        "repair restores the nominal fields, layout and native output");
 }
 
 // #3657, #3805. Adapt 7b4e6d9c1 to the shared trace and JSON checks.
@@ -607,6 +750,27 @@ void grouped_callback_references() {
         "restoring the mixed macro does not retain a stale unique destination");
 }
 
+// #3852. A short source can expand quadratically when a function type
+// is printed for each use of the same callback typedef.
+void enum_prototype_reference_limit() {
+  std::string text = "typedef enum { ready } E;\ntypedef int (*Callback)(int";
+  for (unsigned i = 1; i < 144; ++i) text += ", int";
+  text += ");\nint f(E";
+  for (unsigned i = 0; i < 144; ++i) text += ", Callback";
+  text += ");\nint final_use(E);\n";
+  pl::Session session;
+  inputs(session, text);
+  const auto rendered = trace_value(session, c);
+  check(!session.get<pl::TuFront>(c).has_errors() && rendered.size() <= 65536 &&
+        rendered.contains("C prototype trace truncated") && !rendered.contains("C enum prototype final_use at"),
+        "expanded callback signatures share the 64 KiB prototype trace limit");
+  for (const auto use : {text.find("E", text.find("int f(")), text.rfind("E")}) {
+    const auto destination = definition(session, c, header_path, use);
+    check(destination && destination->path == header_path && destination->offset == text.find("E;"),
+          "enum typedef navigation survives truncation for both the large and the following declaration");
+  }
+}
+
 // A short macro invocation may expand to a very long typedef name.
 // Rendering may stop before the final parameter. Navigation must not.
 void record_reference_limit() {
@@ -716,6 +880,8 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     gnu_warn_unused_result_prototype_trace(*target);
     gnu_noreturn_prototype_trace(*target);
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+      enum_typedef_record_members(*target, mode);
   }
   prototype_trace_limits();
   const std::string named = "int inspect(int count, const int values[count]);\n";
@@ -861,6 +1027,7 @@ int main() {
       enum_member_bound_edits(*target, mode);
     }
   grouped_callback_references();
+  enum_prototype_reference_limit();
   record_reference_limit();
   return ycxx::unit::result("pipeline.c23_array_prototype");
 }
