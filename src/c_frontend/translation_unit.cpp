@@ -657,6 +657,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   struct FileTag {
     ast::EntityId entity;
     u32 first;
+    lex::Tk key;
     std::optional<ast::QualType> fixed_base{};  // Present only for a fixed enum.
   };
   std::unordered_map<ast::NameId, FileTag> file_tags;
@@ -667,16 +668,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if ((key != kw_struct && key != kw_union && key != kw_enum) || kind(keyword + 1) != identifier)
       return std::nullopt;
     const auto prior = file_tags.find(name_at(keyword + 1));
-    if (prior == file_tags.end() || key == (prior->second.fixed_base ? kw_enum : kw_struct)) return std::nullopt;
+    if (prior == file_tags.end() || key == prior->second.key) return std::nullopt;
     return ast::Loc{source_item, prior->second.first};
   };
   // Completion belongs to this revision and source position. Tags and
   // typedefs name the same nominal entity, including after a forward.
   std::unordered_map<ast::EntityId, CompleteRecord> completed;
   const auto record_key = [&](ast::NameId name, bool tagged, bool is_union, ast::Fp128 scope) {
-    // A layout edit preserves a record's nominal identity. Changing
-    // a tagless definition from struct to union changes that identity.
-    const auto domain = tagged ? ast::seed("ycxx.c23.struct_tag")
+    // A layout edit preserves nominal identity. Changing the record
+    // kind does not, even if the same spelling still names the tag.
+    const auto domain = tagged ? ast::seed(is_union ? "ycxx.c23.union_tag" : "ycxx.c23.struct_tag")
                                : ast::seed(is_union ? "ycxx.c23.unnamed_union" : "ycxx.c23.unnamed_struct");
     return ast::mix(ast::mix(domain, scope), in.names.fp(name));
   };
@@ -688,10 +689,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   // N3096 §6.7.2.3. Bind the tag at its first appearance. Completion
   // changes this analysis's layout, never the immutable nominal entity.
+  // Track the nominal kind even through ordinary alias chains and
+  // before completion, when there is no layout to consult.
+  std::unordered_set<ast::EntityId> named_unions;
   const auto bind_tag = [&](u32 token) -> FileTag& {
     const auto name = name_at(token);
     if (const auto prior = file_tags.find(name); prior != file_tags.end()) return prior->second;
-    return file_tags.emplace(name, FileTag{record_entity(name, true), token}).first->second;
+    const auto key = kind(token - 1);
+    const auto entity = record_entity(name, true, key == kw_union);
+    if (key == kw_union) named_unions.insert(entity);
+    return file_tags.emplace(name, FileTag{entity, token, key}).first->second;
   };
   // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
   // an anchor. A tagless definition always introduces a distinct type,
@@ -892,7 +899,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return a.name == b.name && in.same_type(a.type, b.type);
       };
       if (!std::ranges::equal(first.members, members, matches))
-        return failure(name_token, incompatible_struct_definition, ast::Loc{source_item, first.name_token});
+        return failure(name_token, is_union ? incompatible_union_definition : incompatible_struct_definition,
+                       ast::Loc{source_item, first.name_token});
     }
     auto alias = ast::EntityId::none;
     if (has_alias) {
@@ -902,7 +910,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (repeated) {
       if (alias != ast::EntityId::none)
-        records.push_back({type, alias, keyword, name_token, {}, std::nullopt, alias_token});
+        records.push_back({type, alias, keyword, name_token, {}, std::nullopt, alias_token, is_union});
       return {};
     }
     // N3096 §6.7.2.1/16–19, N3220 §6.7.3.2. Natural union layout
@@ -938,7 +946,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
     const auto tag = file_tags.find(name_at(token));
-    if (tag == file_tags.end() || tag->second.fixed_base) return std::nullopt;
+    if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
   const auto parse_prototype = [&](ast::QualType return_type) -> std::expected<DirectPrototype, TranslationUnitError> {
@@ -1276,17 +1284,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto record_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;
     if (const auto prior = conflicting_tag(record_keyword))
       return failure(record_keyword + 1, conflicting_tag_kind, prior);
-    if (kind(pos) == kw_struct && kind(pos + 1) == identifier && kind(pos + 2) == semi) {
+    const auto key = kind(record_keyword);
+    const bool record_keyed = key == kw_struct || key == kw_union;
+    const bool tagged = record_keyed && kind(record_keyword + 1) == identifier;
+    if (record_keyword == pos && tagged && kind(pos + 2) == semi) {
       const auto& tag = bind_tag(pos + 1);
       if (tag.first == pos + 1)
-        result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, tag.first, 0});
+        result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, tag.first, 0,
+                                  key == kw_union});
       pos += 3;
       continue;
     }
-    const auto key = kind(record_keyword);
-    const bool tagless = record_keyword != pos && (key == kw_struct || key == kw_union) &&
-                         kind(record_keyword + 1) == l_brace;
-    if (tagless || (key == kw_struct && kind(record_keyword + 1) == identifier && kind(record_keyword + 2) == l_brace)) {
+    const bool tagless = record_keyword != pos && record_keyed && kind(record_keyword + 1) == l_brace;
+    if (tagless || (tagged && kind(record_keyword + 2) == l_brace)) {
       if (const auto record = record_definition(pos, record_keyword, result.records, std::nullopt); !record)
         return std::unexpected(record.error());
       continue;
@@ -1319,7 +1329,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.enum_tag"), owner), in.names.fp(tag));
       const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = tag,
           .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
-      file_tags.emplace(tag, FileTag{entity, tag_token, underlying});
+      file_tags.emplace(tag, FileTag{entity, tag_token, kw_enum, underlying});
       result.enums.push_back({.type = types.enum_type(entity), .enum_token = begin,
                               .record = {.fixed = true, .underlying = underlying, .promotion = {}, .enumerators = {}},
                               .sources = {}, .tag_token = tag_token});
@@ -1433,7 +1443,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
-      } else if (token == kw_struct && kind(pos + 1) == identifier) {
+      } else if ((token == kw_struct || (is_typedef && token == kw_union)) && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_constexpr ||
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
@@ -1451,7 +1461,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.1, 6.2.3, 6.7.2.3, 6.7.6.1, 6.7.8. A typedef
     // can introduce a tag. Prototype results use the same visible tag
     // lookup as parameters, independent of ordinary names and layout.
-    const bool tag_specifier = kind(pos) == kw_struct;
+    const bool tag_specifier = kind(pos) == kw_struct || kind(pos) == kw_union;
     std::optional<PrototypeStructTagUse> return_struct_tag;
     if (tag_specifier) {
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
@@ -1463,11 +1473,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       if (is_typedef) {
         const bool bare = kind(pos) == identifier && specifiers.qualifiers() == ast::Cv::none;
-        if (!bare && kind(pos) != star) return failure(pos, unsupported_typedef_declarator);
+        if (!bare && (kind(keyword) == kw_union || kind(pos) != star))
+          return failure(pos, unsupported_typedef_declarator);
         const auto& tag = bind_tag(token);
         const auto base = types.class_type(tag.entity);
         if (tag.first == token)
-          result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0});
+          result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0, tag.key == kw_union});
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
         if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
@@ -1540,11 +1551,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
       // Each comma starts another declarator over the original
       // specifiers. Pointer qualifiers and bounds apply to that alias alone.
+      const bool named_union = record_alias && named_unions.contains(types.class_of(**type));
       for (;;) {
         auto alias_type = **type;
         // N3096 §§6.7.6.1, 6.7.8. A tag and its typedef supply the
         // same pointee. Derive each pointer from the original specifiers.
         if (record_alias && kind(pos) == star) {
+          if (named_union) return failure(pos, unsupported_typedef_declarator);
           const auto start = pos;
           if (!pointer_declarator(in, alias_type, tokens, pos, RowPointers::reject, 1))
             return failure(start, unsupported_typedef_declarator);
@@ -1577,7 +1590,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // A later matching body keeps this first ordinary anchor (#3794).
         if ((record_alias || pointer_alias) && *bound != ast::EntityId::none) {
           const auto record = pointer_alias ? ast::pointee_of(in, alias_type) : alias_type;
-          result.records.push_back({in.canonical(record), *bound, name_token, name_token, {}, std::nullopt, name_token});
+          result.records.push_back({in.canonical(record), *bound, name_token, name_token, {}, std::nullopt, name_token,
+                                    named_union});
         }
         if (kind(pos++) == semi) break;
       }
@@ -1836,6 +1850,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_enumerator_value: return "unsupported value or separator in a C anonymous enum";
       case enumerator_out_of_range: return "this C anonymous enum currently requires values representable by int";
       case unsupported_enum_declarator: return "C anonymous enum declarations with a declarator are unsupported";
+      case incompatible_union_definition: return "incompatible definition of C union tag";
       case incompatible_struct_definition: return "incompatible definition of C structure tag";
       case unsupported_record_use: return "unsupported use of a C record type";
       case unsupported_record_return_type: return "unsupported C record return type";

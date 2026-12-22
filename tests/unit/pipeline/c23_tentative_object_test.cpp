@@ -3151,6 +3151,79 @@ void opaque_record_typedef(const ast::Target& target) {
         "removing completion restores the opaque aliases and original declaration-only object");
 }
 
+// #3661, #3824. N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.
+// Adapt baeb30e09 and b900e84b5 to the shared layout and declaration probes.
+void named_union_layout(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const std::string opaque = "typedef union Cache Cache;\n";
+  const std::string complete = opaque + "union Cache;\nunion Cache { unsigned char bytes[9]; unsigned long long word; };\n";
+  const std::string resized = "union Cache { unsigned char bytes[17]; unsigned long long word; };\n" + opaque;
+  const std::string combined = "typedef union Cache { unsigned char bytes[17]; unsigned long long word; } Cache;\n";
+  const std::string structure = "typedef struct Cache { unsigned char bytes[17]; unsigned long long word; } Cache;\n";
+  const auto install = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.target = &target;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.compatibility = mode;
+    session.set_source(tu, "cache.c", text, "cache.o", {}, config);
+  };
+  using Ids = std::array<ast::Fp128, 2>;
+  const auto inspect = [&](pl::Session& session, const std::string& text, std::size_t alias_offset,
+                           bool overlap, const Probe::Value& layout) -> std::optional<Ids> {
+    install(session, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (front.has_errors() || !native.errors.empty() || !native.object || !native.object->symbols.empty() ||
+        std::ranges::any_of(native.object->sections, [](const auto& section) { return !section.relocs.empty(); }) ||
+        front.declared.size() != (layout.empty() ? 2u : 4u) || front.shapes.classes.size() != (layout.empty() ? 0u : 1u) ||
+        session.get<Probe>(tu) != layout) return std::nullopt;
+    const auto& tag = front.declared.front();
+    const auto fields_before_alias = !layout.empty() && text.find("word") < alias_offset;
+    const auto& alias = front.declared[fields_before_alias ? 3 : 1];
+    if (tag.first == alias.first || session.byte_offset(tu, tag.second) != text.find("Cache") ||
+        session.byte_offset(tu, alias.second) != alias_offset) return std::nullopt;
+    if (!layout.empty()) {
+      const auto& shape = front.shapes.classes.front();
+      if (shape.entity != tag.first || shape.union_ != overlap ||
+          session.byte_offset(tu, front.declared[fields_before_alias ? 1 : 2].second) != text.find("bytes") ||
+          session.byte_offset(tu, front.declared[fields_before_alias ? 2 : 3].second) != text.find("word"))
+        return std::nullopt;
+    }
+    auto& in = session.interners();
+    return Ids{in.entities.fp(tag.first), in.entities.fp(alias.first)};
+  };
+  pl::Session warm, cold;
+  const auto initial = inspect(warm, opaque, opaque.rfind("Cache"), true, {});
+  check(initial && (*initial)[0] != (*initial)[1], "an opaque union and its alias have distinct anchors and no layout");
+  check(initial && inspect(warm, complete, opaque.rfind("Cache"), true, {16, 8, 0, 0}) == initial,
+        "completion preserves both opaque anchors and publishes one overlapping union layout");
+  const Probe::Value wider{24, 8, 0, 0};
+  const auto changed = inspect(warm, resized, resized.rfind("Cache"), true, wider);
+  check(initial && changed == initial && changed == inspect(cold, resized, resized.rfind("Cache"), true, wider) &&
+        warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+        "a bound and source-order edit keeps identity and matches cold layout and object");
+  check(changed && inspect(warm, combined, combined.rfind("Cache"), true, wider) == changed &&
+        warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+        "a combined definition moves the ordinary alias and preserves the split declaration's layout and object");
+  check(changed && inspect(warm, opaque + combined, opaque.rfind("Cache"), true, wider) == changed,
+        "a combined definition after an opaque typedef retains the original ordinary declaration");
+  const auto collision = complete + "struct Cache;\n";
+  install(warm, collision);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().text == "a C tag is used with a different tag kind" &&
+        bad.messages.front().offset == collision.rfind("Cache") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 1 &&
+        bad.messages.front().notes.front().source->first.column == opaque.find("Cache") + 1 &&
+        !warm.get<pl::Tu>({tu}).object, "a kind conflict cites the original tag and discards stale shapes and output");
+  const auto replacement = inspect(warm, structure, structure.rfind("Cache"), false, {32, 8, 0, 24});
+  check(initial && replacement && (*initial)[0] != (*replacement)[0] && (*initial)[1] != (*replacement)[1],
+        "changing the tag kind invalidates both the nominal type and the immutable typedef binding");
+  check(changed && inspect(warm, combined, combined.rfind("Cache"), true, wider) == changed &&
+        warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+        "restoring the combined union recovers the original identity, layout, source anchors and symbol-free object");
+}
+
 // #3639, N3096 §6.7.2.1. Adapt 352649bb8 to query the published
 // field entities and real native layout across same-path edits.
 void tagless_union_layout(const ast::Target& target, ast::Compatibility mode) {
@@ -6922,6 +6995,7 @@ int main() {
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
       tagless_union_layout(*target, mode);
+      named_union_layout(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
       record_extent_edits(*target, mode, false);
