@@ -8936,10 +8936,11 @@ void file_scope_enum_typedefs(const ast::Target& target) {
       const auto tokens = pp::preprocess(session, text, path);
       check(tokens.diags.empty() && !analyze(tokens.region), text);
     }
-    // N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3. Keep enum arithmetic out
-    // of unevaluated bounds for explicit and array-adjusted pointers.
+    // #3852. N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3. A direct enum
+    // reaches the bound guard. Derived forms stop at the first written star.
     for (const auto declaration : {"int f(E *p, int a[sizeof(1 ? *p : 0)]);",
-                                   "int f(E *p[], int a[sizeof(1 ? **p : 0)]);"}) {
+                                   "int f(E *p[], int a[sizeof(1 ? **p : 0)]);",
+                                   "int f(E p, int a[sizeof(1 ? p : 0)]);"}) {
       const auto suffix = std::format(" {}", declaration);
       const auto control = "typedef int E;" + suffix;
       const auto ordinary = pp::preprocess(session, control, path);
@@ -8948,9 +8949,13 @@ void file_scope_enum_typedefs(const ast::Target& target) {
       const auto tokens = pp::preprocess(session, deferred, path);
       const auto parsed = analyze(tokens.region);
       const auto* error = parsed ? nullptr : std::get_if<c23::PrototypeError>(&parsed.error().failure);
-      check(tokens.diags.empty() && error && error->problem == c23::PrototypeProblem::unsupported_array_bound &&
-            parsed.error().at.item == item && tokens.region.site(parsed.error().at.offset).offset == deferred.find("sizeof"),
-            deferred);
+      const bool pointer = deferred.contains('*');
+      const auto expected = pointer ? c23::PrototypeProblem::unsupported_parameter_declarator
+                                    : c23::PrototypeProblem::unsupported_array_bound;
+      check(tokens.diags.empty() && error && error->problem == expected && parsed.error().at.item == item &&
+            tokens.region.site(parsed.error().at.offset).offset == deferred.find(pointer ? "*" : "sizeof") &&
+            (!pointer || (parsed.error().previous && parsed.error().previous->item == item &&
+                          tokens.region.site(parsed.error().previous->offset).offset == deferred.find("E;"))), deferred);
     }
     constexpr std::string_view shadow =
         "typedef enum { A } E; int f(int *E, int a[sizeof(1 ? *E : 0)]); typedef E Again;";

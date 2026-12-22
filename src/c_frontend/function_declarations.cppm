@@ -84,6 +84,7 @@ private:
     std::optional<ast::Loc> first_use{};
   };
   std::unordered_map<ast::NameId, State> groups_;
+  std::set<ast::QualType> checked_callbacks_;
 };
 
 }  // namespace ycxx::c23

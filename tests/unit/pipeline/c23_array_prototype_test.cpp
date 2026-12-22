@@ -546,6 +546,27 @@ void grouped_callback_references() {
         "restoring the mixed macro does not retain a stale unique destination");
 }
 
+// #3852. A short source can expand quadratically when a function type
+// is printed for each use of the same callback typedef.
+void enum_prototype_reference_limit() {
+  std::string text = "typedef enum { ready } E;\ntypedef int (*Callback)(int";
+  for (unsigned i = 1; i < 144; ++i) text += ", int";
+  text += ");\nint f(E";
+  for (unsigned i = 0; i < 144; ++i) text += ", Callback";
+  text += ");\nint final_use(E);\n";
+  pl::Session session;
+  inputs(session, text);
+  const auto rendered = trace_value(session, c);
+  check(!session.get<pl::TuFront>(c).has_errors() && rendered.size() <= 65536 &&
+        rendered.contains("C prototype trace truncated") && !rendered.contains("C enum prototype final_use at"),
+        "expanded callback signatures share the 64 KiB prototype trace limit");
+  for (const auto use : {text.find("E", text.find("int f(")), text.rfind("E")}) {
+    const auto destination = definition(session, c, header_path, use);
+    check(destination && destination->path == header_path && destination->offset == text.find("E;"),
+          "enum typedef navigation survives truncation for both the large and the following declaration");
+  }
+}
+
 // A short macro invocation may expand to a very long typedef name.
 // Rendering may stop before the final parameter. Navigation must not.
 void record_reference_limit() {
@@ -799,6 +820,7 @@ int main() {
       record_prototype_result_header(*target, mode);
     }
   grouped_callback_references();
+  enum_prototype_reference_limit();
   record_reference_limit();
   return ycxx::unit::result("pipeline.c23_array_prototype");
 }
