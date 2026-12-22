@@ -3102,6 +3102,175 @@ void gnu_const_prototypes() {
   }
 }
 
+// #3812. GNU Common Function Attributes and N3096 §§6.2.7 and 6.7.6.3.
+void gnu_warn_unused_result_prototypes() {
+  using enum c23::TranslationUnitProblem;
+  constexpr auto file = "/c23-unit/gnu-unused-result.c";
+  constexpr ast::ItemId item{1};
+  // Independently authored reduction and spelling controls from cc6d91a1a.
+  constexpr std::string_view pointers = R"c23(// Specialize the direct declaration path without system headers.
+typedef __SIZE_TYPE__ Extent;
+#define STABLE_CALL __attribute__((__nothrow__))
+#define REPORT_RESULT __attribute__((__warn_unused_result__()))
+
+extern void *resize_region(void *base, Extent length) STABLE_CALL REPORT_RESULT;
+extern int rank_region(const int *items)
+    __attribute__((warn_unused_result, __pure__));
+extern void *resize_region(void *base, Extent length);
+extern int rank_region(const int *items);
+)c23";
+  constexpr std::string_view scalars = R"c23(// GNU Common Function Attributes, warn_unused_result.
+extern int read_delta(int index) __attribute__((warn_unused_result));
+extern int read_height(int index) __attribute__((warn_unused_result()));
+extern int read_offset(int index) __attribute__((__warn_unused_result__));
+extern int read_span(int index) __attribute__((__warn_unused_result__()));
+)c23";
+  constexpr std::string_view consumed = R"c23(// WG14 N3096 6.2.7 and 6.7.6.3 govern the underlying C declarations.
+extern int read_measure(int key);
+extern int read_measure(int key) __attribute__((warn_unused_result()));
+extern int read_measure(int key);
+
+int retain_measure(int key)
+{
+    return read_measure(key);
+}
+)c23";
+  constexpr std::string_view integer_argument = R"c23(// Both pinned GNU-compatible peers reject this nonempty GNU attribute argument.
+extern int inspect_measure(int key)
+    __attribute__((__warn_unused_result__(42))); //! error
+)c23";
+  constexpr std::string_view string_argument = R"c23(// This message extension is accepted by the pinned Clang but rejected by GCC.
+extern int reserve_ticket(int category)
+    __attribute__((warn_unused_result("read the returned ticket")));
+)c23";
+  constexpr std::string_view void_result = R"c23(extern void reset_region(int key) __attribute__((warn_unused_result));
+)c23";
+  constexpr std::string_view prefix_definition = R"c23(__attribute__((__warn_unused_result__))
+int current_measure(int key)
+{
+    return key;
+}
+)c23";
+  constexpr std::string_view late_declaration = R"c23(int initial_measure(int key)
+{
+    return key;
+}
+
+extern int initial_measure(int key) __attribute__((warn_unused_result));
+
+void discard_after_definition(int key)
+{
+    initial_measure(key);
+}
+)c23";
+  const auto& target = ast::x86_64_linux;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, pointers, file);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 4,
+          "retain GNU result attributes with nothrow, pure, and compatible plain prototypes");
+    if (parsed && parsed->functions.size() == 4) {
+      const auto& resized = parsed->functions[0];
+      const auto& ranked = parsed->functions[1];
+      const auto& plain = parsed->functions[2];
+      const auto& plain_rank = parsed->functions[3];
+      const auto resized_attrs = in.seqs.elements(resized.declaration.attributes);
+      const auto ranked_attrs = in.seqs.elements(ranked.declaration.attributes);
+      check(resized.declaration.type == plain.declaration.type && resized.declaration.entity == plain.declaration.entity &&
+            resized.declaration.linkage == plain.declaration.linkage && plain.gnu_warn_unused_result_tokens.empty() &&
+            ranked.declaration.type == plain_rank.declaration.type && ranked.declaration.entity == plain_rank.declaration.entity &&
+            ranked.declaration.linkage == plain_rank.declaration.linkage && plain_rank.gnu_warn_unused_result_tokens.empty() &&
+            resized_attrs.size() == 2 && ranked_attrs.size() == 2 &&
+            in.seqs.size(plain.declaration.attributes) == 0 && in.seqs.size(plain_rank.declaration.attributes) == 0,
+            "keep the attribute on the written declaration and preserve the common function type and binding");
+      if (resized_attrs.size() == 2 && ranked_attrs.size() == 2 &&
+          resized.gnu_warn_unused_result_tokens.size() == 1 && ranked.gnu_warn_unused_result_tokens.size() == 1) {
+        const auto verify = [&](ast::NodeId node, ast::u32 token, std::string_view spelling, ast::u32 width,
+                                std::size_t spelling_offset, std::size_t site_offset) {
+          const auto attribute = in.ast.get<ast::Attribute>(node);
+          check(in.names.spelling(attribute.scope) == "gnu" && in.names.spelling(attribute.name) == spelling &&
+                in.ast.children(attribute.args).empty() && in.ast.width(node) == width &&
+                input.region.spelling(input.region.tokens[token]) == spelling &&
+                input.region.locs[token].offset == spelling_offset && input.region.site(token).offset == site_offset,
+                "preserve the written GNU name, argument extent, and macro or direct source");
+        };
+        verify(resized_attrs[1], resized.gnu_warn_unused_result_tokens.front(), "__warn_unused_result__", 3,
+               pointers.find("__warn_unused_result__"), pointers.rfind("REPORT_RESULT"));
+        verify(ranked_attrs[0], ranked.gnu_warn_unused_result_tokens.front(), "warn_unused_result", 1,
+               pointers.find("warn_unused_result,"), pointers.find("warn_unused_result,"));
+        check(in.names.spelling(in.ast.get<ast::Attribute>(resized_attrs[0]).name) == "__nothrow__" &&
+              in.names.spelling(in.ast.get<ast::Attribute>(ranked_attrs[1]).name) == "__pure__",
+              "retain both adjacent GNU attributes");
+      } else {
+        check(false, "retain each written GNU result attribute's source token");
+      }
+    }
+
+    const auto scalar = pp::preprocess(session, scalars, file);
+    const auto scalar_result = analyze(scalar.region);
+    check(scalar.diags.empty() && scalar_result && scalar_result->functions.size() == 4,
+          "admit both bare and empty GNU spellings on scalar prototypes");
+    if (scalar_result && scalar_result->functions.size() == 4) {
+      for (std::size_t index = 0; index < scalar_result->functions.size(); ++index) {
+        const auto& declaration = scalar_result->functions[index].declaration;
+        const auto attributes = in.seqs.elements(declaration.attributes);
+        check(attributes.size() == 1 && in.ast.width(attributes.front()) == (index % 2 ? 3 : 1),
+              "address the original spelling and argument extent on each scalar declaration");
+      }
+    }
+    const auto use = pp::preprocess(session, consumed, file);
+    const auto use_result = analyze(use.region);
+    check(use.diags.empty() && use_result && use_result->functions.size() == 4 &&
+          use_result->functions.back().definition,
+          "an ordinary direct call consumes a compatible prototype's non-void result");
+
+    constexpr std::string_view mixed =
+        "extern int (measure)(int *base) __attribute__((nonnull(1), __const__, warn_unused_result())), "
+        "other(int *base); extern int measure(int *);";
+    const auto list = pp::preprocess(session, mixed, file);
+    const auto sibling = analyze(list.region);
+    check(list.diags.empty() && sibling && sibling->functions.size() == 3 &&
+          sibling->functions[0].gnu_nonnull_tokens.size() == 1 && sibling->functions[0].gnu_const_tokens.size() == 1 &&
+          sibling->functions[0].gnu_warn_unused_result_tokens.size() == 1 &&
+          in.seqs.size(sibling->functions[0].declaration.attributes) == 3 &&
+          in.seqs.size(sibling->functions[1].declaration.attributes) == 0 &&
+          sibling->functions[0].group.identity == sibling->functions[2].group.identity &&
+          sibling->functions[2].gnu_warn_unused_result_tokens.empty(),
+          "a result annotation on a grouped prototype remains local to that declarator");
+
+    const auto reject = [&](std::string_view source, c23::TranslationUnitProblem reason, std::string_view token) {
+      const auto bad = pp::preprocess(session, source, file);
+      const auto rejection = analyze(bad.region);
+      const auto* problem = rejection ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejection.error().failure);
+      check(bad.diags.empty() && problem && *problem == reason && rejection.error().at.item == item &&
+            bad.region.site(rejection.error().at.offset).offset == source.find(token) && !rejection.error().previous,
+            "reject the bounded GNU prototype form at its actual token");
+    };
+    reject(integer_argument, gnu_warn_unused_result_arguments, "42");
+    reject(string_argument, gnu_warn_unused_result_arguments, "\"read the returned ticket\"");
+    reject(void_result, unsupported_gnu_warn_unused_result_void_return, "warn_unused_result");
+    reject("typedef void Empty; Empty reset(int) __attribute__((__warn_unused_result__));",
+           unsupported_gnu_warn_unused_result_void_return, "__warn_unused_result__");
+    reject("void *resize(void *, int) __attribute__((warn_unused_result, __alloc_size__(2)));",
+           unsupported_gnu_function_attribute, "__alloc_size__");
+    reject(prefix_definition, unsupported_declaration_specifier, "__attribute__");
+    reject(late_declaration, unsupported_gnu_function_attribute_position, "__attribute__");
+    reject("int set_value(int n) __attribute__((warn_unused_result)) { return n; }",
+           unsupported_gnu_function_attribute_position, "__attribute__");
+  }
+}
+
 // #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. Adapt cdcb695cc to
 // the current record definitions and supported GNU attribute set.
 void file_scope_record_value_prototypes(const ast::Target& target) {
@@ -3110,7 +3279,7 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
   constexpr std::string_view source =
       "struct Ledger; typedef struct Ledger Initial;\n"
       "#define RESULT_ALIAS Initial\n"
-      "extern RESULT_ALIAS describe(int key) __attribute__((__const__, __nothrow__));\n"
+      "extern RESULT_ALIAS describe(int key) __attribute__((__const__, __nothrow__, __warn_unused_result__));\n"
       "struct Ledger { int code; long count; };\n"
       "typedef Initial Completed; extern Completed describe(int key);\n";
   constexpr std::array qualified{
@@ -3143,8 +3312,10 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
             in.types.is<ast::STypedef>(first.written_return_type) && in.types.is<ast::STypedef>(second.written_return_type) &&
             first.written_return_type != second.written_return_type && !first.definition && !second.definition &&
             first.gnu_const_tokens.size() == 1 && second.gnu_const_tokens.empty() &&
-            first.gnu_nothrow_tokens.size() == 1 && second.gnu_nothrow_tokens.empty(),
-            "share one nominal C signature while retaining the two written aliases and the written GNU const and nothrow attributes");
+            first.gnu_nothrow_tokens.size() == 1 && second.gnu_nothrow_tokens.empty() &&
+            first.gnu_warn_unused_result_tokens.size() == 1 && second.gnu_warn_unused_result_tokens.empty() &&
+            input.region.site(first.gnu_warn_unused_result_tokens.front()).offset == source.find("__warn_unused_result__"),
+            "share one nominal C signature while retaining the aliases and three written GNU attributes");
       check(first.return_record_typedef && second.return_record_typedef &&
             input.region.site(first.return_record_typedef->use_token).offset == source.rfind("RESULT_ALIAS") &&
             input.region.locs[first.return_record_typedef->use_token].offset == source.find("Initial", source.find("#define")) &&
@@ -9604,6 +9775,7 @@ int main() {
   grouped_object_declarators();
   gnu_pure_prototypes();
   gnu_const_prototypes();
+  gnu_warn_unused_result_prototypes();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_parameters(*target);
     file_scope_record_value_prototypes(*target);

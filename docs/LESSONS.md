@@ -5369,3 +5369,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   spelling and retain the token location. Check the macro use and spelling
   sites and preserve the ordinary function type and object through an edit.
   [#3805](https://github.com/yrashk/ycxx/issues/3805)
+
+- **Measure GNU result warnings with object emission.** A syntax-only probe
+  can miss GCC's diagnostic. Check ordinary discard, explicit casts to void,
+  used results, and promotion through `-Werror=unused-result`. GNU and standard
+  attributes require separate warning rules even when their shared declaration
+  representation is suitable for both. (#3812)

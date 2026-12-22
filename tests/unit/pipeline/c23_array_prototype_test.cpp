@@ -144,6 +144,63 @@ void gnu_const_prototype_trace() {
   }
 }
 
+// #3812. Preserve the two macro sites from cc6d91a1a through edits and recovery.
+void gnu_warn_unused_result_prototype_trace(const ast::Target& target) {
+  constexpr auto file = "/c23-gnu-unused-result/consumer.c";
+  constexpr auto header = "/c23-gnu-unused-result/api.h";
+  constexpr std::string_view contracts = R"c23(// Specialize the direct declaration path without system headers.
+typedef __SIZE_TYPE__ Extent;
+#define STABLE_CALL __attribute__((__nothrow__))
+#define REPORT_RESULT __attribute__((__warn_unused_result__()))
+
+extern void *resize_region(void *base, Extent length) STABLE_CALL REPORT_RESULT;
+)c23";
+  constexpr std::string_view root =
+      "#include \"api.h\"\nextern void *resize_region(void *base, Extent length);\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    const auto prepare = [&](pl::Session& session, std::string text) {
+      session.set_source(c, file, std::string(root), "consumer.o", {}, config);
+      session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+    };
+    const auto detail = [&](pl::Session& session) { return trace_value(session, c); };
+    pl::Session resident;
+    prepare(resident, std::string(contracts));
+    const auto first = detail(resident);
+    const auto prototype = signature(resident, c, "resize_region");
+    const auto object = resident.get<pl::Tu>({c}).object;
+    check(prototype && object && object->symbols.empty() &&
+          first.contains("__nothrow__ at /c23-gnu-unused-result/api.h:6:55 (spelled at /c23-gnu-unused-result/api.h:3:36)") &&
+          first.contains("__warn_unused_result__ at /c23-gnu-unused-result/api.h:6:67 (spelled at /c23-gnu-unused-result/api.h:4:38)"),
+          "trace both written attributes and macro locations with no declaration-only native symbols");
+
+    const auto plain = std::string(contracts).erase(contracts.rfind(" REPORT_RESULT;"), sizeof(" REPORT_RESULT") - 1);
+    resident.db().set<pp::FileContent>(pp::path_id(header), plain);
+    check(!detail(resident).contains("GNU attribute") && signature(resident, c, "resize_region") == prototype &&
+          resident.get<pl::Tu>({c}).object == object,
+          "removing the contract preserves the canonical C type and native object");
+
+    auto broken = std::string(contracts);
+    broken.insert(broken.find("__warn_unused_result__()") + std::string_view("__warn_unused_result__(").size(), "2");
+    resident.db().set<pp::FileContent>(pp::path_id(header), broken);
+    const auto& bad = resident.get<pl::TuFront>(c);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.ends_with("api.h:6:67") &&
+          !resident.get<pl::Tu>({c}).object, "a nonempty macro argument points to the invocation and clears stale output");
+
+    const auto moved = "\n" + std::string(contracts);
+    resident.db().set<pp::FileContent>(pp::path_id(header), moved);
+    pl::Session cold;
+    prepare(cold, moved);
+    const auto restored = detail(resident);
+    check(restored.contains("__warn_unused_result__ at /c23-gnu-unused-result/api.h:7:67 (spelled at /c23-gnu-unused-result/api.h:5:38)") &&
+          detail(cold) == restored && resident.get<pl::Tu>({c}).object == object && cold.get<pl::Tu>({c}).object == object,
+          "attribute removal and relocation preserve cold/resident type, object and trace semantics");
+  }
+}
+
 // #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. A by-value result
 // declaration may precede completion without requiring an ABI lowering.
 void record_prototype_result_header(const ast::Target& target, ast::Compatibility mode) {
@@ -449,6 +506,8 @@ void prototype_trace_limits() {
 int main() {
   prototype_lists();
   gnu_const_prototype_trace();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    gnu_warn_unused_result_prototype_trace(*target);
   prototype_trace_limits();
   const std::string named = "int inspect(int count, const int values[count]);\n";
   const std::string star = "int inspect(int count, const int values[*]);\n";

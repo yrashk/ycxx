@@ -5490,3 +5490,17 @@ gcc_observed = "GCC 16.2.0 accepts all three spellings and empty arguments, diag
 clang_observed = "Clang 23.1.6 accepts all three spellings and empty arguments, diagnoses a nonempty argument, and warns on void results, trailing definition placement and late annotation. It warns while ignoring pure when both names occur on one declaration and accepts the tested combination across declarations silently."
 limits = "GNU trailing declarations only. Bracket and prefix placements, compatibility warnings and optimizer use are deferred. The separate C23 unsequenced attribute has no mapping to this declaration fact."
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp"]
+
+[[divergence]]
+id = "c23-gnu-warn-unused-result-prototype"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU warn_unused_result in the GCC Common Function Attributes manual; distinct standard C nodiscard in N3096 §6.7.12.2 and N3220 §6.7.13.3 (#3812, #3421)"
+probe = "Compile bare and empty GNU warn_unused_result suffixes on direct C prototypes. Compare void results, nonempty arguments, compatible redeclarations, and already defined functions. Compile an ignored call, an explicit void cast and a used return with -Wunused-result and -Werror=unused-result."
+spec = "Retain both zero-argument GNU spellings on direct non-void prototypes before a definition and report their written sites."
+gcc = "Accept the common prototype subset. Ignored-result warnings, warning switches for those calls and later declaration effects remain pending."
+clang = "Accept the common prototype subset. A string message, ignored-result warnings and ignored-attribute diagnostics for other placements remain pending."
+gcc_observed = "GCC 16.2.0 accepts both zero-argument forms, rejects integer and string arguments, and warns on a void result. It warns for discarded results after a compatible plain redeclaration or a later annotated prototype after definition. An explicit void cast still warns for the GNU attribute."
+clang_observed = "Clang 23.1.6 accepts both zero-argument forms and a string argument, rejects an integer argument, and warns on a void result. It warns that the attribute must precede a definition for the late prototype. An explicit void cast suppresses the GNU ignored-result warning."
+limits = "Shared declaration retention and source traces. Call-site warning behavior and standard C nodiscard are tracked under #3421. Allocation-size attributes are separate."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp"]

@@ -1153,7 +1153,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const u32 attribute_begin = pos;
     std::vector<u32> nothrow_tokens;
     std::vector<u32> nonnull_tokens;
-    std::vector<u32> const_tokens, pure_tokens;
+    std::vector<u32> const_tokens, pure_tokens, warn_unused_result_tokens;
     std::optional<GnuPurityAttribute> gnu_purity;
     std::vector<ast::NodeId> attribute_nodes;
     ast::Builder builder(in, arena);
@@ -1235,6 +1235,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
           if (!gnu_purity) gnu_purity = GnuPurityAttribute{purity, {source_item, attribute}};
           (gnu_const ? const_tokens : pure_tokens).push_back(attribute);
+        } else if (spelling == "warn_unused_result" || spelling == "__warn_unused_result__") {
+          // Preserve the GNU declaration attribute separately from C23
+          // nodiscard (N3096 §6.7.12.2). Call diagnostics belong to #3421.
+          if (!no_attribute_arguments()) return failure(pos, gnu_warn_unused_result_arguments);
+          if (ast::is_void(in, return_type)) return failure(attribute, unsupported_gnu_warn_unused_result_void_return);
+          warn_unused_result_tokens.push_back(attribute);
         } else if (is_always_inline(spelling)) {
           return failure(attribute, unsupported_gnu_always_inline_position);
         } else {
@@ -1363,7 +1369,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                 std::move(nothrow_tokens), std::move(nonnull_tokens),
                                 always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag,
                                 return_record_typedef, std::move(prototype->parameters),
-                                std::move(const_tokens), std::move(pure_tokens)});
+                                std::move(const_tokens), std::move(pure_tokens), std::move(warn_unused_result_tokens)});
     return {};
   };
 
@@ -1995,6 +2001,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_gnu_function_attribute: return "malformed GNU attribute list on a C function";
       case unsupported_gnu_function_attribute: return "unsupported GNU attribute on a C function";
       case gnu_nothrow_arguments: return "the GNU nothrow attribute takes no arguments";
+      case gnu_warn_unused_result_arguments:
+        return "the GNU warn_unused_result attribute currently takes no arguments";
+      case unsupported_gnu_warn_unused_result_void_return:
+        return "the GNU warn_unused_result attribute requires a non-void result";
       case gnu_pure_arguments: return "the GNU pure attribute takes no arguments";
       case unsupported_gnu_pure_void_return: return "GNU pure on a C function returning void is not supported";
       case gnu_const_arguments: return "the GNU const attribute takes no arguments";
