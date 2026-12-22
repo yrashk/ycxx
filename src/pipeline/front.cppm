@@ -108,6 +108,7 @@ struct SemaResult {
   std::vector<BodyAt> bodies;
   std::vector<PrototypeArraySite> prototype_arrays;
   std::vector<SourceDeclarationReference> record_parameter_typedefs;
+  std::vector<SourceDeclarationReference> record_result_typedefs;
   // Checked C declarations without a native entity, indexed by TU token.
   std::vector<std::pair<std::uint32_t, ast::NodeId>> static_assertions;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
@@ -4248,14 +4249,16 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
       full = true;
     }
   }
-  for (const auto& reference : sema.record_parameter_typedefs) {
+  const auto place_record_typedef = [&](const SourceDeclarationReference& reference, std::string_view role) {
     out.declaration_references.push_back(reference);
-    if (full) continue;
+    if (full) return;
     const auto name = region.name(region.tokens[reference.use]);
-    full = !append(std::format("C prototype record typedef {} at {} declared at {}\n",
-                              diagnostics::display_diagnostic_text(name), token_site(reference.use),
+    full = !append(std::format("C prototype {}record typedef {} at {} declared at {}\n",
+                              role, diagnostics::display_diagnostic_text(name), token_site(reference.use),
                               token_site(reference.declaration)));
-  }
+  };
+  for (const auto& reference : sema.record_parameter_typedefs) place_record_typedef(reference, "");
+  for (const auto& reference : sema.record_result_typedefs) place_record_typedef(reference, "result ");
   if (full) detail += truncated;
   const auto& nodes = universe().in->ast;
   for (const auto& [token, node] : sema.static_assertions) {

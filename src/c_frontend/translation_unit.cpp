@@ -1563,13 +1563,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const bool array_alias = ast::is_array(in, **type);
     const bool record_alias = types.is_class(**type);
     const auto record_kind = named_record_kind(**type);
-    // N3096 §§6.2.3/1, 6.7.6.1, 6.7.8/3. Keep the ordinary alias
-    // spelling on the pointee. Only the nominal type determines whether
-    // it names a tagged structure, including through a chain of aliases.
+    // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
+    // separately from the nominal result or pointee type.
     std::optional<PrototypeRecordUse> return_record_typedef;
     if (record_alias && !is_typedef && !return_struct_tag) {
-      if (record_kind != kw_struct || !alias_specifier || kind(pos) != star)
-        return failure(begin, unsupported_record_use);
+      if (!alias_specifier) return failure(begin, unsupported_record_use);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
       return_record_typedef = PrototypeRecordUse{*alias_specifier, alias.at.offset};
     }
@@ -1689,9 +1687,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       auto object_type = array_alias ? in.canonical(**type) : **type;
       const auto declarator = pos;
       const auto base_type = object_type;
-      // The shared declarator parser binds each star independently.
-      // Require exactly one unqualified layer for every tagged result.
-      if (record_alias) {
+      // Only an ordinary typedef can spell a by-value record result.
+      // Pointer forms still require one unqualified star and a named
+      // structure. Check each declarator independently (N3096 §6.7.6).
+      const bool value_result = return_record_typedef &&
+          ((kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos));
+      if (record_alias && !value_result) {
+        if (return_record_typedef && (record_kind != kw_struct || kind(pos) != star))
+          return failure(declarator == first ? begin : pos, unsupported_record_use);
         if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
         if (kind(pos + 1) != identifier && !grouped_function_name(pos + 1))
           return failure(pos + 1, unsupported_declarator);

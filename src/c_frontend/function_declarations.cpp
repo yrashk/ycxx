@@ -30,8 +30,13 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   const auto canonical = in.canonical(type);
   if (!in.types.is<ast::TFunction>(canonical)) return false;
   const auto fn = in.types.get<ast::TFunction>(canonical);
+  // N3096 §§6.7.6.3/1,4, 6.5.2.2/1, 6.9.1/3. A prototype may
+  // return even an incomplete record. This admits no aggregate calls,
+  // definitions or callback signatures.
+  const bool record_result = direct_declaration && in.types.is<ast::TClass>(in.canonical(fn.ret));
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
-      fn.noexcept_ != ast::bool_value(in, false) || !supported_type(in, fn.ret, true, direct_declaration))
+      fn.noexcept_ != ast::bool_value(in, false) ||
+      (!record_result && !supported_type(in, fn.ret, true, direct_declaration)))
     return false;
   // A callback typedef can also take an opaque record pointer. It
   // cannot itself accept another callback or return a record pointer.
@@ -87,8 +92,9 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     auto& group = prior->second;
     // Mixed internal and external linkage in one TU is undefined (§6.2.2/7).
     if (group.linkage != linkage) return failure(conflicting_linkage, group.first);
-    // Both inputs have adjusted C parameter types. For the admitted builtin and simple
-    // pointer types, compatibility here is canonical equality (N3096 §§6.7/4, 6.7.6.3/14).
+    // Both inputs have adjusted C parameter types. Canonical equality suffices
+    // for these component types, including nominal record results in this TU
+    // (N3096 §§6.7/4, 6.7.6.3/14).
     if (!in_.same_type(group.first.type, declaration.prototype.type)) return failure(incompatible_type, group.first);
     if (declaration.definition) {
       if (group.definition) return failure(duplicate_definition, group.definition);

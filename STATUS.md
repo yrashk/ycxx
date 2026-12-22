@@ -69,6 +69,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   supply the pointee in a prototype or callback typedef (#3650).
   The trace and go-to-definition retain its ordinary declaration,
   including across header edits (#3652).
+  A prototype can declare a record result through a typedef before
+  completion. Calls and definitions returning records remain pending
+  (#3818, #3424).
   A direct prototype can return a pointer to a previously declared
   structure. The pointee retains its qualifiers across completion
   of the structure (#3561). A typedef for the same tagged structure

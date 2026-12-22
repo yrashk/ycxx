@@ -749,6 +749,11 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     }
     const auto id = item_id(*item);
     const auto spelling = in.names.spelling(function.name);
+    // Multiple declarators can share one result specifier.
+    if (const auto& alias = function.return_record_typedef;
+        alias && in.types.is<ast::TClass>(in.canonical(function.written_return_type)) &&
+        (out.record_result_typedefs.empty() || out.record_result_typedefs.back().use != alias->use_token))
+      out.record_result_typedefs.push_back({alias->use_token, alias->declaration_token});
     if (declared.insert(declaration.entity).second) {
       const ast::Loc at{id, function.group.first.at.offset - item->begin};
       out.declared.emplace_back(declaration.entity, at);

@@ -71,6 +71,98 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   return std::move(*linked);
 }
 
+// #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. A by-value result
+// declaration may precede completion without requiring an ABI lowering.
+void record_prototype_result_header(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId tu{0};
+  constexpr auto file = "/c23-record-result/consumer.c";
+  constexpr auto header = "/c23-record-result/api.h";
+  constexpr std::string_view original = "typedef struct Packet Packet;\n";
+  const auto completed = "\n" + std::string(original) + "struct Packet { int identifier; };\n";
+  constexpr std::string_view root = "#include \"api.h\"\nPacket read_packet(void);\n";
+  const auto set_header = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto prepare = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, file, std::string(root), "record-result.o", {}, config);
+  };
+  struct Signature {
+    ast::EntityId entity;
+    ast::QualType type;
+    ast::Fp128 group_fingerprint;
+    ast::Fp128 type_fingerprint;
+    bool operator==(const Signature&) const = default;
+  };
+  const auto signature = [&](pl::Session& session) -> std::optional<Signature> {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto function = std::ranges::find(unit.entities, std::string_view("read_packet"), &pl::Entity::name);
+    if (function == unit.entities.end() || !unit.functions.empty()) return std::nullopt;
+    auto& in = session.interners();
+    const auto type = in.canonical(function->type);
+    if (!in.types.is<ast::TFunction>(type) || !in.types.is<ast::TClass>(in.types.get<ast::TFunction>(type).ret))
+      return std::nullopt;
+    return Signature{function->id, type, in.entities.fp(function->id), in.types.fp(type)};
+  };
+  const auto navigation = [&](pl::Session& session) {
+    return session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<std::uint32_t>(root.find("Packet"))});
+  };
+  const auto trace = [](pl::Session& session) { return trace_value(session, c); };
+
+  pl::Session warm;
+  prepare(warm);
+  set_header(warm, std::string(original));
+  const auto initial = signature(warm);
+  const auto earlier = navigation(warm);
+  const auto first_trace = trace(warm);
+  const auto initial_object = warm.get<pl::Tu>({tu}).object;
+  check(initial && earlier && earlier->path == header && earlier->offset == original.rfind("Packet") &&
+        first_trace.contains("C prototype result record typedef Packet at /c23-record-result/consumer.c:2:1"
+                             " declared at /c23-record-result/api.h:1:23") &&
+        initial_object && initial_object->symbols.empty() &&
+        std::ranges::none_of(initial_object->sections, [](const auto& section) { return !section.relocs.empty(); }),
+        "trace the written result alias and navigate to its header typedef while the record is incomplete");
+
+  set_header(warm, completed);
+  pl::Session cold;
+  prepare(cold);
+  set_header(cold, completed);
+  const auto later = navigation(warm);
+  const auto cold_location = navigation(cold);
+  const auto cold_signature = signature(cold);
+  const auto complete_object = warm.get<pl::Tu>({tu}).object;
+  const auto changed_trace = trace(warm);
+  const auto completed_alias = completed.find("Packet;");
+  check(initial && signature(warm) == initial && cold_signature &&
+        cold_signature->group_fingerprint == initial->group_fingerprint &&
+        cold_signature->type_fingerprint == initial->type_fingerprint &&
+        later && later->path == header && later->offset == completed_alias &&
+        cold_location && cold_location->path == header && cold_location->offset == completed_alias &&
+        changed_trace.contains("declared at /c23-record-result/api.h:2:23") && trace(cold) == changed_trace &&
+        complete_object && complete_object->symbols.empty() && complete_object == cold.get<pl::Tu>({tu}).object,
+        "header completion keeps the same group and relocalizes the typedef in cold and resident results");
+
+  set_header(warm, completed + "int read_packet(void);\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 &&
+        bad.messages.front().text == "incompatible declarations of C function" &&
+        bad.messages.front().where.ends_with("consumer.c:2:8") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->file == header &&
+        bad.messages.front().notes.front().source->first.line == 4 &&
+        bad.messages.front().notes.front().source->first.column == 5 && !warm.get<pl::Tu>({tu}).object,
+        "a conflicting scalar declaration reports both function identifiers and removes the previous object");
+
+  set_header(warm, std::string(original));
+  const auto restored = navigation(warm);
+  check(initial && signature(warm) == initial && earlier && restored && restored->path == earlier->path &&
+        restored->offset == earlier->offset && trace(warm) == first_trace &&
+        warm.get<pl::Tu>({tu}).object == initial_object,
+        "restoring the forward header restores the same prototype, source sites and empty object");
+}
+
 // #3652. N3096 §§6.2.1, 6.2.3, 6.7.6.3 and 6.7.8.
 // Adapt b5468e704 to exercise both kinds of prototype references.
 void record_typedef_references(const ast::Target& target, ast::Compatibility mode) {
@@ -420,8 +512,10 @@ int main() {
         array_trace.contains("C prototype inspect [count] at /c23-array-prototype/inspect.h:1:40"),
         "the array definition adds its own bracket site while preserving the header prototype and cold image");
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
-    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       record_typedef_references(*target, mode);
+      record_prototype_result_header(*target, mode);
+    }
   grouped_callback_references();
   record_reference_limit();
   return ycxx::unit::result("pipeline.c23_array_prototype");
