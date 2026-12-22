@@ -8875,6 +8875,67 @@ void file_scope_enum_typedefs(const ast::Target& target) {
             input.region.site(view.first_token).offset == source.find("View;"),
             "retain the synonym spelling and both independent typedef declaration anchors");
     }
+    // #3855. N3096 §§6.7.2.1, 6.7.2.2/12,14, 6.7.2.3/1,5,9 and 6.7.8/3.
+    // Check the types before layout (b6a53171e and 01e77ed26).
+    const std::string aliases =
+        "typedef enum { jammed = -2, ready = 1 } Status;\n"
+        "typedef Status View;\n"
+        "typedef enum { queued, running = 4 } Mode;\n";
+    const auto panel = aliases +
+        "struct Panel { char head; const volatile View state; Mode mode; char tail; };\n"
+        "struct Panel { char head; volatile const Status state; Mode mode; char tail; };\n"
+        "typedef struct { Status state; Mode const mode; } Indicator;\n";
+    const auto fields = pp::preprocess(session, panel, path);
+    const auto inspect = [&] {
+      const auto unit = analyze(fields.region);
+      if (!fields.diags.empty() || !unit || unit->enums.size() != 2 || unit->standalone_aliases.size() != 3 ||
+          unit->records.size() != 2 || unit->records[0].members.size() != 4 ||
+          unit->records[1].members.size() != 2) return false;
+      const auto& status = unit->enums[0];
+      const auto& phase = unit->enums[1];
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      check(in.types.is<ast::TEnum>(status.type) && in.types.is<ast::TEnum>(phase.type) && status.type != phase.type &&
+            status.record.underlying == integer && phase.record.underlying == ast::builtin(in, ast::Builtin::unsigned_int) &&
+            status.sources.size() == 2 && phase.sources.size() == 2 &&
+            status.sources.front().value == ast::int_value(in, target, integer, -2) &&
+            phase.sources.back().value == ast::int_value(in, target, integer, 4),
+            "a compatible unsigned representation still has int source constants");
+      const auto& named = unit->records[0].members;
+      const auto& tagless = unit->records[1].members;
+      const auto written = [&](const auto& field, unsigned alias, ast::QualType canonical, std::string_view marker) {
+        return in.types.is<ast::STypedef>(field.type) &&
+               in.types.get<ast::STypedef>(field.type).alias == unit->standalone_aliases[alias].entity &&
+               in.canonical(field.type) == canonical &&
+               fields.region.site(field.name_token).offset == panel.find(marker);
+      };
+      return written(named[1], 1, in.qualified(status.type, ast::Cv::const_volatile), "state;") &&
+             written(named[2], 2, phase.type, "mode;") &&
+             written(tagless[0], 0, status.type, "state; Mode const") &&
+             written(tagless[1], 2, in.qualified(phase.type, ast::Cv::const_), "mode; } Indicator") &&
+             named[1].entity != tagless[0].entity && named[2].entity != tagless[1].entity;
+    };
+    check(inspect(), "each member retains its identifier, typedef and qualified enum across a compatible repeat");
+    const auto conflict = [&](const std::string& text, c23::TranslationUnitProblem expected, std::string_view marker) {
+      const auto tokens = pp::preprocess(session, text, path);
+      const auto failed = analyze(tokens.region);
+      const auto* problem = failed ? nullptr : std::get_if<c23::TranslationUnitProblem>(&failed.error().failure);
+      check(tokens.diags.empty() && problem && *problem == expected && failed.error().at.item == item &&
+            tokens.region.site(failed.error().at.offset).offset == text.rfind(marker) &&
+            failed.error().previous && failed.error().previous->item == item &&
+            tokens.region.site(failed.error().previous->offset).offset == text.find(marker), text);
+    };
+    conflict(aliases + "struct Pair { Status entry; volatile View entry; };", duplicate_member, "entry");
+    const auto repeated = aliases + "typedef enum { low = -2, high = 1 } Other;\nstruct Slot { Status value; };\n";
+    for (const auto replacement : {"Other", "int", "const Status"})
+      conflict(repeated + "struct Slot { " + replacement + " value; };", incompatible_struct_definition, "Slot");
+    // Valid C forms outside the single ordinary field subset.
+    for (const auto declaration : {"struct R { Status values[2]; };", "struct R { Status *next; };",
+                                   "struct R { Status first, second; };", "union R { Status value; };",
+                                   "struct R { enum { idle } value; };"}) {
+      const auto text = aliases + declaration;
+      const auto tokens = pp::preprocess(session, text, path);
+      check(tokens.diags.empty() && !analyze(tokens.region), text);
+    }
     // N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3. Keep enum arithmetic out
     // of unevaluated bounds for explicit and array-adjusted pointers.
     for (const auto declaration : {"int f(E *p, int a[sizeof(1 ? *p : 0)]);",
