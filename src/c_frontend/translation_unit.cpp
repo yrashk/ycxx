@@ -654,6 +654,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto prior = file_tags.find(name); prior != file_tags.end()) return prior->second;
     return file_tags.emplace(name, FileTag{record_entity(name, true), token, std::nullopt}).first->second;
   };
+  const auto record_pointer = [&](ast::QualType type) {
+    return ast::is_pointer(in, type) && types.is_class(ast::pointee_of(in, type));
+  };
   // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
   // an anchor. A tagless definition always introduces a distinct type,
   // even when recovery would intern it under the same alias spelling.
@@ -670,7 +673,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return ast::EntityId::none;
     }
     const bool array = ast::is_array(in, type);
-    const auto entity = array || types.is_class(type) ? bind_alias(name, type)
+    const auto entity = array || types.is_class(type) || record_pointer(type) ? bind_alias(name, type)
         : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
     const auto alias = in.intern_type(ast::STypedef{type, entity});
     typedefs.emplace(name, TypedefBinding{alias, {source_item, token}});
@@ -822,11 +825,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   u32 pos = 0;
 
-  // The object-expression subset cannot yet represent a function
-  // designator reached through one or more pointer layers (§6.5.3.2).
-  const auto points_to_function = [&](ast::QualType type) {
+  // Prototype bounds are analyzed before the signature is validated.
+  // Do not expose a function or record through repeated indirection
+  // (including an adjusted array parameter) to scalar expressions.
+  const auto unsupported_leaf = [&](ast::QualType type) {
     while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
-    return ast::is_function(in, type);
+    return ast::is_function(in, type) || types.is_class(type);
   };
   const auto parse_prototype = [&](ast::QualType return_type) -> std::expected<DirectPrototype, TranslationUnitError> {
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
@@ -876,7 +880,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto id = name_at(*parameter.name);
           // Keep the parameter in scope even when its type cannot
           // participate in an expression, including inside sizeof.
-          if (points_to_function(parameter.object_type)) {
+          if (unsupported_leaf(parameter.object_type)) {
             slots.emplace(id, std::nullopt);
             continue;
           }
@@ -1123,6 +1127,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       } else if (token == kw_inline) {
         // N3096 §6.7.4/5 permits repetition.
         inline_tokens.push_back(pos);
+      } else if (is_typedef && token == kw_struct && kind(pos + 1) == identifier) {
+        break;
       } else if (token == kw_constexpr ||
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
                  token == kw_struct || token == kw_union || token == kw_enum || token == kw_static_assert) {
@@ -1134,6 +1140,28 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     auto type = specifiers.resolve(in);
     if (!type) return failure(type.error().token, type.error());
+    // N3096 §§6.2.1, 6.7.2.3, 6.7.6.1. A pointer can name an
+    // incomplete type. Publish a new tag before the ordinary alias.
+    const bool tag_specifier = is_typedef && kind(pos) == kw_struct;
+    if (tag_specifier) {
+      if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
+      const auto keyword = pos++;
+      const auto token = pos++;
+      const auto& tag = bind_tag(token);
+      const auto base = types.class_type(tag.entity);
+      if (tag.first == token)
+        result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0});
+      while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
+        specifiers.add(kind(pos), pos);
+        ++pos;
+      }
+      if (kind(pos) != star) return failure(pos, unsupported_typedef_declarator);
+      auto pointer = in.qualified(base, specifiers.qualifiers());
+      const auto start = pos;
+      if (!pointer_declarator(in, pointer, tokens, pos) || pointer_depth(in, pointer) != 1)
+        return failure(start, unsupported_typedef_declarator);
+      *type = pointer;
+    }
     if (!*type) return failure(pos, missing_type_specifier);
     // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies the
     // element qualifiers and bound. Further derivations are separate.
@@ -1198,7 +1226,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Each comma starts another declarator over the original
       // specifiers. Pointer qualifiers and bounds apply to that alias alone.
       for (;;) {
-        if (record_alias && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
+        const bool pointer_alias = record_pointer(**type);
+        if ((record_alias || pointer_alias) && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
         auto alias_type = **type;
         const auto site = file_name(alias_type, expected_typedef_name);
         if (!site) return std::unexpected(site.error());
@@ -1207,6 +1236,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(*site, unsupported_typedef_declarator);
         const u32 name_token = *site;
         ++pos;
+        if (pointer_alias && !declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
+        if (tag_specifier && kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
         if (kind(pos) == l_square) {
           // Naming a volatile integer array does not access an object.
           const auto element = types.innermost_array_element(in.canonical(alias_type));
@@ -1222,8 +1253,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto bound = declare_alias(name_token, alias_type);
         if (!bound) return std::unexpected(bound.error());
         // A later matching body keeps this first ordinary anchor (#3794).
-        if (record_alias && *bound != ast::EntityId::none)
-          result.records.push_back({in.canonical(alias_type), *bound, name_token, name_token, {}, std::nullopt, name_token});
+        if ((record_alias || pointer_alias) && *bound != ast::EntityId::none) {
+          const auto record = pointer_alias ? ast::pointee_of(in, alias_type) : alias_type;
+          result.records.push_back({in.canonical(record), *bound, name_token, name_token, {}, std::nullopt, name_token});
+        }
         if (kind(pos++) == semi) break;
       }
       continue;
@@ -1277,7 +1310,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // layout, not a load. Preserve cv on the element separately
         // from cv on its pointee. Decay adds one pointer level.
         const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth &&
-                                   !points_to_function(element);
+                                   !unsupported_leaf(element);
         const bool layout_only = pointer_array && !admitted_call_pointer(in, element);
         // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
         // element types as block statics, preserving element qualification.

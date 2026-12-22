@@ -6570,6 +6570,13 @@ void record_definitions() {
   // N3096 §§6.7.2.3, 6.7.8 (#3595). Reconcile the body and the ordinary alias separately.
   reject("struct Frame { int value; }; typedef struct Frame { long value; } Image;",
          "Frame", incompatible_struct_definition, true);
+  reject("typedef struct First *Alias; typedef struct Second *Alias;", "Alias", conflicting_typedef_type, true);
+  reject("typedef struct First *Alias; typedef const struct First *Alias;", "Alias", conflicting_typedef_type, true);
+  reject("typedef struct First *const Alias; typedef struct First *Alias;", "Alias", conflicting_typedef_type, true);
+  reject("typedef struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  reject("typedef struct Tag **Alias;", "**", unsupported_typedef_declarator);
+  reject("typedef struct Tag (*Alias);", "(", unsupported_typedef_declarator);
+  reject("typedef struct Tag *Alias[2];", "[", unsupported_typedef_declarator);
   reject("typedef struct One { int value; } Alias; typedef struct Two { int value; } Alias;",
          "Alias", conflicting_typedef_type, true);
   reject("int Alias(void); typedef struct Frame { int value; } Alias;", "Alias", ordinary_name_conflict, true);
@@ -9914,6 +9921,38 @@ int main() {
 
   // N3096 §§6.7.6.1, 6.7.6.3 and 6.7.8. Pointer and pointee
   // qualifiers participate differently in function compatibility.
+  // N3096 §§6.2.3, 6.7.2.3, 6.7.6.1 and 6.7.8 (#3544). Adapt 77e2ff7eb.
+  const auto named_pointer_input = pp::preprocess(
+      "struct Token; typedef const struct Token *volatile Token; "
+      "int inspect(Token source); struct Token { int value; }; "
+      "typedef struct Token const *volatile Token; int inspect(Token source); "
+      "typedef struct Later *Later; int observe(Later source); struct Later { int value; };",
+      "named-pointer-typedef.c");
+  const auto named = analyze(named_pointer_input.region, owner);
+  const auto named_other = analyze(named_pointer_input.region, other_owner);
+  check(named_pointer_input.diags.empty() && named && named->size() == 3 && named_other && named_other->size() == 3,
+        "named struct pointer aliases introduce or reuse tags and can name types in prototypes");
+  if (named && named->size() == 3 && named_other && named_other->size() == 3) {
+    check((*named)[0].group.identity == (*named)[1].group.identity &&
+          (*named)[0].declaration.type == (*named)[1].declaration.type,
+          "completing a tag and repeating its qualified pointer typedef preserves the function's type");
+    const auto params = in.seqs.elements((*named)[0].declaration.params);
+    const auto other_params = in.seqs.elements((*named_other)[0].declaration.params);
+    if (params.size() == 1 && other_params.size() == 1 && in.types.is<ast::STypedef>(params[0].type)) {
+      const auto alias = in.types.get<ast::STypedef>(params[0].type);
+      const auto parameter = in.seqs.elements(in.types.get<ast::TFunction>((*named)[0].declaration.type).params);
+      check(ast::is_pointer(in, alias.type) && ast::cv_of(alias.type) == ast::Cv::volatile_ &&
+            ast::is_pointer(in, other_params[0].type) && parameter.size() == 1 &&
+            ast::cv_of(parameter[0]) == ast::Cv::none &&
+            ast::cv_of(ast::pointee_of(in, alias.type)) == ast::Cv::const_ &&
+            in.types.is<ast::TClass>(ast::pointee_of(in, alias.type)) &&
+            ast::pointee_of(in, alias.type) != ast::pointee_of(in, other_params[0].type),
+            "written pointer CV and pointee CV stay independent, with distinct local tags in different units");
+    } else {
+      check(false, "the parameter retains its written named pointer alias");
+    }
+  }
+
   const auto pointer_typedef_input = pp::preprocess(
       "typedef void *Timer; int inspect(Timer); int inspect(void *); "
       "typedef const int Base; typedef Base *volatile const Address; "
@@ -10140,6 +10179,22 @@ int main() {
                                       "typedef int (*Method)(int); typedef long (*Method)(int);"}) {
     reject.operator()<c23::TranslationUnitProblem>(text, "Method", text.find("Method"), [](auto error) {
       return error == c23::TranslationUnitProblem::conflicting_typedef_type;
+    });
+  }
+  // #3544. Neither an extra pointer nor parameter array adjustment
+  // may expose an unsupported record operand in an unevaluated bound.
+  for (const auto parameter : {"P *pp", "P pp[]"}) {
+    const auto text = std::format("typedef struct S *P; int reg({}, int a[sizeof((**pp)+1)]);", parameter);
+    reject.operator()<c23::PrototypeError>(text, "sizeof", {}, [](auto error) {
+      return error.problem == c23::PrototypeProblem::unsupported_array_bound;
+    });
+    const auto control = std::format("typedef int *P; int reg({}, int a[sizeof((**pp)+1)]);", parameter);
+    const auto input = pp::preprocess(session, control, "/c23-unit/adjusted-pointer.c");
+    check(input.diags.empty() && analyze(input.region, owner), control);
+  }
+  for (const auto text : {"typedef struct S *P; extern P slots[2];", "typedef struct S *P; extern P *slots[2];"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "[", {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_declarator;
     });
   }
   reject.operator()<c23::TranslationUnitProblem>(
