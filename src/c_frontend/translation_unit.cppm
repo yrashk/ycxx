@@ -177,13 +177,14 @@ struct RecordMember {
 struct FileScopeRecord {
   ast::QualType type;
   ast::EntityId alias;
-  // name_token identifies the tag for a standalone definition (alias
-  // is none), or the ordinary alias for a tagless typedef.
+  // For a bare synonym both tokens identify its ordinary declaration.
+  // Otherwise name_token identifies the tag or the tagless typedef name.
   ast::u32 struct_token, name_token;
   // A forward publishes only the declaration. A later definition
   // contributes its members in source order without moving the anchor.
   std::vector<RecordMember> members;
-  bool first_declaration;
+  std::optional<ast::u32> declaration_token;
+  ast::u32 alias_token;  // Used only for a fresh alias.
 };
 
 struct FileScopeEnumeratorSource {

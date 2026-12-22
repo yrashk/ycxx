@@ -667,21 +667,15 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       if (!publish_arrays_before(record->struct_token)) return false;
       ClassShape shape;
       shape.entity = in.types.get<ast::TClass>(record->type).entity;
-      const bool has_alias = record->alias != ast::EntityId::none;
-      if (record->first_declaration && !declare_at(shape.entity, has_alias ? record->struct_token : record->name_token))
-        return false;
-      if (record->members.empty()) {
-        ++record;
-        continue;
-      }
+      if (record->declaration_token && !declare_at(shape.entity, *record->declaration_token)) return false;
       for (const auto& member : record->members) {
         if (const auto& tag = member.introduced_tag; tag && !declare_at(tag->entity, tag->token)) return false;
         if (!declare_at(member.entity, member.name_token)) return false;
         shape.fields.push_back(member.type);
         shape.field_names.push_back(member.name);
       }
-      if (has_alias && !declare_at(record->alias, record->name_token)) return false;
-      out.shapes.classes.push_back(std::move(shape));
+      if (record->alias != ast::EntityId::none && !declare_at(record->alias, record->alias_token)) return false;
+      if (!record->members.empty()) out.shapes.classes.push_back(std::move(shape));
       ++record;
     }
     return publish_arrays_before(end);

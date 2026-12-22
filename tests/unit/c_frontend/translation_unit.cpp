@@ -6567,6 +6567,15 @@ void record_definitions() {
           text);
   };
   reject("typedef struct { int x; long x; } Pair;", "x", duplicate_member, true);
+  // N3096 §§6.7.2.3, 6.7.8 (#3595). Reconcile the body and the ordinary alias separately.
+  reject("struct Frame { int value; }; typedef struct Frame { long value; } Image;",
+         "Frame", incompatible_struct_definition, true);
+  reject("typedef struct One { int value; } Alias; typedef struct Two { int value; } Alias;",
+         "Alias", conflicting_typedef_type, true);
+  reject("int Alias(void); typedef struct Frame { int value; } Alias;", "Alias", ordinary_name_conflict, true);
+  reject("typedef struct Frame { int value; } Alias; int Alias(void);", "Alias", ordinary_name_conflict, true);
+  reject("int Alias; typedef struct Frame { int value; } Alias;", "Alias", object_name_conflict, true);
+  reject("enum { Alias }; typedef struct Frame { int value; } Alias;", "Alias", enumerator_name_conflict, true);
   reject("typedef struct { int x; } Pair; typedef struct { int x; } Pair;", "Pair", conflicting_typedef_type, true);
   reject("typedef int Pair; typedef struct { int x; } Pair;", "Pair", conflicting_typedef_type, true);
   reject("typedef struct { int x; } Pair; typedef int Pair;", "Pair", conflicting_typedef_type, true);

@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1477 C23 cases under `tests/own/c23`
-(13 preprocessing, 102 acceptance, 707 rejection and 655 execution) and 223
+The [standalone runner][#3502] discovers 1486 C23 cases under `tests/own/c23`
+(13 preprocessing, 107 acceptance, 711 rejection and 655 execution) and 225
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1487 distinct fixtures to 105 clause entries. These include
-1476 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
+The inventory maps 1496 distinct fixtures to 105 clause entries. These include
+1485 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
 and two other multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
@@ -155,6 +155,10 @@ The [member typedef cases](../tests/own/c23/member-typedefs) use a
 prior scalar typedef as the base of an ordinary field, an array or a
 pointer. They check name lookup, qualification and compatible repeated
 definitions (N3096 §§6.2.3, 6.7.2.1, 6.7.2.3, 6.7.3 and 6.7.8).
+
+The [named structure typedefs](../tests/own/c23/named-typedef) check
+self references, completion and the ordinary names introduced by compatible
+repeated definitions (N3096 §§6.2.1, 6.2.3, 6.7.2.3 and 6.7.8).
 
 The [forward declarations](../tests/own/c23/forward-tags) check the first
 point of completeness, repeated declarations and the separate tag namespace
