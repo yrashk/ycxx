@@ -664,21 +664,28 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     }
     return publish_enums_before(end);
   };
+  // Anchor each inline definition before its declarator, and publish
+  // its complete shape before the enclosing by-value field needs it.
+  const auto publish_record = [&](this auto&& publish, const c23::FileScopeRecord& definition) -> bool {
+    ClassShape shape;
+    shape.entity = in.types.get<ast::TClass>(definition.type).entity;
+    shape.union_ = definition.union_;
+    if (definition.declaration_token && !declare_at(shape.entity, *definition.declaration_token)) return false;
+    for (const auto& member : definition.members) {
+      if (const auto& tag = member.introduced_tag; tag && !declare_at(tag->entity, tag->token)) return false;
+      if (member.inline_record && !publish(definition.inline_records[*member.inline_record])) return false;
+      if (!declare_at(member.entity, member.name_token)) return false;
+      shape.fields.push_back(member.type);
+      shape.field_names.push_back(member.name);
+    }
+    if (definition.alias != ast::EntityId::none && !declare_at(definition.alias, definition.alias_token)) return false;
+    if (!definition.members.empty()) out.shapes.classes.push_back(std::move(shape));
+    return true;
+  };
   const auto publish_types_before = [&](std::uint32_t end) {
     while (record != analyzed->records.end() && record->struct_token < end) {
       if (!publish_arrays_before(record->struct_token)) return false;
-      ClassShape shape;
-      shape.entity = in.types.get<ast::TClass>(record->type).entity;
-      shape.union_ = record->union_;
-      if (record->declaration_token && !declare_at(shape.entity, *record->declaration_token)) return false;
-      for (const auto& member : record->members) {
-        if (const auto& tag = member.introduced_tag; tag && !declare_at(tag->entity, tag->token)) return false;
-        if (!declare_at(member.entity, member.name_token)) return false;
-        shape.fields.push_back(member.type);
-        shape.field_names.push_back(member.name);
-      }
-      if (record->alias != ast::EntityId::none && !declare_at(record->alias, record->alias_token)) return false;
-      if (!record->members.empty()) out.shapes.classes.push_back(std::move(shape));
+      if (!publish_record(*record)) return false;
       ++record;
     }
     return publish_arrays_before(end);

@@ -144,11 +144,36 @@ struct RecordLayoutProbe {
           field->type != world.ins.canonical(record.fields[i])) co_return Value{};
     }
     pl::QueryLayout layout(cx, shapes, index, target, source.config.compatibility);
+    co_return describe(layout, type, record.fields.size());
+  }
+
+  static Value describe(pl::QueryLayout& layout, ast::QualType type, std::size_t fields) {
     const auto size = layout.type(type);
-    if (size.kind != ycxx::ir::TypeKind::record) co_return Value{};
+    if (size.kind != ycxx::ir::TypeKind::record) return Value{};
     Value result{size.size, size.align};
-    for (std::uint32_t i = 0; i != record.fields.size(); ++i)
+    for (std::uint32_t i = 0; i != fields; ++i)
       result.push_back(layout.step(type, {ycxx::ir::Step::field, i}).offset);
+    return result;
+  }
+};
+
+// #3648. Ask the shared layout engine for each completed child and
+// its enclosing record; a parent layout alone can mask a bad child offset.
+struct InlineRecordLayoutsProbe {
+  using Key = pl::TuId;
+  using Value = std::vector<RecordLayoutProbe::Value>;
+
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
+    const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    pl::QueryLayout layout(cx, shapes, index, *source.config.target, source.config.compatibility);
+    Value result;
+    for (const auto& shape : shapes.classes) {
+      const auto type = world.ins.intern_type(ast::TClass{shape.entity});
+      result.push_back(RecordLayoutProbe::describe(layout, type, shape.fields.size()));
+    }
     co_return result;
   }
 };
@@ -2119,6 +2144,128 @@ void record_layout_depth_limit(const ast::Target& target) {
   fresh.set_source(tu, "deep.c", std::move(chain), "deep.o", {}, config);
   check(fresh.get<Probe>(tu) == Probe::Value{256, 4, 0, 252},
         "the cold outer layout includes all 64 levels of the by-value chain");
+}
+
+// #3648. N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3. Adapt cd3d4003c
+// to inspect the member namespace, source sites and child identities.
+void inline_record_members(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  const auto install = [&](pl::Session& session, pl::TuId id, std::string text) {
+    pp::Config config;
+    config.target = &target;
+    config.compatibility = mode;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    session.set_source(id, id == tu ? "outer.c" : "other.c", std::move(text),
+                       id == tu ? "outer.o" : "other.o", {}, config);
+  };
+  constexpr pl::TuId edited{0}, control{1};
+  const std::string initial = "typedef struct { int count; union { int value; char bytes[4]; } const storage; } Outer;\n";
+  auto changed = initial;
+  changed.replace(changed.find("int value"), 3, "long");
+  const std::string outer_union =
+      "typedef union { unsigned int status; struct { char key; int quantity; } payload; } OuterUnion;\n";
+  const Probe::Value before{{4, 4, 0, 0}, {8, 4, 0, 4}};
+  const Probe::Value after{{8, 8, 0, 0}, {16, 8, 0, 8}};
+  const Probe::Value union_layout{{8, 4, 0, 4}, {8, 4, 0, 0}};
+  pl::Session warm;
+  install(warm, edited, initial);
+  install(warm, control, outer_union);
+  const auto& first = warm.get<pl::TuFront>(edited);
+  check(!first.has_errors() && first.shapes.classes.size() == 2 && first.declared.size() == 7 &&
+        warm.get<Probe>(edited) == before,
+        "publish both the named union member and the enclosing struct with shared layout");
+  if (first.shapes.classes.size() != 2 || first.declared.size() != 7) return;
+  const auto child_id = first.shapes.classes[0].entity;
+  const auto outer_id = first.shapes.classes[1].entity;
+  const auto alias_id = first.declared.back().first;
+  auto& in = warm.interners();
+  const auto inner_type = in.intern_type(ast::TClass{child_id});
+  const auto& outer = first.shapes.classes[1];
+  check(child_id != outer_id && first.shapes.classes[0].union_ && !outer.union_ &&
+        outer.fields.size() == 2 && outer.fields[1] == in.qualified(inner_type, ast::Cv::const_),
+        "the field names the actual published child record and retains its qualifier");
+  const std::string_view anchors[]{"struct", "count", "union", "value", "bytes", "storage", "Outer"};
+  for (std::size_t i = 0; i < first.declared.size(); ++i)
+    check(warm.byte_offset(edited, first.declared[i].second) == initial.find(anchors[i]),
+          "nested record declarations retain lexical source order and tokens");
+  const auto object = warm.get<pl::Tu>({edited}).object;
+  check(object && object->symbols.empty(), "inline records in a typedef emit no native symbols");
+
+  const auto& union_front = warm.get<pl::TuFront>(control);
+  check(!union_front.has_errors() && union_front.shapes.classes.size() == 2 &&
+        !union_front.shapes.classes[0].union_ && union_front.shapes.classes[1].union_ &&
+        warm.get<Probe>(control) == union_layout,
+        "the enclosing union retains zero member offsets and the full named struct size");
+  const auto control_object = warm.get<pl::Tu>({control}).object;
+  check(control_object && control_object->symbols.empty(), "neither kind of enclosing record emits a native symbol");
+  const auto control_runs = warm.db().runs<pl::TuSema>(control);
+
+  install(warm, edited, changed);
+  pl::Session cold;
+  install(cold, edited, changed);
+  const auto& updated = warm.get<pl::TuFront>(edited);
+  check(!updated.has_errors() && updated.shapes.classes.size() == 2 && updated.declared.size() == 7 &&
+        updated.shapes.classes[0].entity == child_id && updated.shapes.classes[1].entity == outer_id &&
+        updated.declared.back().first == alias_id && warm.get<Probe>(edited) == after &&
+        cold.get<Probe>(edited) == after && warm.get<pl::Tu>({edited}).object == object &&
+        cold.get<pl::Tu>({edited}).object == object,
+        "a child field edit keeps the nominal types and updates both layouts equally cold and resident");
+
+  const std::string collision = "typedef struct { int storage; union { int value; } storage; } Outer;\n";
+  pl::Session invalid;
+  for (auto* session : {&warm, &invalid}) {
+    install(*session, edited, collision);
+    const auto& duplicate = session->get<pl::TuFront>(edited);
+    check(duplicate.has_errors() && duplicate.shapes.classes.empty() && duplicate.messages.size() == 1 &&
+          duplicate.messages.front().offset == collision.rfind("storage") &&
+          duplicate.messages.front().notes.size() == 1 && duplicate.messages.front().notes.front().source &&
+          duplicate.messages.front().notes.front().source->first.column == collision.find("storage") + 1 &&
+          !session->get<pl::Tu>({edited}).object,
+          "a duplicate enclosing member cites both names and cannot publish either shape or an object");
+  }
+  install(warm, edited, initial);
+  const auto& restored = warm.get<pl::TuFront>(edited).shapes.classes;
+  check(restored.size() == 2 && restored.front().entity == child_id && restored.back().entity == outer_id &&
+        warm.get<pl::Tu>({edited}).object == object && warm.get<Probe>(edited) == before &&
+        warm.get<pl::Tu>({control}).object == control_object &&
+        warm.get<Probe>(control) == union_layout &&
+        warm.db().runs<pl::TuSema>(control) == control_runs,
+        "repair restores the initial layout and keeps the other translation unit cached");
+
+  const std::string pair = "typedef struct { struct { int key; } first; struct { int key; } second; } Pair;\n";
+  const auto inspect = [&](pl::Session& session, const std::string& text) -> std::optional<std::array<ast::Fp128, 8>> {
+    install(session, edited, text);
+    const auto& siblings = session.get<pl::UnitShapes>(edited).classes;
+    const auto& front = session.get<pl::TuFront>(edited);
+    auto& intern = session.interners();
+    if (front.has_errors() || siblings.size() != 3 || siblings[0].entity == siblings[1].entity ||
+        siblings[2].fields.size() != 2 || front.declared.size() != 8 ||
+        siblings[2].fields[0] != intern.intern_type(ast::TClass{siblings[0].entity}) ||
+        siblings[2].fields[1] != intern.intern_type(ast::TClass{siblings[1].entity}) ||
+        session.get<Probe>(edited) != Probe::Value{{4, 4, 0}, {4, 4, 0}, {8, 4, 0, 4}}) return std::nullopt;
+    const std::string_view sites[]{"struct", "struct", "key", "first", "struct", "key", "second", "Pair"};
+    std::array<ast::Fp128, 8> ids;
+    std::size_t from = 0;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      const auto offset = text.find(sites[i], from);
+      if (offset == std::string::npos || session.byte_offset(edited, front.declared[i].second) != offset)
+        return std::nullopt;
+      ids[i] = intern.entities.fp(front.declared[i].first);
+      from = offset + sites[i].size();
+    }
+    return ids;
+  };
+  const auto matching = inspect(warm, pair);
+  check(matching && (*matching)[1] != (*matching)[4] && (*matching)[2] != (*matching)[5],
+        "identical children and like-named fields have distinct identities and lexical source sites");
+  auto modified = pair;
+  modified.insert(modified.rfind("int key"), "unsigned ");
+  const auto revised = inspect(warm, modified);
+  pl::Session fresh;
+  check(matching && revised && revised == inspect(fresh, modified) &&
+        (*matching)[1] == (*revised)[1] && (*matching)[2] == (*revised)[2] &&
+        (*matching)[4] == (*revised)[4] && (*matching)[5] != (*revised)[5],
+        "an equal-size field edit updates the second member without disturbing its sibling or either child type");
 }
 
 // #3654, N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.
@@ -6480,6 +6627,7 @@ int main() {
       tagless_union_layout(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
+      inline_record_members(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
       direct_tag_parameter_edits(*target, mode);
