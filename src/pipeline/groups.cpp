@@ -635,6 +635,8 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     return out;
   }
   out.static_assertions = std::move(analyzed->static_assertions);
+  for (const auto& [owner_name, array] : analyzed->prototype_arrays)
+    out.prototype_arrays.push_back({owner_name, array.open, array.close, array.bound_token, array.bound_parameter});
   for (const auto& reference : analyzed->record_parameter_typedefs)
     out.record_parameter_typedefs.push_back({reference.use_token, reference.declaration_token});
   const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {
@@ -736,12 +738,6 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     while (object != analyzed->objects.end() && object->first_token < function.begin)
       if (!publish_int_object(*object++)) return out;
     if (!publish_types_before(function.begin)) return out;
-    // Preserve each written suffix, including compatible redeclarations.
-    // Inner row bounds remain part of the adjusted pointee type.
-    for (const auto& parameter : function.written_parameters)
-      if (const auto& array = parameter.array)
-        out.prototype_arrays.push_back({function.name, array->open, array->close, array->bound_token,
-                                        array->bound_parameter});
     const auto& declaration = function.declaration;
     const auto* item = item_at(function.begin);
     // N3096 §6.7. A prototype can share its item with other

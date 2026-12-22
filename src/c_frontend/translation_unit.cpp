@@ -994,7 +994,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
-  const auto parse_prototype = [&](ast::QualType return_type, bool allow_grouped_callback = false)
+  const auto parse_prototype = [&](ast::QualType return_type, ast::NameId owner_name, bool allow_grouped_callback = false)
       -> std::expected<DirectPrototype, TranslationUnitError> {
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
     // hide outer names. Their adjusted types are available to sizeof.
@@ -1090,8 +1090,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto& error = std::get<BuiltinSpecifierError>(prototype.error());
       return failure(error.token, error);
     }
-    for (const auto& parameter : prototype->parameters)
+    // N3096 §§6.2.1/4,7, 6.7.6.3/6. Preserve the written outer
+    // suffix and binding omitted from the adjusted parameter type.
+    for (const auto& parameter : prototype->parameters) {
+      if (parameter.array) result.prototype_arrays.emplace_back(owner_name, *parameter.array);
       if (parameter.record_typedef) result.record_parameter_typedefs.push_back(*parameter.record_typedef);
+    }
     pos = prototype->next_token;
     return std::move(*prototype);
   };
@@ -1144,7 +1148,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto alias = typedefs.find(name); alias != typedefs.end())
       return failure(name_token, ordinary_name_conflict, alias->second.at);
 
-    auto prototype = parse_prototype(return_type, true);
+    auto prototype = parse_prototype(return_type, name, true);
     if (!prototype) return std::unexpected(prototype.error());
     const u32 attribute_begin = pos;
     std::vector<u32> nothrow_tokens;
@@ -1593,7 +1597,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (const auto group = grouped_function_pointer(tokens, pos); group && group->name) {
           if (group->restricted) return failure(*group->restricted, restricted_function_pointer);
           pos = group->prototype_open;
-          const auto prototype = parse_prototype(declared);
+          const auto prototype = parse_prototype(declared, name_at(*group->name));
           if (!prototype) return std::unexpected(prototype.error());
           if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(pos))
             return failure(*group->name, unsupported);

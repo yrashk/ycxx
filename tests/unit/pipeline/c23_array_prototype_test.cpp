@@ -151,6 +151,33 @@ void record_typedef_references(const ast::Target& target, ast::Compatibility mod
         "restoring the included declaration restores its original trace and navigation");
 }
 
+// #3652. A grouped callback has its own prototype scope. The macro
+// below denotes both a file-scope alias and an earlier parameter.
+void grouped_callback_references() {
+  const std::string prefix = "typedef struct Device Port;\n#define MIX Port *p, int values[count]\n";
+  const std::string mixed = prefix + "typedef int (*Action)(int count, MIX);\n";
+  const std::string direct = prefix + "typedef int (*Action)(int count, Port *p, int values[count]);\n";
+  pl::Session session;
+  inputs(session, mixed);
+  check(!session.get<pl::TuFront>(c).has_errors() &&
+        !definition(session, c, header_path, mixed.rfind("MIX")),
+        "a grouped callback macro with both a record alias and an array bound has no unique target");
+  session.db().set<pp::FileContent>(pp::path_id(header_path), direct);
+  const auto bound = definition(session, c, header_path, direct.rfind("count"));
+  const auto alias = definition(session, c, header_path, direct.rfind("Port"));
+  const auto detail = trace_value(session, c);
+  check(!session.get<pl::TuFront>(c).has_errors() && bound && bound->path == header_path &&
+        bound->offset == direct.find("count", prefix.size()) && alias && alias->path == header_path &&
+        alias->offset == direct.find("Port") && detail.contains("[count]") &&
+        detail.contains(std::format("bound at {}:3:{} refers to parameter at {}:3:{}", header_path,
+                                    direct.rfind("count") - prefix.size() + 1, header_path,
+                                    direct.find("count", prefix.size()) - prefix.size() + 1)),
+        "the expanded callback spelling exposes independent typedef and local parameter destinations");
+  session.db().set<pp::FileContent>(pp::path_id(header_path), mixed);
+  check(!session.get<pl::TuFront>(c).has_errors() && !definition(session, c, header_path, mixed.rfind("MIX")),
+        "restoring the mixed macro does not retain a stale unique destination");
+}
+
 // A short macro invocation may expand to a very long typedef name.
 // Rendering may stop before the final parameter. Navigation must not.
 void record_reference_limit() {
@@ -395,6 +422,7 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
       record_typedef_references(*target, mode);
+  grouped_callback_references();
   record_reference_limit();
   return ycxx::unit::result("pipeline.c23_array_prototype");
 }

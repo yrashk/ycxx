@@ -243,7 +243,9 @@ struct FileScopeDeclarations {
   std::vector<FileScopeRecord> records;
   std::vector<FileScopeArrayAlias> array_aliases;
   std::vector<FileScopeFunction> functions;
-  // Ordinary uses in source order, including grouped callback typedefs.
+  // Both direct declarations and grouped callback typedefs contribute
+  // written references. A callback typedef has no FileScopeFunction.
+  std::vector<std::pair<ast::NameId, ParameterArray>> prototype_arrays;
   std::vector<PrototypeRecordUse> record_parameter_typedefs;
   std::vector<FileScopeIntObject> objects;
   // TU token and semantic node for each checked assertion declaration.

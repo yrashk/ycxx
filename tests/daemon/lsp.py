@@ -309,6 +309,7 @@ def typedef_navigation(env):
         'int transfer(TWO);',
         'int collect(int count, MIX);',
         'int sum(int count, int values[count]);',
+        'typedef int (*Collect)(int count, MIX);',
     ]
     unit.write_text('\n'.join(lines) + '\n')
     db = d.parent / 'compile_commands.json'
@@ -326,8 +327,8 @@ def typedef_navigation(env):
             expect(ed.definition(unit, line, column, what), target, f'{what}: {lines[line]}')
 
     references(0, 'disk typedef')
-    for line, token in ((7, 'TWO'), (8, 'MIX')):
-        expect(ed.definition(unit, line, lines[line].index(token), token), None, f'{token} has two destinations')
+    for line, token in ((7, 'TWO'), (8, 'MIX'), (10, 'MIX')):
+        expect(ed.definition(unit, line, lines[line].index(token), token), None, f'{lines[line]} has two destinations')
     expect(ed.definition(unit, 9, lines[9].rindex('count'), 'array bound'),
            (unit.as_uri(), 9, lines[9].index('count')), 'an independent bound retains its binding')
     ed.open(header, '\n' + types)
