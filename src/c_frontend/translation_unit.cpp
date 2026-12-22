@@ -419,12 +419,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto found = enumerator_names.find(name);
     return found == enumerator_names.end() ? ast::ConstId::none : found->second.value;
   };
-  const auto assertion_enumerator = [&](ast::NameId name, u32 use) {
-    const auto found = enumerator_names.find(name);
-    if (found == enumerator_names.end()) return ast::ConstId::none;
-    result.assertion_enumerators.emplace_back(use, found->second.token);
-    return found->second.value;
+  const auto track_enumerator = [&](auto& references) {
+    return [&](ast::NameId name, u32 use) {
+      const auto found = enumerator_names.find(name);
+      if (found == enumerator_names.end()) return ast::ConstId::none;
+      references.emplace_back(use, found->second.token);
+      return found->second.value;
+    };
   };
+  const auto assertion_enumerator = track_enumerator(result.assertion_enumerators);
+  const auto member_enumerator = track_enumerator(result.member_bound_enumerators);
   const auto prior_ordinary = [&](ast::NameId name) -> std::optional<ast::Loc> {
     if (const auto existing = lookup_enumerator(name)) return existing;
     if (const auto alias = typedefs.find(name); alias != typedefs.end()) return alias->second.at;
@@ -644,7 +648,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Limit draft nodes as for static assertions. The nesting limit
       // alone does not bound a wide, balanced expression.
       if (next - start > ast::max_node_index / 8) return failure(start, unsupported);
-      auto bound = evaluate_scalar(std::nullopt, start, next, file_scope);
+      // N3096 §§6.6/7–8, 6.7.2.1/11, 6.7.6.2/1–4. A visible
+      // enumerator supplies a constant, even when a field shares its name.
+      auto scope = file_scope;
+      if (member) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
+      auto bound = evaluate_scalar(std::nullopt, start, next, scope);
       if (!bound) {
         const auto at = bound.error().token;
         if (member && !bound.error().detail.empty())

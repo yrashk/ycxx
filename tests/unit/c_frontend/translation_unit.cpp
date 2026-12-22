@@ -8305,6 +8305,12 @@ void record_definitions() {
   reject("typedef struct { int x[2 - 2]; } Pair;", "2 -", invalid_object_array_bound);
   reject("struct R { char x[sizeof(int) - 5]; };", "sizeof", object_array_bound_too_large);
   reject("int width; struct R { char x[1 + width]; };", "width]", unsupported_member_array_bound);
+  // #3860. An earlier enum does not make a later object or an undeclared name a constant.
+  reject("enum { N = 4 }; int width; struct R { int x[N + width]; };", "width]", unsupported_member_array_bound);
+  reject("enum { N = 4 }; struct R { int x[N + late]; }; enum { late };", "late]", unsupported_member_array_bound);
+  reject("enum { N = 4 }; struct R { int x[N - 4]; };", "N -", invalid_object_array_bound);
+  reject("enum { N = 4 }; struct R { int x[N - 5]; };", "N -", invalid_object_array_bound);
+  reject("enum { N = 4 }; struct R { int x[N][2]; };", "[2]", unsupported_member_array_rank);
   reject("typedef struct { int x[2][3]; } Pair;", "[3]", unsupported_member_array_rank);
   reject("typedef struct { int x[2; } Pair;", "; }", expected_member_array_close);
 
@@ -8531,12 +8537,27 @@ void record_array_bounds() {
       const auto analyze = [&](const pp::Region& region) {
         return c23::analyze_translation_unit(in, *target, mode, ast::seed(file), item, region, &arena);
       };
-      const auto inspect = [&](std::string_view bound, unsigned count) -> std::optional<ast::EntityId> {
-        const auto text = std::format("struct Extent {{ int prefix; char reserve[{}]; char marker; }};", bound);
+      const auto inspect = [&](std::string_view bound, unsigned count, std::string_view prefix = {})
+          -> std::optional<ast::EntityId> {
+        const auto text = std::format("{}struct Extent {{ int prefix; char reserve[{}]; char marker; }};", prefix, bound);
         const auto input = pp::preprocess(session, text, file);
         const auto unit = analyze(input.region);
         if (!input.diags.empty() || !unit || unit->records.size() != 1 ||
             unit->records.front().members.size() != 3) return std::nullopt;
+        // #3860. N3096 §§6.6/7–8 and 6.7.6.2/1–4. The uses belong to the bound alone.
+        if (!unit->assertion_enumerators.empty()) return std::nullopt;
+        const auto& uses = unit->member_bound_enumerators;
+        if (!bound.contains("Dictionary")) {
+          if (!uses.empty()) return std::nullopt;
+        } else {
+          constexpr std::array names{"Dictionary", "Match"};
+          if (uses.size() != names.size()) return std::nullopt;
+          for (std::size_t index = 0; index < names.size(); ++index) {
+            const auto [use, declaration] = uses[index];
+            if (input.region.site(use).offset != text.rfind(names[index]) ||
+                input.region.site(declaration).offset != text.find(names[index])) return std::nullopt;
+          }
+        }
         const auto& record = unit->records.front();
         const auto& field = record.members[1];
         const auto extent = ast::int_value(in, *target, target->size_type, count);
@@ -8551,10 +8572,14 @@ void record_array_bounds() {
         }
         const auto id = in.types.get<ast::TClass>(record.type).entity;
         const auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(id));
-        if (layout.overflow || layout.size != count + 8 || layout.align != 4 ||
+        if (layout.overflow || layout.size != (4 + count + 1 + 3) / 4 * 4 || layout.align != 4 ||
             layout.offsets != std::vector<ast::u64>{0, 4, 4 + count}) return std::nullopt;
         return field.entity;
       };
+      constexpr auto constants = "enum { Dictionary = 32768, Match = 258 }; ";
+      const auto computed = inspect("Dictionary + Match - 1", 33025, constants);
+      check(computed && computed == inspect("33025", 33025, constants),
+            "a bound using two prior enumerators matches the literal member identity, type and padded layout");
       const auto literal = inspect("16UL", 16);
       for (const auto bound : {"5 * sizeof(int) - (1 << 2)", "1 ? 16 : 7 / 0", "2 * sizeof(int[2])"})
         check(literal && inspect(bound, 16) == literal, bound);
