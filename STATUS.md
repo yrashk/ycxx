@@ -63,7 +63,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   An `int` or `unsigned long` function can forward a structure pointer to
   a matching direct call without requiring the structure layout (#3656, #3755).
   Direct pointer parameters can name an earlier structure tag, even
-  before its definition. The same tag works through a typedef (#3551).
+  before its definition (#3551). A typedef naming the structure can
+  supply the pointee in a prototype or callback typedef (#3650).
   A direct prototype can return a pointer to a previously declared
   structure. The pointee retains its qualifiers across completion
   of the structure (#3561). A typedef for the same tagged structure

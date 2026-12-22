@@ -277,6 +277,10 @@ owner = 3420
 tests = [
   "alias-objects/for-scope.run.c",
   "alias-objects/hidden.run.c",
+  "alias-parameters/callback-hidden.reject.c",
+  "alias-parameters/hidden.reject.c",
+  "alias-parameters/later.reject.c",
+  "alias-parameters/scope.accept.c",
   "alias-results/later.reject.c",
   "array-alias-lists/bounds.run.c",
   "array-alias-lists/later.reject.c",
@@ -517,6 +521,7 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "alias-parameters/scope.accept.c",
   "alias-results/later.reject.c",
   "alias-results/spaces.accept.c",
   "alias-results/spaces.reject.c",
@@ -3380,6 +3385,8 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "alias-parameters/completion.accept.c",
+  "alias-parameters/distinct.reject.c",
   "alias-results/completion.accept.c",
   "alias-results/distinct.reject.c",
   "enum-constants/separate.reject.c",
@@ -3711,6 +3718,10 @@ title = "Pointer declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "alias-parameters/callback-const.reject.c",
+  "alias-parameters/const.reject.c",
+  "alias-parameters/qualified.accept.c",
+  "alias-parameters/volatile.reject.c",
   "alias-results/const.reject.c",
   "alias-results/qualified.accept.c",
   "alias-results/volatile.reject.c",
@@ -4154,6 +4165,18 @@ title = "Function declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "alias-parameters/callback-const.reject.c",
+  "alias-parameters/callback-hidden.reject.c",
+  "alias-parameters/callback.accept.c",
+  "alias-parameters/completion.accept.c",
+  "alias-parameters/const.reject.c",
+  "alias-parameters/distinct.reject.c",
+  "alias-parameters/hidden.reject.c",
+  "alias-parameters/later.reject.c",
+  "alias-parameters/qualified.accept.c",
+  "alias-parameters/scope.accept.c",
+  "alias-parameters/session.accept.c",
+  "alias-parameters/volatile.reject.c",
   "alias-results/completion.accept.c",
   "alias-results/const.reject.c",
   "alias-results/distinct.reject.c",
@@ -4369,6 +4392,8 @@ tests = [
   "alias-objects/qualified.reject.c",
   "alias-objects/separate.run.c",
   "alias-objects/string.run.c",
+  "alias-parameters/callback.accept.c",
+  "alias-parameters/session.accept.c",
   "alias-results/completion.accept.c",
   "alias-results/record-typedef-return.accept.c",
   "alias-results/spaces.accept.c",

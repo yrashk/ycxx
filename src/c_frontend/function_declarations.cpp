@@ -33,7 +33,9 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
       fn.noexcept_ != ast::bool_value(in, false) || !supported_type(in, fn.ret, true, direct_declaration))
     return false;
-  const bool record_parameters = direct_declaration ||
+  // A callback typedef can also take an opaque record pointer. It
+  // cannot itself accept another callback or return a record pointer.
+  const bool record_parameters = direct_declaration || use == PrototypeUse::callback ||
       (use == PrototypeUse::definition && admits_record_forwarding(in, fn.ret));
   return std::ranges::all_of(in.seqs.elements(fn.params), [&](ast::QualType parameter) {
     if (ast::is_pointer(in, parameter) && ast::is_array(in, ast::pointee_of(in, parameter)))

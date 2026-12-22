@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1704 C23 cases under `tests/own/c23`
-(13 preprocessing, 202 acceptance, 824 rejection and 665 execution) and 274
+The [standalone runner][#3502] discovers 1716 C23 cases under `tests/own/c23`
+(13 preprocessing, 207 acceptance, 831 rejection and 665 execution) and 276
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1705 distinct fixtures to 105 clause entries. These include
-1694 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
+The inventory maps 1717 distinct fixtures to 105 clause entries. These include
+1706 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
 and two other multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The hosted library case `atomic/hosted-operations.run.c`, three malformed

@@ -980,6 +980,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
     return ast::is_function(in, type) || types.is_class(type);
   };
+  const auto named_record_kind = [&](ast::QualType type) -> std::optional<lex::Tk> {
+    if (!types.is_class(type)) return std::nullopt;
+    const auto tag = named_records.find(types.class_of(type));
+    if (tag == named_records.end()) return std::nullopt;
+    return tag->second;
+  };
+  const auto record_typedef_site = [&](u32 token) -> std::optional<u32> {
+    const auto alias = typedefs.find(name_at(token));
+    if (alias == typedefs.end() || named_record_kind(alias->second.type) != kw_struct) return std::nullopt;
+    return alias->second.at.offset;
+  };
   const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
     const auto tag = file_tags.find(name_at(token));
     if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
@@ -1061,7 +1072,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
                                             LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows},
-                                            LookupPrototypeStruct{prototype_struct}, allow_grouped_callback);
+                                            LookupPrototypeStruct{prototype_struct}, allow_grouped_callback,
+                                            RecordTypedefSite{record_typedef_site});
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
         if (error->problem == PrototypeProblem::unknown_parameter_struct_tag ||
@@ -1080,6 +1092,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto& error = std::get<BuiltinSpecifierError>(prototype.error());
       return failure(error.token, error);
     }
+    for (const auto& parameter : prototype->parameters)
+      if (parameter.record_typedef) result.record_parameter_typedefs.push_back(*parameter.record_typedef);
     pos = prototype->next_token;
     return std::move(*prototype);
   };
@@ -1216,6 +1230,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (definition) {
       if (grouped_name) return failure(name_token - 1, unsupported_declarator);
       for (const auto& parameter : prototype->parameters) {
+        if (const auto& alias = parameter.record_typedef) {
+          const PrototypeError error{alias->use_token, PrototypeProblem::unsupported_record_typedef_parameter_definition,
+                                     alias->declaration_token};
+          return failure(error.token, error, ast::Loc{source_item, alias->declaration_token});
+        }
         if (parameter.callback) {
           const auto token = parameter.callback->open;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_callback_parameter_definition, {}});
@@ -1539,11 +1558,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // element qualifiers and bound. Further derivations are separate.
     const bool array_alias = ast::is_array(in, **type);
     const bool record_alias = types.is_class(**type);
-    std::optional<lex::Tk> record_kind;
-    if (record_alias) {
-      const auto tag = named_records.find(types.class_of(**type));
-      if (tag != named_records.end()) record_kind = tag->second;
-    }
+    const auto record_kind = named_record_kind(**type);
     // N3096 §§6.2.3/1, 6.7.6.1, 6.7.8/3. Keep the ordinary alias
     // spelling on the pointee. Only the nominal type determines whether
     // it names a tagged structure, including through a chain of aliases.
@@ -1584,6 +1599,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!prototype) return std::unexpected(prototype.error());
           if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(pos))
             return failure(*group->name, unsupported);
+          // A pointer typedef can supply the entire parameter without
+          // passing through the written-star checks above.
+          for (const auto& parameter : prototype->parameters)
+            if (record_pointer(in, parameter.object_type) &&
+                named_record_kind(ast::pointee_of(in, parameter.object_type)) != kw_struct)
+              return failure(*group->name, unsupported);
           declared = ast::pointer_to(in, prototype->function_type, group->qualifiers);
           --pos;  // file_name leaves pos on the last token of the declarator.
           return *group->name;
@@ -2013,6 +2034,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_callback_signature: return "unsupported C callback signature";
       case unsupported_callback_parameter_definition:
         return "C grouped function pointer parameters are currently supported only in declarations";
+      case unsupported_record_typedef_parameter_definition:
+        return "C named record typedef pointer parameters are currently supported only in declarations";
       case unsupported_restrict_parameter_definition:
         return "restrict-qualified parameters are not supported in C function definitions";
       case unknown_parameter_struct_tag: return "C struct pointer parameter needs a prior visible tag declaration";
