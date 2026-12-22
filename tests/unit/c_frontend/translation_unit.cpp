@@ -8819,6 +8819,14 @@ void file_scope_fixed_enums(const ast::Target& target) {
           resolved->enums[0].record.underlying == ast::builtin(in, ast::Builtin::unsigned_char) &&
           resolved->enums[1].record.underlying == ast::builtin(in, ast::Builtin::long_long),
           "an ordinary object shares a tag spelling and both CV positions normalize to the byte base");
+    for (const auto& specimen : rejected) {
+      const auto processed = pp::preprocess(session, specimen.source, "/c23-unit/fixed-enum-invalid.c");
+      const auto failure = analyze(processed.region);
+      const auto previous = specimen.previous.transform([&](ast::u32 token) { return ast::Loc{item, token}; });
+      check(processed.diags.empty() && !failure && failure.error().at == ast::Loc{item, specimen.at} &&
+            failure.error().previous == previous && c23::describe(failure.error().failure) == specimen.diagnostic,
+            std::format("fixed enum failure has the correct source and previous tag: {}", specimen.source));
+    }
     // #3838. N3096 §§6.3.1.3/2, 6.7.2.2/3,11,15 and 6.7.2.3/6.
     // Check the original ICE separately from the declared enum type and stored value.
     constexpr auto definitions = "/c23-unit/fixed-definitions.c";
@@ -8832,6 +8840,13 @@ void file_scope_fixed_enums(const ast::Target& target) {
         "enum Switch : bool { off, on };\n";
     const auto body = pp::preprocess(session, text, definitions);
     const auto completed = analyze(body.region);
+    if (target.is_wasm()) {
+      const auto* problem = completed ? nullptr : std::get_if<c23::TranslationUnitProblem>(&completed.error().failure);
+      check(body.diags.empty() && problem && *problem == c23::TranslationUnitProblem::unsupported_enum_target &&
+            body.region.site(completed.error().at.offset).offset == text.find("enum Reading", 1),
+            "the opaque declaration is valid but the fixed enum definition needs a native target");
+      continue;
+    }
     check(body.diags.empty() && completed && completed->enums.size() == 5 &&
           completed->objects.empty() && completed->functions.empty(),
           "one nominal definition completes the prior tag and survives a later matching declaration");
@@ -8859,7 +8874,8 @@ void file_scope_fixed_enums(const ast::Target& target) {
         const auto& stored = e.record.enumerators[index];
         return source.type == e.type && source.initializer == initializer && source.value == value &&
                stored.value == value && in.names.spelling(stored.name) == name &&
-               body.region.site(source.token).offset == text.find(name);
+               e.definition_token &&
+               body.region.site(source.token).offset == text.find(name, body.region.site(*e.definition_token).offset);
       };
       check(member(reading, 0, "Ready", ast::int_value(in, target, base, 1), ast::int_value(in, target, integer, 1)) &&
             member(level, 0, "first", ast::int_value(in, target, byte, 0)) &&
@@ -8910,14 +8926,6 @@ void file_scope_fixed_enums(const ast::Target& target) {
     check(tokens.diags.empty() && issue && issue->kind == c23::StaticAssertionError::Kind::unsupported &&
           tokens.region.site(observed.error().at.offset).offset == observer.rfind("low"),
           "a fixed enumerator cannot silently become an ordinary int in a later assertion");
-    for (const auto& specimen : rejected) {
-      const auto processed = pp::preprocess(session, specimen.source, "/c23-unit/fixed-enum-invalid.c");
-      const auto failure = analyze(processed.region);
-      const auto previous = specimen.previous.transform([&](ast::u32 token) { return ast::Loc{item, token}; });
-      check(processed.diags.empty() && !failure && failure.error().at == ast::Loc{item, specimen.at} &&
-            failure.error().previous == previous && c23::describe(failure.error().failure) == specimen.diagnostic,
-            std::format("fixed enum failure has the correct source and previous tag: {}", specimen.source));
-    }
   }
 }
 
