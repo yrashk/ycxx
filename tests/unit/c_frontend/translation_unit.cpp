@@ -6449,6 +6449,40 @@ void record_definitions() {
   reject("struct Mark { Unknown value; }; typedef int Unknown;", "Unknown value", unsupported_record_member);
   reject("typedef int *Pointer; struct Mark { Pointer p; };", "Pointer p", unsupported_record_member);
   reject("typedef int Row[2]; struct Mark { Row values; };", "Row values", unsupported_record_member);
+  // N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3 (#3530). The ordinary
+  // typedef cannot complete a structure tag, nor can a later definition.
+  reject("typedef int Item; struct Box { struct Item value; };", "struct Item", incomplete_record_member);
+  reject("struct Box { struct Box self; };", "struct Box self", incomplete_record_member);
+  reject("struct Box { const struct Late value; }; struct Late { int x; };",
+         "struct Late value", incomplete_record_member);
+  reject("struct Box { int x; }; struct Box { struct Box self; };",
+         "Box {", incompatible_struct_definition, true);
+  reject("struct Box { struct Inner { int x; } value; };", "struct Inner", unsupported_record_member);
+  reject("struct Item { int x; }; struct Box { struct Item *value; };", "*", unsupported_member_declarator);
+  reject("struct Item { int x; }; struct Box { struct Item value[2]; };", "[", unsupported_member_declarator);
+  reject("struct A { int x; }; struct B { int x; }; struct Box { struct A x; }; struct Box { struct B x; };",
+         "Box", incompatible_struct_definition, true);
+  // #3530. Count the leaf in the longest by-value path, not the sum
+  // of sibling depths, the last field's depth or the number of tags.
+  {
+    std::string chain = "struct R1 { int value; };\n";
+    for (unsigned i = 2; i <= 63; ++i)
+      chain += std::format("struct R{} {{ struct R{} child; }};\n", i, i - 1);
+    chain += "struct Boundary { struct R63 deep; struct R62 near; struct R1 shallow; };\n"
+             "struct Sibling { struct R1 shallow; struct R63 deep; };\n";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, chain, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 65,
+          "two independent paths of 64 complete records fit the supported nesting depth");
+    reject(chain + "struct TooDeep { struct R1 first; const struct Boundary extra; };",
+           "struct Boundary extra", record_nesting_too_deep);
+    reject(chain + "typedef struct { struct Sibling extra; } TooDeep;",
+           "struct Sibling extra", record_nesting_too_deep);
+  }
   reject("typedef struct { void context; } Pair;", "context", unsupported_record_member);
   reject("typedef struct { int **x; } Pair;", "**", unsupported_member_declarator);
   reject("struct R { void *x[2]; };", "[", unsupported_member_declarator);
