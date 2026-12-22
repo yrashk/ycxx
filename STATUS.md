@@ -90,6 +90,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   literal positions on a prototype. Call checks remain pending (#3559).
   Non-void prototypes can record GNU `pure` or `const` before a
   definition. Call optimization remains conservative (#3657, #3805).
+  A non-void prototype can also retain GNU `warn_unused_result`.
+  Ignored-result warnings remain pending (#3812, #3421).
   An internal C inline definition can carry a GNU `always_inline`
   prefix. Forced inlining remains pending (#3645).
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408

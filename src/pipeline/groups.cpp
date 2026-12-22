@@ -754,10 +754,12 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     }
     const auto id = item_id(*item);
     const auto spelling = in.names.spelling(function.name);
-    if (!function.gnu_const_tokens.empty() || !function.gnu_pure_tokens.empty()) {
+    if (!function.gnu_const_tokens.empty() || !function.gnu_pure_tokens.empty() ||
+        !function.gnu_warn_unused_result_tokens.empty()) {
       // Include neighboring suffix attributes in their written order.
       auto tokens = function.gnu_const_tokens;
       tokens.append_range(function.gnu_pure_tokens);
+      tokens.append_range(function.gnu_warn_unused_result_tokens);
       tokens.append_range(function.gnu_nothrow_tokens);
       tokens.append_range(function.gnu_nonnull_tokens);
       std::ranges::sort(tokens);
