@@ -667,6 +667,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       if (!publish_arrays_before(record->struct_token)) return false;
       ClassShape shape;
       shape.entity = in.types.get<ast::TClass>(record->type).entity;
+      shape.union_ = record->union_;
       if (record->declaration_token && !declare_at(shape.entity, *record->declaration_token)) return false;
       for (const auto& member : record->members) {
         if (const auto& tag = member.introduced_tag; tag && !declare_at(tag->entity, tag->token)) return false;

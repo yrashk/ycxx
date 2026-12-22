@@ -6566,6 +6566,44 @@ void record_definitions() {
                      input.region.site(result.error().previous->offset).offset == text.find(prior.empty() ? token : prior))),
           text);
   };
+  // #3639, N3096 §6.7.2.1. Adapt 352649bb8 to the shared record representation.
+  {
+    pp::Session session(host, config);
+    ast::Interners in;
+    sema::Types types(in, target);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto inspect = [&](bool overlap) -> std::optional<ast::QualType> {
+      const auto text = std::format("typedef {} {{ unsigned char bytes[9]; unsigned long long word; }} Overlay;",
+                                    overlap ? "union" : "struct");
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                      item, input.region, &arena);
+      if (!input.diags.empty() || !unit || unit->records.size() != 1 || !unit->objects.empty()) return std::nullopt;
+      const auto& record = unit->records.front();
+      if (record.union_ != overlap || record.members.size() != 2 || !in.types.is<ast::TClass>(record.type) ||
+          input.region.site(record.struct_token).offset != text.find(overlap ? "union" : "struct")) return std::nullopt;
+      const auto bytes = types.fixed_scalar_placement(record.members[0].type);
+      const auto word = types.fixed_scalar_placement(record.members[1].type);
+      if (!bytes || !word) return std::nullopt;
+      const auto entity = in.types.get<ast::TClass>(record.type).entity;
+      const auto layout = ast::record_layout({}, std::array{*bytes, *word}, record.union_, true, std::to_underlying(entity));
+      if (layout.overflow || layout.size != (overlap ? 16u : 24u) || layout.align != 8 ||
+          layout.offsets != std::vector<std::uint64_t>{0, overlap ? 0u : 16u}) return std::nullopt;
+      return record.type;
+    };
+    const auto overlay = inspect(true);
+    const auto sequential = inspect(false);
+    check(overlay && sequential && *overlay != *sequential,
+          "the same members overlap in the union and occupy separate offsets in the distinct struct");
+  }
+  reject("typedef union { int code; long code; } Value;", "code", duplicate_member, true);
+  reject("typedef union { int value; char tail[]; } Value;", "[", unsupported_flexible_member);
+  reject("struct Opaque; typedef union { struct Opaque entry; int id; } Value;",
+         "struct Opaque entry", incomplete_record_member, true, "Opaque;");
+  reject("struct Ready { int n; }; typedef union { struct Ready entry; } Value;",
+         "struct Ready entry", unsupported_record_member);
+  reject("typedef union { int n; } Value; typedef union { int n; } Value;", "Value", conflicting_typedef_type, true);
+  reject("typedef union { int n; } Value; typedef struct { int n; } Value;", "Value", conflicting_typedef_type, true);
   reject("typedef struct { int x; long x; } Pair;", "x", duplicate_member, true);
   // N3096 §§6.7.2.3, 6.7.8 (#3595). Reconcile the body and the ordinary alias separately.
   reject("struct Frame { int value; }; typedef struct Frame { long value; } Image;",
@@ -6768,6 +6806,20 @@ void record_definitions() {
     const auto* problem = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
     check(input.diags.empty() && problem && *problem == expected, text);
   };
+  // The immediate frontend check must also overlap fields. Each
+  // member fits, but their sum would cross the Clang profile's limit.
+  check_limit("typedef struct { char x[576460752303423488]; char y[576460752303423488]; } Big;",
+              unsupported_record_layout);
+  {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session,
+        "typedef union { char x[576460752303423488]; char y[576460752303423488]; } Big;", file);
+    check(input.diags.empty() && c23::analyze_translation_unit(in, target, ast::Compatibility::clang, ast::seed(file),
+                                                                item, input.region, &arena),
+          "immediate record limits apply to the union's largest extent");
+  }
   check_limit("typedef struct { char x[1152921504606846976]; } Big;", unsupported_record_layout);
   check_limit("typedef struct { char x[2305843009213693952]; } Big;", object_array_bound_too_large);
 
