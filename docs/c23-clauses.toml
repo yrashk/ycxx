@@ -1171,10 +1171,13 @@ tests = [
   "string-elements/index.run.c",
   "string-elements/inferred.run.c",
   "string-elements/pointers.run.c",
+  "typed-parameter-forwarding/direct.run.c",
+  "typed-parameter-forwarding/miniz-shaped.run.c",
   "typedef-chain/const-parameter-store.reject.c",
   "unary-address/discarded-qualifier.reject.c",
   "unary-address/grouped-objects.run.c",
   "unary-address/qualified-objects.run.c",
+  "wide-forwarding/chain.run.c",
 ]
 
 [[clauses]]
@@ -1798,6 +1801,10 @@ tests = [
   "structures/mixed",
   "structures/sort.c",
   "structures/tree.c",
+  "typed-parameter-forwarding/direct.run.c",
+  "typed-parameter-forwarding/dropped-const.reject.c",
+  "typed-parameter-forwarding/incompatible-length-pointer.reject.c",
+  "typed-parameter-forwarding/miniz-shaped.run.c",
   "unnamed-params/effects.run.c",
   "unnamed-params/missing.reject.c",
   "unnamed-params/slots.run.c",
@@ -1808,6 +1815,9 @@ tests = [
   "void-conditional/nested.run.c",
   "void-conditional/selected.run.c",
   "void-pointer-casts/once.run.c",
+  "wide-forwarding/chain.run.c",
+  "wide-forwarding/discard.reject.c",
+  "wide-forwarding/wrong-pointer.reject.c",
 ]
 
 [[clauses]]
@@ -2669,12 +2679,16 @@ tests = [
   "string-length/drop-const.reject.c",
   "structures/ring.c",
   "structures/sort.c",
+  "typed-parameter-forwarding/dropped-const.reject.c",
+  "typed-parameter-forwarding/incompatible-length-pointer.reject.c",
   "typed-pointer-casts/incompatible.reject.c",
   "typed-pointer-casts/loss.reject.c",
   "unary-address/discarded-qualifier.reject.c",
   "void-pointer-casts/implicit.reject.c",
   "void-pointer-casts/qualified.reject.c",
   "void-pointer-casts/zero.reject.c",
+  "wide-forwarding/discard.reject.c",
+  "wide-forwarding/wrong-pointer.reject.c",
   "writable-arrays/local-access.run.c",
 ]
 
@@ -5590,6 +5604,7 @@ tests = [
   "void-pointer-casts/implicit.reject.c",
   "void-pointer-casts/qualified.reject.c",
   "void-pointer-casts/zero.reject.c",
+  "wide-forwarding/chain.run.c",
 ]
 
 [[clauses]]

@@ -41,7 +41,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   // A callback typedef can also take an opaque record pointer. It
   // cannot itself accept another callback or return a record pointer.
   const bool record_parameters = direct_declaration || use == PrototypeUse::callback ||
-      (use == PrototypeUse::definition && fn.ret == ast::builtin(in, ast::Builtin::int_));
+      (use == PrototypeUse::definition && admits_record_forwarding(in, fn.ret));
   return std::ranges::all_of(in.seqs.elements(fn.params), [&](ast::QualType parameter) {
     if (ast::is_pointer(in, parameter) && ast::is_array(in, ast::pointee_of(in, parameter)))
       return admitted_call_pointer(in, parameter);
