@@ -10041,6 +10041,60 @@ int main() {
     check(input.diags.empty() && functions && !functions->empty() && functions->back().definition, text);
   }
 
+  // #3546, N3096 §§6.7.6.3 and 6.7.12. GNU suffixes are declaration facts.
+  // Adapt the raw and expanded prototype controls from bc5b254a6.
+  const auto attributes_input = pp::preprocess(session,
+      "#define PROMISE __attribute__((__nothrow__))\n"
+      "int annotated(void) __attribute__((,__nothrow__(),nothrow,)) __attribute((nothrow));\n"
+      "int annotated(void);\n"
+      "int annotated(void) { return 23; }\n"
+      "int expanded(void) PROMISE;\n"
+      "int empty_attributes(void) __attribute__(());\n",
+      "/c23-unit/gnu-nothrow.c");
+  const auto attributed = analyze(attributes_input.region, owner);
+  check(attributes_input.diags.empty() && attributed && attributed->size() == 5,
+        "read common raw and macro-produced GNU nothrow function prototype suffixes");
+  if (attributed && attributed->size() == 5) {
+    const auto& first = (*attributed)[0];
+    const auto& plain = (*attributed)[1];
+    const auto& definition = (*attributed)[2];
+    const auto& macro = (*attributed)[3];
+    const auto& empty = (*attributed)[4];
+    const auto attrs = in.seqs.elements(first.declaration.attributes);
+    check(first.gnu_nothrow_tokens.size() == 3 && attrs.size() == 3 &&
+          in.names.spelling(in.ast.get<ast::Attribute>(attrs[0]).name) == "__nothrow__" &&
+          in.names.spelling(in.ast.get<ast::Attribute>(attrs[1]).name) == "nothrow" &&
+          in.names.spelling(in.ast.get<ast::Attribute>(attrs[2]).scope) == "gnu" &&
+          attributes_input.region.spelling(attributes_input.region.tokens[first.gnu_nothrow_tokens.front()]) == "__nothrow__",
+          "retain shared AST attributes and the exact source tokens for accepted spellings");
+    check(!first.gnu_nothrow_tokens.empty() &&
+          first.group.first_gnu_nothrow == ast::Loc{item, first.gnu_nothrow_tokens.front()} &&
+          plain.group.first_gnu_nothrow == first.group.first_gnu_nothrow &&
+          definition.group.first_gnu_nothrow == first.group.first_gnu_nothrow && definition.definition &&
+          first.declaration.type == plain.declaration.type && first.declaration.type == definition.declaration.type &&
+          in.types.get<ast::TFunction>(first.declaration.type).noexcept_ == ast::bool_value(in, false) &&
+          in.seqs.size(plain.declaration.attributes) == 0 && in.seqs.size(definition.declaration.attributes) == 0,
+          "a plain redeclaration and definition retain the first nothrow fact without changing C function type");
+    check(macro.gnu_nothrow_tokens.size() == 1 && in.seqs.size(macro.declaration.attributes) == 1 &&
+          attributes_input.region.locs[macro.gnu_nothrow_tokens.front()].expansion != 0 &&
+          empty.gnu_nothrow_tokens.empty() && in.seqs.size(empty.declaration.attributes) == 0,
+          "retain actual macro source attribution and leave the empty GNU attribute list without a fact");
+  }
+
+  const auto siblings = pp::preprocess(session,
+      "static inline int left(void) __attribute__((nothrow)), right(void);\n"
+      "static inline int left(void); static int right(void);\n"
+      "static int left(void) { return 0; }\n", "/c23-unit/siblings.c");
+  const auto list = analyze(siblings.region, owner);
+  check(siblings.diags.empty() && list && list->size() == 5, "GNU suffix on one declarator in a shared declaration");
+  if (list && list->size() == 5) {
+    const auto anchor = list->front().group.first_gnu_nothrow;
+    check(anchor && (*list)[2].group.first_gnu_nothrow == anchor && list->back().group.first_gnu_nothrow == anchor &&
+          !(*list)[1].group.first_gnu_nothrow && !(*list)[3].group.first_gnu_nothrow &&
+          (*list)[1].gnu_nothrow_tokens.empty() && in.seqs.size((*list)[1].declaration.attributes) == 0,
+          "only left inherits the nothrow promise across inline and plain declarations");
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem,
                                                     std::optional<ast::u32> primary_token = std::nullopt) {
@@ -10059,6 +10113,27 @@ int main() {
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  reject.operator()<c23::TranslationUnitProblem>("int f(void) __attribute__((nothrow(1)));", "1", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::gnu_nothrow_arguments;
+  });
+  reject.operator()<c23::TranslationUnitProblem>("int f(void) __attribute__((nothrow);", ";", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+  });
+  reject.operator()<c23::TranslationUnitProblem>(
+      "int f(void) __attribute__((nothrow __nothrow__));", "__nothrow__", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+      });
+  reject.operator()<c23::TranslationUnitProblem>("int f(void) __attribute__((nothrow, weak));", "weak", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute;
+  });
+  reject.operator()<c23::TranslationUnitProblem>(
+      "int f(void) __attribute__((nothrow)) { return 1; }", "__attribute__", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute_position;
+      });
+  reject.operator()<c23::TranslationUnitProblem>(
+      "int f(void) { return 1; } int f(void) __attribute__((nothrow));", "__attribute__", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute_position;
+      });
   for (const auto& [text, token, index] : std::array{
            std::tuple{"int **const get(void);", "const", 3u},
            std::tuple{"int *const get(void);", "const", 2u},

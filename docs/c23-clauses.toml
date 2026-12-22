@@ -2937,6 +2937,7 @@ tests = [
   "file-declarators/repeat.accept.c",
   "file-declarators/trailing.reject.c",
   "file-row-pointer/conflict.reject.c",
+  "gnu-nothrow/conflict.reject.c",
   "grouped-objects/aliases.run.c",
   "grouped-objects/conflict.reject.c",
   "grouped-objects/duplicate.reject.c",
@@ -3792,6 +3793,10 @@ tests = [
   "fixed-parameters/conflicting.reject.c",
   "fixed-parameters/const-element.reject.c",
   "fixed-parameters/signatures.accept.c",
+  "gnu-nothrow/conflict.reject.c",
+  "gnu-nothrow/direct.accept.c",
+  "gnu-nothrow/macro.accept.c",
+  "gnu-nothrow/repeat.accept.c",
   "hosted-args/adjusted.run.c",
   "hosted-args/array-fallthrough.run.c",
   "hosted-args/depth.reject.c",
@@ -5289,6 +5294,7 @@ title = "Macro replacement"
 scope = "preamble"
 owner = 3418
 tests = [
+  "gnu-nothrow/macro.accept.c",
   "grouped-calls/macro.run.c",
   "preprocess/identifiers/macro-identifier-equivalence.pp.c",
   "preprocess/phase2/adjacent.pp.c",
