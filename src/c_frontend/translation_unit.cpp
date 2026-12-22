@@ -586,7 +586,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return complete_static_array(in, target, type, elements);
   };
   enum class ArraySite { object, alias, member };
-  const auto fixed_array = [&](ast::QualType element, u32& next, ArraySite site, bool rows = false, u32 rank = 0)
+  const auto fixed_array = [&](ast::QualType element, u32& next, ArraySite site, bool rows = false, u32 rank = 0,
+                               ast::Placed* field = nullptr)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
     // binding. Check the original signed value before forming the
@@ -599,7 +600,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::u64 elements = 1;
     // N3096 §§6.7.6.2, 6.7.8. A typedef can supply the complete inner row.
     rank += types.array_rank(element);
-    const auto layout = types.fixed_scalar_placement(element);
+    // A field supplies its complete element placement, including any
+    // tail padding that contributes to the stride (N3096 §6.2.5/25).
+    const auto layout = field ? std::optional{*field} : types.fixed_scalar_placement(element);
     do {
       if (rank + extents.size() >= max_fixed_array_rank)
         return failure(next, alias ? unsupported_typedef_declarator : unsupported_declarator);
@@ -633,6 +636,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(start, alias ? array_typedef_bound_too_large : object_array_bound_too_large);
       }
       elements *= *count;
+      if (field) {
+        *field = ast::array_placed(*layout, elements, ast::max_array_bytes(target, compatibility));
+        if (field->overflow) return failure(start, object_array_bound_too_large);
+      }
       extents.push_back(*bound);
       ++next;
     } while (rows && kind(next) == l_square);
@@ -645,6 +652,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::size_t index;  // Within the owning record list, used for tagged redeclarations.
     ast::Placed placement;
     u32 depth;
+    bool union_;
   };
   struct FileTag {
     ast::EntityId entity;
@@ -800,6 +808,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(start, unsupported_record_member);
         }
       }
+      bool allows_array = true;
       if (record_declaration) {
         const auto prior = completed.find(types.class_of(member_type));
         if (prior == completed.end()) return failure(type_site, incomplete_record_member, record_declaration);
@@ -811,6 +820,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (complete.depth >= max_record_depth) return failure(type_site, record_nesting_too_deep);
         depth = std::max(depth, complete.depth + 1);
         placement = complete.placement;
+        // Only earlier complete structures, whether named by a tag or
+        // a synonym, supply record elements (N3096 §§6.7.2.1/3, 6.7.8/3).
+        allows_array = !inline_record && !complete.union_;
       }
       const auto declarator = pos;
       // N3096 §6.7.6.1. Share the pointer prefix with ordinary declarators
@@ -823,17 +835,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
       const auto token = pos++;
       const auto name = name_at(token);
+      if (!placement) placement = types.fixed_scalar_placement(member_type);
+      if (!placement) return failure(token, unsupported_record_member);
       if (kind(pos) == l_square) {
-        if (placement) return failure(pos, unsupported_member_declarator);
+        if (!allows_array) return failure(pos, unsupported_member_declarator);
         // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
         // members. Evaluate the bound as a file-scope ICE before layout.
-        const auto array = fixed_array(member_type, pos, ArraySite::member);
+        const auto array = fixed_array(member_type, pos, ArraySite::member, false, 0, &*placement);
         if (!array) return std::unexpected(array.error());
         member_type = *array;
         if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
       }
-      if (!placement) placement = types.fixed_scalar_placement(member_type);
-      if (!placement) return failure(token, unsupported_record_member);
       if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
       const auto [prior, fresh] = names.emplace(name, token);
       if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, prior->second});
@@ -896,7 +908,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     else if (binding->first == name_token) declaration = name_token;
     records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
                        std::move(children)});
-    completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth});
+    completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;

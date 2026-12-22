@@ -38,6 +38,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   (#3530). Clang compatibility for differing nested tags is pending (#4405).
   A field held by value can use a typedef for a complete structure or
   tagless union, preserving the field qualifiers (#3654).
+  Fixed array fields of a structure can use an earlier complete
+  structure through its tag or a typedef (#3868, #4420).
   File-scope forward declarations preserve the tag through completion (#3535).
   Structure pointers can refer to the enclosing type or introduce a tag.
   Pointer fields also admit a fixed array bound (#3538, #3542).

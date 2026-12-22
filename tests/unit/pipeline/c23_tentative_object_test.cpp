@@ -178,6 +178,21 @@ struct InlineRecordLayoutsProbe {
   }
 };
 
+// #3868 and #4420. The second element starts at the rounded size of
+// the first, independently of the alignment of any following member.
+struct RecordArrayStrideProbe {
+  using Key = pl::TuId;
+  using Value = std::uint64_t;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
+    if (shapes.classes.size() != 2 || shapes.classes.back().fields.size() != 3) co_return 0;
+    const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    pl::QueryLayout layout(cx, shapes, index, *source.config.target, source.config.compatibility);
+    co_return layout.step(shapes.classes.back().fields[1], {ycxx::ir::Step::elem, 1}).offset;
+  }
+};
+
 }  // namespace c23_tentative_object_test
 
 namespace {
@@ -2286,6 +2301,102 @@ void inline_record_members(const ast::Target& target, ast::Compatibility mode) {
         (*matching)[1] == (*revised)[1] && (*matching)[2] == (*revised)[2] &&
         (*matching)[4] == (*revised)[4] && (*matching)[5] != (*revised)[5],
         "an equal-size field edit updates the second member without disturbing its sibling or either child type");
+}
+
+// #3868, #4420. N3096 §§6.6, 6.7.2.1, 6.7.2.3 and 6.7.6.2.
+// Adapt 631bda2d8 to both direct tags and visible record synonyms.
+void record_array_extents(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  using Stride = c23_tentative_object_test::RecordArrayStrideProbe;
+  const auto open = [&](pl::Session& session, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/rack/consumer.c", std::move(text), "consumer.o", {}, config);
+  };
+  {
+    pl::Session session;
+    open(session, "#define TABLE_SIZE (852 + 592)\n"
+                  "typedef struct { unsigned char op; unsigned char bits; unsigned short value; } Code;\n"
+                  "struct State { unsigned short work[288]; Code codes[TABLE_SIZE]; int sane; };\n");
+    const auto& native = session.get<pl::Tu>({tu});
+    check(native.object && native.object->symbols.empty() && session.get<Stride>(tu) == 4 &&
+          session.get<Probe>(tu) == Probe::Value{{4, 2, 0, 1, 2}, {6356, 4, 0, 576, 6352}},
+          "a macro-computed table of 1444 four-byte records ends immediately before the int field");
+  }
+  struct Snapshot {
+    ast::Fp128 element, outer, member, array;
+    bool operator==(const Snapshot&) const = default;
+  };
+  for (const bool tagged : {false, true}) {
+    const std::string field = tagged ? "const struct Cell nodes[COUNT];" : "ObservedCell nodes[COUNT];";
+    const auto root = "#include \"element.h\"\n#include \"count.h\"\nstruct Rack { char start; " + field + " char tail; };\n";
+    const auto element = [&](pl::Session& session, bool wide) {
+      const auto text = std::format("typedef struct {}{{ {} mark; char flag; }} Cell;\ntypedef const Cell ObservedCell;\n",
+                                    tagged ? "Cell " : "", wide ? "long long" : "int");
+      session.db().set<pp::FileContent>(pp::path_id("/rack/element.h"), text);
+    };
+    const auto bound = [](pl::Session& session, std::string_view expression) {
+      session.db().set<pp::FileContent>(pp::path_id("/rack/count.h"), std::format("#define COUNT {}\n", expression));
+    };
+    const auto observe = [&](pl::Session& session, bool wide, unsigned count) -> std::optional<Snapshot> {
+      const auto& front = session.get<pl::TuFront>(tu);
+      const auto& shapes = front.shapes.classes;
+      const auto& native = session.get<pl::Tu>({tu});
+      if (front.has_errors() || shapes.size() != 2 || shapes[1].fields.size() != 3 || front.declared.size() < 4 ||
+          !native.object || !native.object->symbols.empty() || !native.errors.empty()) return std::nullopt;
+      auto& in = session.interners();
+      const auto array = shapes[1].fields[1];
+      if (!in.types.is<ast::TArray>(array)) return std::nullopt;
+      const auto elem = in.types.get<ast::TArray>(array).elem;
+      const auto nominal = in.intern_type(ast::TClass{shapes[0].entity});
+      const auto expected = ast::array_of(in, target, in.qualified(nominal, ast::Cv::const_),
+                                          ast::int_value(in, target, target.size_type, count));
+      const auto& member = front.declared[front.declared.size() - 2];
+      const std::uint64_t align = wide ? 8 : 4;
+      const auto stride = 2 * align;
+      const auto tail = align + count * stride;
+      if (in.types.is<ast::STypedef>(elem) == tagged || in.canonical(array) != expected ||
+          session.byte_offset(tu, member.second) != root.find("nodes") ||
+          session.byte_offset(tu, front.declared.back().second) != root.find("tail") ||
+          session.get<Stride>(tu) != stride ||
+          session.get<Probe>(tu) != Probe::Value{{stride, align, 0, align}, {tail + align, align, 0, align, tail}})
+        return std::nullopt;
+      return Snapshot{in.entities.fp(shapes[0].entity), in.entities.fp(shapes[1].entity),
+                      in.entities.fp(member.first), in.types.fp(expected)};
+    };
+    pl::Session warm;
+    open(warm, root);
+    element(warm, false);
+    bound(warm, "(1 + 2)");
+    const auto first = observe(warm, false, 3);
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(first.has_value(), "the following byte is placed at the end of three padded records");
+    for (const auto& [wide, count] : {std::pair{true, 3u}, std::pair{true, 4u}, std::pair{false, 4u}}) {
+      pl::Session cold;
+      open(cold, root);
+      for (auto* session : {&warm, &cold}) {
+        element(*session, wide);
+        bound(*session, count == 3 ? "(1 + 2)" : "sizeof(int)");
+      }
+      const auto current = observe(warm, wide, count);
+      check(first && current && current == observe(cold, wide, count) &&
+            first->element == current->element && first->outer == current->outer &&
+            (first->array == current->array) == (count == 3) && (first->member == current->member) == (count == 3),
+            "the extent controls array identity while both extent and padded element size affect placement");
+    }
+    for (const auto invalid : {"0", "1 - 2"}) {
+      bound(warm, invalid);
+      const auto& bad = warm.get<pl::TuFront>(tu);
+      check(bad.has_errors() && bad.messages.size() == 1 && bad.shapes.classes.empty() &&
+            bad.messages.front().offset == root.find("COUNT") && !warm.get<pl::Tu>({tu}).object,
+            "a nonpositive bound identifies the macro use and suppresses the previous object");
+    }
+    bound(warm, "3");
+    check(first && observe(warm, false, 3) == first && warm.get<pl::Tu>({tu}).object == object,
+          "a literal repair restores the original computed extent, identities and symbol-free object");
+  }
 }
 
 // #3654, N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.
@@ -6650,6 +6761,7 @@ int main() {
       record_extent_edits(*target, mode, false);
       record_extent_edits(*target, mode, true);
       inline_record_members(*target, mode);
+      record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
       direct_tag_parameter_edits(*target, mode);
