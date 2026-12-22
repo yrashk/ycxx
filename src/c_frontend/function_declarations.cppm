@@ -24,6 +24,7 @@ struct FunctionDeclaration {
   PrototypeSite prototype;
   ast::Storage storage = ast::Storage::none;
   bool definition = false;
+  std::optional<ast::Loc> gnu_nothrow = std::nullopt;
 };
 
 struct FunctionDeclarationGroup {
@@ -32,6 +33,7 @@ struct FunctionDeclarationGroup {
   ast::Linkage linkage;
   PrototypeSite first;
   std::optional<PrototypeSite> definition;
+  std::optional<ast::Loc> first_gnu_nothrow = std::nullopt;
 
   bool operator==(const FunctionDeclarationGroup&) const = default;
 };

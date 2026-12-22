@@ -2641,6 +2641,61 @@ void pointer_alias_members(const ast::Target& target) {
         warm.get<pl::Tu>({tu}).object == object, "repair restores the original aliases, layout and native object");
 }
 
+// #3546, N3096 §6.7.6.3. Editing only the GNU promise in the header
+// must not change the external C entity, its type or the declaration-only object.
+void nothrow_header_edits(const ast::Target& target, ast::Compatibility mode) {
+  const auto install = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/ticks/use.c", "#include \"clock.h\"\n", "use.o", {}, config);
+  };
+  const auto edit = [](pl::Session& session, std::string header) {
+    session.db().set<pp::FileContent>(pp::path_id("/ticks/clock.h"), std::move(header));
+  };
+  struct Snapshot {
+    ast::Fp128 entity, type;
+    ycxx::obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto snapshot = [&](pl::Session& session) -> std::optional<Snapshot> {
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (sema.has_errors() || sema.unit.entities.size() != 1 || !native.object ||
+        !native.object->symbols.empty() || !native.errors.empty()) return std::nullopt;
+    const auto& fn = sema.unit.entities.front();
+    if (fn.lang != ast::LangLinkage::c || fn.linkage != ast::Linkage::external) return std::nullopt;
+    auto& in = session.interners();
+    return Snapshot{in.entities.fp(fn.id), in.types.fp(in.canonical(fn.type)), *native.object};
+  };
+  const std::string plain = "extern long time_ticks(void);\n";
+  const std::string annotated = "#define PROMISE __attribute__((__nothrow__))\nextern long time_ticks(void) PROMISE;\n";
+  const std::string bad = "extern long time_ticks(void) __attribute__((__nothrow__(1)));\n";
+  pl::Session warm, cold, failed;
+  install(warm);
+  edit(warm, plain);
+  const auto baseline = snapshot(warm);
+  install(cold);
+  edit(cold, annotated);
+  edit(warm, annotated);
+  check(baseline && snapshot(warm) == baseline && snapshot(cold) == baseline,
+        "macro annotation agrees with a fresh session and preserves plain C identity and object");
+  install(failed);
+  for (auto* session : {&warm, &failed}) {
+    edit(*session, bad);
+    const auto& front = session->get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().where.ends_with(std::format("clock.h:1:{}", bad.find('1') + 1)) &&
+          front.messages.front().text == "the GNU nothrow attribute takes no arguments" &&
+          !session->get<pl::Tu>({tu}).object, "bad attribute argument identifies the header token and suppresses output");
+  }
+  edit(warm, annotated);
+  check(baseline && snapshot(warm) == baseline, "repair restores the declaration-only object");
+  edit(warm, plain);
+  check(baseline && snapshot(warm) == baseline, "removing the promise restores the original plain prototype");
+}
+
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
 // Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
 void declaration_only_pointer_arrays(const ast::Target& target, ast::Compatibility mode) {
@@ -5833,6 +5888,7 @@ int main() {
       first_block_extern(*target, mode);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
+      nothrow_header_edits(*target, mode);
       declaration_only_pointer_arrays(*target, mode);
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);

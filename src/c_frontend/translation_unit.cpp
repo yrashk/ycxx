@@ -925,6 +925,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return std::move(*prototype);
   };
 
+  const auto is_gnu_attribute = [&](u32 token) {
+    if (kind(token) != identifier) return false;
+    const auto spelling = region.name(tokens[token]);
+    return spelling == "__attribute__" || spelling == "__attribute";
+  };
+
   // N3096 §§6.7, 6.7.6.3, 6.9.1. Each function declarator has its
   // own parameter scope. Only a sole declarator may introduce a body.
   const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
@@ -943,12 +949,53 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 
     const auto prototype = parse_prototype(return_type);
     if (!prototype) return std::unexpected(prototype.error());
+    const u32 attribute_begin = pos;
+    std::vector<u32> nothrow_tokens;
+    // GNU declaration attributes do not give a C prototype a C++ exception
+    // specification. Consume only verified nothrow entries in this position.
+    while (is_gnu_attribute(pos)) {
+      ++pos;
+      if (kind(pos) != l_paren) return failure(pos, invalid_gnu_function_attribute);
+      ++pos;
+      if (kind(pos) != l_paren) return failure(pos, invalid_gnu_function_attribute);
+      ++pos;
+      while (kind(pos) != r_paren) {
+        if (kind(pos) == comma) {
+          ++pos;
+          continue;
+        }
+        if (kind(pos) != identifier) return failure(pos, invalid_gnu_function_attribute);
+        const auto spelling = region.name(tokens[pos]);
+        if (spelling != "nothrow" && spelling != "__nothrow__")
+          return failure(pos, unsupported_gnu_function_attribute);
+        // Reserve one builder entry for the attribute sequence.
+        if (nothrow_tokens.size() >= ast::max_node_index - 1) return failure(pos, unsupported_gnu_function_attribute);
+        nothrow_tokens.push_back(pos++);
+        if (kind(pos) == l_paren) {
+          ++pos;
+          if (kind(pos) != r_paren) return failure(pos, gnu_nothrow_arguments);
+          ++pos;
+        }
+        if (kind(pos) == comma) ++pos;
+        else if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
+      }
+      ++pos;
+      if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
+      ++pos;
+    }
     const bool definition = kind(pos) == l_brace;
+    if (pos != attribute_begin) {
+      const auto prior = functions.lookup(name);
+      if (definition || (!nothrow_tokens.empty() && prior && prior->definition))
+        return failure(attribute_begin, unsupported_gnu_function_attribute_position);
+    }
     if ((definition && !first) || kind(pos) == l_square) return failure(pos, unsupported_declarator);
     if (!definition && !declarator_end(pos)) return failure(pos, expected_declaration_end);
 
+    std::optional<ast::Loc> nothrow;
+    if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
     const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
-                                          storage, definition});
+                                          storage, definition, nothrow});
     if (!group) {
       const auto& error = group.error();
       const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
@@ -974,9 +1021,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (definition) flags |= sema::decl_flag::definition;
     if (function.variadic) flags |= sema::decl_flag::variadic;
     const auto entity = bind ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
+    auto attributes = in.intern_seq(std::span<const ast::NodeId>{});
+    if (!nothrow_tokens.empty()) {
+      ast::Builder builder(in, arena);
+      std::vector<ast::NodeId> nodes;
+      nodes.reserve(nothrow_tokens.size());
+      const auto scope = in.names.intern("gnu");
+      for (const u32 token : nothrow_tokens)
+        nodes.push_back(builder.add(ast::Attribute{scope, name_at(token), builder.list({})}, 1));
+      attributes = builder.commit(builder.seq(std::span<const ast::NodeId>(nodes)));
+    }
     const ast::DeclSema declaration{entity,
         prototype->function_type, ast::DeclKind::function, group->linkage, storage, ast::Access::none, flags,
-        in.intern_seq(std::span<const ast::NodeId>{}), ast::NodeId::none, ast::ConstId::none, ast::NodeId::none,
+        attributes, ast::NodeId::none, ast::ConstId::none, ast::NodeId::none,
         in.intern_seq(std::span<const ast::ParamSema>(params)),
         in.intern_seq(std::span<const ast::TemplateParamSema>{})};
 
@@ -1016,7 +1073,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     } else {
       ++pos;
     }
-    result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites});
+    result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites,
+                                std::move(nothrow_tokens)});
     return {};
   };
 
@@ -1523,6 +1581,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_external_inline: return "C inline with external linkage is unsupported";
       case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
       case expected_declaration_end: return "expected ';' or a C function body";
+      case invalid_gnu_function_attribute: return "malformed GNU attribute list on a C function";
+      case unsupported_gnu_function_attribute: return "unsupported GNU attribute on a C function";
+      case gnu_nothrow_arguments: return "the GNU nothrow attribute takes no arguments";
+      case unsupported_gnu_function_attribute_position: return "GNU nothrow is supported on C prototypes before a definition";
       case object_name_conflict: return "C object and a different ordinary declaration use the same name";
       case unsupported_mixed_object_linkage:
         return "mixed internal and external linkage for a C object is unsupported";

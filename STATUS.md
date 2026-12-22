@@ -41,6 +41,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   Pointer typedefs, including callbacks, work as direct fields or as
   elements of fixed arrays (#3601).
   Record objects and member expressions remain outside this subset.
+- Direct C prototypes retain the GNU `nothrow` suffix as a declaration
+  attribute. It does not affect C type compatibility or unwind behavior
+  (#3546, #3550).
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
   standalone C expectations in spec and 1,387/1,408 in each peer profile,
   both cold and resident. All 206 C++ controls passed in both modes.

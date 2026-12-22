@@ -88,12 +88,13 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       if (group.definition) return failure(duplicate_definition, group.definition);
       group.definition = declaration.prototype;
     }
+    if (!group.first_gnu_nothrow) group.first_gnu_nothrow = declaration.gnu_nothrow;
     return group;
   }
 
   auto identity = ast::mix(ast::seed("ycxx.c23.ordinary.file_function_group"), owner_);
   identity = ast::mix(ast::mix(identity, in_.names.fp(declaration.name)), std::to_underlying(linkage));
-  FunctionDeclarationGroup group{identity, linkage, declaration.prototype, std::nullopt};
+  FunctionDeclarationGroup group{identity, linkage, declaration.prototype, std::nullopt, declaration.gnu_nothrow};
   if (declaration.definition) group.definition = declaration.prototype;
   groups_.emplace(declaration.name, group);
   return group;

@@ -66,17 +66,20 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1506 C23 cases under `tests/own/c23`
-(13 preprocessing, 118 acceptance, 720 rejection and 655 execution) and 229
+The [standalone runner][#3502] discovers 1513 C23 cases under `tests/own/c23`
+(13 preprocessing, 121 acceptance, 724 rejection and 655 execution) and 231
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1516 distinct fixtures to 105 clause entries. These include
-1505 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
+The inventory maps 1520 distinct fixtures to 105 clause entries. These include
+1509 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
 and two other multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
-The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
-the hosted library in clause 7 and is tracked separately below.
+The hosted library case `atomic/hosted-operations.run.c` and three malformed
+GNU suffix cases remain separate. The [GNU nothrow cases](../tests/own/c23/gnu-nothrow)
+exercise declaration compatibility and macro expansion under an extension
+(N3220 §4p6). Only those core requirements enter the clause inventory.
+Malformed GNU syntax gives no credit for C23 attribute grammar.
 
 The [plain char declarations](../tests/own/c23/declarations/plain-char-tentative/compatible-char-tentative.accept.c)
 check compatible tentative definitions (N3220 §§6.7.1 and 6.9.3).
