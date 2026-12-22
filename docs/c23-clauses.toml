@@ -1610,6 +1610,9 @@ tests = [
   "string-elements/inferred.run.c",
   "string-elements/pointer.reject.c",
   "string-length/byte-cursor.run.c",
+  "structures/hash.c",
+  "structures/mixed",
+  "structures/ring.c",
   "unary-address/one-past.run.c",
   "unary-address/single-index.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
@@ -1690,6 +1693,10 @@ tests = [
   "procedural/fibonacci.run.c",
   "row-param/mixed.run.c",
   "row-param/width.reject.c",
+  "structures/machine.c",
+  "structures/mixed",
+  "structures/sort.c",
+  "structures/tree.c",
   "unnamed-params/effects.run.c",
   "unnamed-params/missing.reject.c",
   "unnamed-params/slots.run.c",
@@ -1707,6 +1714,10 @@ id = "6.5.3.4"
 title = "Structure and union members"
 scope = "leaf"
 owner = 3420
+tests = [
+  "structures/evaluator.c",
+  "structures/list.c",
+]
 
 [[clauses]]
 id = "6.5.3.5"
@@ -1840,6 +1851,7 @@ tests = [
   "string-length/integer-stride.run.c",
   "string-length/mutable-copies.run.c",
   "string-length/plain-char-byte.run.c",
+  "structures/tree.c",
   "unary-address/arithmetic-result.reject.c",
   "unary-address/canceled-indirection.run.c",
   "unary-address/discarded-qualifier.reject.c",
@@ -2104,6 +2116,7 @@ tests = [
   "procedural/binary-search.run.c",
   "procedural/factorial.run.c",
   "procedural/gcd.run.c",
+  "structures/hash.c",
   "switch-ice/arithmetic.run.c",
 ]
 
@@ -2546,6 +2559,8 @@ tests = [
   "static-null/wrong.reject.c",
   "static-slot/loss.reject.c",
   "string-length/drop-const.reject.c",
+  "structures/ring.c",
+  "structures/sort.c",
   "typed-pointer-casts/incompatible.reject.c",
   "typed-pointer-casts/loss.reject.c",
   "unary-address/discarded-qualifier.reject.c",
@@ -3045,6 +3060,8 @@ tests = [
   "record-typedef/member.reject.c",
   "record-typedef/natural.accept.c",
   "record-typedef/spaces.accept.c",
+  "structures/list.c",
+  "structures/mixed",
   "variably-modified/vm-record-member.reject.c",
 ]
 
@@ -3054,6 +3071,9 @@ title = "Enumeration specifiers"
 scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
+tests = [
+  "structures/hash.c",
+]
 
 [[clauses]]
 id = "6.7.3.4"
@@ -3672,6 +3692,8 @@ tests = [
   "static-minimum/pointers.run.c",
   "static-minimum/qualifiers.run.c",
   "static-minimum/sum.run.c",
+  "structures/machine.c",
+  "structures/mixed",
   "typedef-chain/qualified-parameter.run.c",
   "unnamed-params/aliases.accept.c",
   "unnamed-params/changed.reject.c",
@@ -4578,6 +4600,7 @@ tests = [
   "live-end/switch.run.c",
   "nullptr-conditions/switch.reject.c",
   "sizeof-void-cast/label.run.c",
+  "structures/evaluator.c",
   "switch-entry/array.run.c",
   "switch-entry/default.run.c",
   "switch-entry/duplicate.reject.c",
@@ -4794,6 +4817,7 @@ tests = [
   "pointer-results/storage.run.c",
   "string-compare/guarded-terminal-loop.run.c",
   "string-compare/missing-return-value.reject.c",
+  "structures/mixed",
   "typed-pointer-casts/incompatible.reject.c",
   "typed-pointer-casts/loss.reject.c",
   "void-comma/final.reject.c",
@@ -4989,6 +5013,7 @@ tests = [
   "preprocess/embed-limit/nested-embed-limit.pp.c",
   "preprocess/embed/status.pp.c",
   "preprocess/predefined-language.pp.c",
+  "structures/probe.c",
 ]
 
 [[clauses]]
