@@ -997,6 +997,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // The GNU ordinal is one-based within the adjusted fixed parameters.
           // This slice takes explicit integer literals and retains their types and source spans.
           for (;;) {
+            // An empty list has the deferred all-pointer meaning. A
+            // missing ordinal in a comma-separated list is malformed.
+            if (kind(pos) == comma || kind(pos) == semi || kind(pos) == eof ||
+                (kind(pos) == r_paren && !arguments.empty()))
+              return failure(pos, invalid_gnu_function_attribute);
             if (kind(pos) != int_lit) return failure(pos, unsupported_gnu_nonnull_arguments);
             const u32 argument = pos++;
             const auto& literal = region.literal(tokens[argument]);
@@ -1014,9 +1019,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             const auto node = sema::integer_literal_node(in, target, *type, ordinal);
             arguments.push_back({builder.add(node, 1), argument - attribute});
             if (kind(pos) == r_paren) break;
+            // Adjacent ordinals lack a separator. Operators can instead
+            // continue a valid expression outside the literal subset.
+            if (kind(pos) == int_lit || kind(pos) == semi || kind(pos) == eof)
+              return failure(pos, invalid_gnu_function_attribute);
             if (kind(pos) != comma) return failure(pos, unsupported_gnu_nonnull_arguments);
             ++pos;
-            if (kind(pos) == r_paren) return failure(pos, invalid_gnu_function_attribute);
           }
           ++pos;
           nonnull_tokens.push_back(attribute);

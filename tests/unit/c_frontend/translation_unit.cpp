@@ -10409,6 +10409,15 @@ int main() {
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  // #3559. Both ordinals name pointers. Diagnose missing separators
+  // and missing operands at the offending token, even for consecutive commas.
+  for (const auto& [args, token, at] : std::array{
+           std::tuple{"1,,3", ",", 18u}, std::tuple{",1", ",", 16u}, std::tuple{"1 3", "3", 17u}}) {
+    const auto text = std::format("int f(int *, int, int *) __attribute__((nonnull({})));", args);
+    reject.operator()<c23::TranslationUnitProblem, true>(text, token, {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+    }, at);
+  }
   reject.operator()<c23::TranslationUnitProblem, true>(
       "int f(int *) __attribute__((nonnull(1,)));", ")", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
