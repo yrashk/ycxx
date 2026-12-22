@@ -30,6 +30,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   arithmetic and `sizeof` on builtin integer types (#3770).
   Tagless union typedefs share the native layout rules and place each
   ordinary member at offset zero (#3639).
+  A named union can have a forward tag, a separate alias or a typedef
+  on its definition (#3661, #3824).
   Both kinds of tagless typedef can define a tagless structure or union
   inline as a named field, one level deep (#3648).
   Standalone named structure definitions use the same layout and accept
@@ -40,7 +42,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   A complete earlier structure tag can supply a field held by value
   (#3530). Clang compatibility for differing nested tags is pending (#4405).
   A field held by value can use a typedef for a complete structure or
-  tagless union, preserving the field qualifiers (#3654).
+  union, preserving the field qualifiers (#3654, #3661).
   Fixed array fields of a structure can use an earlier complete
   structure through its tag or a typedef (#3868, #4420).
   File-scope forward declarations preserve the tag through completion (#3535).

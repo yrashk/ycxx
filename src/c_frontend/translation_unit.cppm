@@ -86,6 +86,7 @@ enum class TranslationUnitProblem {
   enumerator_out_of_range,
   unsupported_enum_declarator,
   incompatible_struct_definition,
+  incompatible_union_definition,
   expected_typedef_name,
   unsupported_typedef_declarator,
   restricted_function_pointer,

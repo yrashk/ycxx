@@ -6649,6 +6649,54 @@ void record_definitions() {
                      input.region.site(result.error().previous->offset).offset == text.find(prior.empty() ? token : prior))),
           text);
   };
+  // #3661 and #3824, N3096 §§6.2.3, 6.2.7, 6.7.2.1, 6.7.2.3 and 6.7.8.
+  // Adapt baeb30e09 and b900e84b5 to the shared FileScopeRecord.
+  {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](std::string_view text) {
+      const auto input = pp::preprocess(session, text, file);
+      check(input.diags.empty(), text);
+      return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                           item, input.region, &arena);
+    };
+    const auto repeated = analyze(
+        "union Layout { char bytes[9]; long word; };"
+        "union Layout { char bytes[9]; signed long int word; };"
+        "typedef union Layout Layout;");
+    check(repeated && repeated->records.size() == 2 && repeated->records[0].union_ &&
+          repeated->records[0].members.size() == 2 && repeated->records[1].members.empty() &&
+          repeated->records[1].alias != ast::EntityId::none && repeated->records[0].type == repeated->records[1].type,
+          "compatible union definitions and a same-spelled split typedef share one layout");
+    const auto combined = analyze(
+        "typedef int (*Action)(int); typedef unsigned long Counter;"
+        "typedef union Payload { struct Node *node; void *data; unsigned char byte; Action fn; Counter n; } Value;"
+        "typedef union Other { struct Node *node; void *data; unsigned char byte; Action fn; Counter n; } Other;");
+    check(combined && combined->objects.empty() && combined->functions.empty() && combined->records.size() == 2 &&
+          combined->records[0].union_ && combined->records[1].union_ && combined->records[0].members.size() == 5 &&
+          combined->records[1].members.size() == 5 && combined->records[0].type != combined->records[1].type &&
+          combined->records[0].alias != ast::EntityId::none && combined->records[1].alias != ast::EntityId::none &&
+          in.types.is<ast::STypedef>(combined->records[0].members[3].type) &&
+          in.types.is<ast::STypedef>(combined->records[0].members[4].type),
+          "different tags with equal fields keep distinct nominal types and written callback and scalar aliases");
+  }
+  reject("union Layout { int a; char b; }; union Layout { char b; int a; };",
+         "Layout", incompatible_union_definition, true);
+  reject("struct Tag; typedef union Tag Alias;", "Tag", conflicting_tag_kind, true);
+  reject("struct Tag; typedef union Tag { int value; } Alias;", "Tag", conflicting_tag_kind, true);
+  reject("union Tag; enum Tag : unsigned int;", "Tag", conflicting_tag_kind, true);
+  reject("enum Tag : unsigned int; typedef union Tag { int n; } Alias;", "Tag", conflicting_tag_kind, true);
+  reject("union Tag; struct Box { struct Tag *member; };", "Tag", conflicting_tag_kind, true);
+  reject("typedef int Alias; typedef union Tag { int value; } Alias;", "Alias", conflicting_typedef_type, true);
+  reject("typedef union Tag { int code; long code; } Alias;", "code", duplicate_member, true);
+  reject("union Tag { struct { int n; } child; };", "struct", unsupported_record_member);
+  reject("union Tag *lookup(void);", "union", unsupported_declaration_specifier);
+  reject("typedef union Tag *Pointer;", "*", unsupported_typedef_declarator);
+  reject("typedef union Tag Alias; typedef Alias *Pointer;", "*", unsupported_typedef_declarator);
+  reject("typedef union Tag { int n; } *Pointer;", "*", expected_typedef_name);
+  reject("typedef union Tag { int n; };", ";", expected_typedef_name);
+  reject("typedef union Tag { int n; } Alias, Other;", ",", unsupported_typedef_declarator);
   // #3639, N3096 §6.7.2.1. Adapt 352649bb8 to the shared record representation.
   {
     pp::Session session(host, config);
@@ -7053,7 +7101,8 @@ void record_definitions() {
   reject("typedef struct { int x; } Pair; Pair make(void);", "Pair", unsupported_record_use);
   reject("typedef struct { int x; } Pair; Pair *make(void);", "Pair", unsupported_record_use);
   for (const std::string_view text : {"typedef struct { int x; } Pair; int read(Pair value);",
-                                      "typedef struct { int x; } Pair; int read(Pair *value);"}) {
+                                      "typedef struct { int x; } Pair; int read(Pair *value);",
+                                      "typedef union Tag Pair; int read(Pair *value);"}) {
     pp::Session session(host, config);
     ast::Interners in;
     std::pmr::monotonic_buffer_resource arena;
