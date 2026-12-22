@@ -51,8 +51,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   structure as its pointee (#3635).
   An unqualified alias can name a structure before its definition,
   including in a derived pointer typedef (#3641).
-  A plain `int` function can forward a structure pointer parameter to
-  a matching direct call without requiring the structure layout (#3656).
+  An `int` or `unsigned long` function can forward a structure pointer to
+  a matching direct call without requiring the structure layout (#3656, #3755).
   Direct pointer parameters can name an earlier structure tag, even
   before its definition. The same tag works through a typedef (#3551).
   A direct prototype can return a pointer to a previously declared
