@@ -20,6 +20,58 @@ using ycxx::unit::check;
 
 namespace c23_tentative_object_test {
 
+// #3595. Only a complete definition supplies a shape. Both ordinary
+// aliases must be registered independently of the nominal tag.
+struct PublishedTaggedAliasesProbe {
+  using Key = pl::TuId;
+  using Value = bool;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.shapes.classes.size() != 1 || front.declared.size() != 6) co_return false;
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    const auto type = world.ins.intern_type(ast::TClass{front.shapes.classes.front().entity});
+    for (std::size_t index = 4; index < 6; ++index) {
+      const auto* alias = world.entities.find(front.declared[index].first);
+      if (!alias || alias->kind != ycxx::sema::EntityKind::type_alias || alias->linkage != ast::Linkage::none ||
+          world.ins.names.spelling(alias->name) != (index == 4 ? "Cell" : "View") ||
+          !world.ins.same_type(alias->type, type)) co_return false;
+    }
+    co_return true;
+  }
+};
+
+// #3582. Read the entity table inside the active universe (811efcdbd).
+struct PublishedEnumProbe {
+  using Key = pl::TuId;
+  using Value = bool;
+
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.has_errors() || front.declared.size() != 3) co_return false;
+    const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
+    const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
+    if (shapes.enums.size() != 1 || shapes.enums.front().layout_uncertain) co_return false;
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    const auto& target = *source.config.target;
+    auto& world = *pl::universe().world_for(target);
+    const auto id = shapes.enums.front().entity;
+    const auto* enumeration = world.entities.find(id);
+    if (!enumeration || enumeration->kind != ycxx::sema::EntityKind::enum_ || front.declared.front().first != id)
+      co_return false;
+    const auto integer = ast::builtin(world.ins, ast::Builtin::int_);
+    for (const auto& declaration : front.declared | std::views::drop(1)) {
+      const auto* member = world.entities.find(declaration.first);
+      if (!member || member->kind != ycxx::sema::EntityKind::enumerator ||
+          member->scope != id || member->type != integer)
+        co_return false;
+    }
+    pl::QueryLayout layout(cx, shapes, index, target, source.config.compatibility);
+    const auto size = layout.type(world.ins.intern_type(ast::TEnum{id}));
+    co_return size.size == 4 && size.align == 4;
+  }
+};
+
 // Read the declared tag or canonical alias through the active target's layout queries.
 struct RecordLayoutProbe {
   using Key = pl::TuId;
@@ -36,28 +88,29 @@ struct RecordLayoutProbe {
     // The last record may depend on earlier completed tags (#3530).
     if (shapes.classes.empty()) co_return Value{};
     const auto& record = shapes.classes.back();
-    auto declarations = std::span(front.declared);
-    for (const auto& prior : std::span(shapes.classes).first(shapes.classes.size() - 1)) {
-      if (declarations.size() <= prior.fields.size() || declarations.front().first != prior.entity) co_return Value{};
-      declarations = declarations.subspan(prior.fields.size() + 1);
+    // Forward and implicit pointee tags can precede the record or
+    // interleave its members. Inspect the record's own declarations.
+    std::vector<ast::EntityId> declarations;
+    for (const auto& declaration : front.declared) {
+      const auto id = declaration.first;
+      const auto* entry = world.entities.find(id);
+      if (!entry) co_return Value{};
+      if (id == record.entity || (entry->kind == ycxx::sema::EntityKind::data_member && entry->scope == record.entity))
+        declarations.push_back(id);
     }
-    if (declarations.empty()) co_return Value{};
+    if (declarations.size() != record.fields.size() + 1 || declarations.front() != record.entity) co_return Value{};
     const auto* entity = world.entities.find(record.entity);
-    if (!entity || entity->kind != ycxx::sema::EntityKind::class_ || declarations.front().first != record.entity)
-      co_return Value{};
+    if (!entity || entity->kind != ycxx::sema::EntityKind::class_) co_return Value{};
     const auto type = world.ins.intern_type(ast::TClass{record.entity});
     if (world.ins.names.spelling(entity->name).empty()) {
-      const auto* alias = world.entities.find(declarations.back().first);
-      if (declarations.size() != record.fields.size() + 2 || !alias ||
-          alias->kind != ycxx::sema::EntityKind::type_alias || world.ins.canonical(alias->type) != type)
+      const auto* alias = world.entities.find(front.declared.back().first);
+      if (!alias || alias->kind != ycxx::sema::EntityKind::type_alias || world.ins.canonical(alias->type) != type)
         co_return Value{};
-    } else if (declarations.size() != record.fields.size() + 1) {
-      co_return Value{};
     }
     // Stable entity identities depend on the canonical field type. Only
     // the per-revision shape may retain a written synonym (#3526).
     for (std::size_t i = 0; i < record.fields.size(); ++i) {
-      const auto* field = world.entities.find(declarations[i + 1].first);
+      const auto* field = world.entities.find(declarations[i + 1]);
       if (!field || field->kind != ycxx::sema::EntityKind::data_member || field->scope != record.entity ||
           field->type != world.ins.canonical(record.fields[i])) co_return Value{};
     }
@@ -2155,6 +2208,492 @@ void nested_tag_mismatch(const ast::Target& target, ast::Compatibility mode) {
   install(warm, "Unit");
   check(warm.get<Probe>(tu) == expected && warm.get<pl::Tu>({tu}).object,
         "restoring the nested tag repairs the enclosing definition");
+}
+
+// N3096 §§6.2.3, 6.7.2.1/3 and 6.7.2.3 (#3535). Adapt 5fe65ffc3
+// to the current declaration, shape and native object queries.
+void forward_struct_tags(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  constexpr pl::TuId sibling{1};
+  const std::string forward = "struct Inner;\n";
+  const std::string definition = "struct Inner { int n; char tail; };\n";
+  const std::string use = "struct Outer { struct Inner field; char end; };\n";
+  const auto install = [&](pl::Session& session, pl::TuId id, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(id, id == tu ? "forward.c" : "sibling.c", std::move(text),
+                       id == tu ? "forward.o" : "sibling.o", {}, config);
+  };
+  pl::Session warm;
+  const auto incomplete = [&](pl::TuId id) -> std::optional<ast::EntityId> {
+    const auto& front = warm.get<pl::TuFront>(id);
+    const auto& native = warm.get<pl::Tu>({id});
+    if (front.has_errors() || front.declared.size() != 1 || front.declared.front().first == ast::EntityId::none ||
+        warm.byte_offset(id, front.declared.front().second) != forward.find("Inner") ||
+        !warm.get<pl::UnitShapes>(id).classes.empty() || !warm.get<Probe>(id).empty() ||
+        !native.errors.empty() || !native.object || !native.object->symbols.empty()) return std::nullopt;
+    return front.declared.front().first;
+  };
+  install(warm, tu, forward + forward);
+  install(warm, sibling, forward);
+  const auto inner = incomplete(tu);
+  const auto other = incomplete(sibling);
+  check(inner && other && inner != other, "forward tags have one TU-local source anchor, no layout and no symbol");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+
+  const auto interleaved = forward + "int Inner(void);\n" + forward + definition + forward + use;
+  install(warm, tu, interleaved);
+  const auto& ready = warm.get<pl::TuFront>(tu);
+  check(!ready.has_errors() && ready.shapes.classes.size() == 2 && ready.shapes.classes.front().entity == inner &&
+        ready.declared.size() == 7 && ready.declared.front().first == inner && ready.declared[1].first != inner &&
+        warm.byte_offset(tu, ready.declared.front().second) == interleaved.find("Inner") &&
+        warm.byte_offset(tu, ready.declared[1].second) == interleaved.find("Inner(void)") &&
+        warm.byte_offset(tu, ready.declared[2].second) == interleaved.find("n;"),
+        "the ordinary function interleaves the first tag anchor and the members introduced at completion");
+
+  const auto completed = forward + forward + definition + forward + use;
+  const auto inspect = [&](pl::Session& session, const std::string& text) -> std::optional<ast::Fp128> {
+    install(session, tu, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (front.has_errors() || front.shapes.classes.size() != 2 || front.declared.size() != 6 ||
+        front.shapes.classes.front().entity != front.declared.front().first ||
+        !inner || session.interners().entities.fp(front.shapes.classes.front().entity) !=
+                      warm.interners().entities.fp(*inner) ||
+        session.byte_offset(tu, front.declared.front().second) != text.find("Inner") ||
+        session.get<Probe>(tu) != Probe::Value{12, 4, 0, 8} || !native.object || !native.object->symbols.empty())
+      return std::nullopt;
+    return session.interners().entities.fp(front.shapes.classes.back().entity);
+  };
+  const auto outer = inspect(warm, completed);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(outer.has_value(), "forwards before and after completion retain one shape and usable nested layout");
+  const auto valid = forward + definition + use;
+  check(outer && inspect(warm, valid) == outer, "a single initial forward suffices");
+  pl::Session cold;
+  for (auto* session : {&warm, &cold}) {
+    install(*session, tu, forward + use + definition);
+    const auto& bad = session->get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.shapes.classes.empty() &&
+          bad.messages.front().where.ends_with("forward.c:2:16") &&
+          bad.messages.front().text == "C structure member has incomplete type" &&
+          bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+          bad.messages.front().notes.front().source->first.line == 1 &&
+          bad.messages.front().notes.front().source->first.column == 8 &&
+          session->get<Probe>(tu).empty() && !session->get<pl::Tu>({tu}).object,
+          "moving completion past a by-value use reports both sites and withdraws the layout and object");
+  }
+  check(outer && inspect(warm, valid) == outer, "moving completion before use repairs the record");
+  const auto no_forward = "\n" + definition + use;
+  pl::Session fresh;
+  check(outer && inspect(warm, no_forward) == outer && inspect(fresh, no_forward) == outer,
+        "removing the initial forward moves the anchor to the surviving definition without changing layout");
+  install(warm, tu, forward);
+  check(inner && incomplete(tu) == inner, "removing completion withdraws the stale shape but retains the tag");
+  check(outer && inspect(warm, completed) == outer && warm.get<pl::Tu>({tu}).object == object &&
+        other && incomplete(sibling) == other && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "restoring completion recovers the original object and leaves the sibling untouched");
+}
+
+// N3096 §§6.2.1, 6.7.2.1, 6.7.2.3, 6.7.6.1–2 (#3538, #3542).
+// Adapt 8de1402e5 and 95de895aa to the same placement and identity probes.
+void pointer_array_member_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const auto install = [&](pl::Session& session, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "registry.c", std::move(text), "registry.o", {}, config);
+  };
+  struct Snapshot {
+    ast::Fp128 tag, member, type, unchanged;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text, bool named, ast::Cv cv,
+                           unsigned count, const Probe::Value& expected) -> std::optional<Snapshot> {
+    install(session, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (front.has_errors() || front.shapes.classes.empty() || !native.object || !native.object->symbols.empty() ||
+        !native.errors.empty() || session.get<Probe>(tu) != expected) return std::nullopt;
+    const auto& shape = session.get<pl::UnitShapes>(tu).classes.back();
+    if (shape.fields.size() != 4) return std::nullopt;
+    auto& in = session.interners();
+    const auto find = [&](std::string_view name) {
+      for (const auto& [entity, at] : front.declared)
+        if (session.byte_offset(tu, at) == text.find(name)) return entity;
+      return ast::EntityId::none;
+    };
+    const auto member = find("slots");
+    const auto next = find("next");
+    if (member == ast::EntityId::none || next == ast::EntityId::none) return std::nullopt;
+    const auto array = [&](ast::QualType element, unsigned size) {
+      return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, size));
+    };
+    auto base = ast::builtin(in, ast::Builtin::char_);
+    if (named) {
+      const auto pointee = find(text.contains("Alternate") ? "Alternate" : "Entry");
+      if (pointee == ast::EntityId::none) return std::nullopt;
+      base = in.intern_type(ast::TClass{pointee});
+    }
+    const auto pointer = ast::with_cv(ast::pointer_to(in, in.qualified(base, ast::Cv::const_)), cv);
+    const auto tail = named ? ast::pointer_to(in, in.intern_type(ast::TClass{shape.entity}))
+                            : array(ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_)), 2);
+    if (shape.fields[1] != array(pointer, count) || shape.fields[2] != tail) return std::nullopt;
+    return Snapshot{in.entities.fp(shape.entity), in.entities.fp(member), in.types.fp(shape.fields[1]),
+                    in.entities.fp(next)};
+  };
+  const auto run = [&](const std::string& text, bool named, ast::Cv cv, unsigned count,
+                       const Probe::Value& expected, pl::Session& warm) {
+    auto current = inspect(warm, text, named, cv, count, expected);
+    pl::Session cold;
+    check(current && current == inspect(cold, text, named, cv, count, expected),
+          "pointer array identity, qualifiers, offsets and object publication match cold");
+    return current;
+  };
+  const auto changed = [](const auto& a, const auto& b) {
+    return a && b && a->tag == b->tag && a->unchanged == b->unchanged && a->member != b->member && a->type != b->type;
+  };
+  using enum ast::Cv;
+  pl::Session warm;
+  const Probe::Value registry{48, 8, 0, 8, 32, 40};
+  const std::string body =
+      "struct Registry { int head; const struct Entry *volatile slots[3]; struct Registry *next; char end; };\n";
+  const auto before = run("struct Entry;\n" + body, true, volatile_, 3, registry, warm);
+  const auto complete = run("struct Entry { double bits; char tail; };\n" + body, true, volatile_, 3, registry, warm);
+  const auto implicit = run(body, true, volatile_, 3, registry, warm);
+  check(before && before == complete && complete == implicit,
+        "explicit, complete and implicit pointees give the same field identities and geometry");
+  auto alternate = body;
+  alternate.replace(alternate.find("Entry"), 5, "Alternate");
+  check(changed(implicit, run(alternate, true, volatile_, 3, registry, warm)),
+        "changing a pointee tag alone refreshes just the array field at the same offsets");
+
+  const std::string completed = body + "struct Sibling { struct Entry *value; };\nstruct Entry { int data; };\n";
+  install(warm, completed);
+  const auto& front = warm.get<pl::TuFront>(tu);
+  if (front.has_errors() || front.shapes.classes.size() != 3 || front.declared.size() != 9) {
+    check(false, "the implicit tag is reused by a sibling record and by its completion");
+  } else {
+    const auto entry = front.shapes.classes[2].entity;
+    const auto& fields = front.shapes.classes[1].fields;
+    auto& in = warm.interners();
+    check(front.declared[2].first == entry &&
+          warm.byte_offset(tu, front.declared[2].second) == completed.find("Entry") &&
+          std::ranges::is_sorted(front.declared, {}, [&](const auto& d) { return warm.byte_offset(tu, d.second); }) &&
+          fields.size() == 1 && fields[0] == ast::pointer_to(in, in.intern_type(ast::TClass{entry})),
+          "the first tag anchor precedes its field and later uses denote the same nominal type");
+  }
+  install(warm, "struct Registry { struct Entry *slots[2]; struct Entry invalid; };\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && bad.declared.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().notes.size() == 1 && !warm.get<pl::Tu>({tu}).object,
+        "the implicit tag remains incomplete for by-value use and no stale record survives");
+  check(implicit && inspect(warm, body, true, volatile_, 3, registry) == implicit,
+        "repair restores the pointer array with the original implicit tag");
+
+  const auto strings = [](std::string_view cv, unsigned count) {
+    return std::format("struct Strings {{ char head; const char *{} slots[{}]; void *next[2]; char end; }};\n",
+                       cv, count);
+  };
+  const Probe::Value short_table{56, 8, 0, 8, 32, 48};
+  const auto original = run(strings("volatile", 3), false, volatile_, 3, short_table, warm);
+  const auto qualified = run(strings("const", 3), false, const_, 3, short_table, warm);
+  const auto extended = run(strings("const", 5), false, const_, 5, {72, 8, 0, 8, 48, 64}, warm);
+  check(changed(original, qualified) && changed(qualified, extended),
+        "pointer CV alone changes the member type while only the extent edit moves the following void pointer array");
+}
+
+// N3096 §§6.2.1/7, 6.7.2.3 and 6.7.8 (#3595). Adapt 96c8e069e
+// and 4b3d62a41 to the current tag and field publication queries.
+void named_record_typedefs(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  using Aliases = c23_tentative_object_test::PublishedTaggedAliasesProbe;
+  constexpr pl::TuId sibling{1};
+  const std::string forward = "struct Cell;\n";
+  const auto specimen = [](std::string_view type) {
+    const auto body = std::format("typedef struct Cell {{ struct Cell *next; {} value; {} flags; }} ", type, type);
+    return body + "Cell;\n" + body + "Cell;\n" + body + "View;\n";
+  };
+  const auto initial = forward + specimen("char");
+  const auto expanded = forward + specimen("long long");
+  const Probe::Value small{16, 8, 0, 8, 9}, large{24, 8, 0, 8, 16};
+  const auto install = [&](pl::Session& session, pl::TuId id, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(id, id == tu ? "cell.c" : "sibling.c", std::move(text),
+                       id == tu ? "cell.o" : "sibling.o", {}, config);
+  };
+  using Ids = std::array<ast::Fp128, 3>;
+  const auto inspect = [&](pl::Session& session, pl::TuId id, const std::string& text,
+                           const Probe::Value& expected) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(id);
+    const auto& native = session.get<pl::Tu>({id});
+    if (front.has_errors() || !session.get<Aliases>(id) || session.get<Probe>(id) != expected ||
+        !native.object || !native.errors.empty() || !native.object->symbols.empty()) return std::nullopt;
+    const auto& shape = front.shapes.classes.front();
+    auto& in = session.interners();
+    if (shape.fields.size() != 3 || shape.entity != front.declared[0].first ||
+        shape.fields[0] != ast::pointer_to(in, in.intern_type(ast::TClass{shape.entity}))) return std::nullopt;
+    const std::array offsets{text.find("Cell"), text.find("next"), text.find("value"), text.find("flags"),
+                             text.find("} Cell") + 2, text.find("View")};
+    for (std::size_t i = 0; i != offsets.size(); ++i)
+      if (session.byte_offset(id, front.declared[i].second) != offsets[i]) return std::nullopt;
+    return Ids{in.entities.fp(shape.entity), in.entities.fp(front.declared[4].first),
+               in.entities.fp(front.declared[5].first)};
+  };
+  pl::Session warm, cold;
+  install(warm, tu, initial);
+  install(warm, sibling, initial);
+  const auto first = inspect(warm, tu, initial, small);
+  const auto other = inspect(warm, sibling, initial, small);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(first && other && (*first)[0] != (*other)[0] && (*first)[1] != (*other)[1] && (*first)[2] != (*other)[2],
+        "a forward, self pointer, matching repeat and new alias yield one shape with TU-local anchors");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  // The first View may be an ordinary synonym rather than a repeated
+  // body. Only its source anchor changes when that line appears or goes.
+  auto earlier = initial;
+  earlier.insert(earlier.rfind("typedef struct"), "typedef Cell View;\n");
+  const auto spelling = [&](const std::string& text) {
+    pl::Session fresh;
+    install(fresh, tu, text);
+    install(warm, tu, text);
+    return first && inspect(warm, tu, text, small) == first && inspect(fresh, tu, text, small) == first;
+  };
+  check(earlier.find("View") < initial.find("View") && spelling(earlier),
+        "the single View declaration follows the earlier synonym in warm and cold sessions");
+  check(spelling(initial), "removing the synonym restores View at the repeated body without changing its identity");
+  const auto direct = specimen("char");
+  install(warm, tu, direct);
+  check(first && inspect(warm, tu, direct, small) == first, "the typedef definition can itself introduce the tag");
+  install(warm, tu, expanded);
+  install(cold, tu, expanded);
+  check(first && inspect(warm, tu, expanded, large) == first && inspect(cold, tu, expanded, large) == first,
+        "changing field widths refreshes layout and preserves the tag and both aliases");
+  install(warm, tu, expanded + "typedef struct Cell { int value; } Conflict;\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.declared.empty() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().where.ends_with("cell.c:5:16") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 2 &&
+        bad.messages.front().notes.front().source->first.column == 16 && !warm.get<pl::Tu>({tu}).object,
+        "a conflicting body notes the first definition even when an earlier forward anchors the tag");
+  install(warm, tu, forward);
+  const auto& removed = warm.get<pl::TuFront>(tu);
+  check(first && !removed.has_errors() && removed.shapes.classes.empty() && removed.declared.size() == 1 &&
+        warm.interners().entities.fp(removed.declared.front().first) == first->front(),
+        "removing completion preserves only the original tag");
+  install(warm, tu, initial);
+  check(first && inspect(warm, tu, initial, small) == first && warm.get<pl::Tu>({tu}).object == object &&
+        other && inspect(warm, sibling, initial, small) == other && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "repair recovers the original identities and object without reanalyzing a sibling");
+}
+
+// N3096 §§6.2.3, 6.7.2.3 and 6.7.6.1 (#3544). The tag, equally
+// spelled pointer alias and adjusted prototype keep distinct source sites.
+void named_pointer_alias_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const std::string declarations =
+      "typedef const struct Node *Node;\ntypedef Node View;\nint probe(View const);\n";
+  const std::string definition = "struct Node { int value[WIDTH]; };\n";
+  const auto complete = declarations + definition + "typedef const struct Node *Node;\nint probe(Node);\n";
+  const auto install = [&](pl::Session& session, const std::string& text, unsigned width) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "/nodes/node.c", "#include \"shape.h\"\n" + text, "node.o", {}, config);
+    session.db().set<pp::FileContent>(pp::path_id("/nodes/shape.h"), std::format("#define WIDTH {}\n", width));
+  };
+  using Ids = std::array<ast::Fp128, 5>;
+  const auto inspect = [&](pl::Session& session, const std::string& text, unsigned width) -> std::optional<Ids> {
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (sema.has_errors() || sema.declared.size() != (width ? 5u : 4u) || sema.unit.entities.size() != 1 ||
+        !native.object || !native.errors.empty() || !native.object->symbols.empty()) return std::nullopt;
+    auto& in = session.interners();
+    const auto tag = sema.declared.front().first;
+    const auto& fn = sema.unit.entities.front();
+    const auto type = in.canonical(fn.type);
+    const auto params = in.seqs.elements(in.types.get<ast::TFunction>(type).params);
+    const auto node = in.intern_type(ast::TClass{tag});
+    if (params.size() != 1 || params[0] != ast::pointer_to(in, in.qualified(node, ast::Cv::const_)))
+      return std::nullopt;
+    if (width) {
+      if (sema.shapes.classes.size() != 1 || sema.shapes.classes.front().entity != tag ||
+          session.get<Probe>(tu) != Probe::Value{4 * width, 4, 0}) return std::nullopt;
+    } else if (!sema.shapes.classes.empty()) return std::nullopt;
+    const auto root = "#include \"shape.h\"\n" + text;
+    const std::array anchors{root.find("Node"), root.find("*Node") + 1, root.find("View"), root.find("probe")};
+    Ids result;
+    for (std::size_t i = 0; i != anchors.size(); ++i) {
+      const auto site = std::ranges::find_if(sema.declared, [&](const auto& declaration) {
+        return session.byte_offset(tu, declaration.second) == anchors[i];
+      });
+      if (site == sema.declared.end() || (i == 3 && site->first != fn.id)) return std::nullopt;
+      result[i] = in.entities.fp(site->first);
+    }
+    if (result[0] == result[1] || result[1] == result[2]) return std::nullopt;
+    result.back() = in.types.fp(type);
+    return result;
+  };
+  pl::Session warm;
+  install(warm, declarations, 2);
+  const auto initial = inspect(warm, declarations, 0);
+  check(initial.has_value(), "a pointer typedef introduces a tag without layout or native symbols");
+  for (const auto& text : {definition + declarations, complete}) {
+    install(warm, text, 2);
+    check(initial && inspect(warm, text, 2) == initial,
+          "completion order changes the tag anchor but preserves both pointer aliases and the adjusted prototype");
+  }
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  for (unsigned width : {3u, 2u}) {
+    pl::Session cold;
+    install(cold, complete, width);
+    warm.db().set<pp::FileContent>(pp::path_id("/nodes/shape.h"), std::format("#define WIDTH {}\n", width));
+    check(initial && inspect(warm, complete, width) == initial && inspect(cold, complete, width) == initial &&
+          warm.get<pl::Tu>({tu}).object == object, "a header edit refreshes only the pointed-to layout as in cold");
+  }
+  install(warm, complete + "struct Other { int value[WIDTH]; }; typedef const struct Other *Node;\n", 2);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 2 &&
+        bad.messages.front().notes.front().source->first.column == 28 && !warm.get<pl::Tu>({tu}).object,
+        "an equally sized distinct pointee cannot replace the earlier ordinary Node alias");
+  install(warm, complete, 2);
+  check(initial && inspect(warm, complete, 2) == initial && warm.get<pl::Tu>({tu}).object == object,
+        "repair restores the original alias, function type and object");
+}
+
+// N3096 §§6.7.2.1, 6.7.3 and 6.7.6.1–2 (#3601). Adapt 14db5c0f4
+// to check a callback signature independently of pointer CV and array extent.
+void pointer_alias_members(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const auto specimen = [](std::string_view cv, unsigned count) {
+    return std::format("#include \"call.h\"\ntypedef const char *Label; typedef void *Original; typedef Original Handle;\n"
+                       "struct Rack {{ char mark; Label {0} label; Handle slots[{1}]; Dispatch call; int tail; }};\n"
+                       "struct Rack {{ char mark; const char *{0} label; void *slots[{1}]; Dispatch call; int tail; }};\n",
+                       cv, count);
+  };
+  const auto initial = specimen("volatile", 2);
+  const auto changed = specimen("const", 3);
+  const auto install = [&](pl::Session& session, std::string text) {
+    pp::Config config;
+    config.target = &target;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    session.set_source(tu, "/rack/use.c", std::move(text), "use.o", {}, config);
+  };
+  const auto signature = [](pl::Session& session, std::string_view parameter) {
+    session.db().set<pp::FileContent>(pp::path_id("/rack/call.h"),
+                                      std::format("typedef int (*Dispatch)({});\n", parameter));
+  };
+  using Ids = std::array<ast::Fp128, 6>;
+  const auto inspect = [&](pl::Session& session, ast::Builtin arg, ast::Cv cv, unsigned count) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    const Probe::Value expected = count == 2 ? Probe::Value{48, 8, 0, 8, 16, 32, 40}
+                                             : Probe::Value{56, 8, 0, 8, 16, 40, 48};
+    if (front.has_errors() || front.shapes.classes.size() != 1 || front.declared.size() != 6 ||
+        !native.object || !native.object->symbols.empty() || session.get<Probe>(tu) != expected) return std::nullopt;
+    const auto& fields = session.get<pl::UnitShapes>(tu).classes.front().fields;
+    auto& in = session.interners();
+    const auto fn = ast::function_type(in, ast::builtin(in, ast::Builtin::int_), std::array{ast::builtin(in, arg)},
+                                       {.linkage = ast::LangLinkage::c});
+    const auto label = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_));
+    const auto handle = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto extent = ast::int_value(in, target, target.size_type, count);
+    if (fields.size() != 5 || !in.types.is<ast::STypedef>(fields[1]) || !in.types.is<ast::STypedef>(fields[3]) ||
+        in.canonical(fields[1]) != ast::with_cv(label, cv) || in.canonical(fields[3]) != ast::pointer_to(in, fn) ||
+        !in.types.is<ast::TArray>(fields[2]) || !in.types.is<ast::STypedef>(in.types.get<ast::TArray>(fields[2]).elem) ||
+        in.canonical(fields[2]) != ast::array_of(in, target, handle, extent)) return std::nullopt;
+    Ids ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = in.entities.fp(front.declared[i].first);
+    return ids;
+  };
+  pl::Session warm, cold;
+  install(warm, initial);
+  signature(warm, "int");
+  const auto first = inspect(warm, ast::Builtin::int_, ast::Cv::volatile_, 2);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(first.has_value(), "a matching raw pointer repeat retains the original aliases and emits no symbols");
+  signature(warm, "long");
+  install(cold, initial);
+  signature(cold, "long");
+  const auto edited = inspect(warm, ast::Builtin::long_, ast::Cv::volatile_, 2);
+  check(first && edited && (*first)[4] != (*edited)[4] && (*first)[0] == (*edited)[0] &&
+        edited == inspect(cold, ast::Builtin::long_, ast::Cv::volatile_, 2),
+        "changing a callback parameter alone refreshes its type and identity at the same offsets");
+  install(warm, changed);
+  const auto wider = inspect(warm, ast::Builtin::long_, ast::Cv::const_, 3);
+  check(edited && wider && (*edited)[0] == (*wider)[0] && (*edited)[2] != (*wider)[2] &&
+        (*edited)[3] != (*wider)[3] && (*edited)[4] == (*wider)[4],
+        "pointer CV and array extent edits preserve the callback and update the enclosing layout");
+  install(warm, changed + "struct Rack { char mark; char *const label; void *slots[3]; Dispatch call; int tail; };\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().where.ends_with("use.c:5:8") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 3 &&
+        !warm.get<pl::Tu>({tu}).object, "incompatible pointee qualification reports both declarations");
+  install(warm, initial);
+  signature(warm, "int");
+  check(first && inspect(warm, ast::Builtin::int_, ast::Cv::volatile_, 2) == first &&
+        warm.get<pl::Tu>({tu}).object == object, "repair restores the original aliases, layout and native object");
+}
+
+// #3546, N3096 §6.7.6.3. Editing only the GNU promise in the header
+// must not change the external C entity, its type or the declaration-only object.
+void nothrow_header_edits(const ast::Target& target, ast::Compatibility mode) {
+  const auto install = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/ticks/use.c", "#include \"clock.h\"\n", "use.o", {}, config);
+  };
+  const auto edit = [](pl::Session& session, std::string header) {
+    session.db().set<pp::FileContent>(pp::path_id("/ticks/clock.h"), std::move(header));
+  };
+  struct Snapshot {
+    ast::Fp128 entity, type;
+    ycxx::obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto snapshot = [&](pl::Session& session) -> std::optional<Snapshot> {
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (sema.has_errors() || sema.unit.entities.size() != 1 || !native.object ||
+        !native.object->symbols.empty() || !native.errors.empty()) return std::nullopt;
+    const auto& fn = sema.unit.entities.front();
+    if (fn.lang != ast::LangLinkage::c || fn.linkage != ast::Linkage::external) return std::nullopt;
+    auto& in = session.interners();
+    return Snapshot{in.entities.fp(fn.id), in.types.fp(in.canonical(fn.type)), *native.object};
+  };
+  const std::string plain = "extern long time_ticks(void);\n";
+  const std::string annotated = "#define PROMISE __attribute__((__nothrow__))\nextern long time_ticks(void) PROMISE;\n";
+  const std::string bad = "extern long time_ticks(void) __attribute__((__nothrow__(1)));\n";
+  pl::Session warm, cold, failed;
+  install(warm);
+  edit(warm, plain);
+  const auto baseline = snapshot(warm);
+  install(cold);
+  edit(cold, annotated);
+  edit(warm, annotated);
+  check(baseline && snapshot(warm) == baseline && snapshot(cold) == baseline,
+        "macro annotation agrees with a fresh session and preserves plain C identity and object");
+  install(failed);
+  for (auto* session : {&warm, &failed}) {
+    edit(*session, bad);
+    const auto& front = session->get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().where.ends_with(std::format("clock.h:1:{}", bad.find('1') + 1)) &&
+          front.messages.front().text == "the GNU nothrow attribute takes no arguments" &&
+          !session->get<pl::Tu>({tu}).object, "bad attribute argument identifies the header token and suppresses output");
+  }
+  edit(warm, annotated);
+  check(baseline && snapshot(warm) == baseline, "repair restores the declaration-only object");
+  edit(warm, plain);
+  check(baseline && snapshot(warm) == baseline, "removing the promise restores the original plain prototype");
 }
 
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
@@ -5094,6 +5633,80 @@ void string_array_edits(const ast::Target& target, ast::Compatibility mode, Stri
         "C++ accepts the same initializer with room for its terminator");
 }
 
+// N3096 §§6.2.1/7, 6.7.2.2 and 6.7.2.3 (#3582). The nominal enum
+// and enumerators survive edits to the compatible type in their header.
+void anonymous_enum_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::PublishedEnumProbe;
+  constexpr pl::TuId sibling{1};
+  constexpr auto header = "/c23-enum/colors.h";
+  const std::string initial = "enum { color, limit = 2147483647, };\n";
+  const std::string changed = "\nenum { color = -1, limit = 4, };\n";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-enum/use.c", "#include \"colors.h\"\n", "use.o", {}, config);
+    session.set_source(sibling, "/c23-enum/other.c", initial, "other.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  using Ids = std::array<ast::Fp128, 3>;
+  const auto inspect = [&](pl::Session& session, pl::TuId id, const std::string& text,
+                           ast::Builtin compatible) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(id);
+    const auto& object = session.get<pl::Tu>({id});
+    auto& in = session.interners();
+    if (!session.get<Probe>(id) || front.shapes.enums.size() != 1 ||
+        front.shapes.enums.front().underlying != ast::builtin(in, compatible) || !object.errors.empty() ||
+        !object.object || !object.object->symbols.empty()) return std::nullopt;
+    const std::array offsets{text.find("enum"), text.find("color"), text.find("limit")};
+    Ids ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      if (session.byte_offset(id, front.declared[i].second) != offsets[i]) return std::nullopt;
+      ids[i] = in.entities.fp(front.declared[i].first);
+    }
+    return ids;
+  };
+  pl::Session warm, cold;
+  setup(warm);
+  edit(warm, initial);
+  const auto original = inspect(warm, tu, initial, ast::Builtin::unsigned_int);
+  const auto other = inspect(warm, sibling, initial, ast::Builtin::unsigned_int);
+  check(original && other && (*original)[0] != (*other)[0] && (*original)[1] != (*other)[1] &&
+        (*original)[2] != (*other)[2], "identical anonymous enum declarations are local to their translation units");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  const auto first_object = warm.get<pl::Tu>({tu}).object;
+  edit(warm, changed);
+  setup(cold);
+  edit(cold, changed);
+  check(original && inspect(warm, tu, changed, ast::Builtin::int_) == original &&
+        inspect(cold, tu, changed, ast::Builtin::int_) == original,
+        "a negative enumerator changes the compatible type and preserves the same identities as a cold build");
+  edit(warm, changed + "extern int color;\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.enums.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().text == "a C enumerator and another ordinary declaration use the same name" &&
+        bad.messages.front().where.ends_with("colors.h:3:12") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes[0].source && bad.messages.front().notes[0].source->first.line == 2 &&
+        bad.messages.front().notes[0].source->first.column == 8 && !warm.get<Probe>(tu) &&
+        !warm.get<pl::Tu>({tu}).object, "a conflict reports both sites and withdraws the enum and native object");
+  edit(warm, initial);
+  check(original && inspect(warm, tu, initial, ast::Builtin::unsigned_int) == original &&
+        warm.get<pl::Tu>({tu}).object == first_object, "repair restores the unsigned layout and symbol-free object");
+  const std::string mixed = "enum { a }; typedef int Row[2]; enum { b }; "
+                            "typedef struct { int field; } Key; enum { c };\n";
+  edit(warm, mixed);
+  const auto& declarations = warm.get<pl::TuFront>(tu);
+  check(!declarations.has_errors() && declarations.shapes.enums.size() == 3 && declarations.declared.size() == 10 &&
+        std::ranges::is_sorted(declarations.declared, {}, [&](const auto& declaration) {
+          return warm.byte_offset(tu, declaration.second);
+        }), "enum declarations interleave with array aliases and record members in source order");
+  check(other && inspect(warm, sibling, initial, ast::Builtin::unsigned_int) == other &&
+        warm.db().runs<pl::TuSema>(sibling) == runs, "an unrelated enum stays cached across header edits");
+}
+
 // N3096 §§6.7, 6.7.6 and 6.9.2. A change to a middle array
 // declarator shifts the following scalar without changing its identity.
 void resident_object_list() {
@@ -5275,6 +5888,7 @@ int main() {
       first_block_extern(*target, mode);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
+      nothrow_header_edits(*target, mode);
       declaration_only_pointer_arrays(*target, mode);
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);
@@ -5311,6 +5925,11 @@ int main() {
     member_typedef_edits(*target);
     record_layout_depth_limit(*target);
     nested_record_edits(*target);
+    forward_struct_tags(*target);
+    pointer_array_member_edits(*target);
+    named_record_typedefs(*target);
+    named_pointer_alias_edits(*target);
+    pointer_alias_members(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
       nested_tag_mismatch(*target, mode);
     record_extent_edits(*target, false);
@@ -5323,6 +5942,9 @@ int main() {
   resident_object_list();
   array_conditional_profiles();
   source_order_of_definitions();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+      anonymous_enum_edits(*target, mode);
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");
 }

@@ -640,27 +640,42 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   // Fields and layout belong to this revision, not the nominal entity.
   auto alias = analyzed->array_aliases.begin();
   auto record = analyzed->records.begin();
+  auto enumeration = analyzed->enums.begin();
+  const auto publish_enums_before = [&](std::uint32_t end) {
+    while (enumeration != analyzed->enums.end() && enumeration->enum_token < end) {
+      const auto entity = in.types.get<ast::TEnum>(enumeration->type).entity;
+      if (!declare_at(entity, enumeration->enum_token)) return false;
+      for (std::size_t index = 0; index < enumeration->sources.size(); ++index) {
+        const auto& member = enumeration->record.enumerators[index];
+        if (!declare_at(member.entity, enumeration->sources[index].token)) return false;
+      }
+      out.shapes.enums.push_back({entity, *enumeration->record.underlying});
+      ++enumeration;
+    }
+    return true;
+  };
   const auto publish_arrays_before = [&](std::uint32_t end) {
     while (alias != analyzed->array_aliases.end() && alias->first_token < end) {
+      if (!publish_enums_before(alias->first_token)) return false;
       if (!declare_at(alias->entity, alias->first_token)) return false;
       ++alias;
     }
-    return true;
+    return publish_enums_before(end);
   };
   const auto publish_types_before = [&](std::uint32_t end) {
     while (record != analyzed->records.end() && record->struct_token < end) {
       if (!publish_arrays_before(record->struct_token)) return false;
       ClassShape shape;
       shape.entity = in.types.get<ast::TClass>(record->type).entity;
-      const bool has_alias = record->alias != ast::EntityId::none;
-      if (!declare_at(shape.entity, has_alias ? record->struct_token : record->name_token)) return false;
+      if (record->declaration_token && !declare_at(shape.entity, *record->declaration_token)) return false;
       for (const auto& member : record->members) {
+        if (const auto& tag = member.introduced_tag; tag && !declare_at(tag->entity, tag->token)) return false;
         if (!declare_at(member.entity, member.name_token)) return false;
         shape.fields.push_back(member.type);
         shape.field_names.push_back(member.name);
       }
-      if (has_alias && !declare_at(record->alias, record->name_token)) return false;
-      out.shapes.classes.push_back(std::move(shape));
+      if (record->alias != ast::EntityId::none && !declare_at(record->alias, record->alias_token)) return false;
+      if (!record->members.empty()) out.shapes.classes.push_back(std::move(shape));
       ++record;
     }
     return publish_arrays_before(end);

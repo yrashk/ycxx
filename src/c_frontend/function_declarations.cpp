@@ -7,7 +7,11 @@ import ycxx.c23.int_expression;
 namespace ycxx::c23 {
 namespace {
 
-bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_void) {
+bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_void, bool declaration) {
+  // An opaque record pointer has a known ABI before its pointee has
+  // a layout. Restrict it to direct declarations for now.
+  if (declaration && ast::is_pointer(in, type) &&
+      in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)))) return true;
   type = in.canonical(type);
   while (in.types.is<ast::TPointer>(type)) {
     type = in.canonical(in.types.get<ast::TPointer>(type).pointee);
@@ -21,21 +25,32 @@ bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_vo
       ast::is_standard_floating(*builtin);
 }
 
-bool supported_prototype(ast::Interners& in, ast::QualType type) {
+bool supported_prototype(ast::Interners& in, ast::QualType type, bool direct_declaration) {
   const auto canonical = in.canonical(type);
   if (!in.types.is<ast::TFunction>(canonical)) return false;
   const auto fn = in.types.get<ast::TFunction>(canonical);
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
-      fn.noexcept_ != ast::bool_value(in, false) || !supported_type(in, fn.ret, true))
+      fn.noexcept_ != ast::bool_value(in, false) || !supported_type(in, fn.ret, true, direct_declaration))
     return false;
   return std::ranges::all_of(in.seqs.elements(fn.params), [&](ast::QualType parameter) {
     if (ast::is_pointer(in, parameter) && ast::is_array(in, ast::pointee_of(in, parameter)))
       return admitted_call_pointer(in, parameter);
-    return supported_type(in, parameter, false);
+    if (supported_type(in, parameter, false, direct_declaration)) return true;
+    // A declaration may take a direct pointer to an otherwise supported C
+    // prototype (N3096 §§6.7.6.1, 6.7.6.3). Body parameters and signatures
+    // nested more deeply remain outside this slice.
+    const auto canonical_parameter = in.canonical(parameter);
+    if (!direct_declaration || !in.types.is<ast::TPointer>(canonical_parameter)) return false;
+    const auto pointee = in.types.get<ast::TPointer>(canonical_parameter).pointee;
+    return supported_prototype(in, pointee, false);
   });
 }
 
 }  // namespace
+
+bool supported_scalar_prototype(ast::Interners& in, ast::QualType type) {
+  return supported_prototype(in, type, false);
+}
 
 // N3096 and N3220 §6.2.2/3–5. With no storage class only a function
 // follows extern's inheritance rule. A plain object has external linkage.
@@ -52,7 +67,8 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     return std::unexpected(FunctionDeclarationError{problem, declaration.prototype, previous});
   };
 
-  if (!supported_prototype(in_, declaration.prototype.type)) return failure(unsupported_type);
+  if (!supported_prototype(in_, declaration.prototype.type, !declaration.definition))
+    return failure(unsupported_type);
   const auto storage = declaration.storage;
   if (storage != ast::Storage::none && storage != ast::Storage::extern_ && storage != ast::Storage::static_)
     return failure(unsupported_storage);
@@ -72,12 +88,13 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       if (group.definition) return failure(duplicate_definition, group.definition);
       group.definition = declaration.prototype;
     }
+    if (!group.first_gnu_nothrow) group.first_gnu_nothrow = declaration.gnu_nothrow;
     return group;
   }
 
   auto identity = ast::mix(ast::seed("ycxx.c23.ordinary.file_function_group"), owner_);
   identity = ast::mix(ast::mix(identity, in_.names.fp(declaration.name)), std::to_underlying(linkage));
-  FunctionDeclarationGroup group{identity, linkage, declaration.prototype, std::nullopt};
+  FunctionDeclarationGroup group{identity, linkage, declaration.prototype, std::nullopt, declaration.gnu_nothrow};
   if (declaration.definition) group.definition = declaration.prototype;
   groups_.emplace(declaration.name, group);
   return group;

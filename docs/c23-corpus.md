@@ -66,16 +66,20 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1438 C23 cases under `tests/own/c23`
-(13 preprocessing, 82 acceptance, 688 rejection and 655 execution) and 215
+The [standalone runner][#3502] discovers 1513 C23 cases under `tests/own/c23`
+(13 preprocessing, 121 acceptance, 724 rejection and 655 execution) and 231
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1439 distinct fixtures to 103 clause entries. These include
-1437 standalone C cases and two multi-source directories,
+The inventory maps 1520 distinct fixtures to 105 clause entries. These include
+1509 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
+and two other multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
-The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
-the hosted library in clause 7 and is tracked separately below.
+The hosted library case `atomic/hosted-operations.run.c` and three malformed
+GNU suffix cases remain separate. The [GNU nothrow cases](../tests/own/c23/gnu-nothrow)
+exercise declaration compatibility and macro expansion under an extension
+(N3220 §4p6). Only those core requirements enter the clause inventory.
+Malformed GNU syntax gives no credit for C23 attribute grammar.
 
 The [plain char declarations](../tests/own/c23/declarations/plain-char-tentative/compatible-char-tentative.accept.c)
 check compatible tentative definitions (N3220 §§6.7.1 and 6.9.3).
@@ -118,6 +122,17 @@ compatibility mode remain pending in this inventory.
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
 
+The [callback typedefs](../tests/own/c23/callback-typedefs) compare
+empty and `void` parameter lists, array adjustment, pointer qualification
+and repeated signatures (N3096 §§6.7.6.1, 6.7.6.3 and 6.7.8).
+They exercise type declarations without invoking a callback.
+
+The [enumerator declarations](../tests/own/c23/enum-constants) check
+implicit successors, explicit signed values, the final `INT_MAX` case
+and ordinary name conflicts (N3096 §§6.2.3, 6.7 and 6.7.2.2).
+The standalone fixtures check declarations. Frontend unit tests compare
+source constant values with the enum’s compatible integer type.
+
 The [file-scope tag cases](../tests/own/c23/file-tags) check the separate
 tag namespace and repeated definitions in the same scope (N3096 §§6.2.3,
 6.2.7 and 6.7.2.3). C23 accepts a matching second definition. The C++
@@ -129,6 +144,10 @@ a complete pointer to `void` from an incomplete `void` member. They check
 qualifiers on both sides of the star (N3096 §§6.2.5, 6.7.2.1, 6.7.3 and
 6.7.6.1). The C++ controls cover the same distinction.
 
+The [pointer arrays](../tests/own/c23/pointer-fields) check self pointers,
+implicit and explicit tag declarations, cv-qualified elements, compatible
+completions and invalid bounds (N3096 §§6.2.1, 6.7.2.3 and 6.7.6.1–2).
+
 The [fixed array field fixtures](../tests/own/c23/record-fields) check a
 one-element array, several arrays of different scalar types in one
 structure, and the constraint against a zero bound (N3096 §§6.7.2.1,
@@ -139,6 +158,22 @@ The [member typedef cases](../tests/own/c23/member-typedefs) use a
 prior scalar typedef as the base of an ordinary field, an array or a
 pointer. They check name lookup, qualification and compatible repeated
 definitions (N3096 §§6.2.3, 6.7.2.1, 6.7.2.3, 6.7.3 and 6.7.8).
+
+The [named structure typedefs](../tests/own/c23/named-typedef) check
+self references, completion and the ordinary names introduced by compatible
+repeated definitions (N3096 §§6.2.1, 6.2.3, 6.7.2.3 and 6.7.8).
+
+The [pointers to tagged structures](../tests/own/c23/tag-pointers) check
+implicit declarations, completion, independent qualifications and adjusted
+parameter types (N3096 §§6.2.1, 6.2.3, 6.7.2.3, 6.7.6.1, 6.7.6.3 and 6.7.8).
+
+The [pointer typedef fields](../tests/own/c23/pointer-alias-fields) check
+callback signatures, fixed arrays, incomplete pointees and independent
+qualifiers on aliases and pointees (N3096 §§6.7.2.1, 6.7.6 and 6.7.8).
+
+The [forward declarations](../tests/own/c23/forward-tags) check the first
+point of completeness, repeated declarations and the separate tag namespace
+(N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3).
 
 The [nested structure fields](../tests/own/c23/nested-fields) require a
 complete earlier tag for a field held by value. They check qualifications,
@@ -1453,6 +1488,36 @@ profiles, each run cold and resident. A failed build remains in the results.
 These runs count as 11 distinct fixtures in the inventory.
 
 [#4082]: https://github.com/yrashk/ycxx/issues/4082
+
+## Structure and callback workloads
+
+[Milestone 3](https://github.com/yrashk/ycxx/issues/4401) exercises an
+intrusive list, binary tree, open-addressed hash table, record ring buffer,
+tagged union evaluator, callback state machine, comparator sort and
+[two C providers with a C++ caller](../tests/own/c23/structures/mixed).
+The caller supplies a callback and checks the returned structure.
+Each program checks its own results and returns zero on success.
+The ninth inventory entry, `probe.c`, tests changes to the language and
+compatibility profile without changing the source. It is part of the mixed
+edit sequence. These inputs are separate from the standalone test counts.
+
+Run these commands on x86-64 Linux with the pinned GCC and Clang drivers
+configured as for the procedural workloads.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures.py build/bin/ycxx
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_edits.py build/bin/ycxx
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py build/bin/ycxx
+```
+
+The runners emit JSON lines and fail if any expected row fails. The first
+requires 48 executions across three profiles, cold and resident. The second
+requires 24 edit sequences with trace, worker-count, repair, watch and
+restoration checks. The mixed case also varies the record layout and
+callback signature. The third requires 32 peer runs, four larger record
+controls and 96 mixed ABI runs. Use `--peers-only` in place of the YCXX
+path to check just the 36 controls at `-O0` and `-O2`. A passing peer
+control provides no evidence of YCXX support.
 
 ## Atomic, initialization and advanced integer cases
 

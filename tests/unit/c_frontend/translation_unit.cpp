@@ -6119,6 +6119,129 @@ void automatic_array_aliases() {
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
 }
 
+// N3096 §§6.2.1/4, 6.7.3/2, 6.7.6.1, 6.7.6.3 and 6.7.8 (#3590).
+// Adapt the grouped typedef checks from 254b57eab and 48c262a58.
+void function_pointer_typedefs() {
+  constexpr auto file = "/c23-unit/function-pointer-typedefs.c";
+  constexpr ast::ItemId item{1};
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &ast::x86_64_linux;
+  pp::Session session(host, config);
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region, ast::Compatibility mode = ast::Compatibility::spec) {
+    return c23::analyze_translation_unit(in, *config.target, mode, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef unsigned long Size; typedef int Row[3];\n"
+      "typedef void *(*Allocate)(void *context, Size count, Size width);\n"
+      "typedef void *(*Allocate)(void *, unsigned long, unsigned long);\n"
+      "typedef const char *(*const volatile Render)(int Size);\n"
+      "typedef char const *(*volatile const Render)(signed int);\n"
+      "typedef int (*Process)(int n, const int values[n]);\n"
+      "typedef int (*Process)(int, const int []);\n"
+      "typedef int (*Process)(int, const int [3]);\n"
+      "typedef int (*Process)(int, const Row);\n"
+      "typedef int (*Process)(int, const int *);\n"
+      "typedef void (*Release)(void *);\n"
+      "int inspect(Allocate allocator, Render render, Process process, Release release);\n"
+      "int inspect(Allocate, Render, Process, Release); Size last_size(void);\n";
+  const auto input = pp::preprocess(session, text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->functions.size() == 3, text);
+  if (unit && unit->functions.size() == 3) {
+    const auto& callback = unit->functions.front();
+    const auto fn = in.types.get<ast::TFunction>(in.canonical(callback.declaration.type));
+    const auto args = in.seqs.elements(fn.params);
+    const auto written = in.seqs.elements(callback.declaration.params);
+    check(callback.group == unit->functions[1].group &&
+          in.types.get<ast::TFunction>(in.canonical(unit->functions[2].declaration.type)).ret ==
+              ast::builtin(in, ast::Builtin::unsigned_long),
+          "callback declarations coalesce and a prototype parameter leaves the outer Size typedef visible");
+    if (args.size() == 4 && written.size() == args.size() && std::ranges::all_of(args, [&](auto type) {
+          return ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
+        })) {
+      const auto signature = [&](unsigned index) {
+        return in.types.get<ast::TFunction>(ast::pointee_of(in, args[index]));
+      };
+      const auto alloc = signature(0);
+      const auto render = signature(1);
+      const auto process = signature(2);
+      const auto release = signature(3);
+      const auto values = in.seqs.elements(process.params);
+      const auto opaque = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+      const auto size = ast::builtin(in, ast::Builtin::unsigned_long);
+      check(alloc.linkage == ast::LangLinkage::c && alloc.ret == opaque &&
+            std::ranges::equal(in.seqs.elements(alloc.params), std::array{opaque, size, size}) &&
+            ast::cv_of(args[1]) == ast::Cv::none &&
+            ast::cv_of(in.canonical(written[1].type)) == ast::Cv::const_volatile &&
+            render.ret == ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_)) &&
+            values.size() == 2 &&
+            values[1] == ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_)) &&
+            ast::is_void(in, release.ret),
+            "separate grouped-star CV, return pointee CV, array adjustment and C function linkage");
+    } else {
+      check(false, "the four adjusted parameters are function pointers");
+    }
+  }
+  // The first Row hides the typedef through the end of this prototype.
+  // sizeof(int)-1 gives 3, while sizeof(the array typedef)-1 would give 11.
+  constexpr std::string_view rows =
+      "typedef int Row[3]; typedef int (*Visit)(int Row, const int values[][sizeof(Row)-1]); "
+      "typedef int (*Visit)(int, const Row *); int accept(Visit);";
+  const auto matrix = pp::preprocess(session, rows, file);
+  check(matrix.diags.empty() && analyze(matrix.region).has_value(), rows);
+
+  constexpr std::string_view null_callback =
+      "typedef int (*F)(int); int receive(F); int f(void) { return receive(0); }";
+  const auto call = pp::preprocess(session, null_callback, file);
+  check(call.diags.empty() && analyze(call.region).has_value(), null_callback);
+
+  // N3096 §§6.2.1, 6.5.2.1, 6.5.3.4, 6.5.6 and 6.5.8.
+  // Unevaluated operands still require valid types. The earlier parameter
+  // must also hide the ordinary object of the same name in file scope.
+  for (const auto& [parameter, operand] : std::array{
+           std::pair{"F cb", "cb + 1"}, std::pair{"F cb", "1 + cb"}, std::pair{"F cb", "cb - cb"},
+           std::pair{"F cb", "(*cb) + 1"}, std::pair{"F cb", "cb < cb"}, std::pair{"F cb", "cb[0]"},
+           std::pair{"F *pp", "(**pp) + 1"}, std::pair{"F *pp", "(*pp) + 1"},
+           // These two valid pointer expressions are deferred in the callback subset.
+           std::pair{"F cb", "cb"}, std::pair{"F *pp", "*pp"}}) {
+    const auto suffix = std::format(" int cb; int reg({}, int a[sizeof({})]);", parameter, operand);
+    const auto ordinary = "typedef int *F;" + suffix;
+    const auto control = pp::preprocess(session, ordinary, file);
+    check(control.diags.empty() && analyze(control.region).has_value(), ordinary);
+    const auto callback = "typedef int (*F)(int);" + suffix;
+    const auto invalid = pp::preprocess(session, callback, file);
+    const auto result = analyze(invalid.region);
+    const auto* error = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
+    check(invalid.diags.empty() && error && error->problem == c23::PrototypeProblem::unsupported_array_bound &&
+          invalid.region.site(result.error().at.offset).offset == callback.find("sizeof"), callback);
+  }
+  constexpr std::string_view later = "typedef int (*F)(int); int reg(F cb, int n, int a[sizeof(n)]);";
+  const auto later_input = pp::preprocess(session, later, file);
+  check(later_input.diags.empty() && analyze(later_input.region).has_value(), later);
+
+  constexpr std::string_view cv = "typedef const int (*Metric)(int); typedef int (*Metric)(int);";
+  const auto spelling = pp::preprocess(session, cv, file);
+  const auto clang = analyze(spelling.region, ast::Compatibility::clang);
+  const auto* conflict = clang ? nullptr : std::get_if<c23::TranslationUnitProblem>(&clang.error().failure);
+  check(spelling.diags.empty() && analyze(spelling.region) && analyze(spelling.region, ast::Compatibility::gcc) &&
+        conflict && *conflict == c23::TranslationUnitProblem::conflicting_typedef_type && clang.error().previous &&
+        spelling.region.site(clang.error().at.offset).offset == cv.rfind("Metric") &&
+        spelling.region.site(clang.error().previous->offset).offset == cv.find("Metric"),
+        "direct and callback return CV have the same profile-specific compatibility");
+  for (const auto qualifier : {"restrict", "__restrict__"}) {
+    const auto code = std::format("typedef int (*{} Method)(int);", qualifier);
+    const auto restricted = pp::preprocess(session, code, file);
+    const auto result = analyze(restricted.region);
+    const auto* error = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+    check(restricted.diags.empty() && error && *error == c23::TranslationUnitProblem::restricted_function_pointer &&
+          restricted.region.site(result.error().at.offset).offset == code.find(qualifier), code);
+  }
+}
+
 // N3096 §§6.7.3, 6.7.6.2–3 and 6.7.8. Qualifying the array
 // synonym qualifies each pointer slot, independently of its pointee.
 void pointer_array_typedefs() {
@@ -6428,7 +6551,7 @@ void record_definitions() {
 
   using enum c23::TranslationUnitProblem;
   const auto reject = [&](std::string_view text, std::string_view token, c23::TranslationUnitProblem expected,
-                          bool note = false) {
+                          bool note = false, std::string_view prior = {}) {
     pp::Session session(host, config);
     ast::Interners in;
     std::pmr::monotonic_buffer_resource arena;
@@ -6439,26 +6562,82 @@ void record_definitions() {
     check(input.diags.empty() && problem && *problem == expected && result.error().at.item == item &&
           input.region.site(result.error().at.offset).offset == text.rfind(token) &&
           result.error().previous.has_value() == note &&
-          (!note || input.region.site(result.error().previous->offset).offset == text.find(token)), text);
+          (!note || (result.error().previous->item == item &&
+                     input.region.site(result.error().previous->offset).offset == text.find(prior.empty() ? token : prior))),
+          text);
   };
   reject("typedef struct { int x; long x; } Pair;", "x", duplicate_member, true);
+  // N3096 §§6.7.2.3, 6.7.8 (#3595). Reconcile the body and the ordinary alias separately.
+  reject("struct Frame { int value; }; typedef struct Frame { long value; } Image;",
+         "Frame", incompatible_struct_definition, true);
+  reject("typedef struct First *Alias; typedef struct Second *Alias;", "Alias", conflicting_typedef_type, true);
+  reject("typedef struct First *Alias; typedef const struct First *Alias;", "Alias", conflicting_typedef_type, true);
+  reject("typedef struct First *const Alias; typedef struct First *Alias;", "Alias", conflicting_typedef_type, true);
+  reject("typedef struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  reject("typedef struct Tag **Alias;", "**", unsupported_typedef_declarator);
+  reject("typedef struct Tag (*Alias);", "(", unsupported_typedef_declarator);
+  reject("typedef struct Tag *Alias[2];", "[", unsupported_typedef_declarator);
+  reject("typedef struct One { int value; } Alias; typedef struct Two { int value; } Alias;",
+         "Alias", conflicting_typedef_type, true);
+  reject("int Alias(void); typedef struct Frame { int value; } Alias;", "Alias", ordinary_name_conflict, true);
+  reject("typedef struct Frame { int value; } Alias; int Alias(void);", "Alias", ordinary_name_conflict, true);
+  reject("int Alias; typedef struct Frame { int value; } Alias;", "Alias", object_name_conflict, true);
+  reject("enum { Alias }; typedef struct Frame { int value; } Alias;", "Alias", enumerator_name_conflict, true);
   reject("typedef struct { int x; } Pair; typedef struct { int x; } Pair;", "Pair", conflicting_typedef_type, true);
   reject("typedef int Pair; typedef struct { int x; } Pair;", "Pair", conflicting_typedef_type, true);
   reject("typedef struct { int x; } Pair; typedef int Pair;", "Pair", conflicting_typedef_type, true);
   reject("typedef struct { int x; } Pair; int Pair;", "Pair", object_name_conflict, true);
   reject("struct Mark { Unknown value; }; typedef int Unknown;", "Unknown value", unsupported_record_member);
-  reject("typedef int *Pointer; struct Mark { Pointer p; };", "Pointer p", unsupported_record_member);
+  // N3096 §§6.7.2.1, 6.7.6.1–2 and 6.7.8 (#3601).
+  reject("typedef int *Pointer; struct Mark { Pointer *p; };", "*p", unsupported_member_declarator);
+  reject("typedef void *Handle; struct Mark { Handle item[0]; };", "0", invalid_object_array_bound);
+  reject("typedef void *Handle; struct Mark { Handle item; int item; };", "item", duplicate_member, true);
+  reject("typedef int (*Dispatch)(int); struct Mark { Dispatch *p; };", "*p", unsupported_member_declarator);
+  reject("typedef int (*Dispatch)(int); typedef int (*Other)(long); "
+         "struct Mark { Dispatch f; }; struct Mark { Other f; };", "Mark", incompatible_struct_definition, true);
+  {
+    constexpr std::string_view text =
+        "typedef int (*Dispatch)(int); typedef Dispatch Handler; "
+        "typedef struct Event *EventRef; struct Mark { Handler const actions[2]; EventRef event; };";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && !unit->records.empty() && unit->records.back().members.size() == 2, text);
+    if (unit && !unit->records.empty() && unit->records.back().members.size() == 2) {
+      const auto& fields = unit->records.back().members;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto fn = ast::function_type(in, integer, std::array{integer}, {.linkage = ast::LangLinkage::c});
+      const auto pointer = ast::with_cv(ast::pointer_to(in, fn), ast::Cv::const_);
+      const auto two = ast::int_value(in, target, target.size_type, 2);
+      check(in.types.is<ast::TArray>(fields[0].type) &&
+            in.types.is<ast::STypedef>(in.types.get<ast::TArray>(fields[0].type).elem) &&
+            in.canonical(fields[0].type) == ast::array_of(in, target, pointer, two) &&
+            in.types.is<ast::STypedef>(fields[1].type) &&
+            in.canonical(fields[1].type) == ast::pointer_to(in, unit->records.front().type),
+            "a callback array retains its element alias and a pointer denotes the earlier incomplete tag");
+    }
+  }
   reject("typedef int Row[2]; struct Mark { Row values; };", "Row values", unsupported_record_member);
   // N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3 (#3530). The ordinary
   // typedef cannot complete a structure tag, nor can a later definition.
   reject("typedef int Item; struct Box { struct Item value; };", "struct Item", incomplete_record_member);
-  reject("struct Box { struct Box self; };", "struct Box self", incomplete_record_member);
+  reject("struct Box { struct Box self; };", "struct Box self", incomplete_record_member, true, "Box {");
+  reject("struct Box; struct Box; struct Box { struct Box self; };",
+         "struct Box self", incomplete_record_member, true, "Box;");
   reject("struct Box { const struct Late value; }; struct Late { int x; };",
          "struct Late value", incomplete_record_member);
   reject("struct Box { int x; }; struct Box { struct Box self; };",
          "Box {", incompatible_struct_definition, true);
   reject("struct Box { struct Inner { int x; } value; };", "struct Inner", unsupported_record_member);
-  reject("struct Item { int x; }; struct Box { struct Item *value; };", "*", unsupported_member_declarator);
+  reject("struct Item { int x; }; struct Box { struct Item **value; };", "**", unsupported_member_declarator);
+  reject("struct Item { struct Item *links[0]; };", "0", invalid_object_array_bound);
+  reject("struct Box { struct Item *value; struct Item copy; };",
+         "struct Item copy", incomplete_record_member, true, "Item *value");
+  reject("struct Box { struct Item *slots[2]; }; struct Box { struct Other *slots[2]; };",
+         "Box", incompatible_struct_definition, true);
   reject("struct Item { int x; }; struct Box { struct Item value[2]; };", "[", unsupported_member_declarator);
   reject("struct A { int x; }; struct B { int x; }; struct Box { struct A x; }; struct Box { struct B x; };",
          "Box", incompatible_struct_definition, true);
@@ -6478,6 +6657,10 @@ void record_definitions() {
                                                     item, input.region, &arena);
     check(input.diags.empty() && unit && unit->records.size() == 65,
           "two independent paths of 64 complete records fit the supported nesting depth");
+    const auto pointer = pp::preprocess(session, chain + "struct Link { struct Boundary *nodes[2]; };", file);
+    check(pointer.diags.empty() && c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                                item, pointer.region, &arena),
+          "an array of pointers does not extend the by-value path of a completed pointee");
     reject(chain + "struct TooDeep { struct R1 first; const struct Boundary extra; };",
            "struct Boundary extra", record_nesting_too_deep);
     reject(chain + "typedef struct { struct Sibling extra; } TooDeep;",
@@ -6485,7 +6668,12 @@ void record_definitions() {
   }
   reject("typedef struct { void context; } Pair;", "context", unsupported_record_member);
   reject("typedef struct { int **x; } Pair;", "**", unsupported_member_declarator);
-  reject("struct R { void *x[2]; };", "[", unsupported_member_declarator);
+  // N3096 §§6.7.2.1, 6.7.6.1–2 (#3542). The pointer is the
+  // complete array element even if its pointee has no size.
+  reject("struct R { int n; void *x[]; };", "[", unsupported_flexible_member);
+  reject("struct R { void *x[0]; };", "0", invalid_object_array_bound);
+  reject("struct R { void *x[n]; };", "n]", unsupported_member_array_bound);
+  reject("struct R { void *x[1152921504606846976ULL]; };", "1152", object_array_bound_too_large);
   reject("struct R { int (*x)[2]; };", "(*", unsupported_member_declarator);
   reject("struct R { int (*x)(void); };", "(*", unsupported_member_declarator);
   reject("struct Key { const int *x; }; struct Key { int *x; };", "Key", incompatible_struct_definition, true);
@@ -6667,6 +6855,103 @@ void fixed_array_typedefs() {
       }
     }
   }
+}
+
+// N3096 §§6.2.1/7, 6.7.2.2/9–14 and 6.7.2.3/9 (#3582). Adapt
+// 811efcdbd to the declaration-only subset without requiring tag support.
+void anonymous_enum_definitions() {
+  using enum c23::TranslationUnitProblem;
+  constexpr auto file = "/c23-unit/anonymous-enums.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view text =
+      "#define FIRST_MEMBER Harbor\n"
+      "enum { FIRST_MEMBER, Next, Limit = 2147483647, Reset = +4U, Copy = 4, Wrapped = -18446744073709551615ULL, };\n"
+      "enum { Low = -2147483648L, AboveLow, Neutral = -0 };\n"
+      "enum { Last = 2147483647 }; enum { Other = 2147483647 };\n";
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &ast::x86_64_linux;
+  const auto& target = *config.target;
+  pp::Session session(host, config);
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+  };
+  const auto input = pp::preprocess(session, text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->enums.size() == 4 && unit->objects.empty() && unit->functions.empty(),
+        "standalone enum definitions introduce no objects or functions");
+  if (unit && unit->enums.size() == 4) {
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto positive = ast::builtin(in, ast::Builtin::unsigned_int);
+    std::vector<ast::QualType> types;
+    const auto members = [&](const c23::FileScopeEnum& e, ast::QualType compatible,
+                             std::initializer_list<std::int64_t> values) {
+      check(in.types.is<ast::TEnum>(e.type) && std::ranges::find(types, e.type) == types.end() &&
+            e.record.defined && !e.record.scoped && !e.record.fixed &&
+            e.record.underlying == compatible && e.record.promotion == compatible,
+            "each nominal enum has an independent compatible object type and promotion");
+      types.push_back(e.type);
+      if (e.sources.size() != values.size() || e.record.enumerators.size() != values.size()) {
+        check(false, "keep all enum constants in declaration order");
+        return;
+      }
+      std::size_t index = 0;
+      for (const auto value : values) {
+        const auto& written = e.sources[index];
+        const auto& member = e.record.enumerators[index++];
+        check(written.value == ast::int_value(in, target, integer, value) &&
+              member.value == ast::int_value(in, target, compatible, value) &&
+              input.region.spelling(input.region.tokens[written.token]) == in.names.spelling(member.name),
+              "keep int source constants distinct from layout-typed values at their own tokens");
+      }
+    };
+    members(unit->enums[0], positive, {0, 1, 2147483647, 4, 4, 1});
+    members(unit->enums[1], integer, {-2147483648LL, -2147483647LL, 0});
+    members(unit->enums[2], positive, {2147483647});
+    members(unit->enums[3], positive, {2147483647});
+  }
+  const auto identities = [&](std::string_view unrelated) {
+    ast::Interners fresh;
+    (void)fresh.names.intern(unrelated);
+    const auto parsed = c23::analyze_translation_unit(fresh, target, ast::Compatibility::spec, ast::seed(file),
+                                                      item, input.region, &arena);
+    std::vector<ast::Fp128> ids;
+    if (!parsed) return ids;
+    for (const auto& e : parsed->enums) {
+      if (!fresh.types.is<ast::TEnum>(e.type)) return ids;
+      ids.push_back(fresh.entities.fp(fresh.types.get<ast::TEnum>(e.type).entity));
+      for (const auto& member : e.record.enumerators) ids.push_back(fresh.entities.fp(member.entity));
+    }
+    return ids;
+  };
+  const auto before = identities("unrelated_left");
+  check(before.size() == 15 && before == identities("unrelated_right"),
+        "the first interned name cannot affect anonymous enum or enumerator identities");
+  const auto reject = [&](std::string_view code, std::string_view token, c23::TranslationUnitProblem expected) {
+    const auto bad = pp::preprocess(session, code, file);
+    const auto result = analyze(bad.region);
+    const auto* problem = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+    const bool conflict = expected == enumerator_name_conflict;
+    check(bad.diags.empty() && problem && *problem == expected && result.error().at.item == item &&
+          bad.region.site(result.error().at.offset).offset == code.rfind(token) &&
+          result.error().previous.has_value() == conflict &&
+          (!conflict || bad.region.site(result.error().previous->offset).offset == code.find(token)), code);
+  };
+  for (const std::string_view declaration : {"int A(void);", "extern int A;", "int A;", "typedef int A;",
+                                              "typedef int A[2];", "typedef struct { int x; } A;", "enum { A };"}) {
+    reject(std::format("{} enum {{ A = 1 }};", declaration), "A", enumerator_name_conflict);
+    reject(std::format("enum {{ A = 1 }}; {}", declaration), "A", enumerator_name_conflict);
+  }
+  reject("enum { N = 2 }; typedef int A[N];", "N", unsupported_array_typedef_bound);
+  reject("enum { A, A };", "A", enumerator_name_conflict);
+  reject("enum { A = 2147483647, WIDER };", "WIDER", enumerator_out_of_range);
+  reject("enum { A = -1U };", "-", enumerator_out_of_range);
+  reject("enum { A = 1 + 2 };", "+", unsupported_enumerator_value);
+  reject("enum { A } instance;", "instance", unsupported_enum_declarator);
+  reject("enum { };", "}", expected_enumerator);
 }
 
 // N3096 §§6.5.2.1, 6.7.3 and 6.7.6.3. Adjustment removes the
@@ -8106,10 +8391,12 @@ int main() {
   automatic_matrix_objects();
   computed_automatic_array_bounds();
   automatic_array_aliases();
+  function_pointer_typedefs();
   pointer_array_typedefs();
   record_definitions();
   fixed_array_typedefs();
   fixed_parameter_array_limits();
+  anonymous_enum_definitions();
   fixed_matrix_parameters();
   file_scope_string_arrays();
   file_array_bound_token_budget();
@@ -9665,6 +9952,38 @@ int main() {
 
   // N3096 §§6.7.6.1, 6.7.6.3 and 6.7.8. Pointer and pointee
   // qualifiers participate differently in function compatibility.
+  // N3096 §§6.2.3, 6.7.2.3, 6.7.6.1 and 6.7.8 (#3544). Adapt 77e2ff7eb.
+  const auto named_pointer_input = pp::preprocess(
+      "struct Token; typedef const struct Token *volatile Token; "
+      "int inspect(Token source); struct Token { int value; }; "
+      "typedef struct Token const *volatile Token; int inspect(Token source); "
+      "typedef struct Later *Later; int observe(Later source); struct Later { int value; };",
+      "named-pointer-typedef.c");
+  const auto named = analyze(named_pointer_input.region, owner);
+  const auto named_other = analyze(named_pointer_input.region, other_owner);
+  check(named_pointer_input.diags.empty() && named && named->size() == 3 && named_other && named_other->size() == 3,
+        "named struct pointer aliases introduce or reuse tags and can name types in prototypes");
+  if (named && named->size() == 3 && named_other && named_other->size() == 3) {
+    check((*named)[0].group.identity == (*named)[1].group.identity &&
+          (*named)[0].declaration.type == (*named)[1].declaration.type,
+          "completing a tag and repeating its qualified pointer typedef preserves the function's type");
+    const auto params = in.seqs.elements((*named)[0].declaration.params);
+    const auto other_params = in.seqs.elements((*named_other)[0].declaration.params);
+    if (params.size() == 1 && other_params.size() == 1 && in.types.is<ast::STypedef>(params[0].type)) {
+      const auto alias = in.types.get<ast::STypedef>(params[0].type);
+      const auto parameter = in.seqs.elements(in.types.get<ast::TFunction>((*named)[0].declaration.type).params);
+      check(ast::is_pointer(in, alias.type) && ast::cv_of(alias.type) == ast::Cv::volatile_ &&
+            ast::is_pointer(in, other_params[0].type) && parameter.size() == 1 &&
+            ast::cv_of(parameter[0]) == ast::Cv::none &&
+            ast::cv_of(ast::pointee_of(in, alias.type)) == ast::Cv::const_ &&
+            in.types.is<ast::TClass>(ast::pointee_of(in, alias.type)) &&
+            ast::pointee_of(in, alias.type) != ast::pointee_of(in, other_params[0].type),
+            "written pointer CV and pointee CV stay independent, with distinct local tags in different units");
+    } else {
+      check(false, "the parameter retains its written named pointer alias");
+    }
+  }
+
   const auto pointer_typedef_input = pp::preprocess(
       "typedef void *Timer; int inspect(Timer); int inspect(void *); "
       "typedef const int Base; typedef Base *volatile const Address; "
@@ -9722,6 +10041,60 @@ int main() {
     check(input.diags.empty() && functions && !functions->empty() && functions->back().definition, text);
   }
 
+  // #3546, N3096 §§6.7.6.3 and 6.7.12. GNU suffixes are declaration facts.
+  // Adapt the raw and expanded prototype controls from bc5b254a6.
+  const auto attributes_input = pp::preprocess(session,
+      "#define PROMISE __attribute__((__nothrow__))\n"
+      "int annotated(void) __attribute__((,__nothrow__(),nothrow,)) __attribute((nothrow));\n"
+      "int annotated(void);\n"
+      "int annotated(void) { return 23; }\n"
+      "int expanded(void) PROMISE;\n"
+      "int empty_attributes(void) __attribute__(());\n",
+      "/c23-unit/gnu-nothrow.c");
+  const auto attributed = analyze(attributes_input.region, owner);
+  check(attributes_input.diags.empty() && attributed && attributed->size() == 5,
+        "read common raw and macro-produced GNU nothrow function prototype suffixes");
+  if (attributed && attributed->size() == 5) {
+    const auto& first = (*attributed)[0];
+    const auto& plain = (*attributed)[1];
+    const auto& definition = (*attributed)[2];
+    const auto& macro = (*attributed)[3];
+    const auto& empty = (*attributed)[4];
+    const auto attrs = in.seqs.elements(first.declaration.attributes);
+    check(first.gnu_nothrow_tokens.size() == 3 && attrs.size() == 3 &&
+          in.names.spelling(in.ast.get<ast::Attribute>(attrs[0]).name) == "__nothrow__" &&
+          in.names.spelling(in.ast.get<ast::Attribute>(attrs[1]).name) == "nothrow" &&
+          in.names.spelling(in.ast.get<ast::Attribute>(attrs[2]).scope) == "gnu" &&
+          attributes_input.region.spelling(attributes_input.region.tokens[first.gnu_nothrow_tokens.front()]) == "__nothrow__",
+          "retain shared AST attributes and the exact source tokens for accepted spellings");
+    check(!first.gnu_nothrow_tokens.empty() &&
+          first.group.first_gnu_nothrow == ast::Loc{item, first.gnu_nothrow_tokens.front()} &&
+          plain.group.first_gnu_nothrow == first.group.first_gnu_nothrow &&
+          definition.group.first_gnu_nothrow == first.group.first_gnu_nothrow && definition.definition &&
+          first.declaration.type == plain.declaration.type && first.declaration.type == definition.declaration.type &&
+          in.types.get<ast::TFunction>(first.declaration.type).noexcept_ == ast::bool_value(in, false) &&
+          in.seqs.size(plain.declaration.attributes) == 0 && in.seqs.size(definition.declaration.attributes) == 0,
+          "a plain redeclaration and definition retain the first nothrow fact without changing C function type");
+    check(macro.gnu_nothrow_tokens.size() == 1 && in.seqs.size(macro.declaration.attributes) == 1 &&
+          attributes_input.region.locs[macro.gnu_nothrow_tokens.front()].expansion != 0 &&
+          empty.gnu_nothrow_tokens.empty() && in.seqs.size(empty.declaration.attributes) == 0,
+          "retain actual macro source attribution and leave the empty GNU attribute list without a fact");
+  }
+
+  const auto siblings = pp::preprocess(session,
+      "static inline int left(void) __attribute__((nothrow)), right(void);\n"
+      "static inline int left(void); static int right(void);\n"
+      "static int left(void) { return 0; }\n", "/c23-unit/siblings.c");
+  const auto list = analyze(siblings.region, owner);
+  check(siblings.diags.empty() && list && list->size() == 5, "GNU suffix on one declarator in a shared declaration");
+  if (list && list->size() == 5) {
+    const auto anchor = list->front().group.first_gnu_nothrow;
+    check(anchor && (*list)[2].group.first_gnu_nothrow == anchor && list->back().group.first_gnu_nothrow == anchor &&
+          !(*list)[1].group.first_gnu_nothrow && !(*list)[3].group.first_gnu_nothrow &&
+          (*list)[1].gnu_nothrow_tokens.empty() && in.seqs.size((*list)[1].declaration.attributes) == 0,
+          "only left inherits the nothrow promise across inline and plain declarations");
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem,
                                                     std::optional<ast::u32> primary_token = std::nullopt) {
@@ -9740,6 +10113,27 @@ int main() {
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  reject.operator()<c23::TranslationUnitProblem>("int f(void) __attribute__((nothrow(1)));", "1", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::gnu_nothrow_arguments;
+  });
+  reject.operator()<c23::TranslationUnitProblem>("int f(void) __attribute__((nothrow);", ";", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+  });
+  reject.operator()<c23::TranslationUnitProblem>(
+      "int f(void) __attribute__((nothrow __nothrow__));", "__nothrow__", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+      });
+  reject.operator()<c23::TranslationUnitProblem>("int f(void) __attribute__((nothrow, weak));", "weak", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute;
+  });
+  reject.operator()<c23::TranslationUnitProblem>(
+      "int f(void) __attribute__((nothrow)) { return 1; }", "__attribute__", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute_position;
+      });
+  reject.operator()<c23::TranslationUnitProblem>(
+      "int f(void) { return 1; } int f(void) __attribute__((nothrow));", "__attribute__", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute_position;
+      });
   for (const auto& [text, token, index] : std::array{
            std::tuple{"int **const get(void);", "const", 3u},
            std::tuple{"int *const get(void);", "const", 2u},
@@ -9886,9 +10280,63 @@ int main() {
   }, 8);
   reject.operator()<c23::TranslationUnitProblem>("typedef int *A[2]; typedef int *const A[2];", "A", 13,
       [](auto problem) { return problem == c23::TranslationUnitProblem::conflicting_typedef_type; }, 12);
-  reject.operator()<c23::TranslationUnitProblem>("typedef int (*Alias)(int);", "(", {}, [](auto problem) {
+  for (const std::string_view text : {"typedef int (*const Method)(int); typedef int (*Method)(int);",
+                                      "typedef int (*Method)(int); typedef int (*Method)(long);",
+                                      "typedef int (*Method)(int); typedef long (*Method)(int);"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "Method", text.find("Method"), [](auto error) {
+      return error == c23::TranslationUnitProblem::conflicting_typedef_type;
+    });
+  }
+  // #3544. Neither an extra pointer nor parameter array adjustment
+  // may expose an unsupported record operand in an unevaluated bound.
+  for (const auto parameter : {"P *pp", "P pp[]"}) {
+    const auto text = std::format("typedef struct S *P; int reg({}, int a[sizeof((**pp)+1)]);", parameter);
+    reject.operator()<c23::PrototypeError>(text, "sizeof", {}, [](auto error) {
+      return error.problem == c23::PrototypeProblem::unsupported_array_bound;
+    });
+    const auto control = std::format("typedef int *P; int reg({}, int a[sizeof((**pp)+1)]);", parameter);
+    const auto input = pp::preprocess(session, control, "/c23-unit/adjusted-pointer.c");
+    check(input.diags.empty() && analyze(input.region, owner), control);
+  }
+  for (const auto text : {"typedef struct S *P; extern P slots[2];", "typedef struct S *P; extern P *slots[2];"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "[", {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_declarator;
+    });
+  }
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int (*F)(int); extern F slots[2];", "[", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_declarator;
+      });
+  reject.operator()<c23::TranslationUnitProblem>("typedef void (**Method)(void);", "(", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
   }, 2);
+  reject.operator()<c23::PrototypeError>(
+      "typedef int (*Method)(int value, int value);", "value", 26, [](auto error) {
+        return error.problem == c23::PrototypeProblem::repeated_parameter_name;
+      });
+  reject.operator()<c23::PrototypeError>(
+      "typedef int Row[3]; typedef int (*Method)(int Row, Row other);", "Row", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+      });
+  reject.operator()<c23::PrototypeError>(
+      "typedef int (*First)(int n); typedef int (*Second)(int values[n]);", "n", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter;
+      });
+  reject.operator()<c23::FunctionDeclarationError>(
+      "typedef int (*Method)(int); int callback_definition(Method method) { return 1; }",
+      "callback_definition", {}, [](auto error) {
+        return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
+      });
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef int (*F)(int); int receive(F); int f(void) { return receive(1); }", "1", {}, [](auto error) {
+        return has_return_problem(error, c23::DirectIntCallProblem::nonzero_pointer_argument);
+      });
+  for (const auto text : {"typedef int (*Method)(int); typedef int (*Nested)(Method);",
+                          "typedef int (*Method)(int); typedef Method (*Nested)(void);"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "Nested", {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+    });
+  }
   reject.operator()<c23::TranslationUnitProblem>("int Clash(void); typedef int *Clash;", "Clash", 4, [](auto problem) {
     return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
   }, 9);

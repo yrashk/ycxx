@@ -17,6 +17,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   parameter bounds and internal inline definitions. Fixed rows support
   inferred outer bounds, chained designators and string initializers.
   C and C++ share array parameter adjustment and array rank calculation.
+- C function pointer typedefs use the direct prototype rules for array
+  adjustment and parameter scope. A declaration can use such a callback
+  parameter. Indirect calls remain separate (#3590).
+- Standalone anonymous C enums admit literal values and implicit successors
+  that fit in `int` (#3582). Using the enumerators in expressions is separate.
 - A file-scope C typedef for an unnamed structure can include fixed arrays
   of builtin scalars with a single positive integer literal bound (#3507).
   Standalone named structure definitions use the same layout and accept
@@ -26,7 +31,19 @@ What is true of the code today. Work in progress and its owners are tracked in
   Prior builtin typedefs can supply the field’s base type (#3526).
   A complete earlier structure tag can supply a field held by value
   (#3530). Clang compatibility for differing nested tags is pending (#4405).
+  File-scope forward declarations preserve the tag through completion (#3535).
+  Structure pointers can refer to the enclosing type or introduce a tag.
+  Pointer fields also admit a fixed array bound (#3538, #3542).
+  A named structure definition can introduce a typedef, including when
+  the definition repeats a compatible body (#3595).
+  A typedef can name a pointer to a complete or incomplete structure
+  and supply a parameter or result in a function declaration (#3544).
+  Pointer typedefs, including callbacks, work as direct fields or as
+  elements of fixed arrays (#3601).
   Record objects and member expressions remain outside this subset.
+- Direct C prototypes retain the GNU `nothrow` suffix as a declaration
+  attribute. It does not affect C type compatibility or unwind behavior
+  (#3546, #3550).
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
   standalone C expectations in spec and 1,387/1,408 in each peer profile,
   both cold and resident. All 206 C++ controls passed in both modes.

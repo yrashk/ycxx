@@ -6,6 +6,9 @@ import ycxx.ast;
 
 export namespace ycxx::c23 {
 
+// Recognize the first-order C signatures used in grouped function-pointer typedefs.
+bool supported_scalar_prototype(ast::Interners& in, ast::QualType type);
+
 // File-scope functions and objects share the static and extern rules.
 ast::Linkage file_scope_linkage(ast::DeclKind kind, ast::Storage storage, ast::Linkage prior);
 
@@ -21,6 +24,7 @@ struct FunctionDeclaration {
   PrototypeSite prototype;
   ast::Storage storage = ast::Storage::none;
   bool definition = false;
+  std::optional<ast::Loc> gnu_nothrow = std::nullopt;
 };
 
 struct FunctionDeclarationGroup {
@@ -29,6 +33,7 @@ struct FunctionDeclarationGroup {
   ast::Linkage linkage;
   PrototypeSite first;
   std::optional<PrototypeSite> definition;
+  std::optional<ast::Loc> first_gnu_nothrow = std::nullopt;
 
   bool operator==(const FunctionDeclarationGroup&) const = default;
 };

@@ -17,6 +17,12 @@ import ycxx.sema.closed_predicate;
 namespace ycxx::c23 {
 namespace {
 
+struct PendingEnumerator {
+  ast::NameId name;
+  ast::u32 token;
+  ast::Bits128 value;
+};
+
 struct TypedefBinding {
   ast::QualType type;
   ast::Loc at;
@@ -387,6 +393,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto* object = find_object(name)) return ast::Loc{source_item, object->first_token};
     return std::nullopt;
   };
+  std::unordered_map<ast::NameId, ast::u32> enumerator_names;
+  const auto lookup_enumerator = [&](ast::NameId name) -> std::optional<ast::Loc> {
+    const auto found = enumerator_names.find(name);
+    if (found == enumerator_names.end()) return std::nullopt;
+    return ast::Loc{source_item, found->second};
+  };
+  const auto prior_ordinary = [&](ast::NameId name) -> std::optional<ast::Loc> {
+    if (const auto existing = lookup_enumerator(name)) return existing;
+    if (const auto alias = typedefs.find(name); alias != typedefs.end()) return alias->second.at;
+    if (const auto function = functions.lookup(name)) return function->first.at;
+    return object_location(name);
+  };
   const auto lookup_object = [&](ast::NameId name) -> std::optional<ast::DeclRef> {
     const auto* object = find_object(name);
     if (!object) return std::nullopt;
@@ -592,8 +610,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!bound) {
         const auto at = bound.error().token;
         if (!alias) return failure(at, unsupported_object_array_bound);
-        if (kind(at) == identifier && !typedefs.contains(name_at(at)) && !find_object(name_at(at)) &&
-            !functions.lookup(name_at(at)))
+        if (kind(at) == identifier && !prior_ordinary(name_at(at)))
           return failure(at, undeclared_array_typedef_bound_name);
         return failure(at, unsupported_array_typedef_bound);
       }
@@ -618,11 +635,57 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Placed placement;
     u32 depth;
   };
-  std::unordered_map<ast::NameId, CompleteTag> file_tags;
+  struct FileTag {
+    ast::EntityId entity;
+    u32 first;
+    std::optional<CompleteTag> definition;
+  };
+  std::unordered_map<ast::NameId, FileTag> file_tags;
+  const auto record_entity = [&](ast::NameId name, bool tagged) {
+    const auto domain = tagged ? ast::seed("ycxx.c23.struct_tag") : ast::seed("ycxx.c23.unnamed_struct");
+    const auto key = ast::mix(ast::mix(domain, owner), in.names.fp(name));
+    return register_entity({.kind = sema::EntityKind::class_, .name = tagged ? name : in.names.intern(""),
+        .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = key});
+  };
+  // N3096 §6.7.2.3. Bind the tag at its first appearance. Completion
+  // changes this analysis's layout, never the immutable nominal entity.
+  const auto bind_tag = [&](u32 token) -> FileTag& {
+    const auto name = name_at(token);
+    if (const auto prior = file_tags.find(name); prior != file_tags.end()) return prior->second;
+    return file_tags.emplace(name, FileTag{record_entity(name, true), token, std::nullopt}).first->second;
+  };
+  const auto record_pointer = [&](ast::QualType type) {
+    return ast::is_pointer(in, type) && types.is_class(ast::pointee_of(in, type));
+  };
+  // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
+  // an anchor. A tagless definition always introduces a distinct type,
+  // even when recovery would intern it under the same alias spelling.
+  const auto declare_alias = [&](u32 token, ast::QualType type, bool tagless = false)
+      -> std::expected<ast::EntityId, TranslationUnitError> {
+    const auto name = name_at(token);
+    if (const auto prior = lookup_enumerator(name)) return failure(token, enumerator_name_conflict, prior);
+    if (const auto function = functions.lookup(name))
+      return failure(token, ordinary_name_conflict, function->first.at);
+    if (const auto object = object_location(name)) return failure(token, object_name_conflict, object);
+    if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
+      if (tagless || !in.same_type(prior->second.type, type))
+        return failure(token, conflicting_typedef_type, prior->second.at);
+      return ast::EntityId::none;
+    }
+    const bool array = ast::is_array(in, type);
+    const auto entity = array || types.is_class(type) || record_pointer(type) ? bind_alias(name, type)
+        : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
+    const auto alias = in.intern_type(ast::STypedef{type, entity});
+    typedefs.emplace(name, TypedefBinding{alias, {source_item, token}});
+    if (array) result.array_aliases.push_back({name, alias, entity, token});
+    return entity;
+  };
   const auto record_definition = [&](u32& pos) -> std::expected<void, TranslationUnitError> {
-    const bool tagged = kind(pos) == kw_struct;
-    const auto keyword = tagged ? pos : pos + 1;
-    pos += 3;  // struct Tag {   or   typedef struct {
+    const bool has_alias = kind(pos) == kw_typedef;
+    const auto keyword = has_alias ? pos + 1 : pos;
+    const bool tagged = kind(keyword + 1) == identifier;
+    auto* binding = tagged ? &bind_tag(keyword + 1) : nullptr;
+    pos = keyword + (tagged ? 3 : 2);
     if (!region.possibly_packed.empty() || region.has_clang_attribute_pragma)
       return failure(keyword, unsupported_record_layout);
     std::vector<RecordMember> members;
@@ -638,6 +701,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
       std::optional<ast::Placed> placement;
+      std::optional<ImplicitTag> introduced_tag;
       ast::QualType member_type;
       if (kind(pos) == kw_struct) {
         // N3096 §§6.7.2.1/3, 6.7.2.3. By-value fields need a complete
@@ -647,36 +711,50 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (*type) return failure(keyword_at, BuiltinSpecifierError{keyword_at, BuiltinSpecifierProblem::incompatible});
         if (kind(pos) != identifier || kind(pos + 1) == l_brace)
           return failure(keyword_at, unsupported_record_member);
-        const auto tag = name_at(pos++);
+        const auto tag_token = pos++;
         while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
           specs.add(kind(pos), pos);
           ++pos;
         }
-        if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
-        const auto prior = file_tags.find(tag);
-        if (prior == file_tags.end())
-          return failure(keyword_at, incomplete_record_member);
-        member_type = in.qualified(result.records[prior->second.index].type, specs.qualifiers());
-        // A fresh layout query can recurse through every by-value edge,
-        // even for a chain of one-byte records. Bound the longest path.
-        constexpr u32 max_record_depth = 64;
-        if (prior->second.depth >= max_record_depth) return failure(keyword_at, record_nesting_too_deep);
-        depth = std::max(depth, prior->second.depth + 1);
-        placement = prior->second.placement;
+        if (kind(pos) == star) {
+          // N3096 §§6.2.1, 6.7.2.3. Only the pointer must be complete.
+          // A previously unseen tag enters file scope at this specifier.
+          const auto& pointee = bind_tag(tag_token);
+          if (pointee.first == tag_token) introduced_tag = ImplicitTag{pointee.entity, tag_token};
+          member_type = in.qualified(types.class_type(pointee.entity), specs.qualifiers());
+        } else {
+          if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+          const auto prior = file_tags.find(name_at(tag_token));
+          if (prior == file_tags.end()) return failure(keyword_at, incomplete_record_member);
+          if (!prior->second.definition)
+            return failure(keyword_at, incomplete_record_member, ast::Loc{source_item, prior->second.first});
+          const auto& complete = *prior->second.definition;
+          member_type = in.qualified(result.records[complete.index].type, specs.qualifiers());
+          // A fresh layout query can recurse through every by-value edge,
+          // even for a chain of one-byte records. Bound the longest path.
+          constexpr u32 max_record_depth = 64;
+          if (complete.depth >= max_record_depth) return failure(keyword_at, record_nesting_too_deep);
+          depth = std::max(depth, complete.depth + 1);
+          placement = complete.placement;
+        }
       } else {
-        if (!*type || !ast::builtin_of(in, **type)) return failure(start, unsupported_record_member);
+        if (!*type || (!ast::builtin_of(in, **type) && !ast::is_pointer(in, **type)))
+          return failure(start, unsupported_record_member);
         member_type = **type;
       }
       const auto declarator = pos;
       // N3096 §6.7.6.1. Share the pointer prefix with ordinary declarators
       // so qualifiers on the pointer and the pointee remain independent.
-      if (!pointer_declarator(in, member_type, tokens, pos) || pointer_depth(in, member_type) > 1)
+      // A pointer typedef already supplies the complete field or element
+      // type, even for a function or incomplete pointee (N3096 §6.7.8).
+      if (!ast::is_pointer(in, member_type) &&
+          (!pointer_declarator(in, member_type, tokens, pos) || pointer_depth(in, member_type) > 1))
         return failure(declarator, unsupported_member_declarator);
       if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
       const auto token = pos++;
       const auto name = name_at(token);
       if (kind(pos) == l_square) {
-        if (placement || types.is_pointer(member_type)) return failure(pos, unsupported_member_declarator);
+        if (placement) return failure(pos, unsupported_member_declarator);
         // N3096 §§6.7.2.1, 6.7.6.2. Admit one literal extent here.
         // Use the same ICE, target limits and canonical type as file objects.
         if (kind(pos + 1) == r_square) return failure(pos, unsupported_flexible_member);
@@ -694,58 +772,55 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
       const auto [prior, fresh] = names.emplace(name, token);
       if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, prior->second});
-      members.push_back({name, member_type, ast::EntityId::none, token});
+      members.push_back({name, member_type, ast::EntityId::none, token, introduced_tag});
       placements.push_back(*placement);
       ++pos;
     }
     if (members.empty()) return failure(pos, unsupported_record_member);
     ++pos;
-    if (!tagged && kind(pos) != identifier) return failure(pos, expected_typedef_name);
-    const auto name_token = tagged ? keyword + 1 : pos++;
-    const auto name = name_at(name_token);
-    if (kind(pos) != semi) return failure(pos, tagged ? unsupported_record_use : unsupported_typedef_declarator);
+    if (has_alias && kind(pos) != identifier) return failure(pos, expected_typedef_name);
+    const auto alias_token = has_alias ? pos++ : keyword;
+    const auto name_token = tagged ? keyword + 1 : alias_token;
+    if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
     ++pos;
-    if (tagged) {
+    const auto entity = tagged ? binding->entity : record_entity(name_at(name_token), false);
+    const auto type = types.class_type(entity);
+    const bool repeated = tagged && binding->definition.has_value();
+    if (repeated) {
       // C23 permits matching complete definitions in one scope (N3096
       // §§6.2.7/1, 6.7.2.3/1,4). For builtin fields and complete fixed
       // arrays, compatibility here is equality of canonical types.
-      if (const auto prior = file_tags.find(name); prior != file_tags.end()) {
-        const auto& first = result.records[prior->second.index];
-        const auto matches = [&](const RecordMember& a, const RecordMember& b) {
-          return a.name == b.name && in.same_type(a.type, b.type);
-        };
-        if (!std::ranges::equal(first.members, members, matches))
-          return failure(name_token, incompatible_struct_definition, ast::Loc{source_item, first.name_token});
-        return {};
-      }
-    } else {
-      if (const auto function = functions.lookup(name))
-        return failure(name_token, ordinary_name_conflict, function->first.at);
-      if (const auto prior = object_location(name)) return failure(name_token, object_name_conflict, prior);
-      // A second unnamed definition is a distinct type even for identical fields.
-      if (const auto prior = typedefs.find(name); prior != typedefs.end())
-        return failure(name_token, conflicting_typedef_type, prior->second.at);
+      const auto& first = result.records[binding->definition->index];
+      const auto matches = [&](const RecordMember& a, const RecordMember& b) {
+        return a.name == b.name && in.same_type(a.type, b.type);
+      };
+      if (!std::ranges::equal(first.members, members, matches))
+        return failure(name_token, incompatible_struct_definition, ast::Loc{source_item, first.name_token});
     }
-    const auto domain = tagged ? ast::seed("ycxx.c23.struct_tag") : ast::seed("ycxx.c23.unnamed_struct");
-    const auto key = ast::mix(ast::mix(domain, owner), in.names.fp(name));
-    const auto entity = register_entity({.kind = sema::EntityKind::class_, .name = tagged ? name : in.names.intern(""),
-        .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = key});
+    auto alias = ast::EntityId::none;
+    if (has_alias) {
+      const auto bound = declare_alias(alias_token, type, !tagged);
+      if (!bound) return std::unexpected(bound.error());
+      alias = *bound;
+    }
+    if (repeated) {
+      if (alias != ast::EntityId::none)
+        result.records.push_back({type, alias, keyword, name_token, {}, std::nullopt, alias_token});
+      return {};
+    }
     auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(entity), nullptr, 0,
                                      ast::max_record_bytes(target, compatibility));
     if (layout.overflow) return failure(keyword, unsupported_record_layout);
-    if (tagged) file_tags.emplace(name, CompleteTag{result.records.size(), std::move(layout.placed), depth});
-    const auto type = types.class_type(entity);
+    if (tagged) binding->definition = CompleteTag{result.records.size(), std::move(layout.placed), depth};
     // The immutable entity key uses the canonical type. A spelling-only
     // edit changes the revision's field type but must not retain a stale alias.
     for (auto& member : members)
       member.entity = register_entity({.kind = sema::EntityKind::data_member, .name = member.name,
           .type = in.canonical(member.type), .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
-    auto alias = ast::EntityId::none;
-    if (!tagged) {
-      alias = bind_alias(name, type);
-      typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{type, alias}), {source_item, name_token}});
-    }
-    result.records.push_back({type, alias, keyword, name_token, std::move(members)});
+    std::optional<u32> declaration;
+    if (!tagged) declaration = keyword;
+    else if (binding->first == name_token) declaration = name_token;
+    result.records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
@@ -754,25 +829,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   u32 pos = 0;
 
-  // N3096 §§6.7, 6.7.6.3, 6.9.1. Each function declarator has its
-  // own parameter scope. Only a sole declarator may introduce a body.
-  const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
-                                    const std::shared_ptr<const std::vector<u32>>& inline_sites)
-      -> std::expected<void, TranslationUnitError> {
-    const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
-    if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
-      return failure(inline_tokens.front(), hosted_inline_main);
-    const u32 name_token = pos++;
-    const auto name = name_at(name_token);
-    if (const auto* object = linked_object(name))
-      return failure(name_token, object_name_conflict, ast::Loc{source_item, object->first_token});
-    if (const auto alias = typedefs.find(name); alias != typedefs.end())
-      return failure(name_token, ordinary_name_conflict, alias->second.at);
-
+  // Prototype bounds are analyzed before the signature is validated.
+  // Do not expose a function or record through repeated indirection
+  // (including an adjusted array parameter) to scalar expressions.
+  const auto unsupported_leaf = [&](ast::QualType type) {
+    while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
+    return ast::is_function(in, type) || types.is_class(type);
+  };
+  const auto parse_prototype = [&](ast::QualType return_type) -> std::expected<DirectPrototype, TranslationUnitError> {
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
     // hide outer names. Their adjusted types are available to sizeof.
     std::vector<ast::LocalRec> bound_locals;
-    std::unordered_map<ast::NameId, u32> slots;
+    std::unordered_map<ast::NameId, std::optional<u32>> slots;
     const auto find_slot = [&](ast::NameId name) -> std::optional<u32> {
       const auto it = slots.find(name);
       if (it == slots.end()) return std::nullopt;
@@ -814,6 +882,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto& parameter = earlier[introduced];
           if (!parameter.name) continue;
           const auto id = name_at(*parameter.name);
+          // Keep the parameter in scope even when its type cannot
+          // participate in an expression, including inside sizeof.
+          if (unsupported_leaf(parameter.object_type)) {
+            slots.emplace(id, std::nullopt);
+            continue;
+          }
           slots.emplace(id, static_cast<u32>(bound_locals.size()));
           bound_locals.push_back({id, parameter.object_type, ast::EntityId::none, ast::NodeId::none, 0});
         }
@@ -835,8 +909,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       return element;
     };
-    const auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
-                                                  LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows});
+    auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
+                                            LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows});
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
         if (error->problem == PrototypeProblem::array_bound_too_large)
@@ -848,12 +922,80 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(error.token, error);
     }
     pos = prototype->next_token;
+    return std::move(*prototype);
+  };
+
+  const auto is_gnu_attribute = [&](u32 token) {
+    if (kind(token) != identifier) return false;
+    const auto spelling = region.name(tokens[token]);
+    return spelling == "__attribute__" || spelling == "__attribute";
+  };
+
+  // N3096 §§6.7, 6.7.6.3, 6.9.1. Each function declarator has its
+  // own parameter scope. Only a sole declarator may introduce a body.
+  const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
+                                    const std::shared_ptr<const std::vector<u32>>& inline_sites)
+      -> std::expected<void, TranslationUnitError> {
+    const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
+    if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
+      return failure(inline_tokens.front(), hosted_inline_main);
+    const u32 name_token = pos++;
+    const auto name = name_at(name_token);
+    if (const auto prior = lookup_enumerator(name)) return failure(name_token, enumerator_name_conflict, prior);
+    if (const auto* object = linked_object(name))
+      return failure(name_token, object_name_conflict, ast::Loc{source_item, object->first_token});
+    if (const auto alias = typedefs.find(name); alias != typedefs.end())
+      return failure(name_token, ordinary_name_conflict, alias->second.at);
+
+    const auto prototype = parse_prototype(return_type);
+    if (!prototype) return std::unexpected(prototype.error());
+    const u32 attribute_begin = pos;
+    std::vector<u32> nothrow_tokens;
+    // GNU declaration attributes do not give a C prototype a C++ exception
+    // specification. Consume only verified nothrow entries in this position.
+    while (is_gnu_attribute(pos)) {
+      ++pos;
+      if (kind(pos) != l_paren) return failure(pos, invalid_gnu_function_attribute);
+      ++pos;
+      if (kind(pos) != l_paren) return failure(pos, invalid_gnu_function_attribute);
+      ++pos;
+      while (kind(pos) != r_paren) {
+        if (kind(pos) == comma) {
+          ++pos;
+          continue;
+        }
+        if (kind(pos) != identifier) return failure(pos, invalid_gnu_function_attribute);
+        const auto spelling = region.name(tokens[pos]);
+        if (spelling != "nothrow" && spelling != "__nothrow__")
+          return failure(pos, unsupported_gnu_function_attribute);
+        // Reserve one builder entry for the attribute sequence.
+        if (nothrow_tokens.size() >= ast::max_node_index - 1) return failure(pos, unsupported_gnu_function_attribute);
+        nothrow_tokens.push_back(pos++);
+        if (kind(pos) == l_paren) {
+          ++pos;
+          if (kind(pos) != r_paren) return failure(pos, gnu_nothrow_arguments);
+          ++pos;
+        }
+        if (kind(pos) == comma) ++pos;
+        else if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
+      }
+      ++pos;
+      if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
+      ++pos;
+    }
     const bool definition = kind(pos) == l_brace;
+    if (pos != attribute_begin) {
+      const auto prior = functions.lookup(name);
+      if (definition || (!nothrow_tokens.empty() && prior && prior->definition))
+        return failure(attribute_begin, unsupported_gnu_function_attribute_position);
+    }
     if ((definition && !first) || kind(pos) == l_square) return failure(pos, unsupported_declarator);
     if (!definition && !declarator_end(pos)) return failure(pos, expected_declaration_end);
 
+    std::optional<ast::Loc> nothrow;
+    if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
     const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
-                                          storage, definition});
+                                          storage, definition, nothrow});
     if (!group) {
       const auto& error = group.error();
       const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
@@ -879,9 +1021,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (definition) flags |= sema::decl_flag::definition;
     if (function.variadic) flags |= sema::decl_flag::variadic;
     const auto entity = bind ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
+    auto attributes = in.intern_seq(std::span<const ast::NodeId>{});
+    if (!nothrow_tokens.empty()) {
+      ast::Builder builder(in, arena);
+      std::vector<ast::NodeId> nodes;
+      nodes.reserve(nothrow_tokens.size());
+      const auto scope = in.names.intern("gnu");
+      for (const u32 token : nothrow_tokens)
+        nodes.push_back(builder.add(ast::Attribute{scope, name_at(token), builder.list({})}, 1));
+      attributes = builder.commit(builder.seq(std::span<const ast::NodeId>(nodes)));
+    }
     const ast::DeclSema declaration{entity,
         prototype->function_type, ast::DeclKind::function, group->linkage, storage, ast::Access::none, flags,
-        in.intern_seq(std::span<const ast::NodeId>{}), ast::NodeId::none, ast::ConstId::none, ast::NodeId::none,
+        attributes, ast::NodeId::none, ast::ConstId::none, ast::NodeId::none,
         in.intern_seq(std::span<const ast::ParamSema>(params)),
         in.intern_seq(std::span<const ast::TemplateParamSema>{})};
 
@@ -921,7 +1073,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     } else {
       ++pos;
     }
-    result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites});
+    result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites,
+                                std::move(nothrow_tokens)});
     return {};
   };
 
@@ -930,9 +1083,87 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
   while (kind(pos) != eof) {
     const u32 begin = pos;
-    if (((kind(pos) == kw_typedef && kind(pos + 1) == kw_struct) ||
-         (kind(pos) == kw_struct && kind(pos + 1) == identifier)) && kind(pos + 2) == l_brace) {
+    if (kind(pos) == kw_struct && kind(pos + 1) == identifier && kind(pos + 2) == semi) {
+      const auto& tag = bind_tag(pos + 1);
+      if (tag.first == pos + 1)
+        result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, tag.first, 0});
+      pos += 3;
+      continue;
+    }
+    const bool typedef_struct = kind(pos) == kw_typedef && kind(pos + 1) == kw_struct;
+    if ((typedef_struct && (kind(pos + 2) == l_brace ||
+                            (kind(pos + 2) == identifier && kind(pos + 3) == l_brace))) ||
+        (kind(pos) == kw_struct && kind(pos + 1) == identifier && kind(pos + 2) == l_brace)) {
       if (const auto record = record_definition(pos); !record) return std::unexpected(record.error());
+      continue;
+    }
+    if (kind(pos) == kw_enum && kind(pos + 1) == l_brace) {
+      if (target.triple != ast::x86_64_linux.triple && target.triple != ast::aarch64_linux.triple &&
+          target.triple != ast::aarch64_darwin.triple)
+        return failure(pos, unsupported_enum_target);
+      const u32 enum_token = pos;
+      pos += 2;
+      std::vector<PendingEnumerator> pending;
+      const auto int_type = types.builtin(ast::Builtin::int_);
+      const auto int_width = ast::width_of(target, ast::Builtin::int_);
+      for (;;) {
+        if (kind(pos) != identifier) return failure(pos, expected_enumerator);
+        const u32 token = pos++;
+        const auto name = name_at(token);
+        if (const auto prior = prior_ordinary(name)) return failure(token, enumerator_name_conflict, prior);
+
+        // Only literal values and int-representable implicit successors are admitted here
+        // (N3096 §6.7.2.2/9–11,14; N3220 §6.7.3.3/10–12,15).
+        ast::Bits128 value{};
+        u32 value_token = token;
+        if (kind(pos) == equal) {
+          value_token = ++pos;
+          if (kind(pos) == minus || kind(pos) == plus) ++pos;
+          if (kind(pos) != int_lit) return failure(pos, unsupported_enumerator_value);
+          // Evaluate in the literal's promoted type before checking the int
+          // range. In particular unary minus can wrap an unsigned operand.
+          const auto constant = evaluate_scalar(std::nullopt, value_token, ++pos, file_scope);
+          if (!constant) return failure(constant.error().token, unsupported_enumerator_value);
+          value = ast::int_bits(in, *constant);
+        } else if (!pending.empty()) {
+          value = ast::wide::add(pending.back().value, ast::Bits128{1, 0});
+        }
+        if (ast::wrap(value, int_width, true) != value) return failure(value_token, enumerator_out_of_range);
+        if (kind(pos) != comma && kind(pos) != r_brace) return failure(pos, unsupported_enumerator_value);
+        // Its ordinary scope begins after this defining enumerator (both drafts §6.2.1/7).
+        enumerator_names.emplace(name, token);
+        pending.push_back({name, token, value});
+        if (kind(pos) == r_brace) break;
+        ++pos;
+        if (kind(pos) == r_brace) break;
+      }
+      ++pos;
+      if (kind(pos) != semi) return failure(pos, unsupported_enum_declarator);
+      ++pos;
+
+      // An unnamed enumeration has its own type. The first enumerator identifies
+      // this occurrence within the TU without incorporating its value or type.
+      const auto scope = ast::mix(ast::seed("ycxx.c23.anonymous_enum"), owner);
+      const auto identity = ast::mix(scope, in.names.fp(pending.front().name));
+      const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = in.names.intern(""),
+          .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
+      const auto compatible = std::ranges::any_of(pending, [](const PendingEnumerator& member) {
+        return ast::is_negative(member.value);
+      }) ? int_type : ast::builtin(in, ast::Builtin::unsigned_int);
+      FileScopeEnum enumeration{
+          .type = types.enum_type(entity), .enum_token = enum_token,
+          .record = {.defined = true, .underlying = compatible, .promotion = compatible, .enumerators = {}},
+          .sources = {}};
+      enumeration.record.enumerators.reserve(pending.size());
+      enumeration.sources.reserve(pending.size());
+      for (const auto& member : pending) {
+        const auto member_entity = register_entity({.kind = sema::EntityKind::enumerator, .name = member.name,
+            .type = int_type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
+        enumeration.record.enumerators.push_back(
+            {member.name, member_entity, ast::int_value(in, target, compatible, member.value)});
+        enumeration.sources.push_back({member.token, ast::int_value(in, target, int_type, member.value)});
+      }
+      result.enums.push_back(std::move(enumeration));
       continue;
     }
     if (kind(pos) == kw_static_assert) {
@@ -958,6 +1189,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       } else if (token == kw_inline) {
         // N3096 §6.7.4/5 permits repetition.
         inline_tokens.push_back(pos);
+      } else if (is_typedef && token == kw_struct && kind(pos + 1) == identifier) {
+        break;
       } else if (token == kw_constexpr ||
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
                  token == kw_struct || token == kw_union || token == kw_enum || token == kw_static_assert) {
@@ -969,6 +1202,28 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     auto type = specifiers.resolve(in);
     if (!type) return failure(type.error().token, type.error());
+    // N3096 §§6.2.1, 6.7.2.3, 6.7.6.1. A pointer can name an
+    // incomplete type. Publish a new tag before the ordinary alias.
+    const bool tag_specifier = is_typedef && kind(pos) == kw_struct;
+    if (tag_specifier) {
+      if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
+      const auto keyword = pos++;
+      const auto token = pos++;
+      const auto& tag = bind_tag(token);
+      const auto base = types.class_type(tag.entity);
+      if (tag.first == token)
+        result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0});
+      while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
+        specifiers.add(kind(pos), pos);
+        ++pos;
+      }
+      if (kind(pos) != star) return failure(pos, unsupported_typedef_declarator);
+      auto pointer = in.qualified(base, specifiers.qualifiers());
+      const auto start = pos;
+      if (!pointer_declarator(in, pointer, tokens, pos) || pointer_depth(in, pointer) != 1)
+        return failure(start, unsupported_typedef_declarator);
+      *type = pointer;
+    }
     if (!*type) return failure(pos, missing_type_specifier);
     // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies the
     // element qualifiers and bound. Further derivations are separate.
@@ -985,6 +1240,33 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto start = pos;
       if (!pointer_declarator(in, declared, tokens, pos, RowPointers::bind) || kind(pos) == l_square)
         return failure(pos, unsupported);
+      // N3096 §§6.7.6.1, 6.7.6.3. Only a function suffix binds
+      // inside this grouped star. Leave (*p) and (*p)[n] to object_name.
+      if (is_typedef && kind(pos) == l_paren && kind(pos + 1) == star) {
+        auto next = pos + 2;
+        BuiltinSpecifiers qualifiers;
+        std::optional<u32> restricted;
+        for (;; ++next) {
+          const auto token = kind(next);
+          if (token == kw_const || token == kw_volatile)
+            qualifiers.add(token, next);
+          else if (token == kw_restrict || token == kw___restrict || token == kw___restrict__)
+            restricted = restricted.value_or(next);
+          else
+            break;
+        }
+        if (kind(next) == identifier && kind(next + 1) == r_paren && kind(next + 2) == l_paren) {
+          if (restricted) return failure(*restricted, restricted_function_pointer);
+          pos = next + 2;
+          const auto prototype = parse_prototype(declared);
+          if (!prototype) return std::unexpected(prototype.error());
+          if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(pos))
+            return failure(next, unsupported);
+          declared = ast::with_cv(ast::pointer_to(in, prototype->function_type), qualifiers.qualifiers());
+          --pos;  // file_name leaves pos on the last token of the declarator.
+          return next;
+        }
+      }
       const auto outer = declared;
       const auto site = object_name(in, declared, tokens, pos);
       if (!site) return failure(pos, kind(pos) == l_paren || (!is_typedef && pos != start) ? unsupported : missing);
@@ -1006,7 +1288,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Each comma starts another declarator over the original
       // specifiers. Pointer qualifiers and bounds apply to that alias alone.
       for (;;) {
-        if (record_alias && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
+        const bool pointer_alias = record_pointer(**type);
+        if ((record_alias || pointer_alias) && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
         auto alias_type = **type;
         const auto site = file_name(alias_type, expected_typedef_name);
         if (!site) return std::unexpected(site.error());
@@ -1015,7 +1298,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(*site, unsupported_typedef_declarator);
         const u32 name_token = *site;
         ++pos;
-        const auto name = name_at(name_token);
+        if (pointer_alias && !declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
+        if (tag_specifier && kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
         if (kind(pos) == l_square) {
           // Naming a volatile integer array does not access an object.
           const auto element = types.innermost_array_element(in.canonical(alias_type));
@@ -1028,22 +1312,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           alias_type = *fixed;
         }
         if (!declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
-        if (const auto function = functions.lookup(name))
-          return failure(name_token, ordinary_name_conflict, function->first.at);
-        if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
-        if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
-          // Same-type redefinitions keep the original binding and location
-          // (N3096 §6.7/3, N3220 §6.7.1/4).
-          if (!in.same_type(prior->second.type, alias_type))
-            return failure(name_token, conflicting_typedef_type, prior->second.at);
-        } else {
-          // A second name for a complete array has no written suffix.
-          const bool array = ast::is_array(in, alias_type);
-          const auto entity = array || record_alias ? bind_alias(name, alias_type)
-              : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
-          const auto alias = in.intern_type(ast::STypedef{alias_type, entity});
-          typedefs.emplace(name, TypedefBinding{alias, {source_item, name_token}});
-          if (array) result.array_aliases.push_back({name, alias, entity, name_token});
+        const auto bound = declare_alias(name_token, alias_type);
+        if (!bound) return std::unexpected(bound.error());
+        // A later matching body keeps this first ordinary anchor (#3794).
+        if ((record_alias || pointer_alias) && *bound != ast::EntityId::none) {
+          const auto record = pointer_alias ? ast::pointee_of(in, alias_type) : alias_type;
+          result.records.push_back({in.canonical(record), *bound, name_token, name_token, {}, std::nullopt, name_token});
         }
         if (kind(pos++) == semi) break;
       }
@@ -1081,6 +1355,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       const u32 name_token = *site;
       const auto name = name_at(name_token);
+      if (const auto prior = lookup_enumerator(name)) return failure(name_token, enumerator_name_conflict, prior);
       ++pos;
       const bool suffix = kind(pos) == l_square;
       const bool array = ast::is_array(in, object_type) || suffix;
@@ -1096,7 +1371,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
         // layout, not a load. Preserve cv on the element separately
         // from cv on its pointee. Decay adds one pointer level.
-        const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth;
+        const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth &&
+                                   !unsupported_leaf(element);
         const bool layout_only = pointer_array && !admitted_call_pointer(in, element);
         // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
         // element types as block statics, preserving element qualification.
@@ -1278,9 +1554,16 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_member_declarator: return "expected one named C struct member followed by ';'";
       case duplicate_member: return "duplicate C struct member name";
       case unsupported_record_layout: return "unsupported C struct layout";
+      case unsupported_enum_target: return "the C anonymous enum layout is unsupported for this target";
+      case expected_enumerator: return "expected a C enumerator name";
+      case enumerator_name_conflict: return "a C enumerator and another ordinary declaration use the same name";
+      case unsupported_enumerator_value: return "unsupported value or separator in a C anonymous enum";
+      case enumerator_out_of_range: return "this C anonymous enum currently requires values representable by int";
+      case unsupported_enum_declarator: return "C anonymous enum declarations with a declarator are unsupported";
       case incompatible_struct_definition: return "incompatible definition of C structure tag";
       case unsupported_record_use: return "unsupported use of a C structure type";
       case expected_typedef_name: return "expected a C typedef name";
+      case restricted_function_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
       case unsupported_array_typedef_element: return "C array typedef requires a supported integer or pointer element type";
       case expected_array_typedef_bound: return "C array typedef currently requires a written fixed bound";
@@ -1298,6 +1581,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_external_inline: return "C inline with external linkage is unsupported";
       case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
       case expected_declaration_end: return "expected ';' or a C function body";
+      case invalid_gnu_function_attribute: return "malformed GNU attribute list on a C function";
+      case unsupported_gnu_function_attribute: return "unsupported GNU attribute on a C function";
+      case gnu_nothrow_arguments: return "the GNU nothrow attribute takes no arguments";
+      case unsupported_gnu_function_attribute_position: return "GNU nothrow is supported on C prototypes before a definition";
       case object_name_conflict: return "C object and a different ordinary declaration use the same name";
       case unsupported_mixed_object_linkage:
         return "mixed internal and external linkage for a C object is unsupported";

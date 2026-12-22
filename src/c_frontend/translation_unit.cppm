@@ -21,6 +21,10 @@ enum class TranslationUnitProblem {
   expected_function_name,
   expected_object_declarator,
   expected_declaration_end,
+  invalid_gnu_function_attribute,
+  unsupported_gnu_function_attribute,
+  gnu_nothrow_arguments,
+  unsupported_gnu_function_attribute_position,
   object_name_conflict,
   incompatible_object_type,
   unsupported_object_array_bound,
@@ -63,9 +67,16 @@ enum class TranslationUnitProblem {
   duplicate_member,
   unsupported_record_layout,
   unsupported_record_use,
+  unsupported_enum_target,
+  expected_enumerator,
+  enumerator_name_conflict,
+  unsupported_enumerator_value,
+  enumerator_out_of_range,
+  unsupported_enum_declarator,
   incompatible_struct_definition,
   expected_typedef_name,
   unsupported_typedef_declarator,
+  restricted_function_pointer,
   unsupported_array_typedef_element,
   expected_array_typedef_bound,
   expected_array_typedef_close_bracket,
@@ -124,6 +135,8 @@ struct FileScopeFunction {
   // Retain repeated C function specifiers independently of C++ inline flags.
   // A list shares one set of specifiers, even for many repeated tokens.
   std::shared_ptr<const std::vector<ast::u32>> inline_sites{};
+  // In written order, parallel to the shared declaration attributes.
+  std::vector<ast::u32> gnu_nothrow_tokens{};
   std::span<const ast::u32> inline_tokens() const {
     if (!inline_sites) return {};
     return *inline_sites;
@@ -154,23 +167,48 @@ struct FileScopeArrayAlias {
   ast::u32 first_token;
 };
 
+struct ImplicitTag {
+  ast::EntityId entity;
+  ast::u32 token;
+};
+
 struct RecordMember {
   ast::NameId name;
   ast::QualType type;
   ast::EntityId entity;
   ast::u32 name_token;
+  std::optional<ImplicitTag> introduced_tag;
 };
 
 struct FileScopeRecord {
   ast::QualType type;
   ast::EntityId alias;
-  // name_token identifies the tag for a standalone definition (alias
-  // is none), or the ordinary alias for a tagless typedef.
+  // For a bare synonym both tokens identify its ordinary declaration.
+  // Otherwise name_token identifies the tag or the tagless typedef name.
   ast::u32 struct_token, name_token;
+  // A forward publishes only the declaration. A later definition
+  // contributes its members in source order without moving the anchor.
   std::vector<RecordMember> members;
+  std::optional<ast::u32> declaration_token;
+  ast::u32 alias_token;  // Used only for a fresh alias.
+};
+
+struct FileScopeEnumeratorSource {
+  ast::u32 token;
+  // C int constant type, which can differ from the enum's compatible integer type.
+  ast::ConstId value;
+};
+
+struct FileScopeEnum {
+  ast::QualType type;
+  ast::u32 enum_token;
+  sema::EnumRec record;
+  // In the same order as record.enumerators, whose values use the compatible type.
+  std::vector<FileScopeEnumeratorSource> sources;
 };
 
 struct FileScopeDeclarations {
+  std::vector<FileScopeEnum> enums;
   std::vector<FileScopeRecord> records;
   std::vector<FileScopeArrayAlias> array_aliases;
   std::vector<FileScopeFunction> functions;
