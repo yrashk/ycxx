@@ -1242,13 +1242,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return spelling == "__attribute__" || spelling == "__attribute";
   };
 
-  const auto open_gnu_attribute = [&] {
-    ++pos;  // __attribute__ or __attribute
-    if (kind(pos) != l_paren) return false;
+  const auto gnu_attribute_parens = [&](lex::Tk paren) {
+    if (kind(pos) != paren) return false;
     ++pos;
-    if (kind(pos) != l_paren) return false;
+    if (kind(pos) != paren) return false;
     ++pos;
     return true;
+  };
+  const auto open_gnu_attribute = [&] {
+    ++pos;  // __attribute__ or __attribute
+    return gnu_attribute_parens(l_paren);
   };
   const auto no_attribute_arguments = [&] {
     if (kind(pos) != l_paren) return true;
@@ -1393,9 +1396,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) == comma) ++pos;
         else if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
       }
-      ++pos;
-      if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
-      ++pos;
+      if (!gnu_attribute_parens(r_paren)) return failure(pos, invalid_gnu_function_attribute);
     }
     const bool definition = kind(pos) == l_brace;
     if (always_inline && !definition)
@@ -1738,9 +1739,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!no_attribute_arguments()) return failure(pos, gnu_always_inline_arguments);
         always_inline = AlwaysInlinePrefix{introducer, attribute, pos - attribute};
         if (kind(pos) == comma) return failure(pos, unsupported_gnu_always_inline_position);
-        if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
-        ++pos;
-        if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
+        if (!gnu_attribute_parens(r_paren)) return failure(pos, invalid_gnu_function_attribute);
+        continue;
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
       } else if ((token == kw_struct || (is_typedef && token == kw_union)) && kind(pos + 1) == identifier) {
@@ -1894,7 +1894,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Each comma starts another declarator over the original
       // specifiers. Pointer qualifiers and bounds apply to that alias alone.
       const bool named_union = record_kind == kw_union;
+      const auto first = pos;
       for (;;) {
+        const auto declarator = pos;
         auto alias_type = **type;
         // N3096 §§6.7.6.1, 6.7.8. A tag and its typedef supply the
         // same pointee. Derive each pointer from the original specifiers.
@@ -1917,7 +1919,34 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if ((pointer_alias || enum_alias || function_alias) && !declarator_end(pos))
           return failure(pos, unsupported_typedef_declarator);
         if (tag_specifier && kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
-        if (kind(pos) == l_square) {
+        if (is_gnu_attribute(pos)) {
+          const auto attribute = pos;
+          if (declarator != first) return failure(attribute, unsupported_typedef_declarator);
+          if (!open_gnu_attribute() || kind(pos) != identifier) return failure(pos, invalid_gnu_typedef_mode_attribute);
+          const auto mode_token = pos++;
+          const auto spelling = region.name(tokens[mode_token]);
+          if (spelling != "mode" && spelling != "__mode__") return failure(attribute, unsupported_typedef_declarator);
+          if (kind(pos) != l_paren) return failure(pos, invalid_gnu_typedef_mode_attribute);
+          ++pos;
+          if (kind(pos) != identifier) return failure(pos, invalid_gnu_typedef_mode_attribute);
+          const auto mode = region.name(tokens[pos]);
+          if (mode != "word" && mode != "__word__") return failure(pos, unsupported_gnu_typedef_mode);
+          ++pos;
+          if (kind(pos) != r_paren) return failure(pos, invalid_gnu_typedef_mode_attribute);
+          ++pos;
+          if (kind(pos) == comma) return failure(pos, unsupported_typedef_declarator);
+          if (!gnu_attribute_parens(r_paren)) return failure(pos, invalid_gnu_typedef_mode_attribute);
+          if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
+
+          // GCC 16.2 Common Attributes, mode. The verified native ABIs
+          // use long rank and alignment. Normalize before checking repeats.
+          const auto int_type = ast::builtin(in, ast::Builtin::int_);
+          if (alias_specifier || name_token != declarator ||
+              (alias_type != int_type && alias_type != ast::builtin(in, ast::Builtin::unsigned_int)))
+            return failure(mode_token, unsupported_gnu_typedef_mode_base);
+          if (!native_layout) return failure(mode_token, unsupported_gnu_typedef_mode_target);
+          alias_type = ast::builtin(in, alias_type == int_type ? ast::Builtin::long_ : ast::Builtin::unsigned_long);
+        } else if (kind(pos) == l_square) {
           // Naming a volatile integer array does not access an object.
           const auto element = types.innermost_array_element(in.canonical(alias_type));
           if (array_alias && !admitted_integer_object(in, element))
@@ -2231,6 +2260,11 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_typedef_name: return "expected a C typedef name";
       case restricted_function_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
+      case invalid_gnu_typedef_mode_attribute: return "malformed GNU C typedef mode attribute";
+      case unsupported_gnu_typedef_mode: return "only GNU word mode is supported on a C typedef";
+      case unsupported_gnu_typedef_mode_base:
+        return "GNU word mode is supported only on a bare C typedef of unqualified int or unsigned int";
+      case unsupported_gnu_typedef_mode_target: return "GNU word-mode C typedefs are unsupported on this target";
       case unsupported_builtin_va_list_use: return "C builtin va_list is supported only in bare typedefs";
       case unsupported_array_typedef_element: return "C array typedef requires a supported integer or pointer element type";
       case expected_array_typedef_bound: return "C array typedef currently requires a written fixed bound";

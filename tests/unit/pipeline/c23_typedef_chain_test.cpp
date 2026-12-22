@@ -426,6 +426,66 @@ bool symbol_free(pl::Session& session, pl::TuId tu) {
          std::ranges::all_of(native.object->sections, [](const auto& section) { return section.relocs.empty(); });
 }
 
+void edit_word_mode_typedef(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto attributed = "typedef int Register __attribute__ ((__mode__ (__word__)));\n";
+  constexpr auto plain = "typedef int Register;\n";
+  constexpr auto root = "#include \"number.h\"\nRegister read(Register value);\n";
+  const auto signature_is = [](pl::Session& session, ast::Builtin expected) {
+    const auto& unit = session.get<pl::TuUnit>(consumer);
+    const auto entity = std::ranges::find(unit.entities, std::string_view("read"), &pl::Entity::name);
+    if (unit.front_failed || entity == unit.entities.end()) return false;
+    auto& in = session.interners();
+    const auto type = in.canonical(entity->type);
+    if (!in.types.is<ast::TFunction>(type)) return false;
+    const auto fn = in.types.get<ast::TFunction>(type);
+    const auto params = in.seqs.elements(fn.params);
+    return ast::builtin_of(in, fn.ret) == expected && params.size() == 1 &&
+           ast::builtin_of(in, params.front()) == expected;
+  };
+  // The C++ path currently retains the written int for this attribute.
+  pl::Session cpp;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  config.target = &target;
+  config.compatibility = mode;
+  cpp.set_source(consumer, "/c23-alias/mode.cpp", root, "cpp.o", {}, config);
+  header(cpp, attributed);
+  check(signature_is(cpp, ast::Builtin::int_), "preserve existing C++ GNU word-mode handling");
+
+  pl::Session resident;
+  source(resident, consumer, "/c23-alias/mode.c", root, target, mode);
+  source(resident, aliases_only, "/c23-alias/mode-aliases.c", "#include \"number.h\"\n", target, mode);
+  header(resident, attributed);
+  check(signature_is(resident, ast::Builtin::long_) && symbol_free(resident, aliases_only),
+        "a word-mode typedef produces the builtin long ABI without emitting symbols");
+
+  header(resident, plain);
+  pl::Session cold;
+  source(cold, consumer, "/c23-alias/mode.c", root, target, mode);
+  header(cold, plain);
+  check(signature_is(resident, ast::Builtin::int_) && signature_is(cold, ast::Builtin::int_),
+        "removing the mode attribute changes the signature to int in both engine paths");
+
+  header(resident, std::string(attributed) + plain);
+  const auto& incompatible = resident.get<pl::TuFront>(consumer);
+  check(incompatible.has_errors() && incompatible.messages.size() == 1 &&
+        incompatible.messages.front().where.ends_with("number.h:2:13") &&
+        incompatible.messages.front().text == "conflicting types for C typedef" &&
+        incompatible.messages.front().notes.size() == 1 && incompatible.messages.front().notes.front().source &&
+        incompatible.messages.front().notes.front().source->first.line == 1 &&
+        incompatible.messages.front().notes.front().source->first.column == 13 &&
+        !resident.get<pl::Tu>({consumer}).object && !resident.get<pl::Tu>({aliases_only}).object,
+        "a mode-derived long typedef conflicts with a later int typedef at its written name");
+
+  header(resident, attributed);
+  pl::Session fresh;
+  source(fresh, consumer, "/c23-alias/mode.c", root, target, mode);
+  header(fresh, attributed);
+  check(signature_is(resident, ast::Builtin::long_) && signature_is(fresh, ast::Builtin::long_) &&
+        symbol_free(resident, consumer) && symbol_free(fresh, consumer) &&
+        symbol_free(resident, aliases_only), "repair restores the normalized type and symbol-free object");
+}
+
 void stock_va_list_header() {
   std::ifstream file(YCXX_C23_COMMON_INCLUDE "/stdarg.h");
   const std::string header{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -735,6 +795,7 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       edit_callback_header(*target, mode);
+      edit_word_mode_typedef(*target, mode);
       edit_va_list_alias(*target, mode);
       direct_va_list_record_signature(*target, mode);
     }

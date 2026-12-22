@@ -7610,6 +7610,87 @@ void automatic_array_aliases() {
 
 // #3615. N3096 §§6.2.1, 6.2.3, 6.7/3, 6.7.8/3 and 7.16/4.
 // Adapt f259df84f to the common standalone typedef publication path.
+// #3625, GCC 16.2 Common Attributes, mode(word). N3096 §§6.2.7, 6.7.8.
+void file_scope_word_mode_typedefs() {
+  constexpr ast::ItemId item{1};
+  constexpr auto file = "/c23-unit/word-mode.c";
+  constexpr std::string_view spellings =
+      "#define WORD __word__\n"
+      "typedef int Register __attribute__ ((__mode__ (WORD)));\n"
+      "typedef unsigned int Mask __attribute__((mode(word)));\n"
+      "typedef signed int Register __attribute__((mode(__word__)));\n"
+      "typedef long Register; typedef unsigned long Mask;\n"
+      "Register read(Mask); long read(unsigned long);\n"
+      "struct Entry { Register value; Mask flags; };\n";
+  ast::Interners in;
+  const auto long_type = ast::builtin(in, ast::Builtin::long_);
+  const auto unsigned_long_type = ast::builtin(in, ast::Builtin::unsigned_long);
+  HeaderHost host;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const ast::Target& target, ast::Compatibility mode, std::string_view source) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    const auto preprocessed = pp::preprocess(session, source, file);
+    check(preprocessed.diags.empty(), "preprocess the GNU word-mode test as C23");
+    return c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, preprocessed.region, &arena);
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto word : {ast::Builtin::long_, ast::Builtin::unsigned_long}) {
+      check((*target)[word].size == 8 && (*target)[word].align == 8 &&
+            ast::integer_rank(*target, word) == ast::integer_rank(*target, ast::Builtin::long_) &&
+            ast::integer_rank(*target, word) < ast::integer_rank(*target, ast::Builtin::long_long),
+            "the native word ABI distinguishes long from equally wide long long");
+    }
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      const auto parsed = analyze(*target, mode, spellings);
+      check(parsed && parsed->functions.size() == 2 && parsed->objects.empty() && parsed->records.size() == 1 &&
+            parsed->records.front().members.size() == 2,
+            "use signed and unsigned word aliases in direct prototypes and ordinary record fields");
+      if (!parsed || parsed->functions.size() != 2 || parsed->records.size() != 1 ||
+          parsed->records.front().members.size() != 2) continue;
+      const auto& first = parsed->functions.front();
+      const auto signature = in.types.get<ast::TFunction>(in.canonical(first.declaration.type));
+      const auto params = in.seqs.elements(signature.params);
+      const auto& fields = parsed->records.front().members;
+      check(first.declaration.type == parsed->functions.back().declaration.type && signature.ret == long_type &&
+            params.size() == 1 && params[0] == unsigned_long_type &&
+            in.canonical(fields[0].type) == long_type && in.canonical(fields[1].type) == unsigned_long_type,
+            "normalize GNU word mode to builtin types with the ordinary long rank, ABI and signedness");
+    }
+  }
+
+  using enum c23::TranslationUnitProblem;
+  const auto reject = [&](const ast::Target& target, std::string_view source, ast::u32 token,
+                          c23::TranslationUnitProblem expected, std::optional<ast::Loc> previous = {}) {
+    const auto rejected = analyze(target, ast::Compatibility::spec, source);
+    const auto* problem = rejected ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejected.error().failure);
+    check(problem && *problem == expected && rejected.error().at == ast::Loc{item, token} &&
+          rejected.error().previous == previous, source);
+  };
+  const auto& x86_linux = ast::x86_64_linux;
+  reject(x86_linux, "typedef int Register __attribute__((mode()));", 8, invalid_gnu_typedef_mode_attribute);
+  reject(x86_linux, "typedef int Register __attribute__((mode(word, word)));", 9, invalid_gnu_typedef_mode_attribute);
+  reject(x86_linux, "typedef int Register __attribute__((mode(pointer)));", 8, unsupported_gnu_typedef_mode);
+  reject(x86_linux, "typedef float Register __attribute__((mode(word)));", 6, unsupported_gnu_typedef_mode_base);
+  reject(x86_linux, "typedef int Base; typedef Base Register __attribute__((mode(word)));", 10,
+         unsupported_gnu_typedef_mode_base);
+  reject(x86_linux, "typedef int Register __attribute__((mode(word), aligned(16)));", 10, unsupported_typedef_declarator);
+  reject(x86_linux, "typedef int Register __attribute__((mode(word))); typedef int Register;", 15,
+         conflicting_typedef_type, ast::Loc{item, 2});
+  reject(x86_linux, "typedef int X, Y __attribute__((mode(word)));", 5, unsupported_typedef_declarator);
+  reject(x86_linux, "typedef int X __attribute__((mode(word))), Y;", 12, unsupported_typedef_declarator);
+  reject(x86_linux, "typedef int (X) __attribute__((mode(word)));", 8, unsupported_gnu_typedef_mode_base);
+  reject(x86_linux, "typedef long long Register; typedef int Register __attribute__((mode(word)));", 7,
+         conflicting_typedef_type, ast::Loc{item, 3});
+  reject(ast::wasm64_unknown, "typedef int Register __attribute__((mode(word)));", 6,
+         unsupported_gnu_typedef_mode_target);
+  reject(ast::wasm32_wasip1, "typedef int Register __attribute__((mode(word)));", 6,
+         unsupported_gnu_typedef_mode_target);
+}
+
 void file_scope_va_list_aliases() {
   constexpr ast::ItemId item{1};
   constexpr auto file = "/c23-unit/varargs-aliases.c";
@@ -11336,6 +11417,7 @@ int main() {
   automatic_matrix_objects();
   computed_automatic_array_bounds();
   automatic_array_aliases();
+  file_scope_word_mode_typedefs();
   file_scope_va_list_aliases();
   file_scope_function_type_typedefs();
   file_scope_function_pointer_members();

@@ -4625,6 +4625,8 @@ tests = [
   "va-list-formals/route-aliases.accept.c",
   "va-list-formals/shadowed-typedef.reject.c",
   "va-list-formals/trailing.accept.c",
+  "word-mode/prototype.accept.c",
+  "word-mode/signature.reject.c",
 ]
 
 [[clauses]]
@@ -4937,6 +4939,11 @@ tests = [
   "va-list-alias/function-name.reject.c",
   "va-list-alias/object-name.reject.c",
   "va-list-alias/repeated.accept.c",
+  "word-mode/base.reject.c",
+  "word-mode/identity.accept.c",
+  "word-mode/rank.reject.c",
+  "word-mode/reverse.accept.c",
+  "word-mode/signedness.reject.c",
 ]
 
 [[clauses]]
