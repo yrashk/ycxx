@@ -654,11 +654,35 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto prior = file_tags.find(name); prior != file_tags.end()) return prior->second;
     return file_tags.emplace(name, FileTag{record_entity(name, true), token, std::nullopt}).first->second;
   };
+  // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
+  // an anchor. A tagless definition always introduces a distinct type,
+  // even when recovery would intern it under the same alias spelling.
+  const auto declare_alias = [&](u32 token, ast::QualType type, bool tagless = false)
+      -> std::expected<ast::EntityId, TranslationUnitError> {
+    const auto name = name_at(token);
+    if (const auto prior = lookup_enumerator(name)) return failure(token, enumerator_name_conflict, prior);
+    if (const auto function = functions.lookup(name))
+      return failure(token, ordinary_name_conflict, function->first.at);
+    if (const auto object = object_location(name)) return failure(token, object_name_conflict, object);
+    if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
+      if (tagless || !in.same_type(prior->second.type, type))
+        return failure(token, conflicting_typedef_type, prior->second.at);
+      return ast::EntityId::none;
+    }
+    const bool array = ast::is_array(in, type);
+    const auto entity = array || types.is_class(type) ? bind_alias(name, type)
+        : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
+    const auto alias = in.intern_type(ast::STypedef{type, entity});
+    typedefs.emplace(name, TypedefBinding{alias, {source_item, token}});
+    if (array) result.array_aliases.push_back({name, alias, entity, token});
+    return entity;
+  };
   const auto record_definition = [&](u32& pos) -> std::expected<void, TranslationUnitError> {
-    const bool tagged = kind(pos) == kw_struct;
-    const auto keyword = tagged ? pos : pos + 1;
+    const bool has_alias = kind(pos) == kw_typedef;
+    const auto keyword = has_alias ? pos + 1 : pos;
+    const bool tagged = kind(keyword + 1) == identifier;
     auto* binding = tagged ? &bind_tag(keyword + 1) : nullptr;
-    pos += 3;  // struct Tag {   or   typedef struct {
+    pos = keyword + (tagged ? 3 : 2);
     if (!region.possibly_packed.empty() || region.has_clang_attribute_pragma)
       return failure(keyword, unsupported_record_layout);
     std::vector<RecordMember> members;
@@ -747,51 +771,49 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (members.empty()) return failure(pos, unsupported_record_member);
     ++pos;
-    if (!tagged && kind(pos) != identifier) return failure(pos, expected_typedef_name);
-    const auto name_token = tagged ? keyword + 1 : pos++;
-    const auto name = name_at(name_token);
-    if (kind(pos) != semi) return failure(pos, tagged ? unsupported_record_use : unsupported_typedef_declarator);
+    if (has_alias && kind(pos) != identifier) return failure(pos, expected_typedef_name);
+    const auto alias_token = has_alias ? pos++ : keyword;
+    const auto name_token = tagged ? keyword + 1 : alias_token;
+    if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
     ++pos;
-    if (tagged) {
+    const auto entity = tagged ? binding->entity : record_entity(name_at(name_token), false);
+    const auto type = types.class_type(entity);
+    const bool repeated = tagged && binding->definition.has_value();
+    if (repeated) {
       // C23 permits matching complete definitions in one scope (N3096
       // §§6.2.7/1, 6.7.2.3/1,4). For builtin fields and complete fixed
       // arrays, compatibility here is equality of canonical types.
-      if (const auto& prior = binding->definition) {
-        const auto& first = result.records[prior->index];
-        const auto matches = [&](const RecordMember& a, const RecordMember& b) {
-          return a.name == b.name && in.same_type(a.type, b.type);
-        };
-        if (!std::ranges::equal(first.members, members, matches))
-          return failure(name_token, incompatible_struct_definition, ast::Loc{source_item, first.name_token});
-        return {};
-      }
-    } else {
-      if (const auto prior = lookup_enumerator(name)) return failure(name_token, enumerator_name_conflict, prior);
-      if (const auto function = functions.lookup(name))
-        return failure(name_token, ordinary_name_conflict, function->first.at);
-      if (const auto prior = object_location(name)) return failure(name_token, object_name_conflict, prior);
-      // A second unnamed definition is a distinct type even for identical fields.
-      if (const auto prior = typedefs.find(name); prior != typedefs.end())
-        return failure(name_token, conflicting_typedef_type, prior->second.at);
+      const auto& first = result.records[binding->definition->index];
+      const auto matches = [&](const RecordMember& a, const RecordMember& b) {
+        return a.name == b.name && in.same_type(a.type, b.type);
+      };
+      if (!std::ranges::equal(first.members, members, matches))
+        return failure(name_token, incompatible_struct_definition, ast::Loc{source_item, first.name_token});
     }
-    const auto entity = tagged ? binding->entity : record_entity(name, false);
+    auto alias = ast::EntityId::none;
+    if (has_alias) {
+      const auto bound = declare_alias(alias_token, type, !tagged);
+      if (!bound) return std::unexpected(bound.error());
+      alias = *bound;
+    }
+    if (repeated) {
+      if (alias != ast::EntityId::none)
+        result.records.push_back({type, alias, keyword, name_token, {}, std::nullopt, alias_token});
+      return {};
+    }
     auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(entity), nullptr, 0,
                                      ast::max_record_bytes(target, compatibility));
     if (layout.overflow) return failure(keyword, unsupported_record_layout);
     if (tagged) binding->definition = CompleteTag{result.records.size(), std::move(layout.placed), depth};
-    const auto type = types.class_type(entity);
     // The immutable entity key uses the canonical type. A spelling-only
     // edit changes the revision's field type but must not retain a stale alias.
     for (auto& member : members)
       member.entity = register_entity({.kind = sema::EntityKind::data_member, .name = member.name,
           .type = in.canonical(member.type), .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
-    auto alias = ast::EntityId::none;
-    if (!tagged) {
-      alias = bind_alias(name, type);
-      typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{type, alias}), {source_item, name_token}});
-    }
-    result.records.push_back({type, alias, keyword, name_token, std::move(members),
-                              !tagged || binding->first == name_token});
+    std::optional<u32> declaration;
+    if (!tagged) declaration = keyword;
+    else if (binding->first == name_token) declaration = name_token;
+    result.records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
@@ -998,12 +1020,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (kind(pos) == kw_struct && kind(pos + 1) == identifier && kind(pos + 2) == semi) {
       const auto& tag = bind_tag(pos + 1);
       if (tag.first == pos + 1)
-        result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, true});
+        result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, tag.first, 0});
       pos += 3;
       continue;
     }
-    if (((kind(pos) == kw_typedef && kind(pos + 1) == kw_struct) ||
-         (kind(pos) == kw_struct && kind(pos + 1) == identifier)) && kind(pos + 2) == l_brace) {
+    const bool typedef_struct = kind(pos) == kw_typedef && kind(pos + 1) == kw_struct;
+    if ((typedef_struct && (kind(pos + 2) == l_brace ||
+                            (kind(pos + 2) == identifier && kind(pos + 3) == l_brace))) ||
+        (kind(pos) == kw_struct && kind(pos + 1) == identifier && kind(pos + 2) == l_brace)) {
       if (const auto record = record_definition(pos); !record) return std::unexpected(record.error());
       continue;
     }
@@ -1183,8 +1207,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(*site, unsupported_typedef_declarator);
         const u32 name_token = *site;
         ++pos;
-        const auto name = name_at(name_token);
-        if (const auto prior = lookup_enumerator(name)) return failure(name_token, enumerator_name_conflict, prior);
         if (kind(pos) == l_square) {
           // Naming a volatile integer array does not access an object.
           const auto element = types.innermost_array_element(in.canonical(alias_type));
@@ -1197,23 +1219,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           alias_type = *fixed;
         }
         if (!declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
-        if (const auto function = functions.lookup(name))
-          return failure(name_token, ordinary_name_conflict, function->first.at);
-        if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
-        if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
-          // Same-type redefinitions keep the original binding and location
-          // (N3096 §6.7/3, N3220 §6.7.1/4).
-          if (!in.same_type(prior->second.type, alias_type))
-            return failure(name_token, conflicting_typedef_type, prior->second.at);
-        } else {
-          // A second name for a complete array has no written suffix.
-          const bool array = ast::is_array(in, alias_type);
-          const auto entity = array || record_alias ? bind_alias(name, alias_type)
-              : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
-          const auto alias = in.intern_type(ast::STypedef{alias_type, entity});
-          typedefs.emplace(name, TypedefBinding{alias, {source_item, name_token}});
-          if (array) result.array_aliases.push_back({name, alias, entity, name_token});
-        }
+        const auto bound = declare_alias(name_token, alias_type);
+        if (!bound) return std::unexpected(bound.error());
         if (kind(pos++) == semi) break;
       }
       continue;

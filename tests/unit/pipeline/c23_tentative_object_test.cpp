@@ -20,6 +20,27 @@ using ycxx::unit::check;
 
 namespace c23_tentative_object_test {
 
+// #3595. Only a complete definition supplies a shape. Both ordinary
+// aliases must be registered independently of the nominal tag.
+struct PublishedTaggedAliasesProbe {
+  using Key = pl::TuId;
+  using Value = bool;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.shapes.classes.size() != 1 || front.declared.size() != 6) co_return false;
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    const auto type = world.ins.intern_type(ast::TClass{front.shapes.classes.front().entity});
+    for (std::size_t index = 4; index < 6; ++index) {
+      const auto* alias = world.entities.find(front.declared[index].first);
+      if (!alias || alias->kind != ycxx::sema::EntityKind::type_alias || alias->linkage != ast::Linkage::none ||
+          world.ins.names.spelling(alias->name) != (index == 4 ? "Cell" : "View") ||
+          !world.ins.same_type(alias->type, type)) co_return false;
+    }
+    co_return true;
+  }
+};
+
 // #3582. Read the entity table inside the active universe (811efcdbd).
 struct PublishedEnumProbe {
   using Key = pl::TuId;
@@ -2382,6 +2403,79 @@ void pointer_array_member_edits(const ast::Target& target) {
   const auto extended = run(strings("const", 5), false, const_, 5, {72, 8, 0, 8, 48, 64}, warm);
   check(changed(original, qualified) && changed(qualified, extended),
         "pointer CV alone changes the member type while only the extent edit moves the following void pointer array");
+}
+
+// N3096 §§6.2.1/7, 6.7.2.3 and 6.7.8 (#3595). Adapt 96c8e069e
+// and 4b3d62a41 to the current tag and field publication queries.
+void named_record_typedefs(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  using Aliases = c23_tentative_object_test::PublishedTaggedAliasesProbe;
+  constexpr pl::TuId sibling{1};
+  const std::string forward = "struct Cell;\n";
+  const auto specimen = [](std::string_view type) {
+    const auto body = std::format("typedef struct Cell {{ struct Cell *next; {} value; {} flags; }} ", type, type);
+    return body + "Cell;\n" + body + "Cell;\n" + body + "View;\n";
+  };
+  const auto initial = forward + specimen("char");
+  const auto expanded = forward + specimen("long long");
+  const Probe::Value small{16, 8, 0, 8, 9}, large{24, 8, 0, 8, 16};
+  const auto install = [&](pl::Session& session, pl::TuId id, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(id, id == tu ? "cell.c" : "sibling.c", std::move(text),
+                       id == tu ? "cell.o" : "sibling.o", {}, config);
+  };
+  using Ids = std::array<ast::Fp128, 3>;
+  const auto inspect = [&](pl::Session& session, pl::TuId id, const std::string& text,
+                           const Probe::Value& expected) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(id);
+    const auto& native = session.get<pl::Tu>({id});
+    if (front.has_errors() || !session.get<Aliases>(id) || session.get<Probe>(id) != expected ||
+        !native.object || !native.errors.empty() || !native.object->symbols.empty()) return std::nullopt;
+    const auto& shape = front.shapes.classes.front();
+    auto& in = session.interners();
+    if (shape.fields.size() != 3 || shape.entity != front.declared[0].first ||
+        shape.fields[0] != ast::pointer_to(in, in.intern_type(ast::TClass{shape.entity}))) return std::nullopt;
+    const std::array offsets{text.find("Cell"), text.find("next"), text.find("value"), text.find("flags"),
+                             text.find("} Cell") + 2, text.find("View")};
+    for (std::size_t i = 0; i != offsets.size(); ++i)
+      if (session.byte_offset(id, front.declared[i].second) != offsets[i]) return std::nullopt;
+    return Ids{in.entities.fp(shape.entity), in.entities.fp(front.declared[4].first),
+               in.entities.fp(front.declared[5].first)};
+  };
+  pl::Session warm, cold;
+  install(warm, tu, initial);
+  install(warm, sibling, initial);
+  const auto first = inspect(warm, tu, initial, small);
+  const auto other = inspect(warm, sibling, initial, small);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(first && other && (*first)[0] != (*other)[0] && (*first)[1] != (*other)[1] && (*first)[2] != (*other)[2],
+        "a forward, self pointer, matching repeat and new alias yield one shape with TU-local anchors");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  const auto direct = specimen("char");
+  install(warm, tu, direct);
+  check(first && inspect(warm, tu, direct, small) == first, "the typedef definition can itself introduce the tag");
+  install(warm, tu, expanded);
+  install(cold, tu, expanded);
+  check(first && inspect(warm, tu, expanded, large) == first && inspect(cold, tu, expanded, large) == first,
+        "changing field widths refreshes layout and preserves the tag and both aliases");
+  install(warm, tu, expanded + "typedef struct Cell { int value; } Conflict;\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.declared.empty() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().where.ends_with("cell.c:5:16") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 2 &&
+        bad.messages.front().notes.front().source->first.column == 16 && !warm.get<pl::Tu>({tu}).object,
+        "a conflicting body notes the first definition even when an earlier forward anchors the tag");
+  install(warm, tu, forward);
+  const auto& removed = warm.get<pl::TuFront>(tu);
+  check(first && !removed.has_errors() && removed.shapes.classes.empty() && removed.declared.size() == 1 &&
+        warm.interners().entities.fp(removed.declared.front().first) == first->front(),
+        "removing completion preserves only the original tag");
+  install(warm, tu, initial);
+  check(first && inspect(warm, tu, initial, small) == first && warm.get<pl::Tu>({tu}).object == object &&
+        other && inspect(warm, sibling, initial, small) == other && warm.db().runs<pl::TuSema>(sibling) == runs,
+        "repair recovers the original identities and object without reanalyzing a sibling");
 }
 
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
@@ -5614,6 +5708,7 @@ int main() {
     nested_record_edits(*target);
     forward_struct_tags(*target);
     pointer_array_member_edits(*target);
+    named_record_typedefs(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
       nested_tag_mismatch(*target, mode);
     record_extent_edits(*target, false);
