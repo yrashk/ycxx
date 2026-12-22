@@ -283,7 +283,7 @@ public:
         return failure_at(*at, IntExpressionProblem::unsupported_infix_operator);
     }
     // The conditional parser consumes its own colons, including nested
-    // selections. The caller checks the following ':' or ']'.
+    // selections. The caller checks the delimiter after a constant prefix.
     if (use != ExpressionUse::constant_prefix && !complete()) return invalid_continuation();
     const auto destination = calls_ ? calls_->destination : std::nullopt;
     if (destination && ast::is_pointer(in_, *destination))
@@ -556,8 +556,12 @@ private:
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
     };
     const u32 begin = member ? pos_ - builder_.width(member->node) : pos_;
-    if ((constant_ && !unevaluated_) || !calls_ || (!member && !calls_->lookup))
-      return failure(IntExpressionProblem::unsupported_nested_call);
+    if ((constant_ && !unevaluated_) || !calls_ || (!member && !calls_->lookup)) {
+      // A function call inside sizeof can be valid even when a closed
+      // expression context has no function declarations to type-check it.
+      return failure(constant_ && unevaluated_ ? IntExpressionProblem::unsupported_unevaluated_call
+                                              : IntExpressionProblem::unsupported_nested_call);
+    }
     const auto name = in_.names.intern(region_.name(region_.tokens[designator.token]));
     const ast::DeclSema* decl = nullptr;
     if (!member) {

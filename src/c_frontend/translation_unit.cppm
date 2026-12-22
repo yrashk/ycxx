@@ -95,6 +95,7 @@ enum class TranslationUnitProblem {
   unsupported_enum_target,
   expected_enumerator,
   enumerator_name_conflict,
+  invalid_enumerator_value,
   unsupported_enumerator_value,
   enumerator_out_of_range,
   unsupported_enum_declarator,
@@ -127,6 +128,10 @@ struct MemberArrayBoundEvaluationError {
   std::string detail;
 };
 
+struct EnumeratorEvaluationError {
+  std::string detail;
+};
+
 struct StaticAssertionError {
   enum class Kind { ineligible, unsupported, evaluation, failed };
   Kind kind;
@@ -135,7 +140,8 @@ struct StaticAssertionError {
 
 using TranslationUnitFailure = std::variant<TranslationUnitProblem, BuiltinSpecifierError, PrototypeError,
                                             FunctionDeclarationError, IntReturnBodyError, StaticAssertionError,
-                                            ObjectInitializerError, MemberArrayBoundEvaluationError>;
+                                            ObjectInitializerError, MemberArrayBoundEvaluationError,
+                                            EnumeratorEvaluationError>;
 
 struct TranslationUnitError {
   ast::Loc at;

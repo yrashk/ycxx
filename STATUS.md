@@ -23,9 +23,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   adjustment and parameter scope. A declaration can use such a callback
   parameter (#3590) or spell out a grouped function pointer in the
   prototype (#3665). Indirect calls remain separate.
-- Standalone anonymous C enums admit literal values and implicit successors
-  that fit in `int` (#3582). File-scope static assertions can use earlier
-  enumerators as signed `int` constants (#3597).
+- Standalone anonymous C enums admit integer constant expressions and
+  implicit successors that fit in `int` (#3582, #3658). Initializers can
+  cast to ordinary integer types (#3825). Later initializers and file-scope
+  assertions can use earlier enumerators as signed `int` constants (#3597).
   Named file-scope enum declarations with a fixed builtin integer base
   support compatible repeats and use the shared enum layout (#3633,
   #4064). Fixed-base definitions remain pending (#3838).
