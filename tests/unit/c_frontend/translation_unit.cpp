@@ -7689,8 +7689,6 @@ void file_scope_word_mode_typedefs() {
          unsupported_gnu_typedef_mode_target);
 }
 
-// #3615. N3096 §§6.2.1, 6.2.3, 6.7/3, 6.7.8/3 and 7.16/4.
-// Adapt f259df84f to the common standalone typedef publication path.
 // #3803, GNU Alternate Keywords and N3096 §6.9/1.
 void gnu_external_declaration_prefix() {
   constexpr ast::ItemId item{1};
@@ -7891,6 +7889,8 @@ __extension__ FILE_PREFIX
   }
 }
 
+// #3615. N3096 §§6.2.1, 6.2.3, 6.7/3, 6.7.8/3 and 7.16/4.
+// Adapt f259df84f to the common standalone typedef publication path.
 void file_scope_va_list_aliases() {
   constexpr ast::ItemId item{1};
   constexpr auto file = "/c23-unit/varargs-aliases.c";

@@ -533,6 +533,28 @@ void edit_external_prefix(const ast::Target& target, ast::Compatibility mode) {
   open(fresh, marked);
   check(original && fingerprint(warm) == original && fingerprint(fresh) == original,
         "restoring the macro prefix restores the cold prototype without stale diagnostics");
+
+  constexpr std::string_view definition =
+      "#define PREFIX __extension__\n"
+      "PREFIX __extension__ int sample_value(void) { return 37; }\n";
+  pl::Session program;
+  source(program, consumer, "/c23-alias/prefixed-definition.c", std::string(definition), target, mode);
+  const auto& unit = program.get<pl::TuUnit>(consumer);
+  check(!unit.front_failed && unit.functions.size() == 1, "publish one prefixed function definition");
+  if (!unit.front_failed && unit.functions.size() == 1) {
+    const auto& fn = unit.functions.front();
+    const auto width = program.interners().ast.width(fn.body.tree);
+    const auto at = [&](ast::u32 token) { return program.byte_offset(consumer, {fn.item, token}); };
+    check(at(0) == definition.rfind("PREFIX") && at(1) == definition.rfind("__extension__") &&
+          at(3) == definition.find("sample_value") && at(fn.body_offset) == definition.find('{') &&
+          width && at(fn.body_offset + width - 1) == definition.find('}'),
+          "the function spans both written markers, its declarator and the entire body");
+  }
+  const auto& native = program.get<pl::Tu>({consumer});
+  check(native.errors.empty() && native.object &&
+        std::ranges::count_if(native.object->symbols, [](const auto& symbol) {
+          return symbol.defined() && (symbol.name_view() == "sample_value" || symbol.name_view() == "_sample_value");
+        }) == 1, "publish the prefixed definition as a native C symbol");
 }
 
 void stock_va_list_header() {
