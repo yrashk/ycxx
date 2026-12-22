@@ -1469,6 +1469,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Look up the tag behind a same-name typedef.** In C++,
+  `typedef struct Item Item;` redeclares the name of an existing
+  class or introduces both declarations together. The typedef can
+  be the last declaration found. For `struct Item *`, require a real
+  tag with the same name and scope. An anonymous class's linkage name
+  and an alias imported from a different scope are insufficient.
+  Check a C header from a C++ consumer as well as standalone lookup.
+  ([dcl.typedef], [basic.lookup.elab], [dcl.type.elab], #4034)
+
 - **Carry each project's source language into its preprocessing configuration.** Resolve
   the authored override or suffix while planning a source and reuse the setting for
   target, host and inspection requests. The configuration fingerprints the language
@@ -5318,12 +5327,3 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   data section can still have a symbol with `STT_NOTYPE` and a zero extent.
   Check type and size for ordinary BSS, initialized and read-only data, and
   retain undefined and function symbols as controls. (#3548)
-
-- **Look up the tag behind a same-name typedef.** In C++,
-  `typedef struct Item Item;` redeclares the name of an existing
-  class or introduces both declarations together. The typedef can
-  be the last declaration found. For `struct Item *`, require a real
-  tag with the same name and scope. An anonymous class's linkage name
-  and an alias imported from a different scope are insufficient.
-  Check a C header from a C++ consumer as well as standalone lookup.
-  ([dcl.typedef], [basic.lookup.elab], [dcl.type.elab], #4034)
