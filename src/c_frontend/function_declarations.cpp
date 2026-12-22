@@ -27,7 +27,8 @@ enum class PrototypeUse { declaration, definition, callback };
 
 bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse use,
                          std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt,
-                         std::set<ast::QualType>* checked_callbacks = nullptr) {
+                         std::set<ast::QualType>* checked_callbacks = nullptr,
+                         std::optional<ast::QualType> va_list_parameter = std::nullopt) {
   const bool direct_declaration = use == PrototypeUse::declaration;
   const auto canonical = in.canonical(type);
   if (!in.types.is<ast::TFunction>(canonical)) return false;
@@ -47,6 +48,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   return std::ranges::all_of(in.seqs.elements(fn.params), [&](ast::QualType parameter) {
     if (ast::is_pointer(in, parameter) && ast::is_array(in, ast::pointee_of(in, parameter)))
       return admitted_call_pointer(in, parameter);
+    if (parameter == va_list_parameter) return direct_declaration && !fn.variadic;
     if (supported_type(in, parameter, false, record_parameters)) return true;
     if (direct_declaration && in.types.is<ast::TEnum>(parameter) && lookup_enum_integer &&
         (*lookup_enum_integer)(parameter)) return true;
@@ -81,7 +83,8 @@ ast::Linkage file_scope_linkage(ast::DeclKind kind, ast::Storage storage, ast::L
 }
 
 std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunctions::declare(
-    const FunctionDeclaration& declaration, std::optional<LookupPrototypeEnumInteger> lookup_enum_integer) {
+    const FunctionDeclaration& declaration, std::optional<LookupPrototypeEnumInteger> lookup_enum_integer,
+    std::optional<ast::QualType> va_list_parameter) {
   using enum FunctionDeclarationProblem;
   auto failure = [&](FunctionDeclarationProblem problem, std::optional<PrototypeSite> previous = std::nullopt) {
     return std::unexpected(FunctionDeclarationError{problem, declaration.prototype, previous});
@@ -95,7 +98,7 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   const auto enumeration = [&](ast::QualType p) { return in_.types.is<ast::TEnum>(p); };
   const bool enum_formal = std::ranges::any_of(params, enumeration);
   if (enum_formal && declaration.definition) return failure(unsupported_enum_prototype_definition);
-  if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_))
+  if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_, va_list_parameter))
     return failure(unsupported_type);
   const auto storage = declaration.storage;
   if (storage != ast::Storage::none && storage != ast::Storage::extern_ && storage != ast::Storage::static_)

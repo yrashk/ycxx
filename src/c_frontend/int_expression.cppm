@@ -198,6 +198,7 @@ struct IntCallContext {
   std::optional<LookupStructMember> lookup_member = std::nullopt;
   std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt;
   bool enumerator_arguments_only = false;
+  std::optional<ast::QualType> va_list_parameter = std::nullopt;
 };
 
 // A direct pointer to a nominal record may be passed without access to

@@ -595,6 +595,9 @@ private:
         if (kind() == Tk::comma || kind() == Tk::r_paren) return fail(pos_, expected_argument);
         if (args.size() == params.size()) return fail(pos_, wrong_argument_count);
         const auto param = params[args.size()];
+        // The AMD64 adjusted pointer must not admit calls through the
+        // opaque-record null argument path before va_list calls are supported.
+        if (param == calls_->va_list_parameter) return fail(designator.token, unsupported_prototype);
         const auto at = pos_;
         if (member) {
           if (!callback_argument()) return fail(at, unsupported_argument);

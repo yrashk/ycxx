@@ -51,6 +51,8 @@ struct ParameterDeclaration {
   std::optional<GroupedCallbackDeclarator> callback{};
   std::vector<ParameterDeclaration> callback_parameters{};
   std::optional<PrototypeTypedefUse> enum_typedef{};
+  // The alias before target-specific C parameter adjustment.
+  std::optional<ast::QualType> written_va_list{};
 };
 
 struct DirectPrototype {
@@ -64,6 +66,7 @@ enum class PrototypeProblem {
   invalid_return_type,
   expected_parameter_type,
   unsupported_parameter_type,
+  unsupported_va_list_parameter,
   unknown_parameter_struct_tag,
   unsupported_parameter_declarator,
   unsupported_parameter_restrict,
@@ -120,6 +123,7 @@ std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     std::optional<ResolveParameterRows> resolve_rows = std::nullopt,
     std::optional<LookupPrototypeStruct> lookup_struct = std::nullopt,
     bool allow_grouped_callback = false,
-    std::optional<NominalTypedefSite> nominal_typedef_site = std::nullopt);
+    std::optional<NominalTypedefSite> nominal_typedef_site = std::nullopt,
+    std::optional<ast::QualType> builtin_va_list = std::nullopt);
 
 }  // namespace ycxx::c23

@@ -352,8 +352,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
   const auto declared_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     const auto found = typedefs.find(name_at(token));
-    // Even on a pointer ABI a va_list alias is not yet a supported
-    // object, member, prototype parameter or expression type.
+    // Only the prototype reader below may adjust a va_list alias.
+    // Keep it out of object, member and expression types even on pointer ABIs.
     if (found == typedefs.end() || found->second.va_list_alias) return std::nullopt;
     return found->second.type;
   };
@@ -1104,6 +1104,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto& member = result.records[definition.index].members[index->second];
     return StructMember{member, index->second, member.name_token};
   };
+  // Only these targets have a distinct ABI record. On Darwin the
+  // character pointer must not admit unrelated pointer typedefs.
+  const auto prototype_va_list =
+      target.va_list == ast::VaList::sysv_x86_64 || target.va_list == ast::VaList::aapcs64
+          ? builtin_va_list : std::nullopt;
+  const auto va_list_parameter = prototype_va_list.transform([&](ast::QualType type) {
+    return in.canonical(ast::adjust_parameter(in, type));
+  });
+  const auto prototype_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+    if (prototype_va_list) {
+      const auto found = typedefs.find(name_at(token));
+      if (found != typedefs.end() && found->second.va_list_alias) return found->second.type;
+    }
+    return lookup_typedef(token);
+  };
   const auto nominal_typedef_site = [&](u32 token) -> std::optional<u32> {
     const auto alias = typedefs.find(name_at(token));
     if (alias == typedefs.end() ||
@@ -1190,9 +1205,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return element;
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
-                                            LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows},
+                                            LookupPrototypeTypedef{prototype_typedef}, ResolveParameterRows{resolve_rows},
                                             LookupPrototypeStruct{prototype_struct}, allow_grouped_callback,
-                                            NominalTypedefSite{nominal_typedef_site});
+                                            NominalTypedefSite{nominal_typedef_site}, prototype_va_list);
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
         if (error->problem == PrototypeProblem::unknown_parameter_struct_tag ||
@@ -1388,6 +1403,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (definition) {
       if (grouped_name) return failure(name_token - 1, unsupported_declarator);
       for (const auto& parameter : prototype->parameters) {
+        if (parameter.written_va_list) {
+          const auto token = parameter.begin;
+          return failure(token, PrototypeError{token, PrototypeProblem::unsupported_va_list_parameter, {}});
+        }
         if (parameter.callback) {
           const auto token = parameter.callback->open;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_callback_parameter_definition, {}});
@@ -1408,7 +1427,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<ast::Loc> nothrow;
     if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
     const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
-                                          storage, definition, nothrow, gnu_purity}, LookupPrototypeEnumInteger{enum_integer});
+                                          storage, definition, nothrow, gnu_purity},
+                                         LookupPrototypeEnumInteger{enum_integer}, va_list_parameter);
     if (!group) {
       const auto& error = group.error();
       const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
@@ -1484,7 +1504,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
                                                              remaining_table_bytes, source_item, warn, declare_extern},
-                                          LookupStructMember{lookup_member}, LookupIntEnumerator{body_enumerator});
+                                          LookupStructMember{lookup_member}, LookupIntEnumerator{body_enumerator},
+                                          va_list_parameter);
       if (!sema) {
         const auto previous = sema.error().prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
         return failure(sema.error().token, sema.error(), previous);
@@ -2309,6 +2330,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_array_bound: return "unsupported C prototype array bound or qualifier";
       case unsupported_parameter_restrict:
         return "C restrict is supported only on the outermost pointer in a direct prototype parameter";
+      case unsupported_va_list_parameter:
+        return "C va_list parameters currently require a bare parameter in a direct nonvariadic declaration";
       case restricted_callback_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_callback_signature: return "unsupported C callback signature";
       case unsupported_callback_parameter_definition:
