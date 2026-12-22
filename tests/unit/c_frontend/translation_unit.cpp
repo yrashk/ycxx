@@ -2685,6 +2685,89 @@ void for_storage_declarations() {
         "the typedef changes both sizeof operands and the body declaration without leaking past the loop");
 }
 
+// #3561. N3096 §§6.2.3, 6.7.2.3, 6.7.6.1 and 6.7.6.3.
+// Adapt 89a871dfd to repeat the same source path after layout edits.
+void tagged_pointer_results(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/c23-unit/tagged-pointer-return.c";
+  constexpr ast::ItemId item{1};
+  const auto owner = ast::seed(file);
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pp::Session session(host, config);
+  ast::Interners in;
+  sema::Types types(in, target);
+  const auto inspect = [&](pp::Session& pp_session, ast::Fp128 tu, bool wide) -> std::optional<ast::QualType> {
+    const auto text = std::format(
+        "typedef int Harbor; struct Harbor;\n"
+        "extern const struct Harbor *read_port(Harbor) __attribute__((__nothrow__));\n"
+        "struct Harbor {{ {} level; }};\n"
+        "#define PORT struct Harbor\n"
+        "extern PORT const *read_port(int level);\n"
+        "typedef const struct Harbor *Result;\n"
+        "Result read_port(int);\n"
+        "struct Wharf {{ int level; }};\n"
+        "struct Wharf const *read_other(void);\n"
+        "volatile struct Harbor *first(void), *second(void);\n",
+        wide ? "long long" : "int");
+    const auto input = pp::preprocess(pp_session, text, file);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto unit = c23::analyze_translation_unit(in, target, mode, tu, item, input.region, &arena);
+    if (!input.diags.empty() || !unit || unit->functions.size() != 6 || !unit->objects.empty() ||
+        unit->records.empty()) return std::nullopt;
+    const auto nominal = unit->records.front().type;
+    const auto body = std::ranges::find_if(unit->records, [&](const auto& record) {
+      return record.type == nominal && !record.members.empty();
+    });
+    if (body == unit->records.end() || body->members.size() != 1) return std::nullopt;
+    const auto placement = types.fixed_scalar_placement(body->members.front().type);
+    if (!placement || placement->size != (wide ? 8u : 4u)) return std::nullopt;
+    const auto& functions = unit->functions;
+    const auto& first = functions[0];
+    const auto& expanded = functions[1];
+    const auto& alias = functions[2];
+    const auto result = [&](const auto& fn) {
+      return in.types.get<ast::TFunction>(in.canonical(fn.declaration.type)).ret;
+    };
+    const auto pointer = ast::pointer_to(in, in.qualified(nominal, ast::Cv::const_));
+    const auto signature = ast::function_type(in, pointer, std::array{ast::builtin(in, ast::Builtin::int_)},
+                                               {.linkage = ast::LangLinkage::c});
+    check(first.declaration.type == signature && expanded.declaration.type == signature &&
+          alias.declaration.type == signature && first.group.identity == expanded.group.identity &&
+          first.group.identity == alias.group.identity && first.gnu_nothrow_tokens.size() == 1 &&
+          first.written_return_type == pointer && in.types.is<ast::STypedef>(alias.written_return_type) &&
+          in.canonical(alias.written_return_type) == pointer && !alias.return_struct_tag &&
+          result(functions[3]) != pointer,
+          "the ordinary int alias does not hide the tag, and the pointer alias preserves its qualified target");
+    if (!first.return_struct_tag || !expanded.return_struct_tag) return std::nullopt;
+    const auto tag = *first.return_struct_tag;
+    const auto macro = *expanded.return_struct_tag;
+    const auto& region = input.region;
+    check(tag.declaration_token == macro.declaration_token &&
+          region.site(tag.declaration_token).offset == text.find("Harbor;\n") &&
+          region.site(tag.use_token).offset == text.find("Harbor *read_port") &&
+          region.spelling(region.tokens[macro.use_token]) == "Harbor" &&
+          region.site(macro.use_token).offset == text.find("PORT const") && region.locs[macro.use_token].expansion != 0,
+          "both result uses name the first tag declaration, retaining physical and expanded source sites");
+    const auto observed = ast::pointer_to(in, in.qualified(nominal, ast::Cv::volatile_));
+    check(result(functions[4]) == observed && result(functions[5]) == observed &&
+          functions[4].return_struct_tag && functions[5].return_struct_tag &&
+          functions[4].return_struct_tag->use_token == functions[5].return_struct_tag->use_token &&
+          functions[5].return_struct_tag->declaration_token == tag.declaration_token,
+          "both pointer declarators share the written volatile tag and its original declaration");
+    return result(first);
+  };
+  const auto initial = inspect(session, owner, false);
+  pp::Session fresh(host, config);
+  const auto changed = inspect(session, owner, true);
+  check(initial && initial == changed && changed == inspect(fresh, owner, true) &&
+        initial == inspect(session, owner, false), "4 to 8 to 4 byte completion edits preserve the result type");
+  const auto other = inspect(session, ast::seed("/c23-unit/other-tag.c"), false);
+  check(initial && other && *other != *initial, "another translation unit receives its own nominal pointee");
+}
+
 // N3096 §§6.7.6.1, 6.7.6.3, 6.5.2.2 and 6.8.6.4. Written
 // aliases survive declaration processing. The call uses the canonical result.
 void pointer_results() {
@@ -8689,6 +8772,9 @@ int main() {
   static_local_arrays();
   file_scope_initializers();
   pointer_results();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+      tagged_pointer_results(*target, mode);
   ast::Interners in;
   const auto& target = ast::x86_64_linux;
   const ast::ItemId item{1};
@@ -10835,6 +10921,43 @@ int main() {
                                       "typedef int (*Method)(int); typedef long (*Method)(int);"}) {
     reject.operator()<c23::TranslationUnitProblem>(text, "Method", text.find("Method"), [](auto error) {
       return error == c23::TranslationUnitProblem::conflicting_typedef_type;
+    });
+  }
+  // #3561. Keep the declaration-only boundary distinct from type conflicts.
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "typedef int NewTag; struct NewTag *lookup(void);", "NewTag", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unknown_return_struct_tag;
+      }, 5);
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "struct A; struct A lookup(void);", "lookup", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_record_return_type;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "struct A; struct A *first(void), second(void);", "second", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_record_return_type;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "struct A; struct A **lookup(void);", "*", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_declarator;
+      }, 6);
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "struct A; struct A *const lookup(void);", "const", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_declarator;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "struct A; struct A *handle;", "handle", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_record_use;
+      });
+  reject.operator()<c23::FunctionDeclarationError, true>(
+      "struct A; struct A *lookup(void) { return nullptr; }", "lookup", {}, [](auto error) {
+        return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
+      });
+  for (const std::string_view text : {
+           "struct A; struct B; struct A *lookup(void); struct B *lookup(void);",
+           "struct A; struct A const *lookup(void); struct A *lookup(void);",
+           "typedef struct A *Result; Result lookup(void); volatile struct A *lookup(void);"}) {
+    reject.operator()<c23::FunctionDeclarationError, true>(text, "lookup", text.find("lookup"), [](auto error) {
+      return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
     });
   }
   reject.operator()<c23::PrototypeError>(

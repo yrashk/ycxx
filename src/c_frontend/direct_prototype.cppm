@@ -18,7 +18,7 @@ struct ParameterArray {
   std::optional<ast::u32> static_token = std::nullopt;
 };
 
-struct ParameterStructTag {
+struct PrototypeStructTagUse {
   ast::u32 use_token;
   ast::u32 declaration_token;
 };
@@ -29,7 +29,7 @@ struct ParameterDeclaration {
   ast::u32 end;
   std::optional<ast::u32> name;
   std::optional<ParameterArray> array = std::nullopt;
-  std::optional<ParameterStructTag> struct_tag = std::nullopt;
+  std::optional<PrototypeStructTagUse> struct_tag = std::nullopt;
   std::vector<ast::u32> restrict_tokens{};
 };
 

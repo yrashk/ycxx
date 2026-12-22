@@ -50,6 +50,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   a matching direct call without requiring the structure layout (#3656).
   Direct pointer parameters can name an earlier structure tag, even
   before its definition. The same tag works through a typedef (#3551).
+  A direct prototype can return a pointer to a previously declared
+  structure. The pointee retains its qualifiers across completion
+  of the structure (#3561).
   Direct prototype parameters preserve outermost `restrict` on the
   written pointer. Function types ignore this qualifier (#3554).
   Pointer typedefs, including callbacks, work as direct fields or as
