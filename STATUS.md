@@ -19,7 +19,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   C and C++ share array parameter adjustment and array rank calculation.
 - C function pointer typedefs use the direct prototype rules for array
   adjustment and parameter scope. A declaration can use such a callback
-  parameter. Indirect calls remain separate (#3590).
+  parameter (#3590) or spell out a grouped function pointer in the
+  prototype (#3665). Indirect calls remain separate.
 - Standalone anonymous C enums admit literal values and implicit successors
   that fit in `int` (#3582). Using the enumerators in expressions is separate.
   Named file-scope enum declarations with a fixed builtin integer base

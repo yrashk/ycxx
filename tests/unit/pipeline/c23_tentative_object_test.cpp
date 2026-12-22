@@ -3580,6 +3580,83 @@ void record_pointer_alias_edits(const ast::Target& target, ast::Compatibility mo
   }
 }
 
+// #3665. N3096 §§6.2.1, 6.2.7, 6.7.6.1 and 6.7.6.3.
+// Adapt fde7c999b to edit only the included declaration, then change
+// the nested signature while keeping the outer pointer geometry fixed.
+void grouped_callback_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto header = "/callbacks/provider.h";
+  const auto install = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/callbacks/request.c", "#include \"provider.h\"\n", "request.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  struct Snapshot {
+    ast::Fp128 entity, type;
+    ycxx::obj::object object;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& text, ast::Cv pointee) -> std::optional<Snapshot> {
+    edit(session, text);
+    const auto& sema = session.get<pl::TuSema>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (sema.has_errors() || sema.unit.entities.size() != 1 || !sema.unit.functions.empty() ||
+        !native.errors.empty() || !native.object || !native.object->symbols.empty() ||
+        std::ranges::any_of(native.object->sections, [](const auto& section) { return !section.relocs.empty(); }))
+      return std::nullopt;
+    const auto& fn = sema.unit.entities.front();
+    auto& in = session.interners();
+    const auto context = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, pointee));
+    const auto result = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto nested = ast::function_type(in, result, std::array{context}, {.linkage = ast::LangLinkage::c});
+    const auto outer = ast::function_type(in, ast::builtin(in, ast::Builtin::int_),
+        std::array{ast::pointer_to(in, nested)}, {.linkage = ast::LangLinkage::c});
+    const auto& declarations = session.get<pl::TuFront>(tu).declared;
+    const auto site = std::ranges::find_if(declarations, [&](const auto& entry) { return entry.first == fn.id; });
+    if (fn.lang != ast::LangLinkage::c || in.canonical(fn.type) != outer || site == declarations.end() ||
+        session.byte_offset(tu, site->second) != text.find("inspect")) return std::nullopt;
+    return Snapshot{in.entities.fp(fn.id), in.types.fp(outer), *native.object};
+  };
+  const std::string initial = "typedef void *(*Choose)(void *);\nint inspect(Choose selected);\n";
+  const std::string qualified = "typedef void *(*const Choose)(void *);\nint inspect(Choose selected);\n";
+  const std::string grouped = "int inspect(void *(*const selected)(void *context));\n";
+  const std::string abstract = "int inspect(void *(*)(void *));\n";
+  const std::string changed = "  int inspect(void *(*selected)(const void *context));\n";
+  pl::Session warm;
+  install(warm);
+  const auto first = inspect(warm, initial, ast::Cv::none);
+  check(first.has_value(), "an ordinary callback typedef names a nested C function type without native references");
+  for (const auto& spelling : {qualified, grouped, abstract, initial + grouped}) {
+    pl::Session cold;
+    install(cold);
+    check(first && inspect(warm, spelling, ast::Cv::none) == first && inspect(cold, spelling, ast::Cv::none) == first,
+          "typedef CV, named and abstract grouped spellings retain identity, current source and cold object");
+  }
+  pl::Session fresh;
+  install(fresh);
+  const auto replacement = inspect(warm, changed, ast::Cv::const_);
+  check(first && replacement && first->type != replacement->type && first->object == replacement->object &&
+        replacement == inspect(fresh, changed, ast::Cv::const_),
+        "a nested pointee CV edit changes the signature even with the same outer C name and empty object");
+  for (auto* session : {&warm, &fresh}) {
+    edit(*session, initial + changed);
+    const auto& bad = session->get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().where.ends_with("provider.h:3:7") &&
+          bad.messages.front().text == "incompatible declarations of C function" &&
+          bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+          bad.messages.front().notes.front().source->file == header &&
+          bad.messages.front().notes.front().source->first.line == 2 &&
+          bad.messages.front().notes.front().source->first.column == 5 && !session->get<pl::Tu>({tu}).object,
+          "conflicting typedef and grouped callback declarations cite both header names and discard old output");
+    check(first && inspect(*session, grouped, ast::Cv::none) == first,
+          "repair restores the grouped callback and its original symbol-free object");
+  }
+}
+
 // #3554, N3096 §§6.7.3/2 and 6.7.6.3/14. Removing the outer
 // qualification must leave both the inner pointer CV and pointee CV intact.
 void prototype_restrict_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -7226,6 +7303,7 @@ int main() {
       named_int_bit_fields(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
+      grouped_callback_edits(*target, mode);
       record_extent_edits(*target, mode, false);
       record_extent_edits(*target, mode, true);
       inline_record_members(*target, mode);

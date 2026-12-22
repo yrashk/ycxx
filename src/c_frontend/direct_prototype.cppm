@@ -23,6 +23,20 @@ struct PrototypeStructTagUse {
   ast::u32 declaration_token;
 };
 
+struct GroupedCallbackDeclarator {
+  ast::u32 open, star, prototype_open;
+};
+
+// Recognize a single grouped star followed by a function suffix. Token
+// indices are relative to the supplied span. Leave (*p)[n] to row parsing.
+struct GroupedFunctionPointer {
+  ast::u32 prototype_open;
+  std::optional<ast::u32> name;
+  std::optional<ast::u32> restricted;
+  ast::Cv qualifiers;
+};
+std::optional<GroupedFunctionPointer> grouped_function_pointer(std::span<const lex::Tok> tokens, ast::u32 pos);
+
 struct ParameterDeclaration {
   ast::QualType object_type;
   ast::u32 begin;
@@ -31,6 +45,8 @@ struct ParameterDeclaration {
   std::optional<ParameterArray> array = std::nullopt;
   std::optional<PrototypeStructTagUse> struct_tag = std::nullopt;
   std::vector<ast::u32> restrict_tokens{};
+  std::optional<GroupedCallbackDeclarator> callback{};
+  std::vector<ParameterDeclaration> callback_parameters{};
 };
 
 struct DirectPrototype {
@@ -48,6 +64,9 @@ enum class PrototypeProblem {
   unsupported_parameter_declarator,
   unsupported_parameter_restrict,
   unsupported_restrict_parameter_definition,
+  restricted_callback_pointer,
+  unsupported_callback_signature,
+  unsupported_callback_parameter_definition,
   invalid_array_element_type,
   unsupported_array_bound,
   invalid_array_bound,
@@ -92,6 +111,7 @@ std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     std::span<const lex::Tok> tokens, ast::u32 first_token,
     std::optional<LookupPrototypeTypedef> lookup_typedef = std::nullopt,
     std::optional<ResolveParameterRows> resolve_rows = std::nullopt,
-    std::optional<LookupPrototypeStruct> lookup_struct = std::nullopt);
+    std::optional<LookupPrototypeStruct> lookup_struct = std::nullopt,
+    bool allow_grouped_callback = false);
 
 }  // namespace ycxx::c23

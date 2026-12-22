@@ -983,7 +983,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
-  const auto parse_prototype = [&](ast::QualType return_type) -> std::expected<DirectPrototype, TranslationUnitError> {
+  const auto parse_prototype = [&](ast::QualType return_type, bool allow_grouped_callback = false)
+      -> std::expected<DirectPrototype, TranslationUnitError> {
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
     // hide outer names. Their adjusted types are available to sizeof.
     std::vector<ast::LocalRec> bound_locals;
@@ -1058,7 +1059,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
                                             LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows},
-                                            LookupPrototypeStruct{prototype_struct});
+                                            LookupPrototypeStruct{prototype_struct}, allow_grouped_callback);
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
         if (error->problem == PrototypeProblem::unknown_parameter_struct_tag ||
@@ -1127,7 +1128,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto alias = typedefs.find(name); alias != typedefs.end())
       return failure(name_token, ordinary_name_conflict, alias->second.at);
 
-    const auto prototype = parse_prototype(return_type);
+    auto prototype = parse_prototype(return_type, true);
     if (!prototype) return std::unexpected(prototype.error());
     const u32 attribute_begin = pos;
     std::vector<u32> nothrow_tokens;
@@ -1210,6 +1211,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
     if (definition) {
       for (const auto& parameter : prototype->parameters) {
+        if (parameter.callback) {
+          const auto token = parameter.callback->open;
+          return failure(token, PrototypeError{token, PrototypeProblem::unsupported_callback_parameter_definition, {}});
+        }
         if (parameter.restrict_tokens.empty()) continue;
         const auto token = parameter.restrict_tokens.front();
         return failure(token, PrototypeError{token, PrototypeProblem::unsupported_restrict_parameter_definition, {}});
@@ -1306,7 +1311,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites,
                                 std::move(nothrow_tokens), std::move(nonnull_tokens),
-                                always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag});
+                                always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag,
+                                std::move(prototype->parameters)});
     return {};
   };
 
@@ -1538,29 +1544,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(pos, unsupported);
       // N3096 §§6.7.6.1, 6.7.6.3. Only a function suffix binds
       // inside this grouped star. Leave (*p) and (*p)[n] to object_name.
-      if (is_typedef && kind(pos) == l_paren && kind(pos + 1) == star) {
-        auto next = pos + 2;
-        BuiltinSpecifiers qualifiers;
-        std::optional<u32> restricted;
-        for (;; ++next) {
-          const auto token = kind(next);
-          if (token == kw_const || token == kw_volatile)
-            qualifiers.add(token, next);
-          else if (restrict_qualifier(token))
-            restricted = restricted.value_or(next);
-          else
-            break;
-        }
-        if (kind(next) == identifier && kind(next + 1) == r_paren && kind(next + 2) == l_paren) {
-          if (restricted) return failure(*restricted, restricted_function_pointer);
-          pos = next + 2;
+      if (is_typedef && kind(pos) == l_paren) {
+        if (const auto group = grouped_function_pointer(tokens, pos); group && group->name) {
+          if (group->restricted) return failure(*group->restricted, restricted_function_pointer);
+          pos = group->prototype_open;
           const auto prototype = parse_prototype(declared);
           if (!prototype) return std::unexpected(prototype.error());
           if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(pos))
-            return failure(next, unsupported);
-          declared = ast::with_cv(ast::pointer_to(in, prototype->function_type), qualifiers.qualifiers());
+            return failure(*group->name, unsupported);
+          declared = ast::pointer_to(in, prototype->function_type, group->qualifiers);
           --pos;  // file_name leaves pos on the last token of the declarator.
-          return next;
+          return *group->name;
         }
       }
       const auto outer = declared;
@@ -1981,6 +1975,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_array_bound: return "unsupported C prototype array bound or qualifier";
       case unsupported_parameter_restrict:
         return "C restrict is supported only on the outermost pointer in a direct prototype parameter";
+      case restricted_callback_pointer: return "restrict cannot qualify a C function pointer";
+      case unsupported_callback_signature: return "unsupported C callback signature";
+      case unsupported_callback_parameter_definition:
+        return "C grouped function pointer parameters are currently supported only in declarations";
       case unsupported_restrict_parameter_definition:
         return "restrict-qualified parameters are not supported in C function definitions";
       case unknown_parameter_struct_tag: return "C struct pointer parameter needs a prior visible tag declaration";

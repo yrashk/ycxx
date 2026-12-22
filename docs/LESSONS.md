@@ -5325,3 +5325,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   bit-fields so the shared layout query retains each field's position in its
   allocation unit. Normalize a plain `int` bit-field using the target and
   compatibility profile before comparing field types (#3664).
+
+- **Give a grouped C callback its own prototype scope.** The nested list still sees earlier
+  outer formals that hide file typedefs. Bind the callback's own name after its whole declarator,
+  and keep names from the nested list out of the outer parameter table. Form the inner C function
+  type before the pointer and retain separate source spans for both lists (#3665).
