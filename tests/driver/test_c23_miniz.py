@@ -24,7 +24,7 @@ finally:
 class MinizEvidence(unittest.TestCase):
     def matrix(self, fault=None):
         # Keep the real stage scheduling, trace parser, comparisons and exit verdict.
-        # Replace the compiler with deterministic files and one-event Build traces.
+        # Replace the compiler with deterministic files and synthetic Build traces.
         codecs = gate.codecs
         world = SimpleNamespace(ycxx='unused', pid=os.getpid)
         if fault == 'daemon':
@@ -56,9 +56,14 @@ class MinizEvidence(unittest.TestCase):
                     reuse = stage in ('repeat', 'provider-reuse')
                     if target and fault == stage:
                         reuse = not reuse
+                    events = [dict(id=1, kind='Build', parent=0, outcome='reused' if reuse else 'executed')]
+                    cutoff = target and fault == stage + '-cutoff'
+                    if cutoff:
+                        events.append(dict(id=2, kind='Tu', parent=1, outcome='cutoff'))
                     gate.trace([
-                        dict(id=1, kind='Build', parent=0, outcome='reused' if reuse else 'executed'),
-                        dict(summary=dict(executed=int(not reuse), reused=int(reuse), events=1)),
+                        *events,
+                        dict(summary=dict(executed=int(not reuse), reused=int(reuse),
+                                          cutoff=int(cutoff), events=len(events))),
                         dict(exit_status=0, diagnostics=''),
                     ], 0, row)
 
@@ -123,6 +128,12 @@ class MinizEvidence(unittest.TestCase):
                 self.matrix(stage)
                 count = 18 if stage == 'provider-reuse' else 6
                 self.assertEqual(self.totals[stage], [count * 2 // 3, count])
+
+    def test_reused_build_with_cutoff_dependency(self):
+        for stage, totals in [('repeat', [4, 6]), ('provider-reuse', [12, 18])]:
+            with self.subTest(stage=stage):
+                self.matrix(stage + '-cutoff')
+                self.assertEqual(self.totals[stage], totals)
 
     def test_changed_files_despite_correct_trace(self):
         for fault, stage in [('replay', 'provider-reuse'), ('disk', 'edit'), ('restore-image', 'restore')]:
