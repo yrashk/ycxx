@@ -5318,3 +5318,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   data section can still have a symbol with `STT_NOTYPE` and a zero extent.
   Check type and size for ordinary BSS, initialized and read-only data, and
   retain undefined and function symbols as controls. (#3548)
+
+- **Keep C bit-field width with the field type in resident record shapes.** A
+  width change can invalidate a repeated tag definition even when all byte
+  offsets and the total size agree. Publish dense widths for a record with
+  bit-fields so the shared layout query retains each field's position in its
+  allocation unit. Normalize a plain `int` bit-field using the target and
+  compatibility profile before comparing field types (#3664).
