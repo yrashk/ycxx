@@ -74,6 +74,11 @@ enum class TranslationUnitProblem {
   unsupported_record_use,
   unsupported_record_return_type,
   unknown_return_struct_tag,
+  conflicting_tag_kind,
+  unsupported_fixed_enum_base,
+  invalid_fixed_enum_base,
+  incompatible_fixed_enum_base,
+  unsupported_fixed_enum_declarator,
   unsupported_enum_target,
   expected_enumerator,
   enumerator_name_conflict,
@@ -222,6 +227,7 @@ struct FileScopeEnum {
   sema::EnumRec record;
   // In the same order as record.enumerators, whose values use the compatible type.
   std::vector<FileScopeEnumeratorSource> sources;
+  std::optional<ast::u32> tag_token = std::nullopt;
 };
 
 struct FileScopeDeclarations {

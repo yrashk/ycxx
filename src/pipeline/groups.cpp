@@ -646,7 +646,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   const auto publish_enums_before = [&](std::uint32_t end) {
     while (enumeration != analyzed->enums.end() && enumeration->enum_token < end) {
       const auto entity = in.types.get<ast::TEnum>(enumeration->type).entity;
-      if (!declare_at(entity, enumeration->enum_token)) return false;
+      if (!declare_at(entity, enumeration->tag_token.value_or(enumeration->enum_token))) return false;
       for (std::size_t index = 0; index < enumeration->sources.size(); ++index) {
         const auto& member = enumeration->record.enumerators[index];
         if (!declare_at(member.entity, enumeration->sources[index].token)) return false;

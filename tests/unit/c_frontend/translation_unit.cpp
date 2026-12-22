@@ -7353,6 +7353,94 @@ void fixed_array_typedefs() {
   }
 }
 
+// N3096 §§6.7.2.2/5–7,15 and 6.7.2.3/1–6 (#3633), adapted from 65c9a2c5b.
+void file_scope_fixed_enums(const ast::Target& target) {
+  HeaderHost host;
+  ast::Interners in;
+  constexpr ast::ItemId item{1};
+  const auto owner = ast::seed("/c23-unit/fixed-enum.c");
+  const auto base = ast::builtin(in, ast::Builtin::unsigned_short);
+  const auto boolean = ast::builtin(in, ast::Builtin::bool_);
+  constexpr std::string_view valid =
+      "#define BASE volatile unsigned short int\n"
+      "typedef int Reading;\n"
+      "enum Reading : const unsigned short;\n"
+      "enum Reading : BASE;\n"
+      "enum Snapshot : unsigned short;\n"
+      "enum Ready : bool;\n";
+  struct RejectedEnum {
+    std::string_view source;
+    ast::u32 at;
+    std::optional<ast::u32> previous;
+    std::string_view diagnostic;
+  };
+  constexpr std::string_view tag_conflict = "a C tag is used with a different tag kind";
+  constexpr std::string_view base_conflict = "incompatible underlying type in a C fixed enum redeclaration";
+  constexpr std::string_view invalid_base = "C fixed enum underlying type must be an integer type other than an enum or _BitInt";
+  constexpr std::string_view unsupported_declarator = "only standalone C fixed enum declarations are supported";
+  constexpr std::array rejected{
+      RejectedEnum{"enum Reading : unsigned short; enum Reading : short;", 7, 1, base_conflict},
+      RejectedEnum{"enum Reading : unsigned short; enum Reading : unsigned int;", 7, 1, base_conflict},
+      RejectedEnum{"struct Reading; enum Reading : unsigned short;", 4, 1, tag_conflict},
+      RejectedEnum{"enum Reading : unsigned short; struct Reading;", 7, 1, tag_conflict},
+      RejectedEnum{"enum Reading : unsigned short; struct Reading { int v; };", 7, 1, tag_conflict},
+      RejectedEnum{"enum Reading : unsigned short; union Reading;", 7, 1, tag_conflict},
+      RejectedEnum{"enum Reading : unsigned short; struct Container { struct Reading *v; };", 10, 1, tag_conflict},
+      RejectedEnum{"struct Container { struct Reading *v; }; enum Reading : unsigned short;", 11, 4, tag_conflict},
+      RejectedEnum{"enum Reading : unsigned short; typedef struct Reading *Alias;", 8, 1, tag_conflict},
+      RejectedEnum{"enum Reading : unsigned short; struct Reading *read(void);", 7, 1, tag_conflict},
+      RejectedEnum{"enum Reading : unsigned short; int read(struct Reading *v);", 10, 1, tag_conflict},
+      RejectedEnum{"typedef int Base; enum Reading : Base;", 7, {}, "unsupported C fixed enum underlying type specifier"},
+      RejectedEnum{"enum Reading : double;", 3, {}, invalid_base},
+      RejectedEnum{"enum Reading : unsigned _BitInt(10);", 4, {}, invalid_base},
+      RejectedEnum{"enum Base : unsigned short; enum Reading : enum Base;", 9, {}, invalid_base},
+      RejectedEnum{"enum Reading : unsigned short value;", 5, {}, unsupported_declarator},
+      RejectedEnum{"enum Reading : unsigned short { Ready = 1 };", 5, {}, unsupported_declarator},
+  };
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, owner, item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, valid, "/c23-unit/fixed-enum.c");
+    const auto result = analyze(input.region);
+    check(input.diags.empty() && result && result->enums.size() == 3 && result->objects.empty() &&
+          result->functions.empty() && result->records.empty(), "publish one opaque enum and its two distinct peers");
+    if (result && result->enums.size() == 3) {
+      const auto& reading = result->enums[0];
+      const auto& snapshot = result->enums[1];
+      const auto& ready = result->enums[2];
+      check(in.types.is<ast::TEnum>(reading.type) && in.types.is<ast::TEnum>(snapshot.type) &&
+            !in.same_type(reading.type, base) && !in.same_type(reading.type, snapshot.type) &&
+            reading.record.underlying == base && snapshot.record.underlying == base && ready.record.underlying == boolean &&
+            reading.enum_token == 4 && reading.tag_token == 5 && reading.record.fixed && !reading.record.defined &&
+            !reading.record.scoped && reading.record.enumerators.empty() && reading.sources.empty(),
+            "retain distinct fixed types, unqualified compatible bases and the first named declaration without enumerators");
+    }
+    const auto widths = pp::preprocess(session,
+        "int Flag; enum Flag : unsigned char volatile; enum Flag : const unsigned char; enum Wide : long long;",
+        "/c23-unit/fixed-widths.c");
+    const auto resolved = analyze(widths.region);
+    check(widths.diags.empty() && resolved && resolved->objects.size() == 1 && resolved->enums.size() == 2 &&
+          resolved->enums[0].record.underlying == ast::builtin(in, ast::Builtin::unsigned_char) &&
+          resolved->enums[1].record.underlying == ast::builtin(in, ast::Builtin::long_long),
+          "an ordinary object shares a tag spelling and both CV positions normalize to the byte base");
+    for (const auto& specimen : rejected) {
+      const auto processed = pp::preprocess(session, specimen.source, "/c23-unit/fixed-enum-invalid.c");
+      const auto failure = analyze(processed.region);
+      const auto previous = specimen.previous.transform([&](ast::u32 token) { return ast::Loc{item, token}; });
+      check(processed.diags.empty() && !failure && failure.error().at == ast::Loc{item, specimen.at} &&
+            failure.error().previous == previous && c23::describe(failure.error().failure) == specimen.diagnostic,
+            std::format("fixed enum failure has the correct source and previous tag: {}", specimen.source));
+    }
+  }
+}
+
 // N3096 §§6.2.1/7, 6.7.2.2/9–14 and 6.7.2.3/9 (#3582). Adapt
 // 811efcdbd to the declaration-only subset without requiring tag support.
 void anonymous_enum_definitions() {
@@ -9011,6 +9099,9 @@ int main() {
   record_array_bounds();
   fixed_array_typedefs();
   fixed_parameter_array_limits();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin,
+                            &ast::wasm32_unknown, &ast::wasm64_unknown, &ast::wasm32_wasip1, &ast::wasm64_wasip1})
+    file_scope_fixed_enums(*target);
   anonymous_enum_definitions();
   fixed_matrix_parameters();
   file_scope_string_arrays();
