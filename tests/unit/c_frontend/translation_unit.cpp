@@ -6819,7 +6819,6 @@ void record_definitions() {
          "struct Item copy", incomplete_record_member, true, "Item *value");
   reject("struct Box { struct Item *slots[2]; }; struct Box { struct Other *slots[2]; };",
          "Box", incompatible_struct_definition, true);
-  reject("struct Item { int x; }; struct Box { struct Item value[2]; };", "[", unsupported_member_declarator);
   reject("struct A { int x; }; struct B { int x; }; struct Box { struct A x; }; struct Box { struct B x; };",
          "Box", incompatible_struct_definition, true);
   // #3648, N3096 §§6.2.3/1, 6.7.2.1/2–3,15–19 and 6.7.2.3/9.
@@ -6871,7 +6870,55 @@ void record_definitions() {
   reject("typedef struct Tag Item; typedef Item Copy; struct Box { Copy value; }; struct Tag { int n; };",
          "Copy value", incomplete_record_member, true, "Copy;");
   reject("typedef struct { int n; } Item; struct Box { Item *value; };", "*value", unsupported_member_declarator);
-  reject("typedef struct { int n; } Item; struct Box { Item values[2]; };", "[", unsupported_member_declarator);
+  // #3868 and #4420. N3096 §§6.2.5, 6.6, 6.7.2.1, 6.7.2.3 and
+  // 6.7.6.2. Retain the first spelling of equivalent tag and alias fields.
+  {
+    constexpr std::string_view declaration = "typedef struct Item { int key; char pad; } Item; ";
+    constexpr std::string_view direct = "struct Box { const struct Item values[3]; int tail; }; ";
+    constexpr std::string_view alias = "struct Box { Item const values[1 + 2]; int tail; }; ";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto inspect = [&](bool named) -> std::optional<ast::EntityId> {
+      const auto text = std::format("{}{}{}", declaration, named ? direct : alias, named ? alias : direct);
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                      item, input.region, &arena);
+      if (!input.diags.empty() || !unit || unit->records.size() != 2 || unit->records.back().members.size() != 2)
+        return std::nullopt;
+      const auto& fields = unit->records.back().members;
+      if (!in.types.is<ast::TArray>(fields[0].type)) return std::nullopt;
+      const auto element = in.types.get<ast::TArray>(fields[0].type).elem;
+      const auto qualified = in.qualified(unit->records.front().type, ast::Cv::const_);
+      const auto count = ast::int_value(in, target, target.size_type, 3);
+      if (in.types.is<ast::STypedef>(element) == named || in.canonical(element) != qualified ||
+          in.canonical(fields[0].type) != ast::array_of(in, target, qualified, count) ||
+          input.region.site(fields[0].name_token).offset != text.find("values") ||
+          input.region.site(fields[1].name_token).offset != text.find("tail")) return std::nullopt;
+      return fields[0].entity;
+    };
+    const auto from_tag = inspect(true);
+    check(from_tag && from_tag == inspect(false), "tag and alias spellings publish one canonical array member");
+  }
+  reject("struct Item; struct Box { struct Item values[2]; };",
+         "struct Item values", incomplete_record_member, true, "Item;");
+  reject("typedef struct Tag Element; struct Box { const Element values[2]; };",
+         "Element values", incomplete_record_member, true, "Element;");
+  reject("typedef struct { int n; } Item; struct Box { Item values[3 - 3]; };", "3 -", invalid_object_array_bound);
+  reject("struct Item { int x; }; struct Box { struct Item values[-1]; };", "-", invalid_object_array_bound);
+  reject("int count; typedef struct { int x; } Item; struct Box { Item values[count]; };",
+         "count]", unsupported_member_array_bound);
+  reject("typedef struct { int n; char c; } Item; struct Box { Item values[1ULL << 60]; };",
+         "1ULL", object_array_bound_too_large);
+  reject("struct Item { int x; }; struct Box { int n; struct Item values[]; };", "[", unsupported_flexible_member);
+  reject("typedef struct { int n; } Item; struct Box { Item values[2][3]; };", "[3]", unsupported_member_array_rank);
+  reject("typedef union { int n; } Item; struct Box { Item values[2]; };", "[", unsupported_member_declarator);
+  reject("typedef struct { int n; } Item; typedef union { Item values[2]; } Box;",
+         "Item values", unsupported_record_member);
+  reject("typedef struct { int n; } A; typedef struct { int n; } B; "
+         "struct Box { A items[2]; }; struct Box { B items[2]; };", "Box", incompatible_struct_definition, true);
+  reject("typedef struct Item { int n; } Alias; struct Box { Alias items[2]; }; "
+         "struct Box { const struct Item items[2]; };", "Box", incompatible_struct_definition, true);
   reject("typedef struct { int n; } Item; typedef union { Item value; } Box;", "Item value", unsupported_record_member);
   reject("typedef struct Item { int n; } Alias; struct Box { const Alias member; }; "
          "struct Box { struct Item member; };", "Box", incompatible_struct_definition, true);
