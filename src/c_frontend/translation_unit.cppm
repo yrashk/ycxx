@@ -72,6 +72,8 @@ enum class TranslationUnitProblem {
   duplicate_member,
   unsupported_record_layout,
   unsupported_record_use,
+  unsupported_record_return_type,
+  unknown_return_struct_tag,
   unsupported_enum_target,
   expected_enumerator,
   enumerator_name_conflict,
@@ -144,6 +146,7 @@ struct FileScopeFunction {
   std::vector<ast::u32> gnu_nothrow_tokens{};
   std::vector<ast::u32> gnu_nonnull_tokens{};
   std::optional<ast::u32> gnu_always_inline_token{};
+  std::optional<PrototypeStructTagUse> return_struct_tag{};
   std::span<const ast::u32> inline_tokens() const {
     if (!inline_sites) return {};
     return *inline_sites;

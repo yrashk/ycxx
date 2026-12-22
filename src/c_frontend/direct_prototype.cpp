@@ -160,7 +160,7 @@ private:
     if (restrict_qualifier(kind())) return failure(PrototypeProblem::unsupported_parameter_restrict, token());
     auto base = specifiers.resolve(in_);
     if (!base) return Result(std::unexpect, base.error());
-    std::optional<ParameterStructTag> struct_tag;
+    std::optional<PrototypeStructTagUse> struct_tag;
     // N3096 §§6.2.1/4, 6.2.3/1, 6.7.2.3/12–13. Ordinary names do
     // not hide tags. A first use here would introduce a prototype-scope
     // tag, so only look up tags already visible at this declaration.
@@ -182,7 +182,7 @@ private:
       if (kind() != Tk::star)
         return failure(PrototypeProblem::unsupported_parameter_declarator, token(), tag->declaration_token);
       *base = in_.qualified(tag->type, specifiers.qualifiers());
-      struct_tag = ParameterStructTag{use, tag->declaration_token};
+      struct_tag = PrototypeStructTagUse{use, tag->declaration_token};
     }
     if (!*base) {
       const auto problem = kind() == Tk::eof || kind() == Tk::comma || kind() == Tk::r_paren

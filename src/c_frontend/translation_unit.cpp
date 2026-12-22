@@ -865,6 +865,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
     return ast::is_function(in, type) || types.is_class(type);
   };
+  const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
+    const auto tag = file_tags.find(name_at(token));
+    if (tag == file_tags.end()) return std::nullopt;
+    return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
+  };
   const auto parse_prototype = [&](ast::QualType return_type) -> std::expected<DirectPrototype, TranslationUnitError> {
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
     // hide outer names. Their adjusted types are available to sizeof.
@@ -938,11 +943,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       return element;
     };
-    const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
-      const auto tag = file_tags.find(name_at(token));
-      if (tag == file_tags.end()) return std::nullopt;
-      return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
-    };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
                                             LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows},
                                             LookupPrototypeStruct{prototype_struct});
@@ -992,7 +992,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // own parameter scope. Only a sole declarator may introduce a body.
   const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
                                     const std::shared_ptr<const std::vector<u32>>& inline_sites,
-                                    const std::optional<AlwaysInlinePrefix>& always_inline)
+                                    const std::optional<AlwaysInlinePrefix>& always_inline,
+                                    const std::optional<PrototypeStructTagUse>& return_struct_tag)
       -> std::expected<void, TranslationUnitError> {
     const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
     if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
@@ -1184,7 +1185,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites,
                                 std::move(nothrow_tokens), std::move(nonnull_tokens),
-                                always_inline.transform([](const auto& prefix) { return prefix.token; })});
+                                always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag});
     return {};
   };
 
@@ -1314,7 +1315,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
         ++pos;
         if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
-      } else if (is_typedef && token == kw_struct && kind(pos + 1) == identifier) {
+      } else if (token == kw_struct && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_constexpr ||
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
@@ -1329,32 +1330,41 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
     auto type = specifiers.resolve(in);
     if (!type) return failure(type.error().token, type.error());
-    // N3096 §§6.2.1, 6.7.2.3, 6.7.6.1, 6.7.8. Neither an alias
-    // nor a pointer needs a complete structure. Publish the tag first
-    // and let the ordinary typedef binder retain the same nominal type.
-    const bool tag_specifier = is_typedef && kind(pos) == kw_struct;
+    // N3096 §§6.2.1, 6.2.3, 6.7.2.3, 6.7.6.1, 6.7.8. A typedef
+    // can introduce a tag. Prototype results use the same visible tag
+    // lookup as parameters, independent of ordinary names and layout.
+    const bool tag_specifier = kind(pos) == kw_struct;
+    std::optional<PrototypeStructTagUse> return_struct_tag;
     if (tag_specifier) {
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto keyword = pos++;
       const auto token = pos++;
-      const auto& tag = bind_tag(token);
-      const auto base = types.class_type(tag.entity);
-      if (tag.first == token)
-        result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0});
       while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
         specifiers.add(kind(pos), pos);
         ++pos;
       }
-      const bool bare = kind(pos) == identifier && specifiers.qualifiers() == ast::Cv::none;
-      if (!bare && kind(pos) != star) return failure(pos, unsupported_typedef_declarator);
-      *type = in.qualified(base, specifiers.qualifiers());
+      if (is_typedef) {
+        const bool bare = kind(pos) == identifier && specifiers.qualifiers() == ast::Cv::none;
+        if (!bare && kind(pos) != star) return failure(pos, unsupported_typedef_declarator);
+        const auto& tag = bind_tag(token);
+        const auto base = types.class_type(tag.entity);
+        if (tag.first == token)
+          result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0});
+        *type = in.qualified(base, specifiers.qualifiers());
+      } else {
+        if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
+        const auto tag = prototype_struct(token);
+        if (!tag) return failure(token, unknown_return_struct_tag);
+        *type = in.qualified(tag->type, specifiers.qualifiers());
+        return_struct_tag = PrototypeStructTagUse{token, tag->declaration_token};
+      }
     }
     if (!*type) return failure(pos, missing_type_specifier);
     // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies the
     // element qualifiers and bound. Further derivations are separate.
     const bool array_alias = ast::is_array(in, **type);
     const bool record_alias = in.types.is<ast::TClass>(in.canonical(**type));
-    if (record_alias && !is_typedef) return failure(begin, unsupported_record_use);
+    if (record_alias && !is_typedef && !return_struct_tag) return failure(begin, unsupported_record_use);
     if (is_typedef && !inline_tokens.empty()) return failure(inline_tokens.front(), inline_requires_function);
     // N3096 §§6.7.6.1–2, 6.7.8. An object and its typedef use the
     // same declarator. Bind grouped stars around the checked row before
@@ -1464,9 +1474,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       auto object_type = array_alias ? in.canonical(**type) : **type;
       const auto declarator = pos;
       const auto base_type = object_type;
+      // The shared declarator parser binds each star independently.
+      // Require exactly one unqualified layer for every tagged result.
+      if (return_struct_tag) {
+        if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
+        if (kind(pos + 1) != identifier) return failure(pos + 1, unsupported_declarator);
+      }
       const auto site = file_name(object_type, declarator == first ? expected_function_name : expected_object_declarator);
       if (!site) return std::unexpected(site.error());
       const bool is_function = kind(pos + 1) == l_paren;
+      if (return_struct_tag && !is_function) return failure(*site, unsupported_record_use);
       if (always_inline && !is_function)
         return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
@@ -1482,7 +1499,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (is_function) {
         if (array_alias) return failure(pos, unsupported_declarator);
         const auto function = analyze_function(object_type, storage, declarator == first ? begin : declarator,
-                                               declarator == first, inline_sites, always_inline);
+                                               declarator == first, inline_sites, always_inline, return_struct_tag);
         if (!function) return std::unexpected(function.error());
         if (kind(pos - 1) == comma) continue;
         break;
@@ -1696,6 +1713,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_enum_declarator: return "C anonymous enum declarations with a declarator are unsupported";
       case incompatible_struct_definition: return "incompatible definition of C structure tag";
       case unsupported_record_use: return "unsupported use of a C record type";
+      case unsupported_record_return_type: return "unsupported C record return type";
+      case unknown_return_struct_tag: return "C prototype return pointer requires a previously visible struct tag";
       case expected_typedef_name: return "expected a C typedef name";
       case restricted_function_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
