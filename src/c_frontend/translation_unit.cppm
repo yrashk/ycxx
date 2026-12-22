@@ -191,6 +191,7 @@ struct FileScopeRecord {
   std::vector<RecordMember> members;
   std::optional<ast::u32> declaration_token;
   ast::u32 alias_token;  // Used only for a fresh alias.
+  bool union_ = false;  // Layout discriminator for definitions with members.
 };
 
 struct FileScopeEnumeratorSource {

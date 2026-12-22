@@ -641,8 +641,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<CompleteTag> definition;
   };
   std::unordered_map<ast::NameId, FileTag> file_tags;
-  const auto record_entity = [&](ast::NameId name, bool tagged) {
-    const auto domain = tagged ? ast::seed("ycxx.c23.struct_tag") : ast::seed("ycxx.c23.unnamed_struct");
+  const auto record_entity = [&](ast::NameId name, bool tagged, bool is_union = false) {
+    // A layout edit preserves a record's nominal identity. Changing
+    // a tagless definition from struct to union changes that identity.
+    const auto domain = tagged ? ast::seed("ycxx.c23.struct_tag")
+                               : ast::seed(is_union ? "ycxx.c23.unnamed_union" : "ycxx.c23.unnamed_struct");
     const auto key = ast::mix(ast::mix(domain, owner), in.names.fp(name));
     return register_entity({.kind = sema::EntityKind::class_, .name = tagged ? name : in.names.intern(""),
         .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = key});
@@ -680,9 +683,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (array) result.array_aliases.push_back({name, alias, entity, token});
     return entity;
   };
-  const auto record_definition = [&](u32& pos) -> std::expected<void, TranslationUnitError> {
-    const bool has_alias = kind(pos) == kw_typedef;
-    const auto keyword = has_alias ? pos + 1 : pos;
+  const auto record_definition = [&](u32& pos, u32 keyword) -> std::expected<void, TranslationUnitError> {
+    const bool has_alias = keyword != pos;
+    const bool is_union = kind(keyword) == kw_union;
     const bool tagged = kind(keyword + 1) == identifier;
     auto* binding = tagged ? &bind_tag(keyword + 1) : nullptr;
     pos = keyword + (tagged ? 3 : 2);
@@ -728,6 +731,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (prior == file_tags.end()) return failure(keyword_at, incomplete_record_member);
           if (!prior->second.definition)
             return failure(keyword_at, incomplete_record_member, ast::Loc{source_item, prior->second.first});
+          // Union layout currently covers scalar and fixed-array fields.
+          if (is_union) return failure(keyword_at, unsupported_record_member);
           const auto& complete = *prior->second.definition;
           member_type = in.qualified(result.records[complete.index].type, specs.qualifiers());
           // A fresh layout query can recurse through every by-value edge,
@@ -783,7 +788,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto name_token = tagged ? keyword + 1 : alias_token;
     if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
     ++pos;
-    const auto entity = tagged ? binding->entity : record_entity(name_at(name_token), false);
+    const auto entity = tagged ? binding->entity : record_entity(name_at(name_token), false, is_union);
     const auto type = types.class_type(entity);
     const bool repeated = tagged && binding->definition.has_value();
     if (repeated) {
@@ -808,7 +813,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         result.records.push_back({type, alias, keyword, name_token, {}, std::nullopt, alias_token});
       return {};
     }
-    auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(entity), nullptr, 0,
+    // N3096 §6.7.2.1/16–19, N3220 §6.7.3.2. Natural union layout
+    // overlaps the fields and pads the largest to the record alignment.
+    auto layout = ast::record_layout({}, placements, is_union, true, std::to_underlying(entity), nullptr, 0,
                                      ast::max_record_bytes(target, compatibility));
     if (layout.overflow) return failure(keyword, unsupported_record_layout);
     if (tagged) binding->definition = CompleteTag{result.records.size(), std::move(layout.placed), depth};
@@ -820,7 +827,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<u32> declaration;
     if (!tagged) declaration = keyword;
     else if (binding->first == name_token) declaration = name_token;
-    result.records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token});
+    result.records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
@@ -1103,11 +1110,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       pos += 3;
       continue;
     }
-    const bool typedef_struct = kind(pos) == kw_typedef && kind(pos + 1) == kw_struct;
-    if ((typedef_struct && (kind(pos + 2) == l_brace ||
-                            (kind(pos + 2) == identifier && kind(pos + 3) == l_brace))) ||
-        (kind(pos) == kw_struct && kind(pos + 1) == identifier && kind(pos + 2) == l_brace)) {
-      if (const auto record = record_definition(pos); !record) return std::unexpected(record.error());
+    const auto record_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;
+    const auto key = kind(record_keyword);
+    const bool tagless = record_keyword != pos && (key == kw_struct || key == kw_union) &&
+                         kind(record_keyword + 1) == l_brace;
+    if (tagless || (key == kw_struct && kind(record_keyword + 1) == identifier && kind(record_keyword + 2) == l_brace)) {
+      if (const auto record = record_definition(pos, record_keyword); !record) return std::unexpected(record.error());
       continue;
     }
     if (kind(pos) == kw_enum && kind(pos + 1) == l_brace) {
@@ -1562,16 +1570,16 @@ std::string describe(const TranslationUnitFailure& failure) {
       case repeated_storage_class: return "repeated C storage-class specifier";
       case unsupported_declaration_specifier: return "unsupported C declaration specifier";
       case unsupported_declarator: return "unsupported C declarator";
-      case unsupported_record_member: return "expected a supported C struct member type";
-      case incomplete_record_member: return "C structure member has incomplete type";
+      case unsupported_record_member: return "expected a supported C record member type";
+      case incomplete_record_member: return "C record member has incomplete type";
       case record_nesting_too_deep: return "C structure nesting by value exceeds 64 levels";
       case unsupported_member_array_bound: return "C array member bound currently requires one integer literal";
       case unsupported_flexible_member: return "flexible C array members are not yet supported";
       case unsupported_member_array_rank: return "multidimensional C array members are not yet supported";
       case expected_member_array_close: return "expected ']' after C array member bound";
-      case unsupported_member_declarator: return "expected one named C struct member followed by ';'";
-      case duplicate_member: return "duplicate C struct member name";
-      case unsupported_record_layout: return "unsupported C struct layout";
+      case unsupported_member_declarator: return "expected one named C record member followed by ';'";
+      case duplicate_member: return "duplicate C record member name";
+      case unsupported_record_layout: return "unsupported C record layout";
       case unsupported_enum_target: return "the C anonymous enum layout is unsupported for this target";
       case expected_enumerator: return "expected a C enumerator name";
       case enumerator_name_conflict: return "a C enumerator and another ordinary declaration use the same name";
@@ -1579,7 +1587,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case enumerator_out_of_range: return "this C anonymous enum currently requires values representable by int";
       case unsupported_enum_declarator: return "C anonymous enum declarations with a declarator are unsupported";
       case incompatible_struct_definition: return "incompatible definition of C structure tag";
-      case unsupported_record_use: return "unsupported use of a C structure type";
+      case unsupported_record_use: return "unsupported use of a C record type";
       case expected_typedef_name: return "expected a C typedef name";
       case restricted_function_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";

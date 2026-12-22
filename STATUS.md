@@ -24,6 +24,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   that fit in `int` (#3582). Using the enumerators in expressions is separate.
 - A file-scope C typedef for an unnamed structure can include fixed arrays
   of builtin scalars with a single positive integer literal bound (#3507).
+  Tagless union typedefs share the native layout rules and place each
+  ordinary member at offset zero (#3639).
   Standalone named structure definitions use the same layout and accept
   matching complete definitions in the same file scope (#3521).
   A field can also be a pointer to a builtin type, including `void`, with

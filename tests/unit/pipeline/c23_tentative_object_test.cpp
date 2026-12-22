@@ -2306,7 +2306,7 @@ void forward_struct_tags(const ast::Target& target) {
     const auto& bad = session->get<pl::TuFront>(tu);
     check(bad.has_errors() && bad.messages.size() == 1 && bad.shapes.classes.empty() &&
           bad.messages.front().where.ends_with("forward.c:2:16") &&
-          bad.messages.front().text == "C structure member has incomplete type" &&
+          bad.messages.front().text == "C record member has incomplete type" &&
           bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
           bad.messages.front().notes.front().source->first.line == 1 &&
           bad.messages.front().notes.front().source->first.column == 8 &&
@@ -2743,6 +2743,69 @@ void opaque_record_typedef(const ast::Target& target) {
   }
   check(first && inspect(warm, opaque, "State", "State", false) == first && warm.get<pl::Tu>({tu}).object == object,
         "removing completion restores the opaque aliases and original declaration-only object");
+}
+
+// #3639, N3096 §6.7.2.1. Adapt 352649bb8 to query the published
+// field entities and real native layout across same-path edits.
+void tagless_union_layout(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const std::string original = "typedef union { unsigned char bytes[9]; unsigned long long word; } Overlay;\n";
+  const std::string larger = "typedef union { unsigned char bytes[17]; unsigned long long word; } Overlay;\n";
+  const std::string structure = "typedef struct { unsigned char bytes[9]; unsigned long long word; } Overlay;\n";
+  const auto install = [&](pl::Session& session, const std::string& text) {
+    pp::Config config;
+    config.target = &target;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.compatibility = mode;
+    session.set_source(tu, "overlay.c", text, "overlay.o", {}, config);
+  };
+  using Ids = std::array<ast::Fp128, 4>;
+  const auto inspect = [&](pl::Session& session, const std::string& text, bool overlap,
+                           const Probe::Value& layout) -> std::optional<Ids> {
+    install(session, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (front.has_errors() || front.shapes.classes.size() != 1 || front.declared.size() != 4 ||
+        !native.errors.empty() || !native.object || !native.object->symbols.empty() ||
+        session.get<Probe>(tu) != layout) return std::nullopt;
+    const auto& shape = front.shapes.classes.front();
+    if (shape.union_ != overlap || shape.entity != front.declared.front().first ||
+        session.get<pl::UnitShapes>(tu).classes.front().union_ != overlap) return std::nullopt;
+    const std::array offsets{text.find(overlap ? "union" : "struct"), text.find("bytes"),
+                             text.find("word"), text.find("Overlay")};
+    Ids ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      if (session.byte_offset(tu, front.declared[i].second) != offsets[i]) return std::nullopt;
+      ids[i] = session.interners().entities.fp(front.declared[i].first);
+    }
+    return ids;
+  };
+  pl::Session warm;
+  const Probe::Value initial{16, 8, 0, 0}, widened{24, 8, 0, 0}, sequential{24, 8, 0, 16};
+  const auto first = inspect(warm, original, true, initial);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(first.has_value(), "publish an overlapping union with source anchors and no native symbols");
+  const auto changed = inspect(warm, larger, true, widened);
+  pl::Session cold;
+  check(first && changed && (*first)[0] == (*changed)[0] && (*first)[1] != (*changed)[1] &&
+        (*first)[2] == (*changed)[2] && (*first)[3] == (*changed)[3] && changed == inspect(cold, larger, true, widened),
+        "the larger array changes only its member identity and agrees with cold layout");
+  const auto replaced = inspect(warm, structure, false, sequential);
+  pl::Session separate;
+  check(first && replaced && (*first)[0] != (*replaced)[0] && (*first)[3] != (*replaced)[3] &&
+        replaced == inspect(separate, structure, false, sequential),
+        "switching to struct changes the nominal identity and offsets even at equal size and alignment");
+  const std::string duplicate = "typedef union { int code; long code; } Overlay;\n";
+  install(warm, duplicate);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().text == "duplicate C record member name" &&
+        bad.messages.front().offset == duplicate.rfind("code") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes.front().source &&
+        bad.messages.front().notes.front().source->first.column == duplicate.find("code") + 1 &&
+        !warm.get<pl::Tu>({tu}).object, "the duplicate member cites both spellings and removes stale output");
+  check(first && inspect(warm, original, true, initial) == first && warm.get<pl::Tu>({tu}).object == object,
+        "repair restores the union's original identity, layout, anchors and object");
 }
 
 // #3635, N3096 §§6.7.6.1 and 6.7.8. Two independent consumers
@@ -6193,6 +6256,7 @@ int main() {
       first_block_extern(*target, mode);
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
+      tagless_union_layout(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
       direct_tag_parameter_edits(*target, mode);
