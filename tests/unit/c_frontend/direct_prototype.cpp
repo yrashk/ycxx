@@ -87,6 +87,31 @@ int main() {
         void_pointer->parameters[0].object_type == pointer_to(in, builtin(in, Builtin::void_)),
         "pointer to void is an ordinary parameter");
 
+  // #3554, N3096 §§6.7.3, 6.7.6.3. Adapt the qualifier controls from d53ed53ad.
+  const auto restricted = parse({{Tk::l_paren}, {Tk::kw_void}, {Tk::star}, {Tk::kw_restrict}, {Tk::kw_const},
+      {Tk::kw___restrict__}, {Tk::identifier, 0, 3}, {Tk::r_paren}});
+  check(restricted && void_pointer && restricted->parameters.size() == 1 &&
+        restricted->parameters.front().restrict_tokens == std::vector<u32>{13, 15} &&
+        restricted->parameters.front().name == 16 &&
+        restricted->parameters.front().object_type == with_cv(void_pointer->parameters.front().object_type, Cv::const_) &&
+        restricted->function_type == void_pointer->function_type,
+        "preserve the standard and GNU qualifier tokens on a void pointer without narrowing C function compatibility");
+  const Tok tagged_tokens[] = {{Tk::l_paren}, {Tk::kw_const}, {Tk::kw_struct}, {Tk::identifier, 0, 1},
+      {Tk::star}, {Tk::kw___restrict}, {Tk::kw_volatile}, {Tk::kw_restrict}, {Tk::identifier, 0, 2}, {Tk::r_paren}};
+  const auto tagged = parse_direct_prototype(in, int_type, Compatibility::spec, tagged_tokens, 10,
+                                             std::nullopt, std::nullopt, ycxx::c23::LookupPrototypeStruct{lookup_struct});
+  check(tagged && tagged->parameters.size() == 1, "parse restricted qualified tag pointer");
+  if (tagged && tagged->parameters.size() == 1) {
+    const auto& param = tagged->parameters.front();
+    const auto params = in.seqs.elements(function(tagged->function_type).params);
+    const auto pointer = pointer_to(in, with_cv(record, Cv::const_));
+    check(param.begin == 11 && param.end == 19 && param.name == 18 && param.struct_tag &&
+          param.struct_tag->use_token == 13 && param.struct_tag->declaration_token == 7 &&
+          param.restrict_tokens == std::vector<u32>{15, 17} && param.object_type == with_cv(pointer, Cv::volatile_) &&
+          params.size() == 1 && params[0] == pointer,
+          "tag and restrict tokens coexist with the full range and distinct written and adjusted qualifiers");
+  }
+
   // The same pointer type can be written explicitly or obtained by
   // adjustment. Only the latter has an outer parameter array.
   {
@@ -152,6 +177,22 @@ int main() {
       const auto params = in.seqs.elements(function(parsed->function_type).params);
       check(params.size() == 2 && params[0] == pointer && params[1] == pointer,
             "both forms have the same canonical parameter type");
+    }
+    // #3554. The grouped pointer is outermost after row construction.
+    for (bool unnamed : {false, true}) {
+      auto qualified = std::to_array(tokens);
+      qualified[4] = Tok{Tk::kw_restrict};
+      if (unnamed) qualified[5] = Tok{Tk::kw___restrict__};
+      calls = 0;
+      const auto result = parse_direct_prototype(in, int_type, Compatibility::spec, qualified, 10, {},
+                                                 ResolveParameterRows{resolve});
+      const auto sites = unnamed ? std::vector<u32>{14, 15} : std::vector<u32>{14};
+      check(result && parsed && result->function_type == parsed->function_type && result->parameters.size() == 2 &&
+            result->parameters[0].restrict_tokens == sites && result->parameters[1].restrict_tokens.empty() &&
+            result->parameters[0].begin == 11 && result->parameters[0].end == 20 &&
+            (unnamed ? !result->parameters[0].name : result->parameters[0].name == 15) &&
+            result->parameters[0].object_type == pointer && calls == 2,
+            "a grouped row pointer keeps its own qualifier tokens and adjusts like an array parameter");
     }
   }
 
@@ -328,6 +369,10 @@ int main() {
   };
   expect_failure({{Tk::l_paren}, {Tk::identifier, 0, 1}, {Tk::r_paren}},
                  PrototypeProblem::unsupported_parameter_type, 11);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::kw_restrict}, {Tk::identifier, 0, 1}, {Tk::r_paren}},
+                 PrototypeProblem::unsupported_parameter_restrict, 12);
+  expect_failure({{Tk::l_paren}, {Tk::kw_int}, {Tk::star}, {Tk::kw_restrict}, {Tk::star}, {Tk::r_paren}},
+                 PrototypeProblem::unsupported_parameter_restrict, 13);
   expect_failure({{Tk::l_paren}, {Tk::kw_void}, {Tk::identifier, 0, 1}, {Tk::r_paren}},
                  PrototypeProblem::invalid_void_parameter, 12);
   expect_failure({{Tk::l_paren}, {Tk::kw_const}, {Tk::kw_void}, {Tk::r_paren}},

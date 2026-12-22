@@ -990,6 +990,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++pos;
     }
     const bool definition = kind(pos) == l_brace;
+    if (definition) {
+      for (const auto& parameter : prototype->parameters) {
+        if (parameter.restrict_tokens.empty()) continue;
+        const auto token = parameter.restrict_tokens.front();
+        return failure(token, PrototypeError{token, PrototypeProblem::unsupported_restrict_parameter_definition, {}});
+      }
+    }
     if (pos != attribute_begin) {
       const auto prior = functions.lookup(name);
       if (definition || (!nothrow_tokens.empty() && prior && prior->definition))
@@ -1256,7 +1263,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto token = kind(next);
           if (token == kw_const || token == kw_volatile)
             qualifiers.add(token, next);
-          else if (token == kw_restrict || token == kw___restrict || token == kw___restrict__)
+          else if (restrict_qualifier(token))
             restricted = restricted.value_or(next);
           else
             break;
@@ -1645,6 +1652,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case array_bound_too_large: return "C array exceeds the target object-size limit";
       case invalid_array_bound: return "C array parameter bound must be positive";
       case unsupported_array_bound: return "unsupported C prototype array bound or qualifier";
+      case unsupported_parameter_restrict:
+        return "C restrict is supported only on the outermost pointer in a direct prototype parameter";
+      case unsupported_restrict_parameter_definition:
+        return "restrict-qualified parameters are not supported in C function definitions";
       case unknown_parameter_struct_tag: return "C struct pointer parameter needs a prior visible tag declaration";
       case unknown_array_bound_parameter: return "C array bound must name an earlier parameter in this prototype";
       case unsupported_array_bound_parameter_type: return "C array bound parameter requires plain int in this subset";

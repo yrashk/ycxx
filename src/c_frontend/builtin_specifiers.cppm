@@ -43,9 +43,13 @@ ast::u32 pointer_depth(const ast::Interners& in, ast::QualType type);
 // Only callers that bind array suffixes inside grouped pointer layers
 // can admit (*p)[n] or a pointer to an array typedef.
 enum class RowPointers { reject, bind };
+bool restrict_qualifier(lex::Tk kind);
+// Only a direct parameter may collect written outer restrict qualifiers.
+// Report their indices relative to tokens, independently of pointer CV.
 bool pointer_declarator(ast::Interners& in, ast::QualType& type,
                         std::span<const lex::Tok> tokens, ast::u32& pos,
-                        RowPointers rows = RowPointers::reject, ast::u32 depth_limit = max_pointer_depth);
+                        RowPointers rows = RowPointers::reject, ast::u32 depth_limit = max_pointer_depth,
+                        std::vector<ast::u32>* outer_restrict = nullptr);
 
 // Apply the grouped stars to a checked fixed row in both named and
 // abstract declarators. The row replaces the original non-pointer base.

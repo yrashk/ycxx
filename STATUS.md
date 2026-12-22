@@ -40,6 +40,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   and supply a parameter or result in a function declaration (#3544).
   Direct pointer parameters can name an earlier structure tag, even
   before its definition. The same tag works through a typedef (#3551).
+  Direct prototype parameters preserve outermost `restrict` on the
+  written pointer. Function types ignore this qualifier (#3554).
   Pointer typedefs, including callbacks, work as direct fields or as
   elements of fixed arrays (#3601).
   Record objects and member expressions remain outside this subset.
