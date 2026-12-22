@@ -629,6 +629,109 @@ void integer_casts() {
   }
 }
 
+// #3755 and #3769. N3096 §§6.5.2.2 and 6.8.6.4. System V AMD64 ABI §3.2.3,
+// AAPCS64 §§6.8–6.9. Keep the complete unsigned long value on these LP64 targets.
+void resident_wide_forwarding() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-forward/wrappers.c";
+  constexpr auto header = "/c23-forward/api.h";
+  const std::string text =
+      "#include \"api.h\"\n"
+      "static inline Count relay(Handle p, Count n) { return limit(p, n); }\n"
+      "Count bound(Handle stream, Count source_len) { return relay(stream, source_len); }\n"
+      "Count probe(Handle p) { return relay(p, WIDE); }\n"
+      "int pack(unsigned char *dst, Count *len, const unsigned char *src, Count n) {\n"
+      "    return encode(dst, len, src, n);\n}\n";
+  std::string original =
+      "typedef unsigned long Count; typedef struct Stream *Handle; struct Other;\n"
+      "Count limit(struct Stream *, unsigned long);\n"
+      "int encode(unsigned char *, Count *, const unsigned char *, Count);\n"
+      "#define WIDE 0x100000007UL\n";
+  auto changed = original;
+  changed.replace(changed.find("0x1"), 3, "0x2");
+  auto wrong_tag = changed;
+  wrong_tag.replace(wrong_tag.find("Stream *,"), 6, "Other");
+  auto wrong_cv = changed;
+  wrong_cv.erase(wrong_cv.find("const "), 6);
+  const auto inspect = [&](pl::Session& session, std::uint64_t expected) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed) return false;
+    auto& in = session.interners();
+    const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto& tree = in.ast;
+    for (std::string_view name : {"bound", "probe"}) {
+      const auto entity = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (entity == unit.entities.end()) return false;
+      const auto fn = std::ranges::find_if(unit.functions, [&](const auto& f) { return f.entity == entity->id; });
+      if (fn == unit.functions.end() || !tree.is<ast::Compound>(fn->body.tree)) return false;
+      const auto statements = tree.children(tree.get<ast::Compound>(fn->body.tree).stmts);
+      if (statements.size() != 1 || !tree.is<ast::Return>(statements[0].id)) return false;
+      const auto value = tree.get<ast::Return>(statements[0].id).value;
+      if (!tree.is<ast::Call>(value.id)) return false;
+      const auto args = tree.children(tree.get<ast::Call>(value.id).args);
+      if (args.size() != 2) return false;
+      const auto offset = fn->body_offset + statements[0].at + value.at + args[1].at;
+      if (session.byte_offset(tu, {fn->item, offset}) != text.rfind(name == "bound" ? "source_len" : "WIDE"))
+        return false;
+      if (name == "probe") {
+        if (!tree.is<ast::Literal>(args[1].id)) return false;
+        const auto number = tree.get<ast::Literal>(args[1].id);
+        if (number.info.type != wide || ast::int_bits(in, number.value) != ast::Bits128{expected, 0}) return false;
+      }
+      const auto& lowered = session.get<pl::FunctionIr>({tu, entity->id});
+      if (!lowered.body || !ir::verify(*lowered.body)) return false;
+      const auto& graph = *lowered.body;
+      const auto ret = graph.terminator(ir::BlockId{0});
+      if (graph.node(ret).op != ir::Op::ret || graph.operands_of(ret).size() != 2) return false;
+      const auto result = graph.operands_of(ret).back();
+      if (graph.value(result).type != ir::Ty::of(wide) || graph.value(result).param) return false;
+      const auto call = ir::NodeId(graph.value(result).def);
+      if (graph.node(call).op != ir::Op::call || graph.operands_of(call).size() != 3 ||
+          graph.value(graph.operands_of(call).back()).type != ir::Ty::of(wide) ||
+          std::ranges::any_of(graph.nodes, [](const auto& node) { return node.op == ir::Op::iconv; })) return false;
+    }
+    return true;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, text, "wrappers.o", {}, config);
+      const auto edit = [&](pl::Session& session, const std::string& contents) {
+        session.db().set<pp::FileContent>(pp::path_id(header), contents);
+      };
+      edit(warm, original);
+      const auto initial = warm.get<pl::Tu>({tu}).object;
+      check(initial && inspect(warm, 0x100000007ULL), "preserve wide operands, direct return and macro use sites");
+      for (const auto* contents : {&changed, &wrong_tag, &wrong_cv, &original}) {
+        pl::Session cold;
+        cold.set_source(tu, file, text, "wrappers.o", {}, config);
+        for (auto* session : {&warm, &cold}) {
+          edit(*session, *contents);
+          const auto& front = session->get<pl::TuFront>(tu);
+          const auto& result = session->get<pl::Tu>({tu});
+          if (contents == &wrong_tag || contents == &wrong_cv) {
+            const auto site = contents == &wrong_tag ? text.find("p, n)") : text.rfind("src, n)");
+            check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == site &&
+                  !result.object, "a tag or pointee qualifier mismatch diagnoses the argument and invalidates output");
+          } else {
+            const bool restored = contents == &original;
+            check(initial && !front.has_errors() && result.object && (result.object == initial) == restored &&
+                  inspect(*session, restored ? 0x100000007ULL : 0x200000007ULL),
+                  "changing only the upper word alters native code and repair restores the wide relay");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "resident and cold wrapper objects agree through header edits and recovery");
+      }
+    }
+  }
+}
+
 // N3096 §§6.3.1.2–3, 6.5.2.2, 6.8.6.4 and [conv.bool], [conv.integral].
 // Compare the conversion function in shared L1. For calls, verify the
 // declared types before lowering and the incoming ABI width afterwards.
@@ -1108,6 +1211,7 @@ int main(int argc, char** argv) {
     conditional_byte_load();
     integer_casts();
     narrow_locals();
+    resident_wide_forwarding();
     narrow_abi();
     pointer_distances();
     pointer_order();
