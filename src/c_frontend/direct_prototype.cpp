@@ -233,8 +233,9 @@ private:
     }
 
     auto type = **base;
-    // N3096 §§6.7.6.1/1–2, 6.7.8/3. Both spellings require one
-    // written star. Keep the original typedef on the pointer object.
+    // N3096 §§6.7.6.1/1–2, 6.7.8/3, 6.9.1. For declarations and
+    // definitions alike, require one written star over the same named
+    // structure. Retain the typedef spelling on the parameter object.
     std::optional<PrototypeRecordUse> record_typedef;
     if (!struct_tag && in_.types.is<ast::TClass>(in_.canonical(type))) {
       if (!alias_site || !record_typedef_site_) return failure(PrototypeProblem::unsupported_parameter_type, begin);

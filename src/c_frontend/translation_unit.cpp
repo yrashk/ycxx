@@ -1262,11 +1262,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (definition) {
       if (grouped_name) return failure(name_token - 1, unsupported_declarator);
       for (const auto& parameter : prototype->parameters) {
-        if (const auto& alias = parameter.record_typedef) {
-          const PrototypeError error{alias->use_token, PrototypeProblem::unsupported_record_typedef_parameter_definition,
-                                     alias->declaration_token};
-          return failure(error.token, error, ast::Loc{source_item, alias->declaration_token});
-        }
         if (parameter.callback) {
           const auto token = parameter.callback->open;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_callback_parameter_definition, {}});
@@ -2079,8 +2074,6 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_callback_signature: return "unsupported C callback signature";
       case unsupported_callback_parameter_definition:
         return "C grouped function pointer parameters are currently supported only in declarations";
-      case unsupported_record_typedef_parameter_definition:
-        return "C named record typedef pointer parameters are currently supported only in declarations";
       case unsupported_restrict_parameter_definition:
         return "restrict-qualified parameters are not supported in C function definitions";
       case unknown_parameter_struct_tag: return "C struct pointer parameter needs a prior visible tag declaration";

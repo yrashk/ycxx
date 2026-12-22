@@ -33,6 +33,67 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   return std::move(*linked);
 }
 
+// #4028. N3096 §§6.2.3, 6.2.7 and 6.9.1. Adapt 076415622 to
+// #3656 forwarding. The #4023 callback-member guard is a separate body.
+void named_record_pointer_formals() {
+  namespace ast = ycxx::ast;
+  constexpr auto file = "/c23-record-formal/relay.c";
+  constexpr auto header = "/c23-record-formal/records.h";
+  const std::string initial = "typedef struct Record Packet; typedef Packet View;\n";
+  const std::string changed = "\n\ntypedef struct Record { int marker; int extra[3]; } Packet;\ntypedef Packet View;\n";
+  const std::string text =
+      "#include \"records.h\"\n"
+      "int receive(const struct Record *, int);\n"
+      "int inspect(const struct Record *, int);\n"
+      "int inspect(const View *const packet, int code) { return receive(packet, code); }\n";
+  auto tagged = text;
+  tagged.replace(text.find("View"), 4, "struct Record");
+  const auto edit = [&](pl::Session& session, const std::string& contents) {
+    session.db().set<pp::FileContent>(pp::path_id(header), contents);
+  };
+  const auto locates = [&](pl::Session& session, const std::string& contents) {
+    const auto alias = session.get<pl::DefinitionAt>(
+        {tu, pp::path_id(file), static_cast<ast::u32>(text.find("View *const") + 1)});
+    const auto& detail = session.get<pl::TuFront>(tu).source_declaration_trace;
+    return alias && alias->path == header && alias->offset == contents.find("View;") &&
+           detail.contains("C prototype record typedef View at /c23-record-formal/relay.c:4:19");
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto install = [&](pl::Session& session, const std::string& root, const std::string& contents) {
+        session.set_source(tu, file, root, "relay.o", {}, config);
+        edit(session, contents);
+      };
+      pl::Session warm, raw;
+      install(warm, text, initial);
+      install(raw, tagged, initial);
+      const auto before = warm.get<pl::Tu>({tu}).object;
+      check(before && locates(warm, initial) && before == raw.get<pl::Tu>({tu}).object,
+            "a typedef pointer formal navigates to its synonym and emits the raw-tag forwarding object");
+      edit(warm, changed);
+      pl::Session cold;
+      install(cold, text, changed);
+      check(before && warm.get<pl::Tu>({tu}).object == before && cold.get<pl::Tu>({tu}).object == before &&
+            locates(warm, changed) && locates(cold, changed),
+            "completion moves the ordinary alias without changing pointer forwarding code");
+      edit(warm, "struct Record; typedef struct Other View;\n");
+      const auto& bad = warm.get<pl::TuFront>(tu);
+      check(bad.has_errors() && bad.messages.size() == 1 &&
+            bad.messages.front().text == "incompatible declarations of C function" &&
+            bad.messages.front().where.ends_with("relay.c:4:5") && bad.messages.front().notes.size() == 1 &&
+            bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 3 &&
+            !warm.get<pl::Tu>({tu}).object, "retargeting the synonym diagnoses the definition and prior tagged prototype");
+      edit(warm, initial);
+      check(before && warm.get<pl::Tu>({tu}).object == before && locates(warm, initial),
+            "repair restores the incomplete tag's forwarding object and navigation");
+    }
+  }
+}
+
 void resident(const std::optional<std::filesystem::path>& output) {
   constexpr auto file = "/c23-address/call.c";
   const std::string provider = "int read_value(const int *point) { return *point; }\n";
@@ -1094,6 +1155,7 @@ int main(int argc, char** argv) {
   if (argc == 3) write_fixture_object(argv[1], argv[2]);
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+    named_record_pointer_formals();
     resident_null();
     resident_null_header();
     address_cancellation();

@@ -67,7 +67,6 @@ enum class PrototypeProblem {
   unsupported_parameter_declarator,
   unsupported_parameter_restrict,
   unsupported_restrict_parameter_definition,
-  unsupported_record_typedef_parameter_definition,
   restricted_callback_pointer,
   unsupported_callback_signature,
   unsupported_callback_parameter_definition,

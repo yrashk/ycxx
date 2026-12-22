@@ -66,7 +66,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   a matching direct call without requiring the structure layout (#3656).
   Direct pointer parameters can name an earlier structure tag, even
   before its definition (#3551). A typedef naming the structure can
-  supply the pointee in a prototype or callback typedef (#3650).
+  supply the pointee in a prototype or callback typedef (#3650)
+  and in a direct pointer parameter of a definition (#4028).
   The trace and go-to-definition retain its ordinary declaration,
   including across header edits (#3652).
   A prototype can declare a record result through a typedef before
