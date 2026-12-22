@@ -10148,6 +10148,15 @@ int main() {
           restricted_input.region.spelling(restricted_input.region.tokens[token]) == "__restrict__",
           "the GNU spelling retains the invocation's macro expansion");
   }
+  const auto row_input = pp::preprocess(session,
+      "int visit(int (*restrict p)[3]); int visit(int (*__restrict)[3]); "
+      "int visit(int (*p)[3]); int visit(int p[][3]);", "/c23-unit/restrict-row.c");
+  const auto row_visits = analyze(row_input.region, owner);
+  check(row_input.diags.empty() && row_visits && row_visits->size() == 4 &&
+        std::ranges::all_of(*row_visits, [&](const auto& visit) {
+          return visit.group.identity == row_visits->front().group.identity &&
+                 visit.declaration.type == row_visits->front().declaration.type;
+        }), "outer restrict on named or unnamed row pointers preserves the adjusted array signature");
   const auto restricted_callback = pp::preprocess(session,
       "typedef int (*Handler)(int *restrict p); int invoke(Handler); "
       "typedef int (*Plain)(int *p); int invoke(Plain);", "/c23-unit/restrict-handler.c");
@@ -10401,6 +10410,13 @@ int main() {
       "int f(const int *restrict p); int f(int *p);", "f", 4, [](auto error) {
         return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
       });
+  reject.operator()<c23::PrototypeError>(
+      "int f(int (*restrict p)[3]) { return 0; }", "restrict", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_restrict_parameter_definition;
+      });
+  reject.operator()<c23::PrototypeError>("int f(int (*restrict *p)[3]);", "restrict", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_restrict;
+  });
   // #3544. Neither an extra pointer nor parameter array adjustment
   // may expose an unsupported record operand in an unevaluated bound.
   for (const auto parameter : {"P *pp", "P pp[]"}) {

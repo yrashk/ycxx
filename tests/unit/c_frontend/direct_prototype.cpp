@@ -178,6 +178,22 @@ int main() {
       check(params.size() == 2 && params[0] == pointer && params[1] == pointer,
             "both forms have the same canonical parameter type");
     }
+    // #3554. The grouped pointer is outermost after row construction.
+    for (bool unnamed : {false, true}) {
+      auto qualified = std::to_array(tokens);
+      qualified[4] = Tok{Tk::kw_restrict};
+      if (unnamed) qualified[5] = Tok{Tk::kw___restrict__};
+      calls = 0;
+      const auto result = parse_direct_prototype(in, int_type, Compatibility::spec, qualified, 10, {},
+                                                 ResolveParameterRows{resolve});
+      const auto sites = unnamed ? std::vector<u32>{14, 15} : std::vector<u32>{14};
+      check(result && parsed && result->function_type == parsed->function_type && result->parameters.size() == 2 &&
+            result->parameters[0].restrict_tokens == sites && result->parameters[1].restrict_tokens.empty() &&
+            result->parameters[0].begin == 11 && result->parameters[0].end == 20 &&
+            (unnamed ? !result->parameters[0].name : result->parameters[0].name == 15) &&
+            result->parameters[0].object_type == pointer && calls == 2,
+            "a grouped row pointer keeps its own qualifier tokens and adjusts like an array parameter");
+    }
   }
 
   // N3096 §6.7.6.3. Keep the written brackets and any earlier parameter

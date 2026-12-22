@@ -192,35 +192,32 @@ private:
     auto type = **base;
     if (!struct_tag && in_.types.is<ast::TClass>(in_.canonical(type)))
       return failure(PrototypeProblem::unsupported_parameter_type, begin);
+    // N3096 §§6.7.6.1–3, 6.7.7. In (*p)[n] and (*)[n], bind
+    // the same pointer layers around the completed row instead of
+    // its element. The grouped pointer can carry an outer restrict.
+    const auto declarator = token();
+    std::optional<ast::QualType> grouped;
+    if (resolve_rows_ && kind() == Tk::l_paren && !ast::is_pointer(in_, type)) {
+      ++pos_;
+      if (kind() != Tk::star) return failure(PrototypeProblem::unsupported_parameter_declarator, declarator);
+      grouped = type;
+    }
     std::vector<u32> restrict_tokens;
-    if (!pointer_declarator(in_, type, tokens_, pos_, RowPointers::bind, struct_tag ? 1 : max_pointer_depth,
-                            &restrict_tokens)) {
+    if (!pointer_declarator(in_, grouped ? *grouped : type, tokens_, pos_, RowPointers::bind,
+                            struct_tag ? 1 : max_pointer_depth, &restrict_tokens)) {
       if (!restrict_tokens.empty())
         return failure(PrototypeProblem::unsupported_parameter_restrict, first_token_ + restrict_tokens.front());
-      return failure(PrototypeProblem::unsupported_parameter_declarator, token(),
+      return failure(PrototypeProblem::unsupported_parameter_declarator, grouped ? declarator : token(),
                      struct_tag.transform([](auto tag) { return tag.declaration_token; }));
     }
     for (auto& site : restrict_tokens) site += first_token_;
-
-    // N3096 §§6.7.6.1–3, 6.7.7. In (*p)[n] and (*)[n], bind
-    // the pointer layers after checking the complete row type.
-    std::optional<ast::QualType> grouped;
     std::optional<u32> name;
-    if (resolve_rows_ && kind() == Tk::l_paren && !ast::is_pointer(in_, type)) {
-      const auto open = token();
-      ++pos_;
-      grouped = type;
-      if (kind() != Tk::star || !pointer_declarator(in_, *grouped, tokens_, pos_, RowPointers::bind))
-        return failure(PrototypeProblem::unsupported_parameter_declarator, open);
-      if (take(Tk::identifier)) name = token() - 1;
-      if (!take(Tk::r_paren) || kind() != Tk::l_square)
-        return failure(PrototypeProblem::unsupported_parameter_declarator, open);
-    } else if (take(Tk::identifier)) {
-      name = token() - 1;
-    }
+    if (take(Tk::identifier)) name = token() - 1;
+    if (grouped && (!take(Tk::r_paren) || kind() != Tk::l_square))
+      return failure(PrototypeProblem::unsupported_parameter_declarator, declarator);
     // In T *restrict p[N] the qualifier belongs to the element,
     // not the outer pointer introduced by parameter adjustment.
-    if (!restrict_tokens.empty() && kind() == Tk::l_square)
+    if (!grouped && !restrict_tokens.empty() && kind() == Tk::l_square)
       return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
     if (struct_tag && (kind() == Tk::l_square || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), struct_tag->declaration_token);
@@ -262,7 +259,9 @@ private:
         const auto form = grouped ? ParameterRowForm::complete : ParameterRowForm::adjusted;
         const auto row = (*resolve_rows_)(type, dimensions, earlier, form);
         if (!row) return std::unexpected(row.error());
-        if (grouped) return ParameterDeclaration{bind_row_pointer(in_, *grouped, *row), begin, token(), name};
+        if (grouped)
+          return ParameterDeclaration{bind_row_pointer(in_, *grouped, *row), begin, token(), name,
+                                      std::nullopt, std::nullopt, std::move(restrict_tokens)};
         type = *row;
       }
       // Only the outer bound disappears in parameter adjustment.
