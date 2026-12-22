@@ -6119,6 +6119,129 @@ void automatic_array_aliases() {
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
 }
 
+// N3096 §§6.2.1/4, 6.7.3/2, 6.7.6.1, 6.7.6.3 and 6.7.8 (#3590).
+// Adapt the grouped typedef checks from 254b57eab and 48c262a58.
+void function_pointer_typedefs() {
+  constexpr auto file = "/c23-unit/function-pointer-typedefs.c";
+  constexpr ast::ItemId item{1};
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &ast::x86_64_linux;
+  pp::Session session(host, config);
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region, ast::Compatibility mode = ast::Compatibility::spec) {
+    return c23::analyze_translation_unit(in, *config.target, mode, ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "typedef unsigned long Size; typedef int Row[3];\n"
+      "typedef void *(*Allocate)(void *context, Size count, Size width);\n"
+      "typedef void *(*Allocate)(void *, unsigned long, unsigned long);\n"
+      "typedef const char *(*const volatile Render)(int Size);\n"
+      "typedef char const *(*volatile const Render)(signed int);\n"
+      "typedef int (*Process)(int n, const int values[n]);\n"
+      "typedef int (*Process)(int, const int []);\n"
+      "typedef int (*Process)(int, const int [3]);\n"
+      "typedef int (*Process)(int, const Row);\n"
+      "typedef int (*Process)(int, const int *);\n"
+      "typedef void (*Release)(void *);\n"
+      "int inspect(Allocate allocator, Render render, Process process, Release release);\n"
+      "int inspect(Allocate, Render, Process, Release); Size last_size(void);\n";
+  const auto input = pp::preprocess(session, text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->functions.size() == 3, text);
+  if (unit && unit->functions.size() == 3) {
+    const auto& callback = unit->functions.front();
+    const auto fn = in.types.get<ast::TFunction>(in.canonical(callback.declaration.type));
+    const auto args = in.seqs.elements(fn.params);
+    const auto written = in.seqs.elements(callback.declaration.params);
+    check(callback.group == unit->functions[1].group &&
+          in.types.get<ast::TFunction>(in.canonical(unit->functions[2].declaration.type)).ret ==
+              ast::builtin(in, ast::Builtin::unsigned_long),
+          "callback declarations coalesce and a prototype parameter leaves the outer Size typedef visible");
+    if (args.size() == 4 && written.size() == args.size() && std::ranges::all_of(args, [&](auto type) {
+          return ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
+        })) {
+      const auto signature = [&](unsigned index) {
+        return in.types.get<ast::TFunction>(ast::pointee_of(in, args[index]));
+      };
+      const auto alloc = signature(0);
+      const auto render = signature(1);
+      const auto process = signature(2);
+      const auto release = signature(3);
+      const auto values = in.seqs.elements(process.params);
+      const auto opaque = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+      const auto size = ast::builtin(in, ast::Builtin::unsigned_long);
+      check(alloc.linkage == ast::LangLinkage::c && alloc.ret == opaque &&
+            std::ranges::equal(in.seqs.elements(alloc.params), std::array{opaque, size, size}) &&
+            ast::cv_of(args[1]) == ast::Cv::none &&
+            ast::cv_of(in.canonical(written[1].type)) == ast::Cv::const_volatile &&
+            render.ret == ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_)) &&
+            values.size() == 2 &&
+            values[1] == ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_, ast::Cv::const_)) &&
+            ast::is_void(in, release.ret),
+            "separate grouped-star CV, return pointee CV, array adjustment and C function linkage");
+    } else {
+      check(false, "the four adjusted parameters are function pointers");
+    }
+  }
+  // The first Row hides the typedef through the end of this prototype.
+  // sizeof(int)-1 gives 3, while sizeof(the array typedef)-1 would give 11.
+  constexpr std::string_view rows =
+      "typedef int Row[3]; typedef int (*Visit)(int Row, const int values[][sizeof(Row)-1]); "
+      "typedef int (*Visit)(int, const Row *); int accept(Visit);";
+  const auto matrix = pp::preprocess(session, rows, file);
+  check(matrix.diags.empty() && analyze(matrix.region).has_value(), rows);
+
+  constexpr std::string_view null_callback =
+      "typedef int (*F)(int); int receive(F); int f(void) { return receive(0); }";
+  const auto call = pp::preprocess(session, null_callback, file);
+  check(call.diags.empty() && analyze(call.region).has_value(), null_callback);
+
+  // N3096 §§6.2.1, 6.5.2.1, 6.5.3.4, 6.5.6 and 6.5.8.
+  // Unevaluated operands still require valid types. The earlier parameter
+  // must also hide the ordinary object of the same name in file scope.
+  for (const auto& [parameter, operand] : std::array{
+           std::pair{"F cb", "cb + 1"}, std::pair{"F cb", "1 + cb"}, std::pair{"F cb", "cb - cb"},
+           std::pair{"F cb", "(*cb) + 1"}, std::pair{"F cb", "cb < cb"}, std::pair{"F cb", "cb[0]"},
+           std::pair{"F *pp", "(**pp) + 1"}, std::pair{"F *pp", "(*pp) + 1"},
+           // These two valid pointer expressions are deferred in the callback subset.
+           std::pair{"F cb", "cb"}, std::pair{"F *pp", "*pp"}}) {
+    const auto suffix = std::format(" int cb; int reg({}, int a[sizeof({})]);", parameter, operand);
+    const auto ordinary = "typedef int *F;" + suffix;
+    const auto control = pp::preprocess(session, ordinary, file);
+    check(control.diags.empty() && analyze(control.region).has_value(), ordinary);
+    const auto callback = "typedef int (*F)(int);" + suffix;
+    const auto invalid = pp::preprocess(session, callback, file);
+    const auto result = analyze(invalid.region);
+    const auto* error = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
+    check(invalid.diags.empty() && error && error->problem == c23::PrototypeProblem::unsupported_array_bound &&
+          invalid.region.site(result.error().at.offset).offset == callback.find("sizeof"), callback);
+  }
+  constexpr std::string_view later = "typedef int (*F)(int); int reg(F cb, int n, int a[sizeof(n)]);";
+  const auto later_input = pp::preprocess(session, later, file);
+  check(later_input.diags.empty() && analyze(later_input.region).has_value(), later);
+
+  constexpr std::string_view cv = "typedef const int (*Metric)(int); typedef int (*Metric)(int);";
+  const auto spelling = pp::preprocess(session, cv, file);
+  const auto clang = analyze(spelling.region, ast::Compatibility::clang);
+  const auto* conflict = clang ? nullptr : std::get_if<c23::TranslationUnitProblem>(&clang.error().failure);
+  check(spelling.diags.empty() && analyze(spelling.region) && analyze(spelling.region, ast::Compatibility::gcc) &&
+        conflict && *conflict == c23::TranslationUnitProblem::conflicting_typedef_type && clang.error().previous &&
+        spelling.region.site(clang.error().at.offset).offset == cv.rfind("Metric") &&
+        spelling.region.site(clang.error().previous->offset).offset == cv.find("Metric"),
+        "direct and callback return CV have the same profile-specific compatibility");
+  for (const auto qualifier : {"restrict", "__restrict__"}) {
+    const auto code = std::format("typedef int (*{} Method)(int);", qualifier);
+    const auto restricted = pp::preprocess(session, code, file);
+    const auto result = analyze(restricted.region);
+    const auto* error = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+    check(restricted.diags.empty() && error && *error == c23::TranslationUnitProblem::restricted_function_pointer &&
+          restricted.region.site(result.error().at.offset).offset == code.find(qualifier), code);
+  }
+}
+
 // N3096 §§6.7.3, 6.7.6.2–3 and 6.7.8. Qualifying the array
 // synonym qualifies each pointer slot, independently of its pointee.
 void pointer_array_typedefs() {
@@ -8203,6 +8326,7 @@ int main() {
   automatic_matrix_objects();
   computed_automatic_array_bounds();
   automatic_array_aliases();
+  function_pointer_typedefs();
   pointer_array_typedefs();
   record_definitions();
   fixed_array_typedefs();
@@ -9984,9 +10108,47 @@ int main() {
   }, 8);
   reject.operator()<c23::TranslationUnitProblem>("typedef int *A[2]; typedef int *const A[2];", "A", 13,
       [](auto problem) { return problem == c23::TranslationUnitProblem::conflicting_typedef_type; }, 12);
-  reject.operator()<c23::TranslationUnitProblem>("typedef int (*Alias)(int);", "(", {}, [](auto problem) {
+  for (const std::string_view text : {"typedef int (*const Method)(int); typedef int (*Method)(int);",
+                                      "typedef int (*Method)(int); typedef int (*Method)(long);",
+                                      "typedef int (*Method)(int); typedef long (*Method)(int);"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "Method", text.find("Method"), [](auto error) {
+      return error == c23::TranslationUnitProblem::conflicting_typedef_type;
+    });
+  }
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int (*F)(int); extern F slots[2];", "[", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_declarator;
+      });
+  reject.operator()<c23::TranslationUnitProblem>("typedef void (**Method)(void);", "(", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
   }, 2);
+  reject.operator()<c23::PrototypeError>(
+      "typedef int (*Method)(int value, int value);", "value", 26, [](auto error) {
+        return error.problem == c23::PrototypeProblem::repeated_parameter_name;
+      });
+  reject.operator()<c23::PrototypeError>(
+      "typedef int Row[3]; typedef int (*Method)(int Row, Row other);", "Row", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+      });
+  reject.operator()<c23::PrototypeError>(
+      "typedef int (*First)(int n); typedef int (*Second)(int values[n]);", "n", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter;
+      });
+  reject.operator()<c23::FunctionDeclarationError>(
+      "typedef int (*Method)(int); int callback_definition(Method method) { return 1; }",
+      "callback_definition", {}, [](auto error) {
+        return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
+      });
+  reject.operator()<c23::IntReturnBodyError>(
+      "typedef int (*F)(int); int receive(F); int f(void) { return receive(1); }", "1", {}, [](auto error) {
+        return has_return_problem(error, c23::DirectIntCallProblem::nonzero_pointer_argument);
+      });
+  for (const auto text : {"typedef int (*Method)(int); typedef int (*Nested)(Method);",
+                          "typedef int (*Method)(int); typedef Method (*Nested)(void);"}) {
+    reject.operator()<c23::TranslationUnitProblem>(text, "Nested", {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+    });
+  }
   reject.operator()<c23::TranslationUnitProblem>("int Clash(void); typedef int *Clash;", "Clash", 4, [](auto problem) {
     return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
   }, 9);

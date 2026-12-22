@@ -21,7 +21,7 @@ bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_vo
       ast::is_standard_floating(*builtin);
 }
 
-bool supported_prototype(ast::Interners& in, ast::QualType type) {
+bool supported_prototype(ast::Interners& in, ast::QualType type, bool allows_callback_parameter) {
   const auto canonical = in.canonical(type);
   if (!in.types.is<ast::TFunction>(canonical)) return false;
   const auto fn = in.types.get<ast::TFunction>(canonical);
@@ -31,11 +31,22 @@ bool supported_prototype(ast::Interners& in, ast::QualType type) {
   return std::ranges::all_of(in.seqs.elements(fn.params), [&](ast::QualType parameter) {
     if (ast::is_pointer(in, parameter) && ast::is_array(in, ast::pointee_of(in, parameter)))
       return admitted_call_pointer(in, parameter);
-    return supported_type(in, parameter, false);
+    if (supported_type(in, parameter, false)) return true;
+    // A declaration may take a direct pointer to an otherwise supported C
+    // prototype (N3096 §§6.7.6.1, 6.7.6.3). Body parameters and signatures
+    // nested more deeply remain outside this slice.
+    const auto canonical_parameter = in.canonical(parameter);
+    if (!allows_callback_parameter || !in.types.is<ast::TPointer>(canonical_parameter)) return false;
+    const auto pointee = in.types.get<ast::TPointer>(canonical_parameter).pointee;
+    return supported_prototype(in, pointee, false);
   });
 }
 
 }  // namespace
+
+bool supported_scalar_prototype(ast::Interners& in, ast::QualType type) {
+  return supported_prototype(in, type, false);
+}
 
 // N3096 and N3220 §6.2.2/3–5. With no storage class only a function
 // follows extern's inheritance rule. A plain object has external linkage.
@@ -52,7 +63,8 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     return std::unexpected(FunctionDeclarationError{problem, declaration.prototype, previous});
   };
 
-  if (!supported_prototype(in_, declaration.prototype.type)) return failure(unsupported_type);
+  if (!supported_prototype(in_, declaration.prototype.type, !declaration.definition))
+    return failure(unsupported_type);
   const auto storage = declaration.storage;
   if (storage != ast::Storage::none && storage != ast::Storage::extern_ && storage != ast::Storage::static_)
     return failure(unsupported_storage);

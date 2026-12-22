@@ -17,6 +17,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   parameter bounds and internal inline definitions. Fixed rows support
   inferred outer bounds, chained designators and string initializers.
   C and C++ share array parameter adjustment and array rank calculation.
+- C function pointer typedefs use the direct prototype rules for array
+  adjustment and parameter scope. A declaration can use such a callback
+  parameter. Indirect calls remain separate (#3590).
 - Standalone anonymous C enums admit literal values and implicit successors
   that fit in `int` (#3582). Using the enumerators in expressions is separate.
 - A file-scope C typedef for an unnamed structure can include fixed arrays

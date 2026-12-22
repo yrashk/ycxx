@@ -772,26 +772,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   u32 pos = 0;
 
-  // N3096 §§6.7, 6.7.6.3, 6.9.1. Each function declarator has its
-  // own parameter scope. Only a sole declarator may introduce a body.
-  const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
-                                    const std::shared_ptr<const std::vector<u32>>& inline_sites)
-      -> std::expected<void, TranslationUnitError> {
-    const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
-    if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
-      return failure(inline_tokens.front(), hosted_inline_main);
-    const u32 name_token = pos++;
-    const auto name = name_at(name_token);
-    if (const auto prior = lookup_enumerator(name)) return failure(name_token, enumerator_name_conflict, prior);
-    if (const auto* object = linked_object(name))
-      return failure(name_token, object_name_conflict, ast::Loc{source_item, object->first_token});
-    if (const auto alias = typedefs.find(name); alias != typedefs.end())
-      return failure(name_token, ordinary_name_conflict, alias->second.at);
-
+  // The object-expression subset cannot yet represent a function
+  // designator reached through one or more pointer layers (§6.5.3.2).
+  const auto points_to_function = [&](ast::QualType type) {
+    while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
+    return ast::is_function(in, type);
+  };
+  const auto parse_prototype = [&](ast::QualType return_type) -> std::expected<DirectPrototype, TranslationUnitError> {
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
     // hide outer names. Their adjusted types are available to sizeof.
     std::vector<ast::LocalRec> bound_locals;
-    std::unordered_map<ast::NameId, u32> slots;
+    std::unordered_map<ast::NameId, std::optional<u32>> slots;
     const auto find_slot = [&](ast::NameId name) -> std::optional<u32> {
       const auto it = slots.find(name);
       if (it == slots.end()) return std::nullopt;
@@ -833,6 +824,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto& parameter = earlier[introduced];
           if (!parameter.name) continue;
           const auto id = name_at(*parameter.name);
+          // Keep the parameter in scope even when its type cannot
+          // participate in an expression, including inside sizeof.
+          if (points_to_function(parameter.object_type)) {
+            slots.emplace(id, std::nullopt);
+            continue;
+          }
           slots.emplace(id, static_cast<u32>(bound_locals.size()));
           bound_locals.push_back({id, parameter.object_type, ast::EntityId::none, ast::NodeId::none, 0});
         }
@@ -854,8 +851,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       return element;
     };
-    const auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
-                                                  LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows});
+    auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
+                                            LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows});
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
         if (error->problem == PrototypeProblem::array_bound_too_large)
@@ -867,6 +864,27 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(error.token, error);
     }
     pos = prototype->next_token;
+    return std::move(*prototype);
+  };
+
+  // N3096 §§6.7, 6.7.6.3, 6.9.1. Each function declarator has its
+  // own parameter scope. Only a sole declarator may introduce a body.
+  const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
+                                    const std::shared_ptr<const std::vector<u32>>& inline_sites)
+      -> std::expected<void, TranslationUnitError> {
+    const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
+    if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
+      return failure(inline_tokens.front(), hosted_inline_main);
+    const u32 name_token = pos++;
+    const auto name = name_at(name_token);
+    if (const auto prior = lookup_enumerator(name)) return failure(name_token, enumerator_name_conflict, prior);
+    if (const auto* object = linked_object(name))
+      return failure(name_token, object_name_conflict, ast::Loc{source_item, object->first_token});
+    if (const auto alias = typedefs.find(name); alias != typedefs.end())
+      return failure(name_token, ordinary_name_conflict, alias->second.at);
+
+    const auto prototype = parse_prototype(return_type);
+    if (!prototype) return std::unexpected(prototype.error());
     const bool definition = kind(pos) == l_brace;
     if ((definition && !first) || kind(pos) == l_square) return failure(pos, unsupported_declarator);
     if (!definition && !declarator_end(pos)) return failure(pos, expected_declaration_end);
@@ -1073,6 +1091,33 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto start = pos;
       if (!pointer_declarator(in, declared, tokens, pos, RowPointers::bind) || kind(pos) == l_square)
         return failure(pos, unsupported);
+      // N3096 §§6.7.6.1, 6.7.6.3. Only a function suffix binds
+      // inside this grouped star. Leave (*p) and (*p)[n] to object_name.
+      if (is_typedef && kind(pos) == l_paren && kind(pos + 1) == star) {
+        auto next = pos + 2;
+        BuiltinSpecifiers qualifiers;
+        std::optional<u32> restricted;
+        for (;; ++next) {
+          const auto token = kind(next);
+          if (token == kw_const || token == kw_volatile)
+            qualifiers.add(token, next);
+          else if (token == kw_restrict || token == kw___restrict || token == kw___restrict__)
+            restricted = restricted.value_or(next);
+          else
+            break;
+        }
+        if (kind(next) == identifier && kind(next + 1) == r_paren && kind(next + 2) == l_paren) {
+          if (restricted) return failure(*restricted, restricted_function_pointer);
+          pos = next + 2;
+          const auto prototype = parse_prototype(declared);
+          if (!prototype) return std::unexpected(prototype.error());
+          if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(pos))
+            return failure(next, unsupported);
+          declared = ast::with_cv(ast::pointer_to(in, prototype->function_type), qualifiers.qualifiers());
+          --pos;  // file_name leaves pos on the last token of the declarator.
+          return next;
+        }
+      }
       const auto outer = declared;
       const auto site = object_name(in, declared, tokens, pos);
       if (!site) return failure(pos, kind(pos) == l_paren || (!is_typedef && pos != start) ? unsupported : missing);
@@ -1186,7 +1231,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
         // layout, not a load. Preserve cv on the element separately
         // from cv on its pointee. Decay adds one pointer level.
-        const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth;
+        const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth &&
+                                   !points_to_function(element);
         const bool layout_only = pointer_array && !admitted_call_pointer(in, element);
         // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
         // element types as block statics, preserving element qualification.
@@ -1377,6 +1423,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incompatible_struct_definition: return "incompatible definition of C structure tag";
       case unsupported_record_use: return "unsupported use of a C structure type";
       case expected_typedef_name: return "expected a C typedef name";
+      case restricted_function_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
       case unsupported_array_typedef_element: return "C array typedef requires a supported integer or pointer element type";
       case expected_array_typedef_bound: return "C array typedef currently requires a written fixed bound";

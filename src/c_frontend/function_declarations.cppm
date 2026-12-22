@@ -6,6 +6,9 @@ import ycxx.ast;
 
 export namespace ycxx::c23 {
 
+// Recognize the first-order C signatures used in grouped function-pointer typedefs.
+bool supported_scalar_prototype(ast::Interners& in, ast::QualType type);
+
 // File-scope functions and objects share the static and extern rules.
 ast::Linkage file_scope_linkage(ast::DeclKind kind, ast::Storage storage, ast::Linkage prior);
 

@@ -72,6 +72,7 @@ enum class TranslationUnitProblem {
   incompatible_struct_definition,
   expected_typedef_name,
   unsupported_typedef_declarator,
+  restricted_function_pointer,
   unsupported_array_typedef_element,
   expected_array_typedef_bound,
   expected_array_typedef_close_bracket,

@@ -358,6 +358,20 @@ limits = "The conditional evaluator is bounded to 64-bit representations. The le
 evidence = ["tests/daemon/c23_conditional_suffix.py", "https://github.com/yrashk/ycxx/issues/3604"]
 
 [[divergence]]
+id = "c23-function-pointer-typedef-return-cv"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §§6.7.6.3/4,14, 6.7.8/3; N3220 §§6.7.7.4/4,14, 6.7.9/3; #3590"
+probe = "Compile `typedef const int (*Metric)(int); typedef int (*Metric)(int);` under strict C23."
+spec = "Apply the existing direct C prototype normalization to the return type in each pointer typedef."
+gcc = "Ignore top-level qualification on the result of the function type and accept the repeated typedef."
+clang = "Retain top-level result qualification in the function type and diagnose the incompatible typedef."
+gcc_observed = "GCC 16.2.0 accepts both declarations in -std=c23 -pedantic-errors on Linux x86-64 and AArch64."
+clang_observed = "Clang 23.1.6 reports conflicting typedefs at the second name with a prior source note on Linux x86-64, AArch64 and arm64 Darwin."
+limits = "This is the supported direct function-pointer typedef shape. CV on the grouped pointer and result pointee is determined separately."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_typedef_chain_test.cpp"]
+
+[[divergence]]
 id = "iterating-expansion-statements"
 status = "partial"
 mode_status = { spec = "partial", gcc = "partial", clang = "supported" }
