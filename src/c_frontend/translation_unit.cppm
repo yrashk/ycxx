@@ -206,7 +206,7 @@ struct FileScopeIntObject {
   std::optional<ast::u32> first_bound = std::nullopt;
 };
 
-struct FileScopeArrayAlias {
+struct FileScopeTypeAlias {
   ast::NameId name;
   ast::QualType type;
   ast::EntityId entity;
@@ -258,7 +258,8 @@ struct FileScopeEnum {
 struct FileScopeDeclarations {
   std::vector<FileScopeEnum> enums;
   std::vector<FileScopeRecord> records;
-  std::vector<FileScopeArrayAlias> array_aliases;
+  // Array and enum aliases in source order. Record aliases accompany their records.
+  std::vector<FileScopeTypeAlias> standalone_aliases;
   std::vector<FileScopeFunction> functions;
   // Both direct declarations and grouped callback typedefs contribute
   // written references. A callback typedef has no FileScopeFunction.
