@@ -7608,8 +7608,6 @@ void automatic_array_aliases() {
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
 }
 
-// #3615. N3096 §§6.2.1, 6.2.3, 6.7/3, 6.7.8/3 and 7.16/4.
-// Adapt f259df84f to the common standalone typedef publication path.
 // #3625, GCC 16.2 Common Attributes, mode(word). N3096 §§6.2.7, 6.7.8.
 void file_scope_word_mode_typedefs() {
   constexpr ast::ItemId item{1};
@@ -7691,6 +7689,8 @@ void file_scope_word_mode_typedefs() {
          unsupported_gnu_typedef_mode_target);
 }
 
+// #3615. N3096 §§6.2.1, 6.2.3, 6.7/3, 6.7.8/3 and 7.16/4.
+// Adapt f259df84f to the common standalone typedef publication path.
 void file_scope_va_list_aliases() {
   constexpr ast::ItemId item{1};
   constexpr auto file = "/c23-unit/varargs-aliases.c";
