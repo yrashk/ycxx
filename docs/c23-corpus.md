@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1408 C23 cases under `tests/own/c23`
-(13 preprocessing, 65 acceptance, 675 rejection and 655 execution) and 206
+The [standalone runner][#3502] discovers 1438 C23 cases under `tests/own/c23`
+(13 preprocessing, 82 acceptance, 688 rejection and 655 execution) and 215
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1409 distinct fixtures to 103 clause entries. These include
-1407 standalone C cases and two multi-source directories,
+The inventory maps 1439 distinct fixtures to 103 clause entries. These include
+1437 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
 the hosted library in clause 7 and is tracked separately below.
@@ -117,6 +117,33 @@ compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
 [#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+The [file-scope tag cases](../tests/own/c23/file-tags) check the separate
+tag namespace and repeated definitions in the same scope (N3096 §§6.2.3,
+6.2.7 and 6.7.2.3). C23 accepts a matching second definition. The C++
+control rejects it. Missing, renamed, reordered or differently typed
+members invalidate the later C definition.
+
+The [pointer field fixtures](../tests/own/c23/record-pointers) distinguish
+a complete pointer to `void` from an incomplete `void` member. They check
+qualifiers on both sides of the star (N3096 §§6.2.5, 6.7.2.1, 6.7.3 and
+6.7.6.1). The C++ controls cover the same distinction.
+
+The [fixed array field fixtures](../tests/own/c23/record-fields) check a
+one-element array, several arrays of different scalar types in one
+structure, and the constraint against a zero bound (N3096 §§6.7.2.1,
+6.7.6.2 and 6.7.8). A C++ control declares the same mixed fields. These
+declaration tests do not require a record object or member access.
+
+The [member typedef cases](../tests/own/c23/member-typedefs) use a
+prior scalar typedef as the base of an ordinary field, an array or a
+pointer. They check name lookup, qualification and compatible repeated
+definitions (N3096 §§6.2.3, 6.7.2.1, 6.7.2.3, 6.7.3 and 6.7.8).
+
+The [nested structure fields](../tests/own/c23/nested-fields) require a
+complete earlier tag for a field held by value. They check qualifications,
+name lookup and repeated definitions. A later definition cannot repair an
+incomplete member (N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3).
 
 The [structure typedef fixtures](../tests/own/c23/record-typedef) declare
 tagless structures with integer and floating members. Separate structures
