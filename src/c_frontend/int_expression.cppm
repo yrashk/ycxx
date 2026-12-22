@@ -115,6 +115,7 @@ enum class DirectIntCallProblem {
   invalid_integer_constant,
   wrong_argument_count,
   unexpected_token_after_call,
+  unsupported_callback_prototype,
 };
 
 struct DirectIntCallError {
@@ -212,7 +213,7 @@ bool modifiable_scalar(const ast::Interners& in, const IntExpression& object);
 // Void expressions can be discarded or supply a void cast or conditional arm.
 // A scalar condition requests a bool prvalue, including for an object pointer.
 enum class ExpressionUse {
-  integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_operation
+  integer_value, integer_constant, constant_prefix, scalar_condition, integer_call, discarded_operation, returned_value
 };
 
 // Analyze [begin, end) before region EOF. A constant prefix consumes just the

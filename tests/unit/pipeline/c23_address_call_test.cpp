@@ -1086,6 +1086,242 @@ void callback_member_stores() {
   }
 }
 
+// #4029. N3096 §6.5.2.2. Adapt 6edb33aa8 for three profiles and use a
+// macro literal here so enumerator expression support is independent.
+void callback_member_calls() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-callback-call/invoke.c";
+  constexpr auto header = "/c23-callback-call/layout.h";
+  constexpr std::string_view layout_prefix =
+      "typedef int (*Evaluate)(int, int, int);\n"
+      "typedef unsigned int (*WrongResult)(int, int, int);\n"
+      "typedef int (*WrongFormal)(int, unsigned long, int);\n"
+      "typedef int (*Variadic)(int, ...);\n"
+      "#define Accent 9\n"
+      "struct DispatchTable {\n"
+      "  int marker;\n";
+  constexpr std::string_view layout_suffix =
+      "  Evaluate volatile unstable;\n"
+      "};\n";
+  const std::string layout = std::string(layout_prefix) +
+      "  Evaluate const selected;\n  Evaluate alternate;\n" + std::string(layout_suffix);
+  const std::string reordered = std::string(layout_prefix) +
+      "  Evaluate alternate;\n  Evaluate const selected;\n" + std::string(layout_suffix);
+  constexpr std::string_view prefix =
+      "#include \"layout.h\"\n"
+      "int direct(int, int, int);\n"
+      "int inspect(const struct DispatchTable *table, int left, int right) { ";
+  const auto program = [&](std::string_view expression) {
+    return std::string(prefix) + std::format("return {}; }}\n", expression);
+  };
+  const auto original = program("table->selected(right, Accent, left)");
+  const auto object = [&](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+  const auto install_layout = [&](pl::Session& session, const std::string& records) {
+    session.db().set<pp::FileContent>(pp::path_id(header), records);
+  };
+
+  const auto inspect = [&](pl::Session& session, const ast::Target& target, const std::string& records,
+                           std::uint32_t ordinal) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto statements = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (statements.size() != 1 || !tree.is<ast::Return>(statements.front().id)) return false;
+    const auto result = tree.get<ast::Return>(statements.front().id).value;
+    if (!tree.is<ast::Call>(result.id)) return false;
+    const auto call = tree.get<ast::Call>(result.id);
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    const auto args = tree.children(call.args);
+    if (call.function != ast::EntityId::none || call.builtin != ast::LibraryBuiltin::none ||
+        call.info.type != int_type || call.info.category != ast::ValueCategory::prvalue ||
+        call.callee.at != 0 || args.size() != 3 || !tree.is<ast::ImplicitConversion>(call.callee.id)) return false;
+    const auto callee = tree.get<ast::ImplicitConversion>(call.callee.id);
+    if (callee.conversion != ast::ConversionKind::lvalue_to_rvalue || callee.operand.at != 0 ||
+        !tree.is<ast::Member>(callee.operand.id)) return false;
+    const auto member = tree.get<ast::Member>(callee.operand.id);
+    const auto pointer = in.canonical(callee.info.type);
+    if (!member.arrow || member.reference || member.field != ordinal || member.member == ast::EntityId::none ||
+        member.info.category != ast::ValueCategory::lvalue ||
+        in.canonical(member.info.type) != ast::with_cv(pointer, ast::Cv::const_) ||
+        ast::cv_of(pointer) != ast::Cv::none || !ast::is_pointer(in, pointer)) return false;
+    const auto fn_type = in.canonical(ast::pointee_of(in, pointer));
+    if (!in.types.is<ast::TFunction>(fn_type)) return false;
+    const auto signature = in.types.get<ast::TFunction>(fn_type);
+    if (signature.ret != int_type || signature.linkage != ast::LangLinkage::c || signature.variadic ||
+        !std::ranges::equal(in.seqs.elements(signature.params), std::array{int_type, int_type, int_type})) return false;
+
+    const auto local_read = [&](ast::NodeId id, std::uint32_t slot, ast::QualType type) {
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(id);
+      return read.conversion == ast::ConversionKind::lvalue_to_rvalue && in.canonical(read.info.type) == type &&
+          tree.is<ast::LocalRef>(read.operand.id) && tree.get<ast::LocalRef>(read.operand.id).local == slot;
+    };
+    const auto formals = in.seqs.elements(fn.body.locals);
+    if (formals.size() != 3 ||
+        !local_read(member.object.id, 0, in.canonical(formals[0].type)) ||
+        !local_read(args[0].id, 2, int_type) || !local_read(args[2].id, 1, int_type) ||
+        !tree.is<ast::Literal>(args[1].id)) return false;
+    const auto accent = tree.get<ast::Literal>(args[1].id);
+    if (accent.info.type != int_type || accent.value != ast::int_value(in, target, int_type, 9)) return false;
+
+    const auto at = [&](ast::u32 child) { return session.byte_offset(tu, {fn.item, fn.body_offset + child}); };
+    const auto call_at = statements.front().at + result.at;
+    const auto written = original.find("table->selected");
+    const auto field = original.find("selected", written);
+    if (at(call_at) != written || at(call_at + tree.width(result.id) - 1) != original.find(')', field) ||
+        at(call_at + args[0].at) != original.find("right", field) ||
+        at(call_at + args[1].at) != original.find("Accent", field) ||
+        at(call_at + args[2].at) != original.find("left", field)) return false;
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto field_byte = records.find("selected;");
+    const auto field_site = std::ranges::find_if(front.declared, [&](const auto& declaration) {
+      return declaration.first == member.member && session.byte_offset(tu, declaration.second) == field_byte;
+    });
+    const auto definition = session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(field)});
+    if (field_site == front.declared.end() || !definition || definition->path != header ||
+        definition->offset != field_byte) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    if (std::ranges::count(body.nodes, ir::Op::call_ind, &ir::Node::op) != 1 ||
+        std::ranges::count(body.nodes, ir::Op::call, &ir::Node::op) != 0 ||
+        std::ranges::count(body.nodes, ir::Op::ptr_member, &ir::Node::op) != 1) return false;
+    const auto node_of = [&](ir::Op op) {
+      const auto found = std::ranges::find(body.nodes, op, &ir::Node::op);
+      return ir::NodeId(static_cast<std::uint32_t>(found - body.nodes.begin()));
+    };
+    const auto invocation = node_of(ir::Op::call_ind);
+    const auto inputs = body.operands_of(invocation);
+    const auto results = body.results_of(invocation);
+    if (inputs.size() != 5 || results.size() != 2 || body.value(inputs[0]).type != ir::Ty::state() ||
+        body.value(inputs[1]).type != ir::Ty::of(pointer) || body.value(results[0]).type != ir::Ty::state() ||
+        body.value(results[1]).type != ir::Ty::of(int_type) ||
+        !std::ranges::all_of(inputs.subspan(2), [&](auto input) {
+          return body.value(input).type == ir::Ty::of(int_type);
+        })) return false;
+    const auto address = node_of(ir::Op::ptr_member);
+    const auto steps = body.imms_of(address);
+    if (steps.size() != 3 || steps[1] != 1 || steps[2] != ir::encode({ir::Step::field, ordinal})) return false;
+    const auto slot = body.results_of(address).front();
+    if (body.value(inputs[1]).param) return false;
+    const auto load = ir::NodeId(body.value(inputs[1]).def);
+    const auto load_args = body.operands_of(load);
+    if (body.node(load).op != ir::Op::load || load_args.size() != 2 || load_args[1] != slot ||
+        (body.node(load).flags & ir::bit(ir::Flag::volatile_)) != 0) return false;
+    const auto nodes = body.nodes_of(ir::BlockId{0});
+    if (std::ranges::count_if(nodes, [&](auto node) {
+          const auto inputs = body.operands_of(node);
+          return body.node(node).op == ir::Op::load && inputs.size() == 2 && inputs[1] == slot;
+        }) != 1) return false;
+    const auto term = body.terminator(ir::BlockId{0});
+    const auto returned = body.operands_of(term);
+    return body.node(term).op == ir::Op::ret && returned.size() == 2 &&
+           returned[0] == results[0] && returned[1] == results[1];
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "invoke.o", {}, config);
+      };
+      pl::Session warm;
+      install_layout(warm, layout);
+      install(warm, original);
+      const auto first = object(warm);
+      check(first && inspect(warm, *target, layout, 1),
+            "a C callback return keeps its member identity, typed arguments, written sites and one indirect L1 call");
+      if (first) {
+        const auto defined = std::ranges::find_if(first->symbols, [](const auto& symbol) {
+          return symbol.name_view() == "inspect" || symbol.name_view() == "_inspect";
+        });
+        check(defined != first->symbols.end() && defined->section && defined->bind == obj::binding::global &&
+              std::ranges::none_of(first->symbols, [](const auto& symbol) {
+                return symbol.name_view() == "selected" || symbol.name_view() == "_selected" ||
+                       symbol.name_view() == "alternate" || symbol.name_view() == "_alternate";
+              }), "the receiver field needs no named callback symbol");
+      }
+
+      install_layout(warm, reordered);
+      pl::Session cold;
+      install_layout(cold, reordered);
+      install(cold, original);
+      const auto moved = object(warm);
+      check(first && moved && moved != first && moved == object(cold) &&
+            inspect(warm, *target, reordered, 2) && inspect(cold, *target, reordered, 2),
+            "a header reorder changes member offsets, definition sites and target objects equally cold and resident");
+
+      const auto rejects = [&](const std::string& text, std::string_view marker, std::string_view diagnostic,
+                               std::string_view previous = {}, std::string_view records = {}) {
+        install(warm, text);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        const bool matches = front.has_errors() && front.messages.size() == 1 && !object(warm) &&
+            front.messages.front().offset == text.rfind(marker) && front.messages.front().text.contains(diagnostic);
+        check(matches, text);
+        if (matches && !previous.empty()) {
+          const auto& notes = front.messages.front().notes;
+          if (records.empty()) records = layout;
+          const auto byte = records.find(previous);
+          const auto line = std::ranges::count(records.substr(0, byte), '\n') + 1;
+          check(notes.size() == 1 && notes.front().source && notes.front().source->file == header &&
+                notes.front().source->first.line == line &&
+                notes.front().source->first.column == byte - records.rfind('\n', byte),
+                "the rejected callback access cites the field declaration in the header");
+        }
+      };
+      for (const std::string_view replacement : {"WrongResult", "WrongFormal", "Variadic"}) {
+        auto wrong = layout;
+        wrong.replace(wrong.find("Evaluate const selected"), std::string_view("Evaluate").size(), replacement);
+        install_layout(warm, wrong);
+        rejects(original, "selected", "C callback call currently requires an int result and fixed int parameters",
+                "selected;", wrong);
+      }
+
+      install_layout(warm, layout);
+      constexpr auto unsupported = "invalid or unsupported C function call";
+      constexpr auto arity = "incorrect number of C function arguments";
+      rejects(program("table->selected(right, left)"), ");", arity);
+      rejects(program("table->selected(right, Accent, left, 7)"), "7)", arity);
+      rejects(program("table->selected(right, Accent, 7U)"), "7U", unsupported);
+      // No evaluation order is selected between the callee load and side-effecting arguments.
+      rejects(program("table->selected(right++, Accent, left)"), "++", unsupported);
+      rejects(program("table->selected(++left, Accent, right)"), "++", unsupported);
+      rejects(program("table->selected(right, left = 2, 1)"), "=", unsupported);
+      rejects(program("table->selected(right, Accent, left + 1)"), "+", unsupported);
+      rejects(program("table->selected(direct(1, 2, 3), Accent, left)"), "direct(", unsupported);
+      rejects(program("table->selected(table->marker, Accent, left)"), "table->marker", unsupported);
+      rejects(program("table->selected(right, Accent, left) + 1"), "+", unsupported);
+      rejects(program("table->missing(right, Accent, left)"), "missing", "no such C struct member");
+      constexpr auto bad_member = "C callback access requires a nonvolatile function pointer member";
+      rejects(program("table->marker(right, Accent, left)"), "marker", bad_member, "marker;");
+      rejects(program("table->unstable(right, Accent, left)"), "unstable", bad_member, "unstable;");
+      rejects(program("direct(right, left)"), ");", arity);
+      const auto local = std::string(prefix) +
+          "int saved = right; return table->selected(saved, 9, left); }\n";
+      install(warm, local);
+      check(object(warm).has_value(), "an initialized ordinary int local can supply an order-insensitive argument");
+      install(warm, program("direct(right, 9, left)"));
+      check(object(warm).has_value(), "a matching direct call remains available after rejected callback calls");
+
+      install(warm, original);
+      pl::Session fresh;
+      install_layout(fresh, layout);
+      install(fresh, original);
+      check(first && object(warm) == first && object(fresh) == first &&
+            inspect(warm, *target, layout, 1) && inspect(fresh, *target, layout, 1),
+            "repair restores original field identity, typed L1 and exact target object");
+    }
+  }
+}
+
 // #3886 and #4023. Adapt 32b15dcdb with const-aware inspection from 48c242bb8.
 void callback_member_null_comparisons() {
   namespace ast = ycxx::ast;
@@ -2502,6 +2738,7 @@ int main(int argc, char** argv) {
     integer_member_store_sequences();
     guarded_member_stores();
     callback_member_stores();
+    callback_member_calls();
     resident_null();
     resident_null_header();
     address_cancellation();

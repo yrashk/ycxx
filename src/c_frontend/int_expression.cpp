@@ -231,6 +231,17 @@ public:
     // its operators. Only a root void call or cast needs context here.
     if (use == ExpressionUse::discarded_operation) discarded_root_ = pos_;
     constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::constant_prefix;
+    // #4029. Keep the first indirect call to a whole int return.
+    // postfix resolves the same readable member used by a null guard.
+    if (use == ExpressionUse::returned_value && calls_ && calls_->destination == ast::builtin(in_, ast::Builtin::int_) &&
+        end_ - pos_ >= 4 && kind() == Tk::identifier && region_.tokens[pos_ + 1].kind == Tk::arrow &&
+        region_.tokens[pos_ + 2].kind == Tk::identifier && region_.tokens[pos_ + 3].kind == Tk::l_paren) {
+      record_operand_site_ = pos_;
+      const auto field = postfix(depth);
+      record_operand_site_.reset();
+      if (!field) return field;
+      return call(depth, {pos_ - 1, pos_}, &*field);
+    }
     if (use == ExpressionUse::integer_call) {
       const auto name = direct_name();
       if (!name)
@@ -523,29 +534,54 @@ private:
                                                 ast::pointer_to(in_, type)), builder_.width(ref));
   }
 
-  Expression call(u32& depth, DirectName designator) {
+  // N3096 §6.5.2.2/8, N3220 §6.5.3.3/8. The function designator
+  // and arguments need not be evaluated in source order. With an
+  // indirect callee admit only int literals and nonvolatile int slots.
+  bool callback_argument() const {
+    if (kind() == Tk::int_lit) return true;
+    if (kind() != Tk::identifier || !calls_->find_slot) return false;
+    const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
+    const auto slot = (*calls_->find_slot)(name);
+    if (!slot || *slot >= calls_->locals.size()) return false;
+    const auto& local = calls_->locals[*slot];
+    return local.entity == ast::EntityId::none &&
+           !(local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate)) &&
+           !sema::Types::is_volatile(local.type) &&
+           ast::without_cv(local.type) == ast::builtin(in_, ast::Builtin::int_);
+  }
+
+  Expression call(u32& depth, DirectName designator, const IntExpression* member = nullptr) {
     using enum DirectIntCallProblem;
     const auto fail = [](u32 at, DirectIntCallProblem problem) {
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
     };
-    const u32 begin = pos_;
-    if ((constant_ && !unevaluated_) || !calls_ || !calls_->lookup)
+    const u32 begin = member ? pos_ - builder_.width(member->node) : pos_;
+    if ((constant_ && !unevaluated_) || !calls_ || (!member && !calls_->lookup))
       return failure(IntExpressionProblem::unsupported_nested_call);
     const auto name = in_.names.intern(region_.name(region_.tokens[designator.token]));
-    const auto resolved = visible_function(name);
-    if (!resolved) return fail(designator.token, resolved.error());
-    const auto* decl = *resolved;
+    const ast::DeclSema* decl = nullptr;
+    if (!member) {
+      const auto resolved = visible_function(name);
+      if (!resolved) return fail(designator.token, resolved.error());
+      decl = *resolved;
+    }
     if (designator.after == end_ || region_.tokens[designator.after].kind != Tk::l_paren)
       return fail(designator.after, expected_open_paren);
-    const auto type = in_.canonical(decl->type);
+    const auto type = in_.canonical(member ? ast::pointee_of(in_, member->type) : decl->type);
     const auto fn = in_.types.get<ast::TFunction>(type);
+    const auto params = in_.seqs.elements(fn.params);
     const bool returns_void = ast::is_void(in_, fn.ret);
     const bool discarded_void = returns_void && accepts_void(begin);
+    const auto int_type = ast::builtin(in_, ast::Builtin::int_);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
-        (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret)))
+        (member && (fn.ret != int_type || !std::ranges::all_of(params, [=](auto p) { return p == int_type; }))) ||
+        (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
+      if (member)
+        return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
+                          unsupported_callback_prototype, std::nullopt, member->member_declaration);
       return fail(designator.token, unsupported_prototype);
-    const auto params = in_.seqs.elements(fn.params);
+    }
     const auto prior_effects = effects_;
     std::vector<ast::Child> args;
     pos_ = designator.after + 1;
@@ -556,6 +592,11 @@ private:
         if (args.size() == params.size()) return fail(pos_, wrong_argument_count);
         const auto param = params[args.size()];
         const auto at = pos_;
+        if (member) {
+          if (!callback_argument()) return fail(at, unsupported_argument);
+          if (at + 1 < end_ && region_.tokens[at + 1].kind != Tk::comma && region_.tokens[at + 1].kind != Tk::r_paren)
+            return fail(at + 1, unsupported_argument);
+        }
         // A null constant converts to any declared pointer type without
         // accessing its pointee (both drafts §6.3.2.3/3). Passing an address
         // or an existing pointer value still needs the supported subset.
@@ -609,6 +650,7 @@ private:
             default: return fail(error.token, unsupported_argument);
           }
         }
+        if (member && ast::without_cv(arg->type) != int_type) return fail(at, unsupported_argument);
         depth = std::max(depth, arg_depth);
         const auto argument = pointer_value(*arg);
         // N3096 §6.5.2.2/2,6. Convert as for assignment to each declared
@@ -648,20 +690,22 @@ private:
     }
     if (args.size() != params.size()) return fail(pos_, wrong_argument_count);
     ++pos_;
+    if (member && pos_ != end_) return fail(pos_, unexpected_token_after_call);
     depth = std::max(depth, designator.token - begin);
     if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
     if (discarded_void && !void_operand(begin)) {
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
     }
-    const auto callee = decay_function(name, *decl, begin, designator.token);
+    const auto callee = member ? pointer_value(*member).node : decay_function(name, *decl, begin, designator.token);
+    const auto entity = member ? ast::EntityId::none : decl->entity;
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
     // A nested call, update or assignment can change a value read by another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
     const bool interleaved = args.size() > 1 && effects_ != prior_effects;
     if (!unevaluated_) ++effects_;
     const auto make = [&]<class Node>() {
-      return builder_.add(Node{info, decl->entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
+      return builder_.add(Node{info, entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
     };
     return IntExpression{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
   }

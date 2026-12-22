@@ -316,7 +316,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                           statics ? statics->warn : std::nullopt, lookup_member};
   };
   const auto expression_error = [](IntExpressionError error) {
-    if (error.call) return IntReturnBodyError{error.token, *error.call};
+    if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token};
     return IntReturnBodyError{error.token, error.problem, {}, error.prior_token};
   };
   // The parameter names share the outer block. Each inner block records only
@@ -986,7 +986,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     auto calls = call_context();
     calls.destination = function.ret;
     const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
-                                              ResolveIntLocal{resolve}, &calls);
+                                              ResolveIntLocal{resolve}, &calls, ExpressionUse::returned_value);
     if (!value) {
       // Preserve the specific diagnostics for a single named operand.
       if (kind(expression_at) == star && kind(expression_at + 1) == identifier && expression_at + 2 == semicolon_at &&
