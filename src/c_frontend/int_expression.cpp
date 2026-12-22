@@ -79,6 +79,15 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)));
 }
 
+// N3096 §§6.5.2.2, 6.8.6.4. The call and return conversions use the
+// declared type. Forwarding an opaque pointer needs no pointee layout.
+bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
+  result = in.canonical(result);
+  const auto builtin = ast::builtin_of(in, result);
+  return ast::cv_of(result) == ast::Cv::none &&
+         (builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long);
+}
+
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
   if (!ast::is_pointer(in, type)) return false;
   do {
@@ -532,10 +541,10 @@ private:
         const bool null_only = pointer_param && !admitted_call_pointer(in_, param);
         if (!pointer_param && !admitted_integer_value(in_, param)) return fail(designator.token, unsupported_prototype);
         u32 arg_depth = 0;
-        // Permit an opaque parameter only as a whole argument of an
-        // int-returning call. A nested call has its own argument sites.
+        // Permit an opaque parameter only as a whole argument.
+        // A nested call has its own argument sites.
         const auto outer_argument = record_operand_site_;
-        if (pointer_param && fn.ret == ast::builtin(in_, ast::Builtin::int_) && kind() == Tk::identifier &&
+        if (pointer_param && admits_record_forwarding(in_, fn.ret) && kind() == Tk::identifier &&
             pos_ + 1 < end_ && (region_.tokens[pos_ + 1].kind == Tk::comma || region_.tokens[pos_ + 1].kind == Tk::r_paren))
           record_operand_site_ = at;
         const auto arg = assignment(arg_depth);
