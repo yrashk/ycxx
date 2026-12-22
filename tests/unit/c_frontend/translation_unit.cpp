@@ -10202,7 +10202,7 @@ int main() {
 
   // #3546, N3096 §§6.7.6.3 and 6.7.12. GNU suffixes are declaration facts.
   // Adapt the raw and expanded prototype controls from bc5b254a6.
-  const auto attributes_input = pp::preprocess(session,
+  const auto attributes_input = pp::preprocess(pointer_session,
       "#define PROMISE __attribute__((__nothrow__))\n"
       "int annotated(void) __attribute__((,__nothrow__(),nothrow,)) __attribute((nothrow));\n"
       "int annotated(void);\n"
@@ -10221,6 +10221,7 @@ int main() {
     const auto& empty = (*attributed)[4];
     const auto attrs = in.seqs.elements(first.declaration.attributes);
     check(first.gnu_nothrow_tokens.size() == 3 && attrs.size() == 3 &&
+          in.ast.width(attrs[0]) == 3 && in.ast.width(attrs[1]) == 1 && in.ast.width(attrs[2]) == 1 &&
           in.names.spelling(in.ast.get<ast::Attribute>(attrs[0]).name) == "__nothrow__" &&
           in.names.spelling(in.ast.get<ast::Attribute>(attrs[1]).name) == "nothrow" &&
           in.names.spelling(in.ast.get<ast::Attribute>(attrs[2]).scope) == "gnu" &&
@@ -10324,6 +10325,71 @@ int main() {
         handlers->front().declaration.type == handlers->back().declaration.type,
         "a callback signature adjusts its own outer restriction independently of the accepting function");
 
+  // #3559. GNU nonnull is a declaration extension distinct from N3096
+  // §6.7.12. Apply §6.7.6.3 parameter adjustment before indexing (5ed1e6399).
+  const auto nonnull_input = pp::preprocess(pointer_session,
+      "struct Sensor;\n"
+      "#define SLOT 3U\n"
+      "#define POINTER_INDICES(...) __attribute__((__nonnull__(__VA_ARGS__)))\n"
+      "int guarded(const char *, int, const struct Sensor *) "
+      "__attribute__((nothrow, nonnull(3, 1, 3))) POINTER_INDICES(SLOT);\n"
+      "int guarded(const char *, int, const struct Sensor *);\n"
+      "int array_slot(int samples[*], void *) __attribute__((nonnull(1, 2)));\n",
+      "/c23-unit/gnu-nonnull.c");
+  const auto nonnull = analyze(nonnull_input.region, owner);
+  check(nonnull_input.diags.empty() && nonnull && nonnull->size() == 3,
+        "accept raw and macro-produced nonnull indices on fixed pointer slots, including adjusted arrays");
+  if (nonnull && nonnull->size() == 3) {
+    const auto& first = (*nonnull)[0];
+    const auto& plain = (*nonnull)[1];
+    const auto attrs = in.seqs.elements(first.declaration.attributes);
+    check(first.gnu_nothrow_tokens.size() == 1 && first.gnu_nonnull_tokens.size() == 2 && attrs.size() == 3 &&
+          first.declaration.type == plain.declaration.type && first.group.identity == plain.group.identity &&
+          plain.gnu_nonnull_tokens.empty() && in.seqs.size(plain.declaration.attributes) == 0,
+          "keep nothrow and nonnull source facts separate without changing the plain prototype type or entity");
+    if (attrs.size() == 3 && first.gnu_nonnull_tokens.size() == 2) {
+      const auto written = in.ast.get<ast::Attribute>(attrs[1]);
+      const auto args = in.ast.children(written.args);
+      const std::array<ast::u64, 3> expected{3, 1, 3};
+      check(in.names.spelling(written.name) == "nonnull" && args.size() == expected.size() &&
+            in.ast.width(attrs[1]) == 8, "preserve the nonnull argument list and full attribute span");
+      if (args.size() == expected.size()) {
+        for (std::size_t index = 0; index < args.size(); ++index) {
+          const auto argument = in.ast.get<ast::Literal>(args[index].id);
+          check(args[index].at == 2 + index * 2 && ast::int_bits(in, argument.value).lo == expected[index] &&
+                in.ast.width(args[index].id) == 1, "retain an ordinary shared literal at each written ordinal token");
+        }
+      }
+      const auto expanded = in.ast.get<ast::Attribute>(attrs[2]);
+      const auto macro_args = in.ast.children(expanded.args);
+      const auto attribute_token = first.gnu_nonnull_tokens.back();
+      check(in.names.spelling(expanded.name) == "__nonnull__" && macro_args.size() == 1 &&
+            nonnull_input.region.locs[attribute_token].expansion != 0,
+            "retain the GNU macro-origin attribute spelling");
+      if (macro_args.size() == 1) {
+        const auto literal = in.ast.get<ast::Literal>(macro_args.front().id);
+        const auto argument_token = attribute_token + macro_args.front().at;
+        check(literal.info.type == ast::builtin(in, ast::Builtin::unsigned_int) &&
+              ast::int_bits(in, literal.value).lo == 3 &&
+              nonnull_input.region.locs[argument_token].expansion != 0 &&
+              nonnull_input.region.spelling(nonnull_input.region.tokens[argument_token]) == "3U",
+              "preserve the macro-produced ordinal's ordinary C literal type and source token");
+      }
+    }
+  }
+
+  const auto callback_slots = pp::preprocess(pointer_session,
+      "typedef int (*Callback)(int); "
+      "int accept(Callback, int, int *restrict) __attribute__((nonnull(3, 1))), sibling(Callback); "
+      "int accept(Callback, int, int *);", "/c23-unit/nonnull-callback.c");
+  const auto callback_list = analyze(callback_slots.region, owner);
+  check(callback_slots.diags.empty() && callback_list && callback_list->size() == 3 &&
+        callback_list->front().gnu_nonnull_tokens.size() == 1 &&
+        callback_list->front().declaration.type == callback_list->back().declaration.type &&
+        (*callback_list)[1].gnu_nonnull_tokens.empty() && callback_list->back().gnu_nonnull_tokens.empty() &&
+        in.seqs.size((*callback_list)[1].declaration.attributes) == 0,
+        "a callback pointer is eligible and the adjacent declarator inherits no annotation");
+
   // C23 promotes restrict to a keyword. Keep legacy token fixtures on their original session.
   auto reject = [&]<class Problem, bool c23_tokens = false, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem,
@@ -10343,6 +10409,59 @@ int main() {
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  // #3559. Both ordinals name pointers. Diagnose missing separators
+  // and missing operands at the offending token, even for consecutive commas.
+  for (const auto& [args, token, at] : std::array{
+           std::tuple{"1,,3", ",", 18u}, std::tuple{",1", ",", 16u}, std::tuple{"1 3", "3", 17u}}) {
+    const auto text = std::format("int f(int *, int, int *) __attribute__((nonnull({})));", args);
+    reject.operator()<c23::TranslationUnitProblem, true>(text, token, {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+    }, at);
+  }
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull(1,)));", ")", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+      }, 13);
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull(0)));", "0", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::gnu_nonnull_parameter_index;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull(4294967297UL)));", "4294967297UL", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::gnu_nonnull_parameter_index;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *, int) __attribute__((nonnull(2)));", "2", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::gnu_nonnull_parameter_type;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *, ...) __attribute__((nonnull(2)));", "2", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::gnu_nonnull_parameter_index;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull));", "nonnull", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_nonnull_arguments;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull(1 + 0)));", "+", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_nonnull_arguments;
+      });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *p) __attribute__((nonnull(1))) { return 0; }", "__attribute__", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute_position;
+      });
+  for (const auto& [args, token] : std::array{
+           std::pair{"()", ")"}, std::pair{"(-1)", "-"}, std::pair{"(1.5)", "1.5"},
+           std::pair{"(18446744073709551617ULL)", "18446744073709551617ULL"}}) {
+    const auto text = std::format("int f(int *) __attribute__((nonnull{}));", args);
+    reject.operator()<c23::TranslationUnitProblem, true>(text, token, {}, [](auto problem) {
+      return problem == c23::TranslationUnitProblem::unsupported_gnu_nonnull_arguments;
+    }, 11);
+  }
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "int f(int *) __attribute__((nonnull(1));", ";", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::invalid_gnu_function_attribute;
+      });
   reject.operator()<c23::TranslationUnitProblem>("int f(void) __attribute__((nothrow(1)));", "1", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::gnu_nothrow_arguments;
   });

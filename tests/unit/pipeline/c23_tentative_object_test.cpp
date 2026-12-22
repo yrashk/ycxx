@@ -3009,9 +3009,9 @@ void direct_tag_parameter_edits(const ast::Target& target, ast::Compatibility mo
   check(first && snapshot(warm, ast::Cv::none, false) == first, "restoring the header recovers the original result");
 }
 
-// #3546, N3096 §6.7.6.3. Editing only the GNU promise in the header
+// #3546 and #3559, N3096 §6.7.6.3. Editing a GNU prototype attribute
 // must not change the external C entity, its type or the declaration-only object.
-void nothrow_header_edits(const ast::Target& target, ast::Compatibility mode) {
+void gnu_prototype_header_edits(const ast::Target& target, ast::Compatibility mode) {
   const auto install = [&](pl::Session& session) {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
@@ -3062,6 +3062,38 @@ void nothrow_header_edits(const ast::Target& target, ast::Compatibility mode) {
   check(baseline && snapshot(warm) == baseline, "repair restores the declaration-only object");
   edit(warm, plain);
   check(baseline && snapshot(warm) == baseline, "removing the promise restores the original plain prototype");
+
+  // Index fixed parameters after adjustment. Editing the last ordinal
+  // to the intervening scalar must invalidate an otherwise unchanged TU.
+  const std::string prototype = "int consume(char *restrict, int, void *);\n";
+  const std::string suffix = "int consume(char *restrict, int, void *) __attribute__((nothrow, nonnull(1, ";
+  const auto raw = suffix + "3)));\n";
+  const auto invalid = suffix + "2)));\n";
+  const std::string expanded =
+      "#define CONTRACT(args) __attribute__((__nonnull__ args))\n"
+      "#define SLOT 3U\n"
+      "int consume(char *restrict, int, void *) __attribute__((__nothrow__)) CONTRACT((SLOT, 1, SLOT));\n";
+  edit(warm, prototype);
+  const auto unmarked = snapshot(warm);
+  check(unmarked.has_value(), "the declaration-only pointer prototype has no native symbols");
+  for (const auto& header : {expanded, raw, invalid, raw, prototype}) {
+    pl::Session fresh;
+    install(fresh);
+    for (auto* session : {&warm, &fresh}) {
+      edit(*session, header);
+      if (header == invalid) {
+        const auto& front = session->get<pl::TuFront>(tu);
+        check(front.has_errors() && front.messages.size() == 1 &&
+              front.messages.front().where.ends_with(std::format("clock.h:1:{}", suffix.size() + 1)) &&
+              front.messages.front().text == "GNU nonnull parameter index must select a pointer parameter" &&
+              !session->get<pl::Tu>({tu}).object,
+              "an ordinal naming the scalar identifies the edited header token and suppresses native output");
+      } else {
+        check(unmarked && snapshot(*session) == unmarked,
+              "macro, raw, repaired and plain prototypes agree on C identity, type and native object");
+      }
+    }
+  }
 }
 
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
@@ -6260,7 +6292,7 @@ int main() {
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
       direct_tag_parameter_edits(*target, mode);
-      nothrow_header_edits(*target, mode);
+      gnu_prototype_header_edits(*target, mode);
       declaration_only_pointer_arrays(*target, mode);
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);

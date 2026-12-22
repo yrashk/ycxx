@@ -49,6 +49,20 @@ limits = "Selecting the observable member type and layout for Clang compatibilit
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp"]
 
 [[divergence]]
+id = "c23-gnu-nonnull-prototype-ordinals"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "GNU nonnull in the GCC Common Function Attributes and Clang Attribute Reference; #3559"
+probe = "Under -std=c23 -pedantic-errors, compile prototypes with explicit nonnull ordinals, including zero, negative, noninteger, out of range, a scalar slot and a slot beyond fixed parameters in a variadic declaration. Compare trailing and late annotation on definitions."
+spec = "Retain explicit integer-literal ordinals selecting fixed pointer parameters in a direct function prototype. Reject unsupported forms with their source location. GNU nonnull is an extension."
+gcc = "The common bounded prototype subset is supported. Warning severity and the acceptance of out-of-subset arguments remain pending."
+clang = "The common bounded prototype subset is supported. Ignored-attribute warnings, variadic ordinal acceptance and definition compatibility remain pending."
+gcc_observed = "GCC 16.2.0 warns for zero, negative, noninteger, out-of-range, nonpointer and variadic-only ordinals, accepts an omitted or empty list on a scalar-only prototype silently, accepts a first annotation after a plain definition silently, and rejects the trailing definition position."
+clang_observed = "Clang 23.1.6 errors on zero, negative, noninteger and out-of-range ordinals, warns on nonpointer and default-all forms with no pointer arguments, accepts variadic-only ordinals, warns with -Wgcc-compat on a trailing definition attribute, and warns with -Wignored-attributes on a first annotation after a definition."
+limits = "Default-all lists, general integer constant expressions, positions after or on a definition, argument diagnostics at calls and nonnull assumptions in generated code are deferred."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp"]
+
+[[divergence]]
 id = "c23-repeated-prototype-restrict"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
