@@ -15,7 +15,7 @@ import tarfile
 import tempfile
 import time
 
-from c23_procedural_edits import edit, trace
+from c23_procedural_edits import edit, trace as procedural_trace
 from c23_procedural_peers import digest, peer_driver, version
 from process import Env, failures
 
@@ -158,8 +158,14 @@ def compare_provider(row):
         raise ValueError('cold and resident provider objects differ')
 
 
+def trace(records, rc, row):
+    procedural_trace(records, rc, row)
+    summary, = [r['summary'] for r in records if 'summary' in r]
+    row['cutoff'] = summary['cutoff']
+
+
 def check_reuse(row):
-    if row['root'] != 'reused' or row['executed'] != 0 or row['reused'] <= 0:
+    if row['root'] != 'reused' or row['executed'] != 0 or row['cutoff'] != 0 or row['reused'] <= 0:
         raise ValueError('expected reused Build with no execution')
 
 

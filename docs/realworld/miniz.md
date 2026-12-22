@@ -75,8 +75,10 @@ The consumer link reads objects. To check reuse of the provider builds,
 the driver also replays all three original provider requests between the
 repeat and restoration while the edit is active. These 18 `provider-reuse`
 rows each require a reused Build with zero execution and identical output
-bytes. Unavailable pairs, edits, repeats, replays and restorations count
-as failures.
+bytes. For repeats and provider replays, both `executed` and `cutoff` in
+the trace summary must be zero. A [cutoff](../TRACE.md#the-summary)
+means the cell ran and produced an unchanged result. Unavailable pairs,
+edits, repeats, replays and restorations count as failures.
 
 The driver records wall seconds per row, cumulative
 maximum RSS among finished child processes and the resident daemon's peak
