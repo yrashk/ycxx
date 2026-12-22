@@ -738,13 +738,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           placement = complete.placement;
         }
       } else {
-        if (!*type || !ast::builtin_of(in, **type)) return failure(start, unsupported_record_member);
+        if (!*type || (!ast::builtin_of(in, **type) && !ast::is_pointer(in, **type)))
+          return failure(start, unsupported_record_member);
         member_type = **type;
       }
       const auto declarator = pos;
       // N3096 §6.7.6.1. Share the pointer prefix with ordinary declarators
       // so qualifiers on the pointer and the pointee remain independent.
-      if (!pointer_declarator(in, member_type, tokens, pos) || pointer_depth(in, member_type) > 1)
+      // A pointer typedef already supplies the complete field or element
+      // type, even for a function or incomplete pointee (N3096 §6.7.8).
+      if (!ast::is_pointer(in, member_type) &&
+          (!pointer_declarator(in, member_type, tokens, pos) || pointer_depth(in, member_type) > 1))
         return failure(declarator, unsupported_member_declarator);
       if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
       const auto token = pos++;

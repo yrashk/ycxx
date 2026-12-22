@@ -38,6 +38,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   the definition repeats a compatible body (#3595).
   A typedef can name a pointer to a complete or incomplete structure
   and supply a parameter or result in a function declaration (#3544).
+  Pointer typedefs, including callbacks, work as direct fields or as
+  elements of fixed arrays (#3601).
   Record objects and member expressions remain outside this subset.
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
   standalone C expectations in spec and 1,387/1,408 in each peer profile,

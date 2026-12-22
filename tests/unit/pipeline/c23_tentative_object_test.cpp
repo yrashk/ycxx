@@ -2566,6 +2566,81 @@ void named_pointer_alias_edits(const ast::Target& target) {
         "repair restores the original alias, function type and object");
 }
 
+// N3096 §§6.7.2.1, 6.7.3 and 6.7.6.1–2 (#3601). Adapt 14db5c0f4
+// to check a callback signature independently of pointer CV and array extent.
+void pointer_alias_members(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const auto specimen = [](std::string_view cv, unsigned count) {
+    return std::format("#include \"call.h\"\ntypedef const char *Label; typedef void *Original; typedef Original Handle;\n"
+                       "struct Rack {{ char mark; Label {0} label; Handle slots[{1}]; Dispatch call; int tail; }};\n"
+                       "struct Rack {{ char mark; const char *{0} label; void *slots[{1}]; Dispatch call; int tail; }};\n",
+                       cv, count);
+  };
+  const auto initial = specimen("volatile", 2);
+  const auto changed = specimen("const", 3);
+  const auto install = [&](pl::Session& session, std::string text) {
+    pp::Config config;
+    config.target = &target;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    session.set_source(tu, "/rack/use.c", std::move(text), "use.o", {}, config);
+  };
+  const auto signature = [](pl::Session& session, std::string_view parameter) {
+    session.db().set<pp::FileContent>(pp::path_id("/rack/call.h"),
+                                      std::format("typedef int (*Dispatch)({});\n", parameter));
+  };
+  using Ids = std::array<ast::Fp128, 6>;
+  const auto inspect = [&](pl::Session& session, ast::Builtin arg, ast::Cv cv, unsigned count) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    const Probe::Value expected = count == 2 ? Probe::Value{48, 8, 0, 8, 16, 32, 40}
+                                             : Probe::Value{56, 8, 0, 8, 16, 40, 48};
+    if (front.has_errors() || front.shapes.classes.size() != 1 || front.declared.size() != 6 ||
+        !native.object || !native.object->symbols.empty() || session.get<Probe>(tu) != expected) return std::nullopt;
+    const auto& fields = session.get<pl::UnitShapes>(tu).classes.front().fields;
+    auto& in = session.interners();
+    const auto fn = ast::function_type(in, ast::builtin(in, ast::Builtin::int_), std::array{ast::builtin(in, arg)},
+                                       {.linkage = ast::LangLinkage::c});
+    const auto label = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_));
+    const auto handle = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto extent = ast::int_value(in, target, target.size_type, count);
+    if (fields.size() != 5 || !in.types.is<ast::STypedef>(fields[1]) || !in.types.is<ast::STypedef>(fields[3]) ||
+        in.canonical(fields[1]) != ast::with_cv(label, cv) || in.canonical(fields[3]) != ast::pointer_to(in, fn) ||
+        !in.types.is<ast::TArray>(fields[2]) || !in.types.is<ast::STypedef>(in.types.get<ast::TArray>(fields[2]).elem) ||
+        in.canonical(fields[2]) != ast::array_of(in, target, handle, extent)) return std::nullopt;
+    Ids ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = in.entities.fp(front.declared[i].first);
+    return ids;
+  };
+  pl::Session warm, cold;
+  install(warm, initial);
+  signature(warm, "int");
+  const auto first = inspect(warm, ast::Builtin::int_, ast::Cv::volatile_, 2);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(first.has_value(), "a matching raw pointer repeat retains the original aliases and emits no symbols");
+  signature(warm, "long");
+  install(cold, initial);
+  signature(cold, "long");
+  const auto edited = inspect(warm, ast::Builtin::long_, ast::Cv::volatile_, 2);
+  check(first && edited && (*first)[4] != (*edited)[4] && (*first)[0] == (*edited)[0] &&
+        edited == inspect(cold, ast::Builtin::long_, ast::Cv::volatile_, 2),
+        "changing a callback parameter alone refreshes its type and identity at the same offsets");
+  install(warm, changed);
+  const auto wider = inspect(warm, ast::Builtin::long_, ast::Cv::const_, 3);
+  check(edited && wider && (*edited)[0] == (*wider)[0] && (*edited)[2] != (*wider)[2] &&
+        (*edited)[3] != (*wider)[3] && (*edited)[4] == (*wider)[4],
+        "pointer CV and array extent edits preserve the callback and update the enclosing layout");
+  install(warm, changed + "struct Rack { char mark; char *const label; void *slots[3]; Dispatch call; int tail; };\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
+        bad.messages.front().where.ends_with("use.c:5:8") && bad.messages.front().notes.size() == 1 &&
+        bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 3 &&
+        !warm.get<pl::Tu>({tu}).object, "incompatible pointee qualification reports both declarations");
+  install(warm, initial);
+  signature(warm, "int");
+  check(first && inspect(warm, ast::Builtin::int_, ast::Cv::volatile_, 2) == first &&
+        warm.get<pl::Tu>({tu}).object == object, "repair restores the original aliases, layout and native object");
+}
+
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
 // Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
 void declaration_only_pointer_arrays(const ast::Target& target, ast::Compatibility mode) {
@@ -5798,6 +5873,7 @@ int main() {
     pointer_array_member_edits(*target);
     named_record_typedefs(*target);
     named_pointer_alias_edits(*target);
+    pointer_alias_members(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
       nested_tag_mismatch(*target, mode);
     record_extent_edits(*target, false);

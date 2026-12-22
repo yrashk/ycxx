@@ -6588,7 +6588,38 @@ void record_definitions() {
   reject("typedef struct { int x; } Pair; typedef int Pair;", "Pair", conflicting_typedef_type, true);
   reject("typedef struct { int x; } Pair; int Pair;", "Pair", object_name_conflict, true);
   reject("struct Mark { Unknown value; }; typedef int Unknown;", "Unknown value", unsupported_record_member);
-  reject("typedef int *Pointer; struct Mark { Pointer p; };", "Pointer p", unsupported_record_member);
+  // N3096 §§6.7.2.1, 6.7.6.1–2 and 6.7.8 (#3601).
+  reject("typedef int *Pointer; struct Mark { Pointer *p; };", "*p", unsupported_member_declarator);
+  reject("typedef void *Handle; struct Mark { Handle item[0]; };", "0", invalid_object_array_bound);
+  reject("typedef void *Handle; struct Mark { Handle item; int item; };", "item", duplicate_member, true);
+  reject("typedef int (*Dispatch)(int); struct Mark { Dispatch *p; };", "*p", unsupported_member_declarator);
+  reject("typedef int (*Dispatch)(int); typedef int (*Other)(long); "
+         "struct Mark { Dispatch f; }; struct Mark { Other f; };", "Mark", incompatible_struct_definition, true);
+  {
+    constexpr std::string_view text =
+        "typedef int (*Dispatch)(int); typedef Dispatch Handler; "
+        "typedef struct Event *EventRef; struct Mark { Handler const actions[2]; EventRef event; };";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && !unit->records.empty() && unit->records.back().members.size() == 2, text);
+    if (unit && !unit->records.empty() && unit->records.back().members.size() == 2) {
+      const auto& fields = unit->records.back().members;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto fn = ast::function_type(in, integer, std::array{integer}, {.linkage = ast::LangLinkage::c});
+      const auto pointer = ast::with_cv(ast::pointer_to(in, fn), ast::Cv::const_);
+      const auto two = ast::int_value(in, target, target.size_type, 2);
+      check(in.types.is<ast::TArray>(fields[0].type) &&
+            in.types.is<ast::STypedef>(in.types.get<ast::TArray>(fields[0].type).elem) &&
+            in.canonical(fields[0].type) == ast::array_of(in, target, pointer, two) &&
+            in.types.is<ast::STypedef>(fields[1].type) &&
+            in.canonical(fields[1].type) == ast::pointer_to(in, unit->records.front().type),
+            "a callback array retains its element alias and a pointer denotes the earlier incomplete tag");
+    }
+  }
   reject("typedef int Row[2]; struct Mark { Row values; };", "Row values", unsupported_record_member);
   // N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3 (#3530). The ordinary
   // typedef cannot complete a structure tag, nor can a later definition.
