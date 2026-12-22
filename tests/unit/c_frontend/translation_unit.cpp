@@ -6952,7 +6952,13 @@ void record_definitions() {
   reject("typedef struct { int x[2]; int x; } Pair;", "x", duplicate_member, true);
   reject("typedef struct { int x; char tail[]; } Pair;", "[", unsupported_flexible_member);
   reject("typedef struct { int x[n]; } Pair;", "n]", unsupported_member_array_bound);
-  reject("typedef struct { int x[2+1]; } Pair;", "+", unsupported_member_array_bound);
+  // #3770. Distinguish nonconstant syntax, constraints and missing delimiters.
+  reject("typedef struct { int x[2 1]; } Pair;", "1]", unsupported_member_array_bound);
+  reject("typedef struct { int x[2 + 1; int next; } Pair;", "; int next", expected_member_array_close);
+  reject("typedef struct { int x[1 - 2]; } Pair;", "1 -", invalid_object_array_bound);
+  reject("typedef struct { int x[2 - 2]; } Pair;", "2 -", invalid_object_array_bound);
+  reject("struct R { char x[sizeof(int) - 5]; };", "sizeof", object_array_bound_too_large);
+  reject("int width; struct R { char x[1 + width]; };", "width]", unsupported_member_array_bound);
   reject("typedef struct { int x[2][3]; } Pair;", "[3]", unsupported_member_array_rank);
   reject("typedef struct { int x[2; } Pair;", "; }", expected_member_array_close);
 
@@ -7011,6 +7017,75 @@ void record_definitions() {
     check(input.diags.empty() && error && error->problem == c23::PrototypeProblem::unsupported_parameter_type &&
           result.error().at == ast::Loc{item, error->token} && !result.error().previous &&
           input.region.site(error->token).offset == text.rfind("Pair"), text);
+  }
+}
+
+// #3770. N3096 §§6.6, 6.7.2.1 and 6.7.6.2. Adapt 7bd61da57 and
+// 2ad6e8e3e with the active preprocessing target and an explicit source item.
+void record_array_bounds() {
+  constexpr auto file = "/c23-unit/member-bound.c";
+  constexpr ast::ItemId item{17};
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin, &ast::wasm32_unknown}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pp::Session session(host, config);
+      ast::Interners in;
+      std::pmr::monotonic_buffer_resource arena;
+      const auto analyze = [&](const pp::Region& region) {
+        return c23::analyze_translation_unit(in, *target, mode, ast::seed(file), item, region, &arena);
+      };
+      const auto inspect = [&](std::string_view bound, unsigned count) -> std::optional<ast::EntityId> {
+        const auto text = std::format("struct Extent {{ int prefix; char reserve[{}]; char marker; }};", bound);
+        const auto input = pp::preprocess(session, text, file);
+        const auto unit = analyze(input.region);
+        if (!input.diags.empty() || !unit || unit->records.size() != 1 ||
+            unit->records.front().members.size() != 3) return std::nullopt;
+        const auto& record = unit->records.front();
+        const auto& field = record.members[1];
+        const auto extent = ast::int_value(in, *target, target->size_type, count);
+        if (field.type != ast::array_of(in, *target, ast::builtin(in, ast::Builtin::char_), extent) ||
+            input.region.site(record.members[2].name_token).offset != text.find("marker")) return std::nullopt;
+        const sema::Types types(in, *target);
+        std::vector<ast::Placed> placements;
+        for (const auto& member : record.members) {
+          const auto placed = types.fixed_scalar_placement(member.type);
+          if (!placed) return std::nullopt;
+          placements.push_back(*placed);
+        }
+        const auto id = in.types.get<ast::TClass>(record.type).entity;
+        const auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(id));
+        if (layout.overflow || layout.size != count + 8 || layout.align != 4 ||
+            layout.offsets != std::vector<ast::u64>{0, 4, 4 + count}) return std::nullopt;
+        return field.entity;
+      };
+      const auto literal = inspect("16UL", 16);
+      for (const auto bound : {"5 * sizeof(int) - (1 << 2)", "1 ? 16 : 7 / 0", "2 * sizeof(int[2])"})
+        check(literal && inspect(bound, 16) == literal, bound);
+      const unsigned count = 60 - 5 * target->pointer_size;
+      const auto target_bound = inspect("15 * sizeof(int) - 5 * sizeof(void *)", count);
+      check(target_bound && target_bound == inspect(std::to_string(count), count),
+            "the same pointer-size expression produces the target-specific member type and layout");
+      constexpr std::string_view divided = "struct R { int x[1 + (9 / 0)]; };";
+      const auto bad = pp::preprocess(session, divided, file);
+      const auto failure = analyze(bad.region);
+      const auto* error = failure ? nullptr : std::get_if<c23::MemberArrayBoundEvaluationError>(&failure.error().failure);
+      check(bad.diags.empty() && error && error->detail.contains("division by zero") &&
+            failure.error().at.item == item && bad.region.site(failure.error().at.offset).offset == divided.find('9'),
+            "a nested evaluation failure retains the source item and failing operand");
+      if (target == &ast::wasm32_unknown) {
+        constexpr std::string_view wide = "struct R { char x[1ULL << 32]; };";
+        const auto source = pp::preprocess(session, wide, file);
+        const auto result = analyze(source.region);
+        const auto* issue = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+        check(source.diags.empty() && issue && *issue == c23::TranslationUnitProblem::object_array_bound_too_large &&
+              result.error().at.item == item && source.region.site(result.error().at.offset).offset == wide.find("1ULL"),
+              "an extent beyond size_t is rejected before narrowing on a 32-bit target");
+      }
+    }
   }
 }
 
@@ -8794,6 +8869,7 @@ int main() {
   function_pointer_typedefs();
   pointer_array_typedefs();
   record_definitions();
+  record_array_bounds();
   fixed_array_typedefs();
   fixed_parameter_array_limits();
   anonymous_enum_definitions();

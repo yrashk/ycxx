@@ -104,6 +104,10 @@ struct ObjectInitializerError {
   bool address = false;
 };
 
+struct MemberArrayBoundEvaluationError {
+  std::string detail;
+};
+
 struct StaticAssertionError {
   enum class Kind { ineligible, unsupported, evaluation, failed };
   Kind kind;
@@ -112,7 +116,7 @@ struct StaticAssertionError {
 
 using TranslationUnitFailure = std::variant<TranslationUnitProblem, BuiltinSpecifierError, PrototypeError,
                                             FunctionDeclarationError, IntReturnBodyError, StaticAssertionError,
-                                            ObjectInitializerError>;
+                                            ObjectInitializerError, MemberArrayBoundEvaluationError>;
 
 struct TranslationUnitError {
   ast::Loc at;
