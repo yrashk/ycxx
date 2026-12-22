@@ -89,6 +89,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   structure through `->`. Supported stores include integer literals
   to `int`, `unsigned int` and `unsigned long` fields and null pointer
   constants to `char *` or `const char *` fields (#3916, #4020, #4022).
+  An `if` can guard these stores alongside early returns (#4025).
   A guard can test a function pointer field through a structure
   pointer parameter with `!`, `==` or `!=` (#3886, #4023). Calling
   through the field, general record objects and bit-field stores
