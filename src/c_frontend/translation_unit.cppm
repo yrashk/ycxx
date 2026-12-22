@@ -28,6 +28,8 @@ enum class TranslationUnitProblem {
   gnu_nonnull_parameter_index,
   gnu_nonnull_parameter_type,
   unsupported_gnu_function_attribute_position,
+  unsupported_gnu_always_inline_position,
+  gnu_always_inline_arguments,
   object_name_conflict,
   incompatible_object_type,
   unsupported_object_array_bound,
@@ -141,6 +143,7 @@ struct FileScopeFunction {
   // Source anchors in written order within each attribute kind.
   std::vector<ast::u32> gnu_nothrow_tokens{};
   std::vector<ast::u32> gnu_nonnull_tokens{};
+  std::optional<ast::u32> gnu_always_inline_token{};
   std::span<const ast::u32> inline_tokens() const {
     if (!inline_sites) return {};
     return *inline_sites;

@@ -466,6 +466,7 @@ tests = [
   "file-strings/bytes.run.c",
   "file-strings/independent.run.c",
   "first-native/link/c-to-c",
+  "gnu-always-inline/inherited.run.c",
   "grouped-calls/imported.run.c",
   "initialization/byte-tables/tentative.accept.c",
   "integer-initializers/external.run.c",
@@ -3422,6 +3423,10 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "gnu-always-inline/empty.run.c",
+  "gnu-always-inline/inherited.run.c",
+  "gnu-always-inline/macro.run.c",
+  "gnu-always-inline/prefix.run.c",
   "internal-inline/fold.run.c",
   "internal-inline/inherited.run.c",
   "internal-inline/late.run.c",
@@ -5451,6 +5456,7 @@ title = "Macro replacement"
 scope = "preamble"
 owner = 3418
 tests = [
+  "gnu-always-inline/macro.run.c",
   "gnu-nonnull/adjacent.accept.c",
   "gnu-nonnull/adjusted.accept.c",
   "gnu-nothrow/macro.accept.c",

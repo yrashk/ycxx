@@ -8259,6 +8259,122 @@ void prototype_declarator_lists() {
   }
 }
 
+// #3645. Adapt 722476a11 and 74c117635. Reconcile C linkage under
+// N3096 §§6.2.2, 6.7.4 and 6.9 before admitting the GNU extension.
+void gnu_always_inline_prefixes() {
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  constexpr auto path = "/c23-unit/always-inline.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "#define FAST static __inline__ __attribute__((__always_inline__))\n"
+      "static int inherited(int value);\n"
+      "FAST int macro_body(int value) { return value; }\n"
+      "extern __inline __attribute__((always_inline())) int inherited(int value) { return value; }\n"
+      "static inline int __attribute__((always_inline)) after_type(int value) { return value; }\n"
+      "int caller(void) { return macro_body(42); }\n"
+      "int trailing(int *value) __attribute__((nonnull(1), nothrow));\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 6,
+          "accept all admitted GNU prefix spellings along with existing prototype attributes");
+    if (parsed && parsed->functions.size() == 6) {
+      const auto& functions = parsed->functions;
+      const std::array expected_sites{source.find("FAST int"), source.find("always_inline()"),
+                                      source.rfind("always_inline")};
+      const std::array widths{1u, 3u, 1u};
+      for (std::size_t index = 0; index < widths.size(); ++index) {
+        const auto& function = functions[index + 1];
+        const auto attributes = in.seqs.elements(function.declaration.attributes);
+        check(function.definition && function.gnu_always_inline_token && attributes.size() == 1 &&
+              function.declaration.linkage == ast::Linkage::internal &&
+              (function.declaration.flags & sema::decl_flag::inline_) == 0,
+              "record the prefix on an internal definition without setting C++ inline flags");
+        if (!function.gnu_always_inline_token || attributes.size() != 1) continue;
+        const auto token = *function.gnu_always_inline_token;
+        const auto node = attributes.front();
+        if (!in.ast.is<ast::Attribute>(node)) {
+          check(false, "publish the GNU prefix as an attribute node");
+          continue;
+        }
+        const auto attr = in.ast.get<ast::Attribute>(node);
+        check(in.names.spelling(attr.scope) == "gnu" &&
+              in.names.spelling(attr.name) == input.region.spelling(input.region.tokens[token]) &&
+              in.ast.children(attr.args).empty() && in.ast.width(node) == widths[index] &&
+              input.region.site(token).offset == expected_sites[index] &&
+              (input.region.locs[token].expansion != 0) == (index == 0),
+              "preserve the written name, optional empty parentheses and macro or physical site");
+      }
+      check(functions[0].declaration.entity == functions[2].declaration.entity &&
+            functions[0].declaration.type == functions[2].declaration.type &&
+            functions[2].declaration.storage == ast::Storage::extern_,
+            "the annotated extern inline definition inherits the earlier static declaration");
+      const auto plain = pp::preprocess(session, "static inline int macro_body(int value) { return value; }", path);
+      const auto comparison = analyze(plain.region);
+      check(plain.diags.empty() && comparison && comparison->functions.size() == 1 &&
+            comparison->functions.front().declaration.entity == functions[1].declaration.entity &&
+            comparison->functions.front().declaration.type == functions[1].declaration.type &&
+            comparison->functions.front().declaration.flags == functions[1].declaration.flags &&
+            !comparison->functions.front().gnu_always_inline_token,
+            "removing the annotation preserves C entity identity, type and flags");
+      if (functions[4].definition) {
+        const auto call = returned_expression(in, *functions[4].definition);
+        check(in.ast.is<ast::Call>(call) && in.ast.get<ast::Call>(call).function == functions[1].declaration.entity,
+              "retain the native direct call to the attributed definition");
+      } else {
+        check(false, "retain the calling definition");
+      }
+      check(!functions[5].gnu_always_inline_token && functions[5].gnu_nothrow_tokens.size() == 1 &&
+            functions[5].gnu_nonnull_tokens.size() == 1,
+            "leave trailing nothrow and nonnull on their existing prototype path");
+    }
+
+    using enum c23::TranslationUnitProblem;
+    const auto reject = [&](std::string_view text, c23::TranslationUnitProblem reason, std::string_view anchor) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto invalid = analyze(input.region);
+      const auto* problem = invalid ? nullptr : std::get_if<c23::TranslationUnitProblem>(&invalid.error().failure);
+      check(input.diags.empty() && problem && *problem == reason &&
+            input.region.site(invalid.error().at.offset).offset == text.find(anchor), text);
+    };
+    reject("static inline __attribute__((always_inline(7))) int f(void) { return 1; }",
+           gnu_always_inline_arguments, "7");
+    reject("static inline __attribute__((__always_inline__(0))) int f(void) { return 1; }",
+           gnu_always_inline_arguments, "0");
+    reject("static inline __attribute__((always_inline) int f(void) { return 1; }",
+           invalid_gnu_function_attribute, "int f");
+    reject("static inline __attribute__((always_inline, used)) int f(void) { return 1; }",
+           unsupported_gnu_always_inline_position, ",");
+    reject("static inline __attribute__((always_inline())) __attribute__((always_inline)) int f(void) { return 1; }",
+           unsupported_gnu_always_inline_position, "__attribute__((always_inline))");
+    reject("static inline __attribute__((always_inline)) int f(void);",
+           unsupported_gnu_always_inline_position, "__attribute__");
+    reject("static inline int f(void) __attribute__((always_inline));",
+           unsupported_gnu_always_inline_position, "always_inline");
+    reject("static __attribute__((__always_inline__)) int f(void) { return 1; }",
+           unsupported_gnu_always_inline_position, "__attribute__");
+    reject("inline __attribute__((always_inline)) int f(void) { return 1; }",
+           unsupported_gnu_always_inline_position, "__attribute__");
+    reject("static inline __attribute__((always_inline)) int first(void), second(void);",
+           unsupported_gnu_always_inline_position, "__attribute__");
+    reject("static __attribute__((always_inline)) int object;",
+           unsupported_gnu_always_inline_position, "__attribute__");
+    reject("static inline __attribute__((nothrow)) int f(void) { return 1; }",
+           unsupported_declaration_specifier, "__attribute__");
+  }
+}
+
 // N3096 §§6.2.2, 6.7.4 and 6.9, N3220 §§6.7.5 and 6.9.1. See #3610.
 void internal_inline_declarations() {
   ast::Interners in;
@@ -8484,6 +8600,7 @@ int main() {
   file_scope_assertions();
   prototype_declarator_lists();
   internal_inline_declarations();
+  gnu_always_inline_prefixes();
   hosted_main_arguments();
   direct_call_statements();
   sizeof_typedef_names();

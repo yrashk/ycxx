@@ -5239,6 +5239,37 @@ void internal_inline_edits(ast::Compatibility mode) {
   edit(warm, 17);
   check(first && image(warm) == first, "restoring the original body restores the linked image");
 
+  // #3645, adapt 722476a11. The attribute remains source metadata.
+  // Both C callers retain distinct ordinary local helpers for the C++ consumer.
+  const std::string macro =
+      "#define FAST __inline__ __attribute__((__always_inline__))\n"
+      "static FAST int local_step(void) { return STEP; }\n";
+  const std::string spelled = "static inline __attribute__((always_inline())) int local_step(void) { return STEP; }\n";
+  const std::string invalid = "static inline __attribute__((always_inline(7))) int local_step(void) { return STEP; }\n";
+  for (const auto& text : {macro, spelled, invalid, macro}) {
+    pl::Session fresh;
+    roots(fresh, 17);
+    for (auto* session : {&warm, &fresh}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      if (text == invalid) {
+        for (auto id : {north, south}) {
+          const auto& front = session->get<pl::TuFront>(id);
+          check(front.has_errors() && front.messages.size() == 1 &&
+                front.messages.front().where.ends_with(std::format("local-helper.h:1:{}", text.find('7') + 1)) &&
+                front.messages.front().text == "the GNU C always_inline attribute takes no arguments" &&
+                !session->get<pl::Tu>({id}).object,
+                "an argument error identifies the header token and suppresses both stale objects");
+        }
+      } else {
+        check(first && image(*session) == first,
+              "the GNU prefix preserves local non-weak symbols and the linked mixed-language image");
+      }
+    }
+    if (text != invalid)
+      check(identity(warm, north) == a && identity(warm, south) == b,
+            "changing or restoring the prefix preserves both internal function identities");
+  }
+
   constexpr pl::TuId probe{3}, provider{4};
   constexpr auto path = "/c23-inline/missing.c";
   const std::string declaration = "static inline int absent_step(void);\n";

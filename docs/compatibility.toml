@@ -49,6 +49,20 @@ limits = "Selecting the observable member type and layout for Clang compatibilit
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp"]
 
 [[divergence]]
+id = "c23-gnu-always-inline-prefix"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU always_inline function attribute; #133, #3645"
+probe = "Compile an explicitly inline internal C definition with a GNU always_inline prefix and an external caller under -std=c23 -pedantic-errors -O0. Compare ordinary and recursive callees and inspect the emitted definitions."
+spec = "Retain the written GNU attribute on one admitted prefix and use the ordinary inlining policy."
+gcc = "Accept the documented prefix subset and retain the attribute. Forced inlining and failures to inline remain pending."
+clang = "Accept the documented prefix subset and retain the attribute. Forced nonrecursive inlining and the different treatment of recursion remain pending."
+gcc_observed = "GCC 16.2.0 emits a local helper for an unannotated inline definition and omits it for the ordinary annotated controls at -O0. It diagnoses a failure to inline the recursive call."
+clang_observed = "Clang 23.1.6 similarly omits the ordinary annotated helper at -O0. It accepts the recursive control and emits a local helper."
+limits = "One argument-free prefix group on an explicitly inline, effective-internal direct definition. Other positions and optimizer effects are outside the syntax slice."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp"]
+
+[[divergence]]
 id = "c23-gnu-nonnull-prototype-ordinals"
 status = "partial"
 mode_status = { spec = "partial", gcc = "partial", clang = "partial" }

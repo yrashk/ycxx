@@ -56,6 +56,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   (#3546, #3550).
   GNU `nonnull` can identify fixed pointer parameters with explicit
   literal positions on a prototype. Call checks remain pending (#3559).
+  An internal C inline definition can carry a GNU `always_inline`
+  prefix. Forced inlining remains pending (#3645).
 - With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
   standalone C expectations in spec and 1,387/1,408 in each peer profile,
   both cold and resident. All 206 C++ controls passed in both modes.

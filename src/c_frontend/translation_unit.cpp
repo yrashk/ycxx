@@ -945,10 +945,33 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return spelling == "__attribute__" || spelling == "__attribute";
   };
 
+  const auto open_gnu_attribute = [&] {
+    ++pos;  // __attribute__ or __attribute
+    if (kind(pos) != l_paren) return false;
+    ++pos;
+    if (kind(pos) != l_paren) return false;
+    ++pos;
+    return true;
+  };
+  const auto no_attribute_arguments = [&] {
+    if (kind(pos) != l_paren) return true;
+    ++pos;
+    if (kind(pos) != r_paren) return false;
+    ++pos;
+    return true;
+  };
+  const auto is_always_inline = [](std::string_view spelling) {
+    return spelling == "always_inline" || spelling == "__always_inline__";
+  };
+  struct AlwaysInlinePrefix {
+    u32 introducer, token, width;
+  };
+
   // N3096 §§6.7, 6.7.6.3, 6.9.1. Each function declarator has its
   // own parameter scope. Only a sole declarator may introduce a body.
   const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 begin, bool first,
-                                    const std::shared_ptr<const std::vector<u32>>& inline_sites)
+                                    const std::shared_ptr<const std::vector<u32>>& inline_sites,
+                                    const std::optional<AlwaysInlinePrefix>& always_inline)
       -> std::expected<void, TranslationUnitError> {
     const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
     if (!inline_tokens.empty() && hosted && in.names.spelling(name_at(pos)) == "main")
@@ -969,12 +992,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::vector<ast::NodeId> attribute_nodes;
     ast::Builder builder(in, arena);
     // These GNU attributes are declaration facts separate from the C function type.
+    const auto retain_attribute = [&](u32 token, u32 width, std::span<const ast::Child> arguments) {
+      const ast::Attribute node{in.names.intern("gnu"), name_at(token), builder.list(arguments)};
+      attribute_nodes.push_back(builder.add(node, width));
+    };
     while (is_gnu_attribute(pos)) {
-      ++pos;
-      if (kind(pos) != l_paren) return failure(pos, invalid_gnu_function_attribute);
-      ++pos;
-      if (kind(pos) != l_paren) return failure(pos, invalid_gnu_function_attribute);
-      ++pos;
+      if (!open_gnu_attribute()) return failure(pos, invalid_gnu_function_attribute);
       while (kind(pos) != r_paren) {
         if (kind(pos) == comma) {
           ++pos;
@@ -986,11 +1009,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         std::vector<ast::Child> arguments;
         if (spelling == "nothrow" || spelling == "__nothrow__") {
           nothrow_tokens.push_back(attribute);
-          if (kind(pos) == l_paren) {
-            ++pos;
-            if (kind(pos) != r_paren) return failure(pos, gnu_nothrow_arguments);
-            ++pos;
-          }
+          if (!no_attribute_arguments()) return failure(pos, gnu_nothrow_arguments);
         } else if (spelling == "nonnull" || spelling == "__nonnull__") {
           if (kind(pos) != l_paren) return failure(attribute, unsupported_gnu_nonnull_arguments);
           ++pos;
@@ -1028,14 +1047,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
           ++pos;
           nonnull_tokens.push_back(attribute);
+        } else if (is_always_inline(spelling)) {
+          return failure(attribute, unsupported_gnu_always_inline_position);
         } else {
           return failure(attribute, unsupported_gnu_function_attribute);
         }
         if (builder.draft_count() >= ast::max_node_index - 1)
           return failure(attribute, unsupported_gnu_function_attribute);
-        const auto scope = in.names.intern("gnu");
-        const ast::Attribute node{scope, name_at(attribute), builder.list(arguments)};
-        attribute_nodes.push_back(builder.add(node, pos - attribute));
+        retain_attribute(attribute, pos - attribute, arguments);
         if (kind(pos) == comma) ++pos;
         else if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
       }
@@ -1044,6 +1063,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++pos;
     }
     const bool definition = kind(pos) == l_brace;
+    if (always_inline && !definition)
+      return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
     if (definition) {
       for (const auto& parameter : prototype->parameters) {
         if (parameter.restrict_tokens.empty()) continue;
@@ -1071,6 +1092,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 
     // N3096 §§6.2.2/3–5, 6.7.4. A previous static declaration can
     // confer internal linkage on a plain or extern inline function.
+    if (always_inline) {
+      if (group->linkage != ast::Linkage::internal)
+        return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
+      // #133: preserve the written GNU attribute without requesting
+      // inlining. Definitions cannot have trailing attributes here.
+      retain_attribute(always_inline->token, always_inline->width, {});
+    }
     if (!inline_tokens.empty() && group->linkage != ast::Linkage::internal)
       return failure(inline_tokens.front(), unsupported_external_inline);
 
@@ -1134,7 +1162,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++pos;
     }
     result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites,
-                                std::move(nothrow_tokens), std::move(nonnull_tokens)});
+                                std::move(nothrow_tokens), std::move(nonnull_tokens),
+                                always_inline.transform([](const auto& prefix) { return prefix.token; })});
     return {};
   };
 
@@ -1238,6 +1267,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Storage storage = ast::Storage::none;
     bool is_typedef = false;
     std::vector<u32> inline_tokens;
+    std::optional<AlwaysInlinePrefix> always_inline;
     BuiltinSpecifiers specifiers;
     for (;;) {
       const auto token = kind(pos);
@@ -1250,6 +1280,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       } else if (token == kw_inline) {
         // N3096 §6.7.4/5 permits repetition.
         inline_tokens.push_back(pos);
+      } else if (is_gnu_attribute(pos)) {
+        const auto introducer = pos;
+        if (!open_gnu_attribute()) return failure(pos, invalid_gnu_function_attribute);
+        if (kind(pos) != identifier || !is_always_inline(region.name(tokens[pos])))
+          return failure(introducer, unsupported_declaration_specifier);
+        if (always_inline) return failure(introducer, unsupported_gnu_always_inline_position);
+        const auto attribute = pos++;
+        if (!no_attribute_arguments()) return failure(pos, gnu_always_inline_arguments);
+        always_inline = AlwaysInlinePrefix{introducer, attribute, pos - attribute};
+        if (kind(pos) == comma) return failure(pos, unsupported_gnu_always_inline_position);
+        if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
+        ++pos;
+        if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
       } else if (is_typedef && token == kw_struct && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_constexpr ||
@@ -1261,6 +1304,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       ++pos;
     }
+    if (always_inline && (is_typedef || inline_tokens.empty()))
+      return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
     auto type = specifiers.resolve(in);
     if (!type) return failure(type.error().token, type.error());
     // N3096 §§6.2.1, 6.7.2.3, 6.7.6.1, 6.7.8. Neither an alias
@@ -1401,6 +1446,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto site = file_name(object_type, declarator == first ? expected_function_name : expected_object_declarator);
       if (!site) return std::unexpected(site.error());
       const bool is_function = kind(pos + 1) == l_paren;
+      if (always_inline && !is_function)
+        return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
       // A qualifier after the last star belongs to the result itself.
       // Earlier ones belong to the object it points to (N3096 §6.7.6.1).
@@ -1414,7 +1461,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (is_function) {
         if (array_alias) return failure(pos, unsupported_declarator);
         const auto function = analyze_function(object_type, storage, declarator == first ? begin : declarator,
-                                               declarator == first, inline_sites);
+                                               declarator == first, inline_sites, always_inline);
         if (!function) return std::unexpected(function.error());
         if (kind(pos - 1) == comma) continue;
         break;
@@ -1656,6 +1703,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case gnu_nonnull_parameter_type: return "GNU nonnull parameter index must select a pointer parameter";
       case unsupported_gnu_function_attribute_position:
         return "GNU function attributes are supported on C prototypes before a definition";
+      case unsupported_gnu_always_inline_position:
+        return "GNU C always_inline is supported only as one prefix on an explicitly inline definition with internal linkage";
+      case gnu_always_inline_arguments: return "the GNU C always_inline attribute takes no arguments";
       case object_name_conflict: return "C object and a different ordinary declaration use the same name";
       case unsupported_mixed_object_linkage:
         return "mixed internal and external linkage for a C object is unsupported";
