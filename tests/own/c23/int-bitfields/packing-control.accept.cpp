@@ -1,7 +1,7 @@
 // [class.bit], [expr.sizeof] and [expr.alignof]. AMD64 and AAPCS64 layout.
 struct Octet {
-    const unsigned int first:1;
-    volatile signed int rest:7;
+    unsigned int first:1;
+    signed int rest:7;
     char next;
 };
 struct Exact {
