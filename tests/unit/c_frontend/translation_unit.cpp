@@ -8728,10 +8728,11 @@ void file_scope_enum_typedefs(const ast::Target& target) {
             input.region.site(view.first_token).offset == source.find("View;"),
             "retain the synonym spelling and both independent typedef declaration anchors");
     }
-    // N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3. Neither spelling of
-    // the adjusted pointer exposes enum arithmetic through an unevaluated bound.
-    for (const auto parameter : {"E *p", "E p[]"}) {
-      const auto suffix = std::format(" int f({}, int a[sizeof(1 ? *p : 0)]);", parameter);
+    // N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3. Keep enum arithmetic out
+    // of unevaluated bounds for explicit and array-adjusted pointers.
+    for (const auto declaration : {"int f(E *p, int a[sizeof(1 ? *p : 0)]);",
+                                   "int f(E *p[], int a[sizeof(1 ? **p : 0)]);"}) {
+      const auto suffix = std::format(" {}", declaration);
       const auto control = "typedef int E;" + suffix;
       const auto ordinary = pp::preprocess(session, control, path);
       check(ordinary.diags.empty() && analyze(ordinary.region).has_value(), control);
