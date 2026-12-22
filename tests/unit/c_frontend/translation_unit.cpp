@@ -8387,10 +8387,12 @@ void multiple_member_declarators() {
       const auto array = [&](ast::QualType element, unsigned count) {
         return ast::array_of(in, *target, element, ast::int_value(in, *target, target->size_type, count));
       };
+      enum class AliasUse { none, array_element, pointees };
       const auto equivalent = [&](std::string_view text, std::string_view split,
                                   const std::vector<std::string_view>& names,
                                   const std::vector<ast::QualType>& expected,
-                                  const std::vector<ast::u64>& offsets, unsigned size, bool alias = false) {
+                                  const std::vector<ast::u64>& offsets, unsigned size, unsigned align,
+                                  AliasUse alias = AliasUse::none) {
         const auto input = pp::preprocess(session, text, file);
         const auto unit = analyze(input.region);
         const auto control = pp::preprocess(session, split, file);
@@ -8414,25 +8416,33 @@ void multiple_member_declarators() {
           if (!placed) return false;
           placements.push_back(*placed);
         }
-        if (alias) {
+        if (alias == AliasUse::array_element) {
           const auto flags = record.members[0].type;
           const auto probes = record.members[1].type;
           if (!in.types.is<ast::STypedef>(flags) || !in.types.is<ast::TArray>(probes) ||
               in.types.get<ast::TArray>(probes).elem != flags) return false;
+        } else if (alias == AliasUse::pointees) {
+          const auto base = record.members[1].type;
+          if (!in.types.is<ast::STypedef>(base) || record.members[4].type != base) return false;
+          for (const auto index : {2, 3}) {
+            const auto pointer = record.members[index].type;
+            if (!in.types.is<ast::TPointer>(pointer) || in.types.get<ast::TPointer>(pointer).pointee != base)
+              return false;
+          }
         }
         const auto id = in.types.get<ast::TClass>(record.type).entity;
         const auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(id));
-        return !layout.overflow && layout.size == size && layout.align == 4 && layout.offsets == offsets;
+        return !layout.overflow && layout.size == size && layout.align == align && layout.offsets == offsets;
       };
       const auto integer = ast::builtin(in, ast::Builtin::int_);
       const auto qualified = ast::with_cv(integer, ast::Cv::const_);
       check(equivalent("struct List { const int left[2], middle, right[3]; int end; };",
                        "struct List { const int left[2]; const int middle; const int right[3]; int end; };",
                        {"left", "middle", "right", "end"}, {array(qualified, 2), qualified, array(qualified, 3), integer},
-                       {0, 8, 12, 24}, 28), "only the type specifiers are shared across member declarators");
+                       {0, 8, 12, 24}, 28, 4), "only the type specifiers are shared across member declarators");
       check(equivalent("typedef struct { int first, second; } Pair;",
                        "typedef struct { int first; int second; } Pair;",
-                       {"first", "second"}, {integer, integer}, {0, 4}, 8),
+                       {"first", "second"}, {integer, integer}, {0, 4}, 8, 4),
             "a tagless typedef retains independent names and identities for both members");
       const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
       for (const auto count : {2u, 3u}) {
@@ -8442,9 +8452,36 @@ void multiple_member_declarators() {
         };
         check(equivalent(policy(","), policy("; Count"), {"flags", "probes", "tag"},
                          {word, array(word, count), ast::builtin(in, ast::Builtin::char_)},
-                         {0, 4, 4 + 4 * count}, 8 + 4 * count, true),
+                         {0, 4, 4 + 4 * count}, 8 + 4 * count, 4, AliasUse::array_element),
               "the typedef is written on both bases and only the array extent moves the tail");
       }
+      // #3844, N3096 §§6.7.2.1 and 6.7.6.1. Adapt 59e5f51ef to the shared placement path.
+      const auto pointer = ast::pointer_to(in, integer);
+      check(equivalent("struct R { int a,*b; };", "struct R { int a; int *b; };",
+                       {"a", "b"}, {integer, pointer}, {0, 8}, 16, 8) &&
+            equivalent("struct R { int *a,b; };", "struct R { int *a; int b; };",
+                       {"a", "b"}, {pointer, integer}, {0, 8}, 16, 8),
+            "a written star derives only its own member pointer in either order");
+      const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+      const auto grade = ast::builtin(in, ast::Builtin::unsigned_short, ast::Cv::const_volatile);
+      const auto link = ast::pointer_to(in, grade);
+      check(equivalent("typedef unsigned short Grade; struct Conveyor { unsigned char signal; "
+                       "const volatile Grade cutoff, *const inbound, *volatile outbound, seal; "
+                       "unsigned char final_code; };",
+                       "typedef unsigned short Grade; struct Conveyor { unsigned char signal; "
+                       "const volatile Grade cutoff; const volatile Grade *const inbound; "
+                       "const volatile Grade *volatile outbound; const volatile Grade seal; "
+                       "unsigned char final_code; };",
+                       {"signal", "cutoff", "inbound", "outbound", "seal", "final_code"},
+                       {byte, grade, ast::with_cv(link, ast::Cv::const_), ast::with_cv(link, ast::Cv::volatile_),
+                        grade, byte}, {0, 2, 8, 16, 24, 26}, 32, 8, AliasUse::pointees),
+            "each pointer keeps its own CV and the same qualified typedef as the scalar siblings");
+      const auto bytes = ast::pointer_to(in, byte);
+      check(equivalent("typedef unsigned char Octet; struct Buffers { Octet *base, *cursor, *limit, *mark; };",
+                       "typedef unsigned char Octet; struct Buffers { Octet *base; Octet *cursor; "
+                       "Octet *limit; Octet *mark; };",
+                       {"base", "cursor", "limit", "mark"}, {bytes, bytes, bytes, bytes}, {0, 8, 16, 24}, 32, 8),
+            "four pointer declarators have independent names and slots");
       const auto reject = [&](std::string_view text, std::string_view marker, bool duplicate = false) {
         const auto input = pp::preprocess(session, text, file);
         const auto result = analyze(input.region);
@@ -8458,9 +8495,17 @@ void multiple_member_declarators() {
       reject("typedef unsigned int Count; struct Policy { Count repeat,\n    repeat[2]; };", "repeat", true);
       reject("struct R { int first; int second, first; };", "first", true);
       reject("struct R { int a,; };", "; }");
+      reject("typedef unsigned short Grade; struct Conveyor { const volatile Grade *const inbound,"
+             "\n *volatile inbound; };", "inbound", true);
       // Valid C syntax beyond this direct declarator subset.
-      reject("struct R { int a,*b; };", "*");
-      reject("struct R { int *a,b; };", ",");
+      reject("struct R { int a, *slots[2]; };", "[");
+      reject("struct R { int *slots[2], a; };", ",");
+      reject("struct R { int a, **p; };", "**");
+      reject("struct R { int a, (*p)[2]; };", "(");
+      reject("typedef int *Pointer; struct R { Pointer first, second; };", ",");
+      reject("typedef int (*Action)(int); struct R { Action start, stop; };", ",");
+      reject("struct R { struct R *next, *prev; };", ",");
+      reject("union R { int *p, *q; };", ",");
       reject("struct R { int a,b:2; };", ":");
       reject("struct R { int a:2,b; };", ",");
       reject("typedef union { int a,b; } R;", ",");
