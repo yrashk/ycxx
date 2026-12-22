@@ -896,6 +896,16 @@ void callback_member_null_comparisons() {
       const auto wrong_cast = comparison_source("state->open == (Release)0");
       install(resident, wrong_cast);
       rejects(wrong_cast, "Release", "incompatible C function pointer types", 5, 13);
+      const auto nested = include + "int consume(int);\n"
+          "int inspect_callback(StateHandle state) { return consume(state->open == (Release)0); }\n";
+      install(resident, nested);
+      rejects(nested, "Release", "incompatible C function pointer types", 5, 13);
+      // Grouping preserves postfix binding before logical negation (N3096 §§6.5.2–3).
+      for (const auto expression : {"!(state->open)[0]", "!(state->open)()"}) {
+        const auto postfix = comparison_source(expression);
+        install(resident, postfix);
+        rejects(postfix, "state->", "invalid or unsupported C expression");
+      }
       const auto nonzero = comparison_source("state->open == 1");
       install(resident, nonzero);
       rejects(nonzero, "1", "C pointer equality requires a pointer or a null pointer constant");

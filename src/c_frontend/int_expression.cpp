@@ -543,8 +543,8 @@ private:
         if (!arg) {
           const auto error = arg.error();
           if (error.call) return arg;
-          // Keep the original constraint and token through every enclosing
-          // call. An invalid selection is not an argument conversion error.
+          // Preserve constraints inside the argument through every
+          // enclosing call, including any field declaration note.
           using E = IntExpressionProblem;
           switch (error.problem) {
             case E::nested_too_deeply:
@@ -553,6 +553,13 @@ private:
             case E::invalid_void_conditional:
             case E::invalid_pointer_conditional:
             case E::invalid_pointer_order:
+            case E::invalid_pointer_equality_operand:
+            case E::unsupported_callback_member_base:
+            case E::unknown_callback_member:
+            case E::unsupported_callback_member_type:
+            case E::unsupported_callback_null_cast:
+            case E::nonzero_callback_null_cast:
+            case E::incompatible_callback_pointer_types:
             case E::invalid_boolean_pointer_compound:
             case E::invalid_update_target:
             case E::expected_generic_open_paren:
