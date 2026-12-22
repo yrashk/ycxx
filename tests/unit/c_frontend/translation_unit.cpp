@@ -2733,6 +2733,58 @@ void record_null_comparisons(const ast::Target& target) {
         }
       }
     }
+
+    // #4023 and #4028. N3096 §§6.3.1.2, 6.3.2.1, 6.5.2.3 and 6.5.3.3.
+    // Keep the direct typedef spelling of the original 79046cbef regression.
+    constexpr std::string_view callback_guard_source =
+        "typedef int (*Compare)(int);\n"
+        "typedef struct Table { int marker; Compare callback; } Table;\n"
+        "int guarded(const Table *table) { if (!table->callback) return 1; return 0; }\n";
+    const auto callback_guard_input = pp::preprocess(session, callback_guard_source, "/c23-unit/callback-guard.c");
+    const auto callback_guard_unit = c23::analyze_translation_unit(
+        in, target, mode, ast::seed("/c23-unit/callback-guard.c"), item, callback_guard_input.region, &arena);
+    check(callback_guard_input.diags.empty() && callback_guard_unit && callback_guard_unit->functions.size() == 1 &&
+          callback_guard_unit->functions.front().definition && callback_guard_unit->record_parameter_typedefs.size() == 1,
+          "logical negation can guard a function pointer member");
+    if (callback_guard_unit && callback_guard_unit->functions.size() == 1 && callback_guard_unit->functions.front().definition) {
+      const auto& definition = *callback_guard_unit->functions.front().definition;
+      const auto& tree = in.ast;
+      const auto statements = tree.children(tree.get<ast::Compound>(definition.body.tree).stmts);
+      check(statements.size() == 2 && tree.is<ast::If>(statements.front().id), "retain the callback guard and fallthrough");
+      if (statements.size() == 2 && tree.is<ast::If>(statements.front().id)) {
+        const auto guarded = tree.get<ast::If>(statements.front().id);
+        const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
+        const auto int_type = ast::builtin(in, ast::Builtin::int_);
+        const auto convert = [&](ast::NodeId id, ast::ConversionKind kind, ast::QualType type) {
+          if (id == ast::NodeId::none || !tree.is<ast::ImplicitConversion>(id)) return ast::NodeId::none;
+          const auto node = tree.get<ast::ImplicitConversion>(id);
+          return node.conversion == kind && node.info.type == type ? node.operand.id : ast::NodeId::none;
+        };
+        const auto result = convert(guarded.condition.id, ast::ConversionKind::boolean, bool_type);
+        const auto expression = convert(result, ast::ConversionKind::integral, int_type);
+        check(expression != ast::NodeId::none && tree.is<ast::Unary>(expression),
+              "the callback negation produces an int result before condition conversion");
+        if (expression != ast::NodeId::none && tree.is<ast::Unary>(expression)) {
+          const auto negate = tree.get<ast::Unary>(expression);
+          const auto read_id = convert(negate.operand.id, ast::ConversionKind::boolean, bool_type);
+          check(negate.op == ast::UnaryOp::not_ && read_id != ast::NodeId::none && tree.is<ast::ImplicitConversion>(read_id),
+                "test the read callback pointer as a Boolean before negating it");
+          if (read_id != ast::NodeId::none && tree.is<ast::ImplicitConversion>(read_id)) {
+            const auto read = tree.get<ast::ImplicitConversion>(read_id);
+            check(read.conversion == ast::ConversionKind::lvalue_to_rvalue && ast::is_pointer(in, read.info.type) &&
+                  ast::cv_of(read.info.type) == ast::Cv::none && tree.is<ast::Member>(read.operand.id),
+                  "read the function pointer member value with its own top-level qualification removed");
+            if (tree.is<ast::Member>(read.operand.id)) {
+              const auto member = tree.get<ast::Member>(read.operand.id);
+              check(member.arrow && member.field == 1 && member.info.category == ast::ValueCategory::lvalue &&
+                    ast::cv_of(in.canonical(member.info.type)) == ast::Cv::const_ &&
+                    ast::without_cv(in.canonical(member.info.type)) == in.canonical(read.info.type),
+                    "the member remains an lvalue whose const qualification comes from the record pointee");
+            }
+          }
+        }
+      }
+    }
   }
 }
 

@@ -1225,6 +1225,8 @@ tags = ["implementation-defined"]
 tests = [
   "array-address/loss.reject.c",
   "array-address/qualified.run.c",
+  "callback-guards/comparisons.run.c",
+  "callback-guards/nonzero.reject.c",
   "character-casts/copy.run.c",
   "character-casts/offset.run.c",
   "character-casts/once.run.c",
@@ -1832,6 +1834,9 @@ title = "Structure and union members"
 scope = "leaf"
 owner = 3420
 tests = [
+  "callback-guards/comparisons.run.c",
+  "callback-negation/guards.run.c",
+  "callback-negation/missing.reject.c",
   "member-lvalues/const-field.reject.c",
   "member-lvalues/const-receiver.reject.c",
   "member-lvalues/erase.run.c",
@@ -1997,6 +2002,7 @@ scope = "leaf"
 owner = 3421
 tests = [
   "bit-precise/promotions-and-conversions.run.c",
+  "callback-negation/guards.run.c",
   "enum-constants/signed.accept.c",
   "expressions/pointer-return-guards/int-result.run.c",
   "expressions/pointer-return-guards/pointer-guards.run.c",
@@ -2368,6 +2374,9 @@ tests = [
   "array-address/rows.run.c",
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
+  "callback-guards/comparisons.run.c",
+  "callback-guards/incompatible.reject.c",
+  "callback-guards/nonzero.reject.c",
   "expressions/pointer-order/qualified-void.run.c",
   "first-native/pointer-roundtrip.run.c",
   "ice-null/conversions.run.c",
@@ -2446,6 +2455,8 @@ scope = "leaf"
 owner = 3421
 tests = [
   "array-expressions/selection.run.c",
+  "callback-guards/comparisons.run.c",
+  "callback-negation/guards.run.c",
   "constant-comma/invalid-left.reject.c",
   "constant-comma/logical.run.c",
   "discard-scalar/for.run.c",
@@ -4237,6 +4248,7 @@ tests = [
   "bracket-const/increment.reject.c",
   "bracket-const/prototype.run.c",
   "bracket-const/reassign.reject.c",
+  "callback-negation/guards.run.c",
   "callback-typedefs/adjusted.accept.c",
   "callback-typedefs/arity.reject.c",
   "callback-typedefs/element.reject.c",

@@ -34,7 +34,7 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
 }
 
 // #4028. N3096 §§6.2.3, 6.2.7 and 6.9.1. Adapt 076415622 to
-// #3656 forwarding. The #4023 callback-member guard is a separate body.
+// #3656 forwarding. callback_member_null_comparisons covers #4023.
 void named_record_pointer_formals() {
   namespace ast = ycxx::ast;
   constexpr auto file = "/c23-record-formal/relay.c";
@@ -704,6 +704,241 @@ void integer_member_store_sequences() {
             "repair restores the original guarded member stores, definition sites, and target object");
       if (elf)
         check(first_bytes && object_bytes(warm) == first_bytes, "repair restores the original ELF bytes");
+    }
+  }
+}
+
+// #3886 and #4023. Adapt 32b15dcdb with const-aware inspection from 48c242bb8.
+void callback_member_null_comparisons() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-callback-members/consumer.c";
+  constexpr auto header = "/c23-callback-members/records.h";
+  const std::string definitions =
+      "typedef void *(*Reserve)(void *, unsigned int, unsigned int);\n"
+      "typedef void (*Release)(void *, void *);\n"
+      "typedef struct StateRecord {\n"
+      "    int attempts;\n"
+      "    Reserve open;\n"
+      "    Release clear;\n"
+      "    void *payload;\n"
+      "} StateRecord;\n"
+      "typedef StateRecord *StateHandle;\n"
+      "typedef Reserve ReserveAlias;\n"
+      "typedef const StateRecord *ConstStateHandle;\n"
+      "typedef void *VoidPtr;\n";
+  const std::string include = "#include \"records.h\"\n";
+  const std::string program = include +
+      "int guarded(StateHandle state) {\n"
+      "    if (state == 0 || state->open == (Reserve)0 || state->clear == (Release)0) return 71;\n"
+      "    return 37;\n}\n"
+      "int first_missing(ConstStateHandle state) {\n"
+      "    if (state == 0 || state->open == (ReserveAlias)0) return 71;\n"
+      "    return 37;\n}\n"
+      "int qualified_open(ConstStateHandle state) { return (ReserveAlias)0 != state->open; }\n"
+      "int open_missing(StateHandle state) { return state->open == (Reserve)0; }\n"
+      "int open_present(StateHandle state) { return nullptr != state->open; }\n"
+      "int clear_missing(StateHandle state) { return state->clear == 0; }\n"
+      "int raw_null(StateHandle state) { return state->open == ((void *)0); }\n"
+      "int alias_null(StateHandle state) { return (VoidPtr)0 != state->clear; }\n"
+      "int grouped(const StateRecord *state) { if (!((state->open))) return 1; return 0; }\n";
+  // N3096 §§6.5.2.3p4, 6.5.9p4–6 and N3220 §§6.5.3.4p4, 6.5.10p4–6.
+  const auto function = [](pl::Session& session, std::string_view name) -> const pl::FunctionDef* {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entity = std::ranges::find(unit.entities, name, &pl::Entity::name);
+    if (entity == unit.entities.end()) return nullptr;
+    const auto definition = std::ranges::find(unit.functions, entity->id, &pl::FunctionDef::entity);
+    return definition == unit.functions.end() ? nullptr : &*definition;
+  };
+  struct MemberCheck {
+    std::string_view function, field;
+    std::uint32_t ordinal;
+    ast::Cv cv;
+    ast::BinaryOp comparison;
+    bool null_first;
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& records, MemberCheck expected) {
+    const auto* definition = function(session, expected.function);
+    const auto& in = session.interners();
+    if (!definition || !in.ast.is<ast::Compound>(definition->body.tree)) return false;
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(definition->body.tree).stmts);
+    if (statements.size() != 1 || !in.ast.is<ast::Return>(statements.front().id)) return false;
+    const auto result = in.ast.get<ast::Return>(statements.front().id).value.id;
+    if (!in.ast.is<ast::ImplicitConversion>(result)) return false;
+    const auto integer = in.ast.get<ast::ImplicitConversion>(result);
+    if (ast::builtin_of(in, integer.info.type) != ast::Builtin::int_ || ast::cv_of(integer.info.type) != ast::Cv::none ||
+        integer.conversion != ast::ConversionKind::integral || !in.ast.is<ast::Binary>(integer.operand.id)) return false;
+    const auto comparison = in.ast.get<ast::Binary>(integer.operand.id);
+    if (comparison.op != expected.comparison || ast::builtin_of(in, comparison.info.type) != ast::Builtin::bool_ ||
+        ast::cv_of(comparison.info.type) != ast::Cv::none) return false;
+    const auto read_id = (expected.null_first ? comparison.rhs : comparison.lhs).id;
+    const auto null_id = (expected.null_first ? comparison.lhs : comparison.rhs).id;
+    if (!in.ast.is<ast::ImplicitConversion>(read_id) || !in.ast.is<ast::ImplicitConversion>(null_id)) return false;
+    const auto read = in.ast.get<ast::ImplicitConversion>(read_id);
+    const auto null = in.ast.get<ast::ImplicitConversion>(null_id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || null.conversion != ast::ConversionKind::null_pointer ||
+        !in.ast.is<ast::Member>(read.operand.id)) return false;
+    const auto member = in.ast.get<ast::Member>(read.operand.id);
+    if (!member.arrow || member.reference || member.field != expected.ordinal ||
+        member.info.category != ast::ValueCategory::lvalue || ast::cv_of(in.canonical(member.info.type)) != expected.cv ||
+        !in.ast.is<ast::ImplicitConversion>(member.object.id)) return false;
+    const auto base = in.ast.get<ast::ImplicitConversion>(member.object.id);
+    if (base.conversion != ast::ConversionKind::lvalue_to_rvalue || !ast::is_pointer(in, base.info.type)) return false;
+    const auto owner = in.canonical(ast::pointee_of(in, base.info.type));
+    if (!in.types.is<ast::TClass>(owner)) return false;
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto shape = std::ranges::find(front.shapes.classes, in.types.get<ast::TClass>(owner).entity, &pl::ClassShape::entity);
+    if (front.has_errors() || shape == front.shapes.classes.end() || member.field >= shape->fields.size() ||
+        member.field >= shape->field_names.size() || in.names.spelling(shape->field_names[member.field]) != expected.field)
+      return false;
+    const auto declared_type = in.canonical(shape->fields[member.field]);
+    if (!ast::is_pointer(in, declared_type) || !in.types.is<ast::TFunction>(ast::pointee_of(in, declared_type)) ||
+        in.canonical(read.info.type) != declared_type || in.canonical(null.info.type) != declared_type) return false;
+    const auto declaration_start = records.find(std::format(" {};", expected.field));
+    const auto member_use = program.find(std::format("state->{}", expected.field), program.find(expected.function));
+    if (declaration_start == std::string::npos || member_use == std::string::npos) return false;
+    const auto declaring_byte = declaration_start + 1;
+    const auto field_site = std::ranges::find_if(front.declared, [&](const auto& declaration) {
+      return declaration.first == member.member && session.byte_offset(tu, declaration.second) == declaring_byte;
+    });
+    const auto resolves = session.get<pl::DefinitionAt>(
+        {tu, pp::path_id(file), static_cast<std::uint32_t>(member_use + std::string_view("state->").size())});
+    return field_site != front.declared.end() && resolves && resolves->path == header && resolves->offset == declaring_byte;
+  };
+  const auto guard_l1 = [&](pl::Session& session, std::uint32_t field) {
+    const auto* definition = function(session, "first_missing");
+    if (!definition) return false;
+    const auto& generated = session.get<pl::FunctionIr>({tu, definition->entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    const auto entry = body.terminator(ir::BlockId{0});
+    const auto edges = body.succs_of(entry);
+    if (body.node(entry).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target) return false;
+    const auto members = body.nodes_of(edges[1].target);
+    const auto address = std::ranges::find(members, ir::Op::ptr_member, [&](ir::NodeId node) { return body.node(node).op; });
+    if (address == members.end() || std::ranges::count(body.nodes, ir::Op::ptr_member, &ir::Node::op) != 1) return false;
+    const auto imms = body.imms_of(*address);
+    if (imms.size() != 3 || imms[1] != 1 || imms[2] != ir::encode({ir::Step::field, field})) return false;
+    const auto slot = body.results_of(*address).front();
+    return std::ranges::count_if(members, [&](ir::NodeId node) {
+      const auto operands = body.operands_of(node);
+      return body.node(node).op == ir::Op::load && operands.size() == 2 && operands.back() == slot &&
+             (body.node(node).flags & ir::bit(ir::Flag::volatile_)) == 0;
+    }) == 1;
+  };
+  const auto matches = [&](pl::Session& session, const std::string& text, std::uint32_t first, std::uint32_t second) {
+    const auto grouped = session.get<pl::DefinitionAt>(
+        {tu, pp::path_id(file), static_cast<ast::u32>(program.rfind("state->open") + 7)});
+    return grouped && grouped->path == header && grouped->offset == text.find("open;") &&
+           inspect(session, text, {"qualified_open", "open", first, ast::Cv::const_, ast::BinaryOp::ne, true}) &&
+           inspect(session, text, {"open_missing", "open", first, ast::Cv::none, ast::BinaryOp::eq, false}) &&
+           inspect(session, text, {"open_present", "open", first, ast::Cv::none, ast::BinaryOp::ne, true}) &&
+           inspect(session, text, {"clear_missing", "clear", second, ast::Cv::none, ast::BinaryOp::eq, false}) &&
+           inspect(session, text, {"raw_null", "open", first, ast::Cv::none, ast::BinaryOp::eq, false}) &&
+           inspect(session, text, {"alias_null", "clear", second, ast::Cv::none, ast::BinaryOp::ne, true}) &&
+           guard_l1(session, first);
+  };
+  const auto set_header = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  const std::string fields = "    Reserve open;\n    Release clear;\n";
+  auto reordered = definitions;
+  reordered.replace(reordered.find(fields), fields.size(), "    Release clear;\n    Reserve open;\n");
+  auto widened = definitions;
+  widened.replace(widened.find("attempts;"), std::string_view("attempts;").size(), "attempts[3];");
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "callbacks.o", {}, config);
+      };
+      const auto open = [&](pl::Session& session, const std::string& records) {
+        set_header(session, records);
+        install(session, program);
+      };
+      pl::Session resident;
+      open(resident, definitions);
+      const auto initial = resident.get<pl::Tu>({tu}).object;
+      check(initial && matches(resident, definitions, 1, 2),
+            "the written callback comparisons retain field identity and CV, and the guarded load belongs to the nonnull branch");
+      const auto edit = [&](const std::string& records, std::uint32_t first, std::uint32_t second) {
+        set_header(resident, records);
+        const auto changed = resident.get<pl::Tu>({tu}).object;
+        pl::Session cold;
+        open(cold, records);
+        return initial && changed && changed != initial && changed == cold.get<pl::Tu>({tu}).object &&
+            matches(resident, records, first, second) && matches(cold, records, first, second);
+      };
+      check(edit(reordered, 2, 1), "reordering equal-size callback fields updates their ordinal, definitions and native object");
+      check(edit(widened, 1, 2), "widening the preceding field changes native layout at the same callback ordinal");
+
+      const auto comparison_source = [&](std::string_view expression) {
+        return include + std::format("int inspect_callback(StateHandle state) {{ return {}; }}\n", expression);
+      };
+      const auto rejects = [&](const std::string& invalid, std::string_view token, std::string_view diagnostic,
+                               unsigned previous_line = 0, unsigned previous_column = 0) {
+        const auto& front = resident.get<pl::TuFront>(tu);
+        check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == invalid.rfind(token) &&
+              front.messages.front().text.contains(diagnostic) && !resident.get<pl::Tu>({tu}).object &&
+              (!previous_line || (front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+                  front.messages.front().notes.front().source->file == header &&
+                  front.messages.front().notes.front().source->first.line == previous_line &&
+                  front.messages.front().notes.front().source->first.column == previous_column)),
+              "an invalid callback comparison identifies the offending token and emits no native object");
+      };
+      set_header(resident, definitions);
+      const auto missing = comparison_source("state->missing == 0");
+      install(resident, missing);
+      rejects(missing, "missing", "no such C struct member");
+      const auto wrong_cast = comparison_source("state->open == (Release)0");
+      install(resident, wrong_cast);
+      rejects(wrong_cast, "Release", "incompatible C function pointer types", 5, 13);
+      const auto nonzero = comparison_source("state->open == 1");
+      install(resident, nonzero);
+      rejects(nonzero, "1", "C pointer equality requires a pointer or a null pointer constant");
+      // N3096 §§6.3.2.3/3 and 6.5.9/2. A void pointer object is not a null pointer constant.
+      for (const auto expression : {"state->open == other", "other != state->clear"}) {
+        const auto ordinary_pointer = include + std::format(
+            "int compare(StateHandle state, void *other) {{ return {}; }}\n", expression);
+        install(resident, ordinary_pointer);
+        rejects(ordinary_pointer, "other", "C pointer equality requires a pointer or a null pointer constant");
+      }
+      const auto typed_nonzero = comparison_source("(Reserve)3 == state->open");
+      install(resident, typed_nonzero);
+      rejects(typed_nonzero, "3", "C callback null cast currently requires a zero integer literal");
+      const auto absent_guard = comparison_source("!state->missing");
+      install(resident, absent_guard);
+      rejects(absent_guard, "missing", "no such C struct member");
+      constexpr auto wrong_field = "C callback access requires a nonvolatile function pointer member";
+      const auto ordinary = comparison_source("!state->attempts");
+      install(resident, ordinary);
+      rejects(ordinary, "attempts", wrong_field, 4, 9);
+      const auto negated = comparison_source("!state->open");
+      install(resident, negated);
+      const auto valid_guard = resident.get<pl::Tu>({tu}).object;
+      auto qualified = definitions;
+      qualified.insert(qualified.find("Reserve open"), "volatile ");
+      set_header(resident, qualified);
+      rejects(negated, "open", wrong_field, 5, 22);
+      set_header(resident, definitions);
+      check(valid_guard && resident.get<pl::Tu>({tu}).object == valid_guard,
+            "removing volatile restores the callback negation after a header-only error");
+      const auto typed = comparison_source("state->open == (ReserveAlias)0");
+      install(resident, typed);
+      check(resident.get<pl::Tu>({tu}).object.has_value(), "the matching typed null produces an object before a field-type edit");
+      auto wrong_type = definitions;
+      wrong_type.replace(wrong_type.find("Reserve open"), std::string_view("Reserve").size(), "Release");
+      set_header(resident, wrong_type);
+      rejects(typed, "ReserveAlias", "incompatible C function pointer types", 5, 13);
+      open(resident, definitions);
+      pl::Session repaired_cold;
+      open(repaired_cold, definitions);
+      check(initial && resident.get<pl::Tu>({tu}).object == initial && repaired_cold.get<pl::Tu>({tu}).object == initial &&
+            matches(resident, definitions, 1, 2) && matches(repaired_cold, definitions, 1, 2),
+            "repair restores field resolution, short-circuit lowering and cold native output");
     }
   }
 }
@@ -1771,6 +2006,7 @@ int main(int argc, char** argv) {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     named_record_pointer_formals();
     record_null_guards();
+    callback_member_null_comparisons();
     null_pointer_member_stores();
     integer_member_store_sequences();
     resident_null();

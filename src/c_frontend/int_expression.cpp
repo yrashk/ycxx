@@ -458,7 +458,8 @@ private:
   // (f(x)) is an ordinary grouped expression, not a grouped designator.
   struct DirectName { u32 token, after; };
 
-  std::optional<DirectName> direct_name() const {
+  enum class NameUse { ordinary, equality, negated_member };
+  std::optional<DirectName> direct_name(NameUse use = NameUse::ordinary) const {
     u32 cursor = pos_;
     while (cursor < end_ && region_.tokens[cursor].kind == Tk::l_paren) {
       if (cursor - pos_ == max_depth) return std::nullopt;
@@ -466,7 +467,21 @@ private:
     }
     if (cursor == end_ || region_.tokens[cursor].kind != Tk::identifier) return std::nullopt;
     const auto name = cursor++;
-    for (u32 i = pos_; i < name; ++i) {
+    auto groups = name - pos_;
+    // Only the comparison and negation contexts admit one direct
+    // member. Equality also permits a typed null, (Alias)0. A cast's
+    // opening parenthesis belongs to the type, not to a group.
+    if (use != NameUse::ordinary && end_ - cursor >= 2 && region_.tokens[cursor].kind == Tk::arrow &&
+        region_.tokens[cursor + 1].kind == Tk::identifier) {
+      cursor += 2;
+    } else if (use == NameUse::negated_member) {
+      return std::nullopt;
+    } else if (use == NameUse::equality && groups && end_ - cursor >= 2 &&
+               region_.tokens[cursor].kind == Tk::r_paren && region_.tokens[cursor + 1].kind == Tk::int_lit) {
+      --groups;
+      cursor += 2;
+    }
+    for (u32 i = 0; i < groups; ++i) {
       if (cursor == end_ || region_.tokens[cursor].kind != Tk::r_paren) return std::nullopt;
       ++cursor;
     }
@@ -952,53 +967,67 @@ private:
     return IntExpression{builder_.add(node, pos_ - begin), type};
   }
 
+  bool callback_pointer(ast::QualType type) const {
+    return ast::is_pointer(in_, type) && ast::is_function(in_, ast::pointee_of(in_, type));
+  }
+
   // N3096 §§6.5.2.3/4, 6.5.16/2. An arrow designates a field of
   // the pointed-to object. Its receiver is read once, without loading
   // the enclosing aggregate. Keep the field lvalue for assignment().
-  Expression arrow_member(IntExpression receiver, u32 begin, u32& depth) {
+  Expression arrow_member(IntExpression receiver, u32 begin, u32& depth, bool callback) {
     using enum IntExpressionProblem;
+    const auto bad_base = callback ? unsupported_callback_member_base : unsupported_member_assignment_base;
     if (!record_pointer(in_, receiver.type) || !calls_ || !calls_->lookup_member)
-      return failure_at(begin, unsupported_member_assignment_base);
+      return failure_at(begin, bad_base);
     ++pos_;  // ->
     if (kind() != Tk::identifier) return failure(expected_assignment_member);
     const auto member_at = pos_++;
-    if (kind() != Tk::equal) return failure(expected_member_assignment_operator);
+    if (!callback && kind() != Tk::equal) return failure(expected_member_assignment_operator);
     const auto record = in_.canonical(ast::pointee_of(in_, receiver.type));
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
     const auto member = (*calls_->lookup_member)(record, name);
-    if (!member) return failure_at(member.error() == unknown_assignment_member ? member_at : begin, member.error());
+    if (!member) {
+      if (member.error() != unknown_assignment_member) return failure_at(begin, bad_base);
+      return failure_at(member_at, callback ? unknown_callback_member : unknown_assignment_member);
+    }
     const auto reject = [&](IntExpressionProblem problem) {
       return Expression(std::unexpect, member_at, problem, std::nullopt, std::nullopt, member->declaration_token);
     };
     sema::Types types(in_, target_);
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
-    if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
-    const auto builtin = ast::builtin_of(in_, type);
-    const bool integer = builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_int ||
-                         builtin == ast::Builtin::unsigned_long;
-    const bool character_pointer = ast::is_pointer(in_, type) &&
-        ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
-        !sema::Types::is_volatile(ast::pointee_of(in_, type));
-    if (member->field.bit_width || sema::Types::is_volatile(type) || (!integer && !character_pointer))
-      return reject(unsupported_assignment_member_type);
+    if (callback) {
+      if (!callback_pointer(type) || sema::Types::is_volatile(type)) return reject(unsupported_callback_member_type);
+    } else {
+      if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
+      const auto builtin = ast::builtin_of(in_, type);
+      const bool integer = builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_int ||
+                           builtin == ast::Builtin::unsigned_long;
+      const bool character_pointer = ast::is_pointer(in_, type) &&
+          ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
+          !sema::Types::is_volatile(ast::pointee_of(in_, type));
+      if (member->field.bit_width || sema::Types::is_volatile(type) || (!integer && !character_pointer))
+        return reject(unsupported_assignment_member_type);
+    }
     if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
     const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0};
     const auto node = sema::field_access_node(info, member->field, member->ordinal, true, false,
                                               {pointer_value(receiver).node, 0});
-    return IntExpression{builder_.add(node, pos_ - begin), type, info.category};
+    return IntExpression{builder_.add(node, pos_ - begin), type, info.category, {}, {}, member->declaration_token};
   }
 
   Expression postfix(u32& depth) {
     const auto begin = pos_;
-    // Admit just a named incoming receiver at the root of a discarded
-    // operation. Prefixes, chained access and arbitrary reads stay outside.
-    if (discarded_root_ == begin && kind() == Tk::identifier && begin + 1 < end_ &&
+    // Guard contexts admit whole callback operands only. A discarded
+    // store instead subjects the member to the modifiable-lvalue checks.
+    const bool callback = record_operand_site_ == begin;
+    if ((callback || discarded_root_ == begin) && kind() == Tk::identifier && begin + 1 < end_ &&
         region_.tokens[begin + 1].kind == Tk::arrow) {
       const auto saved = std::exchange(record_operand_site_, begin);
       auto receiver = primary(depth);
       record_operand_site_ = saved;
-      if (!receiver) return failure_at(begin, IntExpressionProblem::unsupported_member_assignment_base);
-      return arrow_member(*receiver, begin, depth);
+      if (!receiver) return failure_at(begin, callback ? IntExpressionProblem::unsupported_callback_member_base
+                                                      : IntExpressionProblem::unsupported_member_assignment_base);
+      return arrow_member(*receiver, begin, depth, callback);
     }
     auto left = primary(depth);
     while (left && (kind() == Tk::l_square || step(kind()))) {
@@ -1187,8 +1216,14 @@ private:
         if (!pointer_declarator(in_, destination, std::span(region_.tokens).first(end_), next))
           return failure_at(next, unsupported_body_int_cast_type);
         const auto base = ast::builtin_of(in_, destination);
-        if (!(base && (ast::is_integral(*base) || *base == ast::Builtin::void_)) &&
-            !admitted_call_pointer(in_, destination))
+        // Only a whole equality operand may introduce a typed callback
+        // null. A qualified alias or a general cast remains unsupported.
+        if (callback_pointer(destination) && record_operand_site_ == pos_ + 1) {
+          if (ast::cv_of(destination) != ast::Cv::none || next != pos_ + 2 || end_ - next < 2 ||
+              region_.tokens[next].kind != Tk::r_paren || region_.tokens[next + 1].kind != Tk::int_lit)
+            return failure_at(pos_ + 1, unsupported_callback_null_cast);
+        } else if (!(base && (ast::is_integral(*base) || *base == ast::Builtin::void_)) &&
+                   !admitted_call_pointer(in_, destination))
           return failure_at(pos_ + 1, unsupported_body_int_cast_type);
         // The cast does not produce a qualified lvalue (N3096 §§6.3.2.1,
         // 6.5.4). Preserve pointee qualifiers and the written extent.
@@ -1225,6 +1260,16 @@ private:
         if (next != Tk::l_square && next != Tk::l_paren && !step(next)) address_name_ = name->token;
       }
     }
+    // N3096 §6.5.3.3. Only ! directly applied to a callback field
+    // can consume the pointer. Postfix operators bind more tightly.
+    const auto saved_site = record_operand_site_;
+    if (!constant_ && at != begin && region_.tokens[at - 1].kind == Tk::exclaim) {
+      if (const auto name = direct_name(NameUse::negated_member)) {
+        const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
+        if (next != Tk::l_square && next != Tk::l_paren && next != Tk::arrow && next != Tk::period && !step(next))
+          record_operand_site_ = name->token;
+      }
+    }
     const auto primary_operand = [&] {
       return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs) : postfix(depth);
     };
@@ -1233,6 +1278,7 @@ private:
                  : void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
     unevaluated_ = saved;
     address_name_ = saved_name;
+    record_operand_site_ = saved_site;
     if (!operand && operand.error().token == at && addressing &&
         operand.error().problem == IntExpressionProblem::unresolved_identifier)
       return failure_at(operand.error().token, IntExpressionProblem::unsupported_address_operand);
@@ -1308,7 +1354,8 @@ private:
             converted->constant_token = at;
           operand = *converted;
         } else if (operand->constant_token) {
-          return failure_at(*operand->constant_token, IntExpressionProblem::nonzero_null_pointer_cast);
+          return failure_at(*operand->constant_token, callback_pointer(type)
+              ? IntExpressionProblem::nonzero_callback_null_cast : IntExpressionProblem::nonzero_null_pointer_cast);
         } else {
           return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
         }
@@ -1587,7 +1634,7 @@ private:
   std::optional<u32> equality_name(unsigned minimum_precedence) const {
     constexpr auto equality = std::to_underlying(BinaryPrecedence::equality);
     if (constant_ || minimum_precedence > equality + 1) return std::nullopt;
-    const auto name = direct_name();
+    const auto name = direct_name(NameUse::equality);
     if (!name) return std::nullopt;
     const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
     const auto op = sema::common_binary_operator(next);
@@ -1624,6 +1671,27 @@ private:
       bool lp = ast::is_pointer(in_, left->type);
       bool rp = ast::is_pointer(in_, right->type);
       if (op->precedence == BinaryPrecedence::equality && (lp || rp)) {
+        // N3096 §§6.3.2.3/3–5, 6.5.9/2. (Callback)0 is a pointer
+        // value, not a null pointer constant. Only an adjusted signature
+        // matching the field may bypass the ordinary null conversion.
+        if (callback_pointer(left->type) || callback_pointer(right->type)) {
+          using enum IntExpressionProblem;
+          const bool field_left = left->member_declaration.has_value();
+          if (field_left == right->member_declaration.has_value())
+            return failure_at(right_at - 1, unsupported_infix_operator);
+          const auto& field = field_left ? *left : *right;
+          const auto& other = field_left ? *right : *left;
+          auto site = field_left ? right_at : begin;
+          if (callback_pointer(other.type)) {
+            if (!in_.same_type(ast::without_cv(field.type), other.type)) {
+              while (site < pos_ && region_.tokens[site].kind == Tk::l_paren) ++site;
+              return Expression(std::unexpect, site, incompatible_callback_pointer_types,
+                                std::nullopt, std::nullopt, field.member_declaration);
+            }
+          } else if (ast::is_pointer(in_, other.type) && !other.constant_token) {
+            return failure_at(site, invalid_pointer_equality_operand);
+          }
+        }
         // Two pointer values would bypass the null conversion. A cast
         // of integer constant zero to void * retains its constant site.
         if (lp && rp && !left->constant_token && !right->constant_token) {
