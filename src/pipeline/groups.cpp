@@ -578,18 +578,20 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     return tok < item.end ? &item : nullptr;
   };
   const auto item_id = [&](const items::Item& item) { return in.items.add<ast::ItemId>(item.id); };
-  const auto bind = [&](ast::NameId spelling, const c23::FunctionDeclarationGroup& group) {
-    const auto* item = item_at(group.first.at.offset);
-    return world.entities.entity({.name = spelling, .type = world.types.canonical(group.first.type),
-                                  .lang = ast::LangLinkage::c, .linkage = group.linkage,
-                                  .first = {item ? item_id(*item) : unit_item, ast::DeclOrd{}}});
-  };
-  const auto bind_object = [&](ast::NameId spelling, ast::QualType type, ast::Linkage linkage) {
-    // Internal identity includes the owning TU even when the same header
-    // supplies the declaration. External identity ignores the first site.
-    return world.entities.entity({.kind = sema::EntityKind::variable, .name = spelling, .type = type,
+  // N3096 §6.2.2/3. Internal linkage belongs to the TU, even for
+  // declarations from a shared header. Attribute edits can change
+  // the source item without changing the entity (#3645). Publication
+  // below records the actual location for this revision.
+  const auto bind_file = [&](sema::EntityKind kind, ast::NameId spelling, ast::QualType type, ast::Linkage linkage) {
+    return world.entities.entity({.kind = kind, .name = spelling, .type = type,
                                   .lang = ast::LangLinkage::c, .linkage = linkage,
                                   .first = {unit_item, ast::DeclOrd{}}});
+  };
+  const auto bind = [&](ast::NameId spelling, const c23::FunctionDeclarationGroup& group) {
+    return bind_file(sema::EntityKind::function, spelling, world.types.canonical(group.first.type), group.linkage);
+  };
+  const auto bind_object = [&](ast::NameId spelling, ast::QualType type, ast::Linkage linkage) {
+    return bind_file(sema::EntityKind::variable, spelling, type, linkage);
   };
   const auto error = [&](std::uint32_t token, std::string_view text,
                          std::optional<ast::Loc> previous = std::nullopt) {
