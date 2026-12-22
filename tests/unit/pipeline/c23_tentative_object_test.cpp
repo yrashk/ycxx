@@ -1880,6 +1880,49 @@ void named_record_edits(const ast::Target& target) {
         "restoring the tag leaves the independent unit cached");
 }
 
+// N3096 §§6.7.2.1 and 6.7.6.1 (#3520). Port f14c528ec to the
+// production layout query. A pointer's storage is independent of its pointee.
+void pointer_member_edits(const ast::Target& target) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const auto install = [&](pl::Session& session, std::string_view field) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    session.set_source(tu, "handle.c",
+                       std::format("struct Handle {{ char mark; {} zone; void *const payload; "
+                                   "unsigned int samples[2]; char end; }};\n", field),
+                       "handle.o", {}, config);
+  };
+  const auto inspect = [&](pl::Session& session, const Probe::Value& layout) -> std::optional<ast::Fp128> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    if (front.has_errors() || front.declared.size() != 6 || session.get<Probe>(tu) != layout) return std::nullopt;
+    return session.interners().entities.fp(front.declared[2].first);
+  };
+  pl::Session warm, cold;
+  install(warm, "const char *volatile");
+  if (target.pointer_align == 2) {
+    check(inspect(warm, {24, 4, 0, 2, 6, 12, 20}).has_value(), "pointer size and alignment are independent");
+    return;
+  }
+  const Probe::Value full{40, 8, 0, 8, 16, 24, 32}, compact{32, 8, 0, 1, 8, 16, 24};
+  const auto first = inspect(warm, full);
+  check(first.has_value(), "pointer, array and trailing scalar fields use their own size and alignment");
+  install(warm, "volatile char *const");
+  const auto qualified = inspect(warm, full);
+  check(first && qualified && first != qualified, "moving qualifiers changes member identity despite equal layout");
+  install(warm, "char");
+  install(cold, "char");
+  const auto changed = inspect(warm, compact);
+  check(changed && changed == inspect(cold, compact), "replacing a pointer with a byte restores the cold offsets");
+  install(warm, "void");
+  check(warm.get<pl::TuFront>(tu).has_errors() && warm.get<Probe>(tu).empty() && !warm.get<pl::Tu>({tu}).object,
+        "a naked void member clears the previous layout and blocks emission");
+  install(warm, "const char *volatile");
+  const auto& object = warm.get<pl::Tu>({tu}).object;
+  check(first && inspect(warm, full) == first && object && object->symbols.empty(),
+        "restoring a qualified pointer recovers its identity and emits no type-only symbol");
+}
+
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
 // Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
 void declaration_only_pointer_arrays(const ast::Target& target, ast::Compatibility mode) {
@@ -5030,9 +5073,14 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_edits(*target);
     named_record_edits(*target);
+    pointer_member_edits(*target);
     record_extent_edits(*target, false);
     record_extent_edits(*target, true);
   }
+  auto synthetic = ast::x86_64_linux;
+  synthetic.pointer_size = 4;
+  synthetic.pointer_align = 2;
+  pointer_member_edits(synthetic);
   resident_object_list();
   array_conditional_profiles();
   source_order_of_definitions();
