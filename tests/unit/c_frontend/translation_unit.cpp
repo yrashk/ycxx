@@ -2780,6 +2780,27 @@ void record_typedef_parameters(const ast::Target& target) {
           tokens.region.site(scope->record_parameter_typedefs[0].use_token).offset == scoped.find("Port *", scoped.find("next(")),
           "the callback formal hides only the ordinary alias and cannot escape its prototype scope");
 
+    // A preformed pointer must not bypass the named-record restriction.
+    constexpr std::string_view named_callback =
+        "typedef struct Node { int id; } Node; typedef Node *Ref; "
+        "typedef int (*Visit)(Ref); typedef int (*Visit)(Node *); int subscribe(Visit);";
+    const auto named_input = pp::preprocess(session, named_callback, path);
+    const auto named = analyze(named_input.region);
+    check(named_input.diags.empty() && named && named->functions.size() == 1 &&
+          named->record_parameter_typedefs.size() == 1 &&
+          named_input.region.site(named->record_parameter_typedefs.front().use_token).offset ==
+              named_callback.rfind("Node *"),
+          "a preformed named pointer reconciles with the written record pointer in a callback typedef");
+    constexpr std::string_view anonymous_callback =
+        "typedef struct { int id; } Node; typedef Node *Ref; typedef int (*Visit)(Ref);";
+    const auto anonymous_input = pp::preprocess(session, anonymous_callback, path);
+    const auto anonymous = analyze(anonymous_input.region);
+    const auto* failure = anonymous ? nullptr : std::get_if<c23::TranslationUnitProblem>(&anonymous.error().failure);
+    check(anonymous_input.diags.empty() && failure && *failure == c23::TranslationUnitProblem::unsupported_typedef_declarator &&
+          anonymous.error().at.item == item && !anonymous.error().previous &&
+          anonymous_input.region.site(anonymous.error().at.offset).offset == anonymous_callback.find("Visit"),
+          "a preformed tagless pointer is rejected at the grouped callback typedef name");
+
     using enum c23::PrototypeProblem;
     const auto reject = [&](std::string_view text, c23::PrototypeProblem reason,
                             std::size_t at, std::optional<std::size_t> prior = std::nullopt) {
@@ -2798,6 +2819,9 @@ void record_typedef_parameters(const ast::Target& target) {
     reject(nested_hidden, unsupported_parameter_type, nested_hidden.rfind("Alias"));
     constexpr std::string_view nested = "typedef struct H Alias; int f(int (*cb)(Alias *));";
     reject(nested, unsupported_callback_signature, nested.rfind("Alias"));
+    constexpr std::string_view nested_pointer =
+        "typedef struct Node Node; typedef Node *Ref; int f(int (*cb)(Ref));";
+    reject(nested_pointer, unsupported_callback_signature, nested_pointer.rfind("Ref"));
     constexpr std::string_view by_value = "typedef struct H { int x; } Alias; int f(Alias value);";
     reject(by_value, unsupported_parameter_declarator, by_value.rfind("value"), by_value.find("Alias"));
     constexpr std::string_view extra_star = "typedef struct H Alias; int f(Alias **);";
