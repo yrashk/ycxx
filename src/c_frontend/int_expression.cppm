@@ -47,6 +47,7 @@ enum class IntExpressionProblem {
   invalid_update_target,
   unsupported_literal_type,
   unresolved_identifier,
+  unsupported_fixed_enumerator_use,
   unsupported_identifier_operand,
   unsupported_callback_member_base,
   unknown_callback_member,
@@ -178,7 +179,8 @@ using LookupStructMember = std::function_ref<std::expected<StructMember, IntExpr
     ast::QualType, ast::NameId)>;
 
 // A visible int enumerator is a value, with a separate source binding.
-using LookupIntEnumerator = std::function_ref<ast::ConstId(ast::NameId, ast::u32)>;
+using LookupIntEnumerator = std::function_ref<std::expected<ast::ConstId, IntExpressionProblem>(
+    ast::NameId, ast::u32)>;
 
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.

@@ -93,6 +93,27 @@ struct FixedEnumLayoutProbe {
   }
 };
 
+// #3838. Fixed enumerators have the nominal enum type even when the
+// underlying byte values coincide with ordinary enum constants.
+struct FixedEnumeratorTypes {
+  using Key = pl::TuId;
+  using Value = bool;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.has_errors() || front.shapes.enums.size() != 1 || front.declared.size() != 4) co_return false;
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    const auto id = front.shapes.enums.front().entity;
+    const auto nominal = world.ins.intern_type(ast::TEnum{id});
+    for (const auto& declaration : front.declared | std::views::drop(2)) {
+      const auto* member = world.entities.find(declaration.first);
+      if (!member || member->kind != ycxx::sema::EntityKind::enumerator ||
+          member->scope != id || member->type != nominal) co_return false;
+    }
+    co_return true;
+  }
+};
+
 // #3834. Both aliases share the nominal enum layout, without introducing a second shape.
 struct PublishedEnumAliasProbe {
   using Key = pl::TuId;
@@ -7143,6 +7164,110 @@ void enum_source(pl::Session& session, pl::TuId id, const std::string& text, con
   session.set_source(id, id == tu ? "tags.c" : "other.c", text, id == tu ? "tags.o" : "other.o", {}, config);
 }
 
+// #3838. N3096 §§6.3.1.3/2, 6.7.2.2/3,11,15 and 6.7.2.3/6.
+void fixed_enum_definition_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Layout = c23_tentative_object_test::FixedEnumLayoutProbe;
+  using Types = c23_tentative_object_test::FixedEnumeratorTypes;
+  constexpr pl::TuId sibling{1};
+  constexpr auto path = "/c23-fixed/variant.h";
+  const std::string prefix = "enum Reading : unsigned char;\nint audit(void);\n";
+  const auto definition = [&](std::string_view expression) {
+    return prefix + std::format("enum Reading : unsigned char {{ low = {}, high }};\n", expression);
+  };
+  const auto original = definition("(unsigned char)-2");
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/c23-fixed/use.c", "#include \"variant.h\"\n", "use.o", {}, config);
+    session.set_source(sibling, "/c23-fixed/other.c", prefix, "other.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(path), text);
+  };
+  using Ids = std::array<ast::Fp128, 4>;
+  const auto inspect = [&](pl::Session& session, const std::string& text, int low,
+                           ast::Builtin initializer) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& facts = session.get<pl::TuSema>(tu).fixed_enumerators;
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (!session.get<Types>(tu) || session.get<Layout>(tu) != Layout::Value{1, 1} ||
+        facts.size() != 2 || !object || !object->symbols.empty()) return std::nullopt;
+    auto& in = session.interners();
+    const auto id = front.shapes.enums.front().entity;
+    const auto nominal = in.intern_type(ast::TEnum{id});
+    const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+    if (front.declared.front().first != id || front.shapes.enums.front().underlying != byte ||
+        !(facts[0].tag < facts[0].definition && facts[0].definition < facts[0].token &&
+          facts[0].token < facts[1].token) || facts[1].tag != facts[0].tag ||
+        facts[1].definition != facts[0].definition || facts[0].type != nominal || facts[1].type != nominal ||
+        facts[0].initializer != ast::int_value(in, target, initializer, low) ||
+        facts[1].initializer != ast::ConstId::none || facts[0].value != ast::int_value(in, target, byte, low) ||
+        facts[1].value != ast::int_value(in, target, byte, low + 1)) return std::nullopt;
+    const auto trace = pl::TuFront::show(front);
+    if (!trace.contains(std::format("C fixed enumerator low = {} at ", low)) ||
+        !trace.contains(std::format("C fixed enumerator high = {} at ", low + 1))) return std::nullopt;
+    constexpr std::array names{"Reading", "audit", "low", "high"};
+    Ids ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      if (session.byte_offset(tu, front.declared[i].second) != text.find(names[i])) return std::nullopt;
+      ids[i] = in.entities.fp(front.declared[i].first);
+    }
+    return ids;
+  };
+  pl::Session warm;
+  setup(warm);
+  edit(warm, prefix);
+  const auto& opaque = warm.get<pl::TuFront>(tu);
+  if (opaque.has_errors() || opaque.shapes.enums.size() != 1) {
+    check(false, "the initial opaque fixed enum publishes one nominal tag");
+    return;
+  }
+  const auto tag = opaque.shapes.enums.front().entity;
+  check(!warm.get<pl::TuSema>(sibling).has_errors(), "independent fixed tag is valid");
+  const auto runs = warm.db().runs<pl::TuSema>(sibling);
+  edit(warm, original);
+  const auto first = inspect(warm, original, 254, ast::Builtin::unsigned_char);
+  const auto object = warm.get<pl::Tu>({tu}).object;
+  check(first && first->front() == warm.interners().entities.fp(tag),
+        "the definition retains the preceding tag and publishes the two names after audit");
+  for (const auto value : {254, 253}) {
+    const auto text = definition(std::to_string(value));
+    edit(warm, text);
+    pl::Session cold;
+    setup(cold);
+    edit(cold, text);
+    check(first && inspect(warm, text, value, ast::Builtin::int_) == first &&
+          inspect(cold, text, value, ast::Builtin::int_) == first &&
+          warm.get<pl::Tu>({tu}).object == object && cold.get<pl::Tu>({tu}).object == object,
+          "a same-width value edit refreshes constants and trace without changing layout or identities");
+  }
+  const auto reject = [&](std::string_view expression, std::string_view marker, bool successor) {
+    const auto text = definition(expression);
+    edit(warm, text);
+    const auto& bad = warm.get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.shapes.enums.empty() && warm.get<pl::TuSema>(tu).fixed_enumerators.empty() &&
+          bad.messages.size() == 1 && bad.messages.front().source && bad.messages.front().source->file == path &&
+          bad.messages.front().source->first.line == 3 &&
+          bad.messages.front().source->first.column == text.find(marker) - prefix.size() + 1 &&
+          bad.messages.front().notes.size() == (successor ? 1u : 0u) &&
+          (!successor || (bad.messages.front().notes.front().source &&
+                          bad.messages.front().notes.front().source->file == path &&
+                          bad.messages.front().notes.front().source->first.line == 3 &&
+                          bad.messages.front().notes.front().source->first.column == text.find("low") - prefix.size() + 1)) &&
+          !warm.get<pl::Tu>({tu}).object, text);
+  };
+  reject("255", "high", true);
+  reject("256", "256", false);
+  reject("-1", "-1", false);
+  edit(warm, original);
+  check(first && inspect(warm, original, 254, ast::Builtin::unsigned_char) == first &&
+        warm.get<pl::Tu>({tu}).object == object && !warm.get<pl::TuSema>(sibling).has_errors() &&
+        warm.db().runs<pl::TuSema>(sibling) == runs,
+        "repair restores the original values, declarations and object without rebuilding the independent TU");
+}
+
 void fixed_enum_shapes(const ast::Target& target, ast::Compatibility mode) {
   using FixedEnumLayoutProbe = c23_tentative_object_test::FixedEnumLayoutProbe;
   constexpr pl::TuId unit{0};
@@ -7686,6 +7811,7 @@ int main() {
   source_order_of_definitions();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      fixed_enum_definition_edits(*target, mode);
       anonymous_enum_edits(*target, mode);
       anonymous_enum_typedef_shapes(*target, mode);
     }

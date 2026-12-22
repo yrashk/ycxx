@@ -8785,7 +8785,6 @@ void file_scope_fixed_enums(const ast::Target& target) {
       RejectedEnum{"enum Reading : unsigned _BitInt(10);", 4, {}, invalid_base},
       RejectedEnum{"enum Base : unsigned short; enum Reading : enum Base;", 9, {}, invalid_base},
       RejectedEnum{"enum Reading : unsigned short value;", 5, {}, unsupported_declarator},
-      RejectedEnum{"enum Reading : unsigned short { Ready = 1 };", 5, {}, unsupported_declarator},
   };
   for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
     pp::Config config;
@@ -8820,6 +8819,97 @@ void file_scope_fixed_enums(const ast::Target& target) {
           resolved->enums[0].record.underlying == ast::builtin(in, ast::Builtin::unsigned_char) &&
           resolved->enums[1].record.underlying == ast::builtin(in, ast::Builtin::long_long),
           "an ordinary object shares a tag spelling and both CV positions normalize to the byte base");
+    // #3838. N3096 §§6.3.1.3/2, 6.7.2.2/3,11,15 and 6.7.2.3/6.
+    // Check the original ICE separately from the declared enum type and stored value.
+    constexpr auto definitions = "/c23-unit/fixed-definitions.c";
+    constexpr std::string_view text =
+        "enum Reading : unsigned short;\n"
+        "enum Reading : unsigned short { Ready = 1 };\n"
+        "enum Reading : unsigned short int;\n"
+        "enum Level : unsigned char { first, low = 127 * 2, high, reset = (unsigned char)-1, };\n"
+        "enum Offset : signed char { minimum = -128, next, maximum = 127 };\n"
+        "enum Limit : unsigned long long { wide = 18446744073709551615ULL };\n"
+        "enum Switch : bool { off, on };\n";
+    const auto body = pp::preprocess(session, text, definitions);
+    const auto completed = analyze(body.region);
+    check(body.diags.empty() && completed && completed->enums.size() == 5 &&
+          completed->objects.empty() && completed->functions.empty(),
+          "one nominal definition completes the prior tag and survives a later matching declaration");
+    if (completed && completed->enums.size() == 5) {
+      const auto& reading = completed->enums[0];
+      const auto& level = completed->enums[1];
+      const auto& offset = completed->enums[2];
+      const auto& limit = completed->enums[3];
+      const auto& flag = completed->enums[4];
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+      const auto small = ast::builtin(in, ast::Builtin::signed_char);
+      const auto wide = ast::builtin(in, ast::Builtin::unsigned_long_long);
+      check(result && !result->enums.empty() && reading.type == result->enums.front().type &&
+            reading.enum_token == 0 && reading.tag_token == 1 && reading.definition_token &&
+            body.region.site(*reading.definition_token).offset == text.find("Reading", text.find('\n')) &&
+            reading.record.underlying == base && level.record.underlying == byte &&
+            offset.record.underlying == small && limit.record.underlying == wide && flag.record.underlying == boolean,
+            "keep the original tag, defining tag and independently selected underlying types");
+      const auto member = [&](const c23::FileScopeEnum& e, std::size_t index, std::string_view name,
+                              ast::ConstId value, ast::ConstId initializer = ast::ConstId::none) {
+        if (!e.record.fixed || !e.record.defined || e.record.scoped || e.record.promotion ||
+            e.sources.size() != e.record.enumerators.size() || index >= e.sources.size()) return false;
+        const auto& source = e.sources[index];
+        const auto& stored = e.record.enumerators[index];
+        return source.type == e.type && source.initializer == initializer && source.value == value &&
+               stored.value == value && in.names.spelling(stored.name) == name &&
+               body.region.site(source.token).offset == text.find(name);
+      };
+      check(member(reading, 0, "Ready", ast::int_value(in, target, base, 1), ast::int_value(in, target, integer, 1)) &&
+            member(level, 0, "first", ast::int_value(in, target, byte, 0)) &&
+            member(level, 1, "low", ast::int_value(in, target, byte, 254), ast::int_value(in, target, integer, 254)) &&
+            member(level, 2, "high", ast::int_value(in, target, byte, 255)) &&
+            member(level, 3, "reset", ast::int_value(in, target, byte, 255), ast::int_value(in, target, byte, 255)),
+            "ordered nominal enumerators preserve implicit, computed and explicitly converted values");
+      const auto largest = ast::int_value(in, target, wide, ast::Bits128{std::numeric_limits<ast::u64>::max(), 0});
+      check(member(offset, 0, "minimum", ast::int_value(in, target, small, -128), ast::int_value(in, target, integer, -128)) &&
+            member(offset, 1, "next", ast::int_value(in, target, small, -127)) &&
+            member(offset, 2, "maximum", ast::int_value(in, target, small, 127), ast::int_value(in, target, integer, 127)) &&
+            member(limit, 0, "wide", largest, largest) && member(flag, 0, "off", ast::int_value(in, target, boolean, 0)) &&
+            member(flag, 1, "on", ast::int_value(in, target, boolean, 1)),
+            "signed, full-width unsigned and boolean endpoints are representable");
+    }
+    using Problem = c23::TranslationUnitProblem;
+    const auto reject = [&](std::string_view code, c23::TranslationUnitProblem expected, std::string_view marker,
+                            std::string_view prior = {}) {
+      const auto tokens = pp::preprocess(session, code, definitions);
+      const auto bad = analyze(tokens.region);
+      const auto* problem = bad ? nullptr : std::get_if<c23::TranslationUnitProblem>(&bad.error().failure);
+      check(tokens.diags.empty() && problem && *problem == expected && bad.error().at.item == item &&
+            tokens.region.site(bad.error().at.offset).offset == code.rfind(marker) &&
+            bad.error().previous.has_value() == !prior.empty() &&
+            (prior.empty() || (bad.error().previous->item == item &&
+                               tokens.region.site(bad.error().previous->offset).offset == code.find(prior))), code);
+    };
+    reject("enum Band : unsigned char { low = -1 };", Problem::fixed_enumerator_out_of_range, "-1");
+    reject("enum Band : unsigned char { low = 255 + 1 };", Problem::fixed_enumerator_out_of_range, "255");
+    reject("enum Band : signed char { low = -129 };", Problem::fixed_enumerator_out_of_range, "-129");
+    reject("enum Band : signed char { low = 128U };", Problem::fixed_enumerator_out_of_range, "128U");
+    reject("enum Band : bool { low = 2 };", Problem::fixed_enumerator_out_of_range, "2");
+    reject("enum Band : unsigned char { low = 255, high };", Problem::fixed_enumerator_successor_overflow, "high", "low");
+    reject("enum Band : bool { off, on, extra };", Problem::fixed_enumerator_successor_overflow, "extra", "on");
+    reject("enum Band : unsigned long long { full = 18446744073709551615ULL, next };",
+           Problem::fixed_enumerator_successor_overflow, "next", "full");
+    reject("enum Band : int { low, low };", Problem::enumerator_name_conflict, "low", "low");
+    reject("typedef int low; enum Band : int { low };", Problem::enumerator_name_conflict, "low", "low");
+    reject("enum Band : int; enum Band : int { low }; enum Band : int { low };",
+           Problem::duplicate_fixed_enum_definition, "Band", "Band : int {");
+    reject("enum Band : int; enum Band : unsigned int { low };", Problem::incompatible_fixed_enum_base, "Band", "Band");
+    reject("enum Band : int { low, high = low };", Problem::unsupported_fixed_enumerator_use, "low");
+    reject("enum Band : int { low }; enum { high = low };", Problem::unsupported_fixed_enumerator_use, "low");
+    constexpr std::string_view observer = "enum Band : int { low }; static_assert(low == 0);";
+    const auto tokens = pp::preprocess(session, observer, definitions);
+    const auto observed = analyze(tokens.region);
+    const auto* issue = observed ? nullptr : std::get_if<c23::StaticAssertionError>(&observed.error().failure);
+    check(tokens.diags.empty() && issue && issue->kind == c23::StaticAssertionError::Kind::unsupported &&
+          tokens.region.site(observed.error().at.offset).offset == observer.rfind("low"),
+          "a fixed enumerator cannot silently become an ordinary int in a later assertion");
     for (const auto& specimen : rejected) {
       const auto processed = pp::preprocess(session, specimen.source, "/c23-unit/fixed-enum-invalid.c");
       const auto failure = analyze(processed.region);

@@ -109,6 +109,15 @@ struct SourceDeclarationReference {
   std::uint32_t use, declaration;
 };
 
+// C fixed enumerators have nominal enum type, but store values in
+// the underlying integer representation. Keep the original initializer
+// (none for an implicit successor) separate from both. All sites are TU tokens.
+struct FixedEnumeratorSite {
+  std::uint32_t tag, definition, token;
+  ast::QualType type;
+  ast::ConstId value, initializer;
+};
+
 // The analysis of a unit (#947, slice 0): what `TuFront` was, less placing messages in files.
 struct SemaResult {
   std::vector<SemaMessage> messages;  // in order of position in the unit
@@ -123,6 +132,7 @@ struct SemaResult {
   std::vector<SourceDeclarationReference> record_result_typedefs;
   std::vector<SourceDeclarationReference> enum_parameter_typedefs;
   std::vector<EnumPrototypeTypeSite> enum_prototype_types;
+  std::vector<FixedEnumeratorSite> fixed_enumerators;
   std::vector<std::uint32_t> enum_definition_tokens;  // C source sites parallel to shapes.enums
   // Checked C declarations without a native entity, indexed by TU token.
   std::vector<std::pair<std::uint32_t, ast::NodeId>> static_assertions;
@@ -4385,7 +4395,27 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
       place_enumerator(*reference++, "  C enumerator");
     }
   }
-  if (full) detail += prototypes_full ? truncated : bounds_full ? "C bound trace truncated\n" : assertion_truncated;
+  const bool assertions_full = full;
+  std::optional<std::uint32_t> previous_definition;
+  for (const auto& member : sema.fixed_enumerators) {
+    if (member.definition != member.tag && previous_definition != member.definition)
+      out.declaration_references.push_back({member.definition, member.tag});
+    previous_definition = member.definition;
+    if (full) continue;
+    const auto name = region.name(region.tokens[member.token]);
+    const auto bits = universe().in->values.get<ast::VInt>(member.value).bits;
+    const auto value = ast::is_negative(bits) ? "-" + ast::wide::decimal(ast::wide::neg(bits))
+                                              : ast::wide::decimal(bits);
+    full = !append(std::format("C fixed enumerator {} = {} at {} declared by {}\n",
+                               diagnostics::display_diagnostic_text(name), value,
+                               token_site(member.token), token_site(member.definition)));
+  }
+  if (full) {
+    if (prototypes_full) detail += truncated;
+    else if (bounds_full) detail += "C bound trace truncated\n";
+    else if (assertions_full) detail += assertion_truncated;
+    else detail += "C enum trace truncated\n";
+  }
   co_return out;
 }
 

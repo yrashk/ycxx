@@ -91,6 +91,10 @@ enum class TranslationUnitProblem {
   unsupported_fixed_enum_base,
   invalid_fixed_enum_base,
   incompatible_fixed_enum_base,
+  duplicate_fixed_enum_definition,
+  fixed_enumerator_out_of_range,
+  fixed_enumerator_successor_overflow,
+  unsupported_fixed_enumerator_use,
   unsupported_fixed_enum_declarator,
   unsupported_enum_target,
   expected_enumerator,
@@ -243,8 +247,11 @@ struct FileScopeRecord {
 
 struct FileScopeEnumeratorSource {
   ast::u32 token;
-  // C int constant type, which can differ from the enum's compatible integer type.
+  // A fixed enumerator has the nominal type with an underlying integer
+  // value. Ordinary enumerators in this subset have type and value int.
   ast::ConstId value;
+  ast::QualType type;
+  ast::ConstId initializer = ast::ConstId::none;  // Before conversion, absent for an implicit value.
 };
 
 struct FileScopeEnum {
@@ -254,6 +261,7 @@ struct FileScopeEnum {
   // In the same order as record.enumerators, whose values use the compatible type.
   std::vector<FileScopeEnumeratorSource> sources;
   std::optional<ast::u32> tag_token = std::nullopt;
+  std::optional<ast::u32> definition_token = std::nullopt;  // Defining tag, distinct from a prior declaration.
 };
 
 struct FileScopeDeclarations {
