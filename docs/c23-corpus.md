@@ -66,20 +66,22 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1937 C23 cases under `tests/own/c23`
-(13 preprocessing, 278 acceptance, 957 rejection and 689 execution) and 334
+The [standalone runner][#3502] discovers 1949 C23 cases under `tests/own/c23`
+(13 preprocessing, 285 acceptance, 962 rejection and 689 execution) and 336
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1929 distinct fixtures to 105 clause entries. These include
-1918 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
+The inventory maps 1937 distinct fixtures to 105 clause entries. These include
+1926 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
 and two other multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The hosted library case `atomic/hosted-operations.run.c`, three malformed
 GNU nothrow cases, two malformed GNU nonnull cases, two invalid GNU
 always_inline argument cases, two GNU-only restrict cases and malformed
 GNU attribute cases under `gnu-purity` (five), `gnu-unused-result` (two),
-`gnu-noreturn` (one) and `word-mode` (one) remain separate.
+`gnu-noreturn` (one) and `word-mode` (one) remain separate. Four tests of
+missing or misplaced GNU markers in `gnu-extension` also stay outside
+the clause inventory.
 The [GNU nothrow cases](../tests/own/c23/gnu-nothrow)
 exercise declaration compatibility and macro expansion under an extension
 (N3220 §4p6). Only those core requirements enter the clause inventory.
