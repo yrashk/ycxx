@@ -626,10 +626,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     while (kind(pos) != r_brace) {
       const u32 start = pos;
       BuiltinSpecifiers specs;
-      while (specs.add(kind(pos), pos)) ++pos;
+      // N3096 §§6.2.3, 6.7.2.1, 6.7.8. Resolve an ordinary typedef
+      // only until the type is known. The member can reuse that spelling.
+      while (specs.add(kind(pos), pos, LookupTypedef{lookup_typedef})) ++pos;
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
-      if (!*type) return failure(start, unsupported_record_member);
+      if (!*type || !ast::builtin_of(in, **type)) return failure(start, unsupported_record_member);
       auto member_type = **type;
       const auto declarator = pos;
       // N3096 §6.7.6.1. Share the pointer prefix with ordinary declarators
@@ -699,9 +701,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                            ast::max_record_bytes(target, compatibility)).overflow)
       return failure(keyword, unsupported_record_layout);
     const auto type = types.class_type(entity);
+    // The immutable entity key uses the canonical type. A spelling-only
+    // edit changes the revision's field type but must not retain a stale alias.
     for (auto& member : members)
       member.entity = register_entity({.kind = sema::EntityKind::data_member, .name = member.name,
-          .type = member.type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
+          .type = in.canonical(member.type), .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
     auto alias = ast::EntityId::none;
     if (!tagged) {
       alias = bind_alias(name, type);

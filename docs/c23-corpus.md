@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 1422 C23 cases under `tests/own/c23`
-(13 preprocessing, 73 acceptance, 681 rejection and 655 execution) and 211
+The [standalone runner][#3502] discovers 1430 C23 cases under `tests/own/c23`
+(13 preprocessing, 78 acceptance, 684 rejection and 655 execution) and 213
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 1423 distinct fixtures to 103 clause entries. These include
-1421 standalone C cases and two multi-source directories,
+The inventory maps 1431 distinct fixtures to 103 clause entries. These include
+1429 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The remaining standalone case, `atomic/hosted-operations.run.c`, exercises
 the hosted library in clause 7 and is tracked separately below.
@@ -134,6 +134,11 @@ one-element array, several arrays of different scalar types in one
 structure, and the constraint against a zero bound (N3096 §§6.7.2.1,
 6.7.6.2 and 6.7.8). A C++ control declares the same mixed fields. These
 declaration tests do not require a record object or member access.
+
+The [member typedef cases](../tests/own/c23/member-typedefs) use a
+prior scalar typedef as the base of an ordinary field, an array or a
+pointer. They check name lookup, qualification and compatible repeated
+definitions (N3096 §§6.2.3, 6.7.2.1, 6.7.2.3, 6.7.3 and 6.7.8).
 
 The [structure typedef fixtures](../tests/own/c23/record-typedef) declare
 tagless structures with integer and floating members. Separate structures
