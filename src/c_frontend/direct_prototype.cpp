@@ -3,6 +3,7 @@ module ycxx.c23.direct_prototype;
 import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
+import ycxx.c23.function_declarations;
 import ycxx.lex;
 
 namespace ycxx::c23 {
@@ -22,14 +23,16 @@ struct ParameterBinding {
   ast::QualType type;
 };
 
+enum class PrototypeContext { ordinary, direct_declaration, callback };
+
 class PrototypeParser {
 public:
   PrototypeParser(ast::Interners& in, std::span<const Tok> tokens, u32 first_token,
                   std::optional<LookupPrototypeTypedef> lookup_typedef,
                   std::optional<ResolveParameterRows> resolve_rows,
-                  std::optional<LookupPrototypeStruct> lookup_struct)
+                  std::optional<LookupPrototypeStruct> lookup_struct, PrototypeContext context)
       : in_(in), tokens_(tokens), first_token_(first_token), lookup_typedef_(lookup_typedef),
-        resolve_rows_(resolve_rows), lookup_struct_(lookup_struct) {}
+        resolve_rows_(resolve_rows), lookup_struct_(lookup_struct), context_(context) {}
 
   std::expected<DirectPrototype, DirectPrototypeError> parse(ast::QualType ret, ast::Compatibility mode) {
     if (!take(Tk::l_paren)) return failure(PrototypeProblem::expected_open_paren, token());
@@ -46,8 +49,8 @@ public:
         break;
       }
 
-      auto parameter = read_parameter(parameters);
-      if (!parameter) return std::unexpected(parameter.error());
+      auto parameter = read_parameter(parameters, mode);
+      if (!parameter) return std::expected<DirectPrototype, DirectPrototypeError>(std::unexpect, parameter.error());
       if (kind() == Tk::l_square || kind() == Tk::l_paren)
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       if (ast::is_void(in_, parameter->object_type)) {
@@ -148,8 +151,41 @@ private:
     return failure(PrototypeProblem::unsupported_array_bound, token());
   }
 
+  std::expected<ParameterDeclaration, DirectPrototypeError> read_grouped_callback(
+      u32 begin, ast::QualType ret, ast::Compatibility mode, const GroupedFunctionPointer& group) {
+    if (group.restricted)
+      return failure(PrototypeProblem::restricted_callback_pointer, first_token_ + *group.restricted);
+    const auto open = token();
+    const auto prototype_open = first_token_ + group.prototype_open;
+
+    // N3096 §6.2.1/4,7. A fresh duplicate-name table belongs to the
+    // child. Earlier outer formals hide typedefs, but the callback name
+    // itself enters scope only after the whole declarator.
+    const auto visible_typedef = [&](u32 use) -> std::optional<ast::QualType> {
+      if (!lookup_typedef_ || names_.contains(tokens_[use - first_token_].payload)) return std::nullopt;
+      return (*lookup_typedef_)(use);
+    };
+    PrototypeParser nested(in_, tokens_.subspan(group.prototype_open), prototype_open,
+                           LookupPrototypeTypedef{visible_typedef}, std::nullopt, std::nullopt,
+                           PrototypeContext::callback);
+    auto prototype = nested.parse(ret, mode);
+    if (!prototype)
+      return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, prototype.error());
+    if (!supported_scalar_prototype(in_, prototype->function_type))
+      return failure(PrototypeProblem::unsupported_callback_signature, prototype_open);
+    pos_ = prototype->next_token - first_token_;
+
+    // N3096 §§6.7.6.1, 6.7.6.3/14. Qualify the parameter object
+    // independently of the nested function's return type.
+    const auto name = group.name.transform([&](u32 n) { return first_token_ + n; });
+    return std::expected<ParameterDeclaration, DirectPrototypeError>(
+        std::in_place, ast::pointer_to(in_, prototype->function_type, group.qualifiers), begin, token(), name,
+        std::nullopt, std::nullopt, std::vector<u32>{}, GroupedCallbackDeclarator{open, open + 1, prototype_open},
+        std::move(prototype->parameters));
+  }
+
   std::expected<ParameterDeclaration, DirectPrototypeError> read_parameter(
-      std::span<const ParameterDeclaration> earlier) {
+      std::span<const ParameterDeclaration> earlier, ast::Compatibility mode) {
     using Result = std::expected<ParameterDeclaration, DirectPrototypeError>;
     const u32 begin = token();
     BuiltinSpecifiers specifiers;
@@ -165,6 +201,8 @@ private:
     // not hide tags. A first use here would introduce a prototype-scope
     // tag, so only look up tags already visible at this declaration.
     if (kind() == Tk::kw_struct) {
+      if (context_ == PrototypeContext::callback)
+        return failure(PrototypeProblem::unsupported_callback_signature, token());
       if (*base)
         return Result(std::unexpect, BuiltinSpecifierError{token(), BuiltinSpecifierProblem::incompatible});
       ++pos_;
@@ -198,7 +236,8 @@ private:
     // its element. The grouped pointer can carry an outer restrict.
     const auto declarator = token();
     std::optional<ast::QualType> grouped;
-    if (resolve_rows_ && kind() == Tk::l_paren && !ast::is_pointer(in_, type)) {
+    if (resolve_rows_ && kind() == Tk::l_paren && !ast::is_pointer(in_, type) &&
+        !grouped_function_pointer(tokens_, pos_)) {
       ++pos_;
       if (kind() != Tk::star) return failure(PrototypeProblem::unsupported_parameter_declarator, declarator);
       grouped = type;
@@ -212,6 +251,19 @@ private:
                      struct_tag.transform([](auto tag) { return tag.declaration_token; }));
     }
     for (auto& site : restrict_tokens) site += first_token_;
+    if (!grouped && !struct_tag && kind() == Tk::l_paren && context_ == PrototypeContext::direct_declaration) {
+      if (const auto group = grouped_function_pointer(tokens_, pos_)) {
+        if (!restrict_tokens.empty())
+          return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
+        return read_grouped_callback(begin, type, mode, *group);
+      }
+    }
+    if (context_ == PrototypeContext::callback) {
+      // Reject array typedefs before adjustment erases the outer bound.
+      auto leaf = type;
+      while (ast::is_pointer(in_, leaf)) leaf = ast::pointee_of(in_, leaf);
+      if (ast::is_array(in_, leaf)) return failure(PrototypeProblem::unsupported_callback_signature, begin);
+    }
     std::optional<u32> name;
     if (take(Tk::identifier)) name = token() - 1;
     if (grouped && (!take(Tk::r_paren) || kind() != Tk::l_square))
@@ -223,6 +275,8 @@ private:
     if (struct_tag && (kind() == Tk::l_square || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), struct_tag->declaration_token);
     if (kind() == Tk::l_square) {
+      if (context_ == PrototypeContext::callback)
+        return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       if (ast::is_array(in_, **base) && ast::is_pointer(in_, type))
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       const auto element = ast::builtin_of(in_, type);
@@ -234,7 +288,7 @@ private:
       std::optional<ParameterArray> outer;
       if (!grouped) {
         const auto array = read_array(qualifiers);
-        if (!array) return std::unexpected(array.error());
+        if (!array) return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, array.error());
         outer = *array;
       }
       if (resolve_rows_) {
@@ -259,7 +313,7 @@ private:
         }
         const auto form = grouped ? ParameterRowForm::complete : ParameterRowForm::adjusted;
         const auto row = (*resolve_rows_)(type, dimensions, earlier, form);
-        if (!row) return std::unexpected(row.error());
+        if (!row) return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, row.error());
         if (grouped)
           return Result(std::in_place, bind_row_pointer(in_, *grouped, *row), begin, token(), name,
                         std::nullopt, std::nullopt, std::move(restrict_tokens));
@@ -285,17 +339,38 @@ private:
   std::optional<LookupPrototypeTypedef> lookup_typedef_;
   std::optional<ResolveParameterRows> resolve_rows_;
   std::optional<LookupPrototypeStruct> lookup_struct_;
+  PrototypeContext context_;
   std::unordered_map<u32, ParameterBinding> names_;
   u32 pos_ = 0;
 };
 
 }  // namespace
 
+std::optional<GroupedFunctionPointer> grouped_function_pointer(std::span<const Tok> tokens, u32 pos) {
+  const auto kind = [&](u32 at) { return at < tokens.size() ? tokens[at].kind : Tk::eof; };
+  if (kind(pos) != Tk::l_paren || kind(pos + 1) != Tk::star) return std::nullopt;
+  pos += 2;
+  BuiltinSpecifiers qualifiers;
+  std::optional<u32> restricted;
+  for (;; ++pos) {
+    const auto key = kind(pos);
+    if (key == Tk::kw_const || key == Tk::kw_volatile) qualifiers.add(key, pos);
+    else if (restrict_qualifier(key)) restricted = restricted.value_or(pos);
+    else break;
+  }
+  std::optional<u32> name;
+  if (kind(pos) == Tk::identifier) name = pos++;
+  if (kind(pos) != Tk::r_paren || kind(pos + 1) != Tk::l_paren) return std::nullopt;
+  return GroupedFunctionPointer{pos + 1, name, restricted, qualifiers.qualifiers()};
+}
+
 std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     ast::Interners& in, ast::QualType return_type, ast::Compatibility compatibility,
     std::span<const Tok> tokens, u32 first_token, std::optional<LookupPrototypeTypedef> lookup_typedef,
-    std::optional<ResolveParameterRows> resolve_rows, std::optional<LookupPrototypeStruct> lookup_struct) {
-  return PrototypeParser(in, tokens, first_token, lookup_typedef, resolve_rows, lookup_struct)
+    std::optional<ResolveParameterRows> resolve_rows, std::optional<LookupPrototypeStruct> lookup_struct,
+    bool allow_grouped_callback) {
+  const auto context = allow_grouped_callback ? PrototypeContext::direct_declaration : PrototypeContext::ordinary;
+  return PrototypeParser(in, tokens, first_token, lookup_typedef, resolve_rows, lookup_struct, context)
       .parse(return_type, compatibility);
 }
 

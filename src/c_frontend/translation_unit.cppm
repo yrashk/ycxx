@@ -163,6 +163,7 @@ struct FileScopeFunction {
   std::vector<ast::u32> gnu_nonnull_tokens{};
   std::optional<ast::u32> gnu_always_inline_token{};
   std::optional<PrototypeStructTagUse> return_struct_tag{};
+  std::vector<ParameterDeclaration> written_parameters{};
   std::span<const ast::u32> inline_tokens() const {
     if (!inline_sites) return {};
     return *inline_sites;

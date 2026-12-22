@@ -11001,6 +11001,85 @@ int main() {
           return visit.group.identity == row_visits->front().group.identity &&
                  visit.declaration.type == row_visits->front().declaration.type;
         }), "outer restrict on named or unnamed row pointers preserves the adjusted array signature");
+  // #3665. N3096 §§6.2.1/4,7, 6.2.7, 6.7.6.1 and 6.7.6.3/14.
+  // Adapt fde7c999b to the C23 preprocessing session.
+  const auto direct_callbacks_input = pp::preprocess(pointer_session,
+      "typedef long Rank;\n"
+      "typedef int (*Read)(Rank, void *, char **);\n"
+      "int attach(Read cb, void *state);\n"
+      "int attach(int (*const volatile Rank)(Rank metric, void *state, char **items), void *state);\n"
+      "int attach(int (*)(long, void *, char **), void *);\n"
+      "int empty(int (*)(void)); int empty(int (*)());\n"
+      "int separate(int (*left)(int Rank), Rank right);\n",
+      "/c23-unit/direct-callbacks.c");
+  const auto direct_callbacks = analyze(direct_callbacks_input.region, owner);
+  check(direct_callbacks_input.diags.empty() && direct_callbacks && direct_callbacks->size() == 6,
+        "recognize direct named and unnamed grouped callbacks, with their own prototype scope");
+  if (direct_callbacks && direct_callbacks->size() == 6) {
+    const auto& functions = *direct_callbacks;
+    const auto& plain = functions[0];
+    const auto& written = functions[1];
+    const auto& unnamed = functions[2];
+    check(plain.declaration.type == written.declaration.type && plain.declaration.type == unnamed.declaration.type &&
+          plain.group.identity == written.group.identity && plain.group.identity == unnamed.group.identity &&
+          functions[3].declaration.type == functions[4].declaration.type,
+          "grouped callback forms reconcile with the named typedef and empty child lists reconcile with void");
+    check(unnamed.written_parameters.size() == 2 && unnamed.written_parameters[0].callback &&
+          !unnamed.written_parameters[0].name && unnamed.written_parameters[0].callback_parameters.size() == 3,
+          "an abstract grouped pointer has a nested prototype but no synthetic parameter name");
+    const auto& region = direct_callbacks_input.region;
+    const auto spelling = [&](ast::u32 token) { return region.spelling(region.tokens[token]); };
+    check(written.written_parameters.size() == 2 && in.seqs.elements(written.declaration.params).size() == 2,
+          "only the two enclosing parameters participate in the outer function");
+    if (written.written_parameters.size() == 2) {
+      const auto& callback = written.written_parameters[0];
+      const auto& state = written.written_parameters[1];
+      const auto outer_type = in.types.get<ast::TFunction>(written.declaration.type);
+      const auto parameters = in.seqs.elements(outer_type.params);
+      check(callback.name && spelling(*callback.name) == "Rank" && callback.callback &&
+            spelling(callback.callback->open) == "(" && callback.callback->star == callback.callback->open + 1 &&
+            spelling(callback.callback->star) == "*" && callback.callback->prototype_open == *callback.name + 2 &&
+            spelling(callback.callback->prototype_open) == "(" && spelling(callback.end - 1) == ")" &&
+            spelling(callback.begin) == "int" && state.begin == callback.end + 1,
+            "keep the written group, star, name, child list and following outer parameter at their original offsets");
+      check(parameters.size() == 2 && ast::is_pointer(in, parameters[0]) &&
+            callback.object_type == ast::with_cv(parameters[0], ast::Cv::const_volatile) &&
+            callback.callback_parameters.size() == 3,
+            "only the pointer object keeps the written CV and the nested list has separate source records");
+      if (parameters.size() == 2 && ast::is_pointer(in, parameters[0])) {
+        const auto pointee = ast::pointee_of(in, parameters[0]);
+        check(in.types.is<ast::TFunction>(pointee), "the grouped declarator points to a function");
+        if (in.types.is<ast::TFunction>(pointee)) {
+          const auto nested = in.types.get<ast::TFunction>(pointee);
+          const std::array expected{ast::builtin(in, ast::Builtin::long_),
+              ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_)),
+              ast::pointer_to(in, ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_)))};
+          check(nested.linkage == ast::LangLinkage::c && nested.ret == ast::builtin(in, ast::Builtin::int_) &&
+                std::ranges::equal(in.seqs.elements(nested.params), expected),
+                "resolve the grouped name's typedef before binding its name and preserve the nested C ABI type");
+        }
+      }
+      if (callback.callback && callback.callback_parameters.size() == 3) {
+        const auto& first = callback.callback_parameters[0];
+        const auto& second = callback.callback_parameters[1];
+        check(first.name && spelling(*first.name) == "metric" && first.begin == callback.callback->prototype_open + 1 &&
+              second.name && state.name && *second.name != *state.name &&
+              spelling(*second.name) == "state" && spelling(*state.name) == "state",
+              "a child formal retains its own physical name without occupying an outer parameter slot");
+      }
+    }
+  }
+  const auto grouped_rows = pp::preprocess(pointer_session,
+      "typedef int (*Visit)(void *, int, char **, char **);\n"
+      "int query(void *db, Visit, void *data, char **error);\n"
+      "int query(void *db, int (*visit)(void *data, int n, char **cells, char **names), void *data, char **error);\n",
+      "/c23-unit/grouped-rows.c");
+  const auto queries = analyze(grouped_rows.region, owner);
+  check(grouped_rows.diags.empty() && queries && queries->size() == 2 &&
+        queries->front().declaration.type == queries->back().declaration.type &&
+        queries->back().written_parameters.size() == 4 && queries->back().written_parameters[1].callback &&
+        queries->back().written_parameters[1].callback_parameters.size() == 4,
+        "the second formal's callback scope ends before its context and error parameters");
   const auto restricted_callback = pp::preprocess(pointer_session,
       "typedef int (*Handler)(int *restrict p); int invoke(Handler); "
       "typedef int (*Plain)(int *p); int invoke(Plain);", "/c23-unit/restrict-handler.c");
@@ -11093,6 +11172,60 @@ int main() {
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  // #3665. The closing parenthesis ends the nested scope, then the
+  // grouped identifier becomes visible to following outer parameters.
+  reject.operator()<c23::PrototypeError, true>(
+      "typedef long Rank; int f(int Rank, int (*cb)(Rank));", "Rank", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+      }, 16);
+  reject.operator()<c23::PrototypeError, true>(
+      "typedef long Rank; int f(int (*Rank)(Rank), Rank);", "Rank", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+      }, 16);
+  reject.operator()<c23::PrototypeError, true>(
+      "int f(int (*cb)(int slot, int slot));", "slot", 20, [](auto error) {
+        return error.problem == c23::PrototypeProblem::repeated_parameter_name;
+      }, 13);
+  reject.operator()<c23::PrototypeError, true>(
+      "int f(int (*restrict cb)(int));", "restrict", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::restricted_callback_pointer;
+      }, 6);
+  reject.operator()<c23::FunctionDeclarationError, true>(
+      "int f(int (*cb)(const int*)); int f(int (*cb)(int*));", "f", 4, [](auto error) {
+        return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
+      }, 16);
+  reject.operator()<c23::PrototypeError, true>(
+      "int f(int (*cb)(int values[]));", "[", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
+      }, 11);
+  reject.operator()<c23::PrototypeError, true>(
+      "int f(int (*cb)(int (*nested)(int)));", "(", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
+      }, 10);
+  reject.operator()<c23::PrototypeError, true>(
+      "int f(int (*cb)(int)) { return 0; }", "(", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_callback_parameter_definition;
+      }, 4);
+  reject.operator()<c23::PrototypeError, true>(
+      "int f(int (*cb)(int, ));", ")", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::expected_parameter_type;
+      }, 11);
+  reject.operator()<c23::PrototypeError, true>(
+      "typedef long Rank; int f(int (*cb)(int Rank, Rank));", "Rank", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+      }, 16);
+  reject.operator()<c23::PrototypeError, true>(
+      "int f(int (*cb)(int), int cb);", "cb", 12, [](auto error) {
+        return error.problem == c23::PrototypeProblem::repeated_parameter_name;
+      }, 13);
+  reject.operator()<c23::PrototypeError, true>(
+      "typedef int Row[2]; int f(int (*cb)(Row));", "Row", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_callback_signature;
+      }, 16);
+  reject.operator()<c23::FunctionDeclarationError, true>(
+      "typedef int (*F)(long); int f(F); int f(int (*cb)(int));", "f", 28, [](auto error) {
+        return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
+      }, 17);
   // #3559. Both ordinals name pointers. Diagnose missing separators
   // and missing operands at the offending token, even for consecutive commas.
   for (const auto& [args, token, at] : std::array{
