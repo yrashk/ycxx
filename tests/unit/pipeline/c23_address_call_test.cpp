@@ -367,6 +367,20 @@ void null_pointer_member_stores() {
       install(warm, program);
       check(original && warm.get<pl::Tu>({tu}).object == original && inspect(warm, layout, 1),
             "reinstating the preformed pointer alias recovers the qualified field before the header edit");
+      // Keep memo at ordinal 1 but move its offset from 8 to 24 on all three targets.
+      auto widened = layout;
+      widened.insert(widened.find("code;") + 4, "[5]");
+      records(warm, widened);
+      pl::Session widened_cold;
+      records(widened_cold, widened);
+      install(widened_cold, program);
+      const auto displaced = warm.get<pl::Tu>({tu}).object;
+      check(original && displaced && displaced != original && displaced == widened_cold.get<pl::Tu>({tu}).object &&
+            inspect(warm, widened, 1) && inspect(widened_cold, widened, 1),
+            "a wider preceding field invalidates the store offset without changing its ordinal");
+      records(warm, layout);
+      check(original && warm.get<pl::Tu>({tu}).object == original && inspect(warm, layout, 1),
+            "shrinking the prefix restores the original store offset and field declaration");
       records(warm, moved);
       pl::Session cold;
       records(cold, moved);
