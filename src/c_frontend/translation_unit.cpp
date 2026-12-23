@@ -1679,6 +1679,55 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return {};
   };
 
+  // N3096 §§6.6, 6.7.10. A designator changes the current member.
+  // Check even overridden clauses, then publish one shared aggregate
+  // constant in declaration order. No runtime evaluation is reordered.
+  const auto record_initializer = [&](ast::QualType type, u32& next)
+      -> std::expected<ast::ConstId, TranslationUnitError> {
+    const auto found = completed.find(types.class_of(type));
+    if (found == completed.end() || found->second.union_ || kind(next) != l_brace)
+      return failure(next, unsupported_object_initializer);
+    const auto& record = found->second;
+    const auto& members = result.records[record.index].members;
+    if (!charge_dense_initializer(remaining_table_bytes, members.size(), 0) ||
+        record.placement.size > remaining_table_bytes)
+      return failure(next, static_record_budget_exceeded);
+    remaining_table_bytes -= record.placement.size;
+    std::vector<ast::ConstId> values;
+    values.reserve(members.size());
+    for (const auto& member : members) {
+      const auto field = in.canonical(member.type);
+      if (member.bit_width || !admitted_scalar_object(in, field))
+        return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
+      values.push_back(static_scalar_zero(in, target, field));
+    }
+    ++next;
+    std::size_t cursor = 0;
+    while (kind(next) != r_brace) {
+      if (kind(next) == period) {
+        if (kind(++next) != identifier) return failure(next, expected_initializer_member);
+        const auto member = record.ordinals.find(name_at(next));
+        if (member == record.ordinals.end()) return failure(next, unknown_initializer_member);
+        cursor = member->second;
+        if (kind(++next) != equal) return failure(next, expected_designator_equal);
+        ++next;
+      }
+      if (cursor >= members.size()) return failure(next, excess_record_initializer_elements);
+      const auto range = scalar_initializer_range(tokens, next);
+      if (!range) return failure(range.error(), unsupported_object_initializer);
+      if (range->next == next) return failure(next, unsupported_object_initializer);
+      const auto value = file_scalar(in.canonical(members[cursor].type), *range, false);
+      if (!value) return std::unexpected(value.error());
+      values[cursor++] = *value;
+      next = range->next;
+      if (kind(next) == r_brace) break;
+      if (kind(next) != comma) return failure(next, unsupported_object_initializer);
+      ++next;
+    }
+    if (!declarator_end(++next)) return failure(next, unsupported_object_initializer);
+    return sema::Values(in, types).aggregate(type, values);
+  };
+
   // The translation unit is a sequence of external declarations and definitions
   // (N3096 §6.9/1, N3220 §6.9.1/1).
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
@@ -1944,7 +1993,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0, tag.key == kw_union});
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
-        if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
+        if (kind(pos) != star && !(kind(pos) == identifier && kind(pos + 1) == equal))
+          return failure(pos, unsupported_record_return_type);
         const auto tag = prototype_struct(token);
         if (!tag) return failure(token, unknown_return_struct_tag);
         *type = in.qualified(tag->type, specifiers.qualifiers());
@@ -2146,7 +2196,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(return_enum_typedef->use_token, unsupported_qualified_enum_result,
                          ast::Loc{source_item, return_enum_typedef->declaration_token});
       }
-      if (record_alias && !(return_record_typedef && direct)) {
+      const bool initialized_record = record_alias && record_kind == kw_struct &&
+                                      kind(pos) == identifier && kind(pos + 1) == equal;
+      if (record_alias && !initialized_record && !(return_record_typedef && direct)) {
         if (return_record_typedef && (record_kind != kw_struct || kind(pos) != star))
           return failure(declarator == first ? begin : pos, unsupported_record_use);
         if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
@@ -2162,7 +2214,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const bool extern_pointer = declarator == first && storage == ast::Storage::extern_ && kind(pos + 1) == semi &&
           kind(declarator) == star && *site == declarator + 1 &&
           (record_alias || ast::builtin_of(in, base_type).has_value());
-      if (record_alias && !is_function && !extern_pointer) return failure(*site, unsupported_record_use);
+      if (record_alias && !initialized_record && !is_function && !extern_pointer) return failure(*site, unsupported_record_use);
       if (always_inline && !is_function)
         return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
@@ -2273,7 +2325,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(name_token, incompatible_object_type, ast::Loc{source_item, previous});
       }
       const auto canonical = in.canonical(object_type);
-      if (!array && !extern_pointer && !admitted_scalar_object(in, canonical))
+      if (!array && !extern_pointer && !initialized_record && !admitted_scalar_object(in, canonical))
         return failure(pos, unsupported_declarator);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
       if (prior && prior->linkage != linkage)
@@ -2297,7 +2349,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(name_token, duplicate_initialized_object,
                          ast::Loc{source_item, declared.initializer->definition_token});
         const u32 initializer = ++pos;
-        if (array && kind(pos) == l_brace && kind(pos + 1) == r_brace) {
+        if (initialized_record) {
+          const auto value = record_initializer(canonical, pos);
+          if (!value) return std::unexpected(value.error());
+          declared.initializer = FileScopeIntInitializer{name_token, *value};
+        } else if (array && kind(pos) == l_brace && kind(pos + 1) == r_brace) {
           // N3096 §6.7.10/4,11 and N3220 §6.7.11. The composite type
           // must be complete here. End-of-TU completion is too late.
           if (!declared.first_bound) return failure(pos, empty_initializer_for_incomplete_array);
@@ -2522,6 +2578,11 @@ std::string describe(const TranslationUnitFailure& failure) {
       case static_array_budget_exceeded: return "C static array exceeds the remaining translation-unit storage budget";
       case invalid_object_array_bound: return "a C array bound must be positive";
       case object_array_bound_too_large: return "C array exceeds the target object-size limit";
+      case static_record_budget_exceeded: return "C struct initializer exceeds the remaining translation-unit storage budget";
+      case expected_initializer_member: return "expected a C member name after '.' in initializer";
+      case unknown_initializer_member: return "no such C struct member in initializer";
+      case expected_designator_equal: return "expected '=' after C member designator";
+      case excess_record_initializer_elements: return "excess elements in C struct initializer";
       case unsupported_object_initializer: return "unsupported C file-scope initializer";
       case invalid_object_initializer: return "invalid C constant expression in file-scope initializer";
       case duplicate_initialized_object: return "redefinition of initialized C object";
