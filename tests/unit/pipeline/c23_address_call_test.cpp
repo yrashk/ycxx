@@ -533,7 +533,8 @@ void record_pointer_locals() {
   };
   deferred("struct Missing *p", "Missing");
   deferred("struct Lane **p", "*p");
-  deferred("struct Lane *p = nullptr", "=");
+  source(resident, file, "struct Lane; int run(void) { struct Lane *p = nullptr; return p == 0; }");
+  check(object_bytes(resident).has_value(), "a null-initialized pointer to an opaque tag can be read");
 
   // These uses are outside #3877, not C constraint violations. The dead
   // branches never evaluate an indeterminate pointer.
@@ -710,6 +711,116 @@ void record_pointer_negation() {
       }
     }
   }
+}
+
+// #4497. N3096 §§6.2.1, 6.3.2.1, 6.5.2.3 and 6.7.10.
+void record_link_initializers() {
+  namespace ast = ycxx::ast;
+  constexpr auto file = "/link-init/check.c";
+  constexpr auto header = "/link-init/node.h";
+  const std::string initial = "struct Node { int value; struct Node *next; };\n";
+  const std::string moved = "struct Node { struct Node *next; int value; };\n";
+  const std::string renamed = "struct Node { struct Node *prev; int value; };\n";
+  const std::string root =
+      "#include \"node.h\"\n"
+      "int check(struct Node *input) {\n"
+      "  struct Node root;\n"
+      "  root.next = &root;\n"
+      "  struct Node *dot = root.next;\n"
+      "  struct Node *arrow = input->next;\n"
+      "  struct Node *address = &root;\n"
+      "  const struct Node *view = input;\n"
+      "  struct Node *empty = nullptr;\n"
+      "  return dot == address && arrow == view && empty == 0;\n"
+      "}\n";
+  const auto inspect = [](pl::Session& session, unsigned ordinal) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 7 || !in.types.is<ast::TClass>(slots[1].type)) return false;
+    const auto pointer = ast::pointer_to(in, slots[1].type);
+    const auto view = ast::pointer_to(in, in.qualified(slots[1].type, ast::Cv::const_));
+    for (ast::u32 i = 2; i < slots.size(); ++i) {
+      const auto& slot = slots[i];
+      if (!tree.is<ast::LocalVar>(slot.decl) || (slot.flags & ast::local_flag::indeterminate) ||
+          slot.type != (i == 5 ? view : pointer)) return false;
+      const auto decl = tree.get<ast::LocalVar>(slot.decl);
+      if (decl.local != i || decl.init.id == ast::NodeId::none) return false;
+      if (i == 4) {
+        if (!tree.is<ast::Unary>(decl.init.id)) return false;
+        const auto address = tree.get<ast::Unary>(decl.init.id);
+        if (address.op != ast::UnaryOp::address_of || address.info.type != pointer ||
+            !tree.is<ast::LocalRef>(address.operand.id) || tree.get<ast::LocalRef>(address.operand.id).local != 1)
+          return false;
+        continue;
+      }
+      if (!tree.is<ast::ImplicitConversion>(decl.init.id)) return false;
+      const auto init = tree.get<ast::ImplicitConversion>(decl.init.id);
+      if (init.info.type != slot.type) return false;
+      if (i >= 5) {
+        const auto kind = i == 5 ? ast::ConversionKind::qualification : ast::ConversionKind::null_pointer;
+        if (init.conversion != kind) return false;
+        continue;
+      }
+      if (init.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(init.operand.id))
+        return false;
+      const auto member = tree.get<ast::Member>(init.operand.id);
+      if (member.arrow != (i == 3) || member.field != ordinal || member.info.type != pointer ||
+          member.info.category != ast::ValueCategory::lvalue) return false;
+    }
+    return true;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto open = [&](pl::Session& s) { s.set_source(tu, file, root, "check.o", {}, config); };
+      pl::Session warm;
+      open(warm);
+      for (const auto* text : {&initial, &moved, &renamed, &initial}) {
+        pl::Session cold;
+        open(cold);
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &renamed) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("next"),
+                  "the first stale link use diagnoses the missing field and removes output");
+          } else {
+            check(!front.has_errors() && native.object && inspect(*s, text == &initial ? 1 : 0),
+                  "typed automatic pointers retain the current link ordinal, address, qualification and null conversions");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "link initialization and repair agree with cold compilation");
+      }
+    }
+  }
+  pl::Session session;
+  const auto reject = [&](std::string_view body, std::string_view marker) {
+    const auto text = initial + "struct Peer { int value; }; int f(const struct Node *input) { " +
+                      std::string(body) + " return 0; }";
+    source(session, "invalid.c", text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && !session.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(marker), text);
+  };
+  reject("struct Node *p = input;", "input");
+  reject("struct Peer item; struct Node *p = &item;", "&item");
+  // Guard against uninitialized reads in this subset. Do not execute them.
+  reject("struct Node *self = self;", "self");
+  reject("struct Node *raw; struct Node *p = raw;", "raw");
+  const auto bypass = initial + "int f(int n) { switch (n) { case 1: struct Node *p = nullptr; "
+                                "case 2: return p == 0; } return 0; }";
+  source(session, "bypass.c", bypass);
+  check(session.get<pl::TuFront>(tu).has_errors() && !session.get<pl::Tu>({tu}).object,
+        "a switch can bypass the initializer, so a later case cannot rely on an initialized slot");
 }
 
 // #4493. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.2 and 6.5.9.
@@ -3754,6 +3865,7 @@ int main(int argc, char** argv) {
     record_pointer_negation();
     record_null_guards();
     record_link_equality();
+    record_link_initializers();
     callback_member_null_comparisons();
     null_pointer_member_stores();
     integer_member_store_sequences();

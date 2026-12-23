@@ -961,7 +961,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return error;
       }
       ++pos;
-      if (tagged && kind(pos) != semi && kind(pos) != comma) return failure(unsupported_local_declarator, pos);
+      if (tagged && kind(pos) != semi && kind(pos) != comma &&
+          !(kind(pos) == equal && record_pointer(in, type)))
+        return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies
       // the same element and extent as a written fixed declarator.
       std::optional<ast::u64> alias_bound;

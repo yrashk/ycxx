@@ -257,6 +257,15 @@ public:
       return result;
     }
     const auto begin = pos_;
+    // N3096 §§6.7.10/12, 6.5.16.1. Read a link as for a member
+    // store. Literal nulls follow the ordinary expression path below.
+    if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
+        record_pointer(in_, *calls_->destination) && link_start()) {
+      auto value = link_value(depth);
+      if (!value) return value;
+      if (!complete()) return invalid_continuation();
+      return pointer_store_value(*value, *calls_->destination, begin, true);
+    }
     // N3096 §6.6. A constant-expression ends at the conditional level.
     // Leave even a stray '=' for the caller's delimiter diagnostic.
     auto expr = use == ExpressionUse::constant_prefix ? expression(depth)
@@ -901,7 +910,12 @@ private:
             // or a null test can read the pointer without a layout.
             // Arrow access separately requires a completed definition.
             if (record_pointer(in_, type)) {
-              if (record_operand_site_ != pos_ || !(local.flags & sema::local_flag::parameter) ||
+              // The current declarator has a slot but no declaration
+              // until its initializer is complete. Never read it early.
+              const bool initialized = local.decl != ast::NodeId::none &&
+                  ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
+                  !(local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate));
+              if (record_operand_site_ != pos_ || (!(local.flags & sema::local_flag::parameter) && !initialized) ||
                   !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_))
                 return failure(unsupported_identifier_operand);
               ++pos_;
@@ -917,7 +931,7 @@ private:
             // when the aggregate contents are still indeterminate.
             const bool address = address_name_ == pos_ && local.decl == ast::NodeId::none &&
                                  admitted_scalar_object(in_, type);
-            const bool dot = (discarded_root_ == pos_ || comparison_site_ == pos_) &&
+            const bool dot = record_operand_site_ == pos_ &&
                              pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period;
             const bool record = record_operand_site_ == pos_ && (address_name_ == pos_ || dot) &&
                                 local.decl != ast::NodeId::none &&
@@ -1129,7 +1143,7 @@ private:
     if (!calls_ || !calls_->lookup_member) return failure_at(base, bad_base);
     if (arrow) {
       if (!record_pointer(in_, receiver.type)) return failure_at(base, bad_base);
-    } else if ((use != FieldUse::store && use != FieldUse::comparison) ||
+    } else if (use == FieldUse::callback ||
                receiver.category != ast::ValueCategory::lvalue ||
                !in_.types.is<ast::TClass>(in_.canonical(receiver.type))) {
       return failure_at(base, bad_base);
@@ -1181,6 +1195,22 @@ private:
 
   // N3096 §§6.3.2.1/2, 6.5.2.3/4. Each arrow reads its receiver
   // once. Bound the path by the same depth budget as subscripting.
+  bool link_start() const {
+    if (kind() == Tk::amp) return true;
+    if (kind() != Tk::identifier) return false;
+    if (pos_ + 1 == end_) return true;
+    const auto next = region_.tokens[pos_ + 1].kind;
+    return next == Tk::arrow || next == Tk::period || next == Tk::comma;
+  }
+
+  Expression link_value(u32& depth) {
+    if (kind() != Tk::amp) return field_path(depth, FieldUse::link);
+    const auto saved = std::exchange(record_operand_site_, pos_);
+    auto value = unary(depth);
+    record_operand_site_ = saved;
+    return value;
+  }
+
   Expression field_path(u32& depth, FieldUse use) {
     const auto begin = pos_;
     const auto saved = std::exchange(record_operand_site_, begin);
@@ -1651,19 +1681,9 @@ private:
         depth = 1;
         break;
       }
-      if (link_store && kind() == Tk::amp) {
+      if (link_store && link_start()) {
         depth = 0;
-        const auto saved = std::exchange(record_operand_site_, start);
-        value = unary(depth);
-        record_operand_site_ = saved;
-        if (value && kind() != Tk::eof && kind() != Tk::comma) return failure(unsupported_pointer_assignment);
-        break;
-      }
-      if (link_store && kind() == Tk::identifier &&
-          (start + 1 == end_ || region_.tokens[start + 1].kind == Tk::arrow ||
-           region_.tokens[start + 1].kind == Tk::comma)) {
-        depth = 0;
-        value = field_path(depth, FieldUse::link);
+        value = link_value(depth);
         if (value && kind() != Tk::eof && kind() != Tk::comma) return failure(unsupported_pointer_assignment);
         break;
       }
