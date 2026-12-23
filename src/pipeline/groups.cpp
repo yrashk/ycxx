@@ -657,7 +657,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   };
   // Publish types at their source positions among objects and functions.
   // Fields and layout belong to this revision, not the nominal entity.
-  auto alias = analyzed->array_aliases.begin();
+  auto alias = analyzed->standalone_aliases.begin();
   auto record = analyzed->records.begin();
   auto enumeration = analyzed->enums.begin();
   const auto publish_enums_before = [&](std::uint32_t end) {
@@ -673,8 +673,8 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     }
     return true;
   };
-  const auto publish_arrays_before = [&](std::uint32_t end) {
-    while (alias != analyzed->array_aliases.end() && alias->first_token < end) {
+  const auto publish_aliases_before = [&](std::uint32_t end) {
+    while (alias != analyzed->standalone_aliases.end() && alias->first_token < end) {
       if (!publish_enums_before(alias->first_token)) return false;
       if (!declare_at(alias->entity, alias->first_token)) return false;
       ++alias;
@@ -702,11 +702,11 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   };
   const auto publish_types_before = [&](std::uint32_t end) {
     while (record != analyzed->records.end() && record->struct_token < end) {
-      if (!publish_arrays_before(record->struct_token)) return false;
+      if (!publish_aliases_before(record->struct_token)) return false;
       if (!publish_record(*record)) return false;
       ++record;
     }
-    return publish_arrays_before(end);
+    return publish_aliases_before(end);
   };
   std::vector<std::pair<std::uint32_t, Variable>> object_definitions;
   const auto publish_int_object = [&](const c23::FileScopeIntObject& object) {

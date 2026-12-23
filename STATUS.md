@@ -22,11 +22,13 @@ What is true of the code today. Work in progress and its owners are tracked in
 - C function pointer typedefs use the direct prototype rules for array
   adjustment and parameter scope. A declaration can use such a callback
   parameter (#3590) or spell out a grouped function pointer in the
-  prototype (#3665). Indirect calls remain separate.
+  prototype (#3665). Calling a callback parameter remains pending.
 - Standalone anonymous C enums admit integer constant expressions and
   implicit successors that fit in `int` (#3582, #3658). Initializers can
   cast to ordinary integer types (#3825). Later initializers and file-scope
   assertions can use earlier enumerators as signed `int` constants (#3597).
+  A file-scope typedef can name a tagless enum. Its synonyms share
+  the same nominal type and declaration identity of the enum (#3834).
   Named file-scope enum declarations with a fixed builtin integer base
   support compatible repeats and use the shared enum layout (#3633,
   #4064). Fixed-base definitions remain pending (#3838).
