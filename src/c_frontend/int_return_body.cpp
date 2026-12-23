@@ -333,7 +333,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::vector<std::pair<ast::NameId, std::optional<Binding>>> previous;
     bool switch_entry;
     u32 automatic_elements = 0;
-    bool leading = true;
   };
   u32 active_elements = 0;
   // Each direct entry emits fresh storage for each crossed local.
@@ -821,33 +820,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.3, 6.7.2.3, 6.7.6.1. A tag uses its own namespace.
     // Resolve the base here, then let the normal declarator qualify the
     // pointer separately and bind the automatic slot, even for an opaque tag.
-    const bool tagged = kind(pos) == kw_struct;
-    if (tagged) {
-      if (*resolved || storage != eof || scope.nested || !scope.leading ||
+    std::optional<LocalStructBinding> tagged;
+    if (kind(pos) == kw_struct) {
+      if (*resolved || storage != eof || scope.nested ||
           function.ret != ast::builtin(in, ast::Builtin::int_))
         return failure(unsupported_local_declarator, pos);
       if (kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
-      const auto binding = lookup_struct ? (*lookup_struct)(begin + pos) : std::nullopt;
-      if (!binding) return failure(unknown_local_struct_tag, pos);
+      tagged = lookup_struct ? (*lookup_struct)(begin + pos) : std::nullopt;
+      if (!tagged) return failure(unknown_local_struct_tag, pos);
       ++pos;
       while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
         specs.add(kind(pos), pos);
         ++pos;
       }
-      *resolved = in.qualified(binding->type, specs.qualifiers());
-      if (kind(pos) != star) {
-        if (kind(pos) != identifier || specs.qualifiers() != ast::Cv::none)
-          return failure(unsupported_local_declarator, pos);
-        if (!binding->align) return failure(incomplete_local_struct, pos);
-        // N3096 §§6.2.4, 6.7.10/11. Use the shared indeterminate slot
-        // below. Check padding and size before either addition.
-        const auto offset = record_bytes % binding->align;
-        const auto padding = offset ? binding->align - offset : 0;
-        if (padding > record_limit - record_bytes ||
-            binding->size > record_limit - record_bytes - padding)
-          return failure(local_struct_storage_limit, pos);
-        record_bytes += padding + binding->size;
-      }
+      *resolved = in.qualified(tagged->type, specs.qualifiers());
     }
     if (!*resolved) return failure(unsupported_local_declarator, at);
     std::vector<ast::Child> vars;
@@ -859,6 +845,21 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!pointer_declarator(in, type, tokens, pos, RowPointers::bind, tagged ? 1u : max_pointer_depth))
         return failure(unsupported_local_declarator, pos);
       if (tagged && kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
+      // N3096 §§6.7, 6.7.6. In struct S *p, a, *q only a needs a
+      // complete type and consumes space in the aggregate storage budget.
+      if (tagged && type == base) {
+        if (specs.qualifiers() != ast::Cv::none)
+          return failure(unsupported_local_declarator, pos);
+        if (!tagged->align) return failure(incomplete_local_struct, pos);
+        // N3096 §§6.2.4, 6.7.10/11. Use the shared indeterminate slot
+        // below. Check padding and size before either addition.
+        const auto offset = record_bytes % tagged->align;
+        const auto padding = offset ? tagged->align - offset : 0;
+        if (padding > record_limit - record_bytes ||
+            tagged->size > record_limit - record_bytes - padding)
+          return failure(local_struct_storage_limit, pos);
+        record_bytes += padding + tagged->size;
+      }
       const auto outer = type;
       const auto site = object_name(in, type, tokens, pos);
       if (!site) return failure(unsupported_local_declarator, pos);
@@ -960,7 +961,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return error;
       }
       ++pos;
-      if (tagged && kind(pos) != semi) return failure(unsupported_local_declarator, pos);
+      if (tagged && kind(pos) != semi && kind(pos) != comma) return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies
       // the same element and extent as a written fixed declarator.
       std::optional<ast::u64> alias_bound;
@@ -1264,7 +1265,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       while (kind(next) != r_brace) {
         if (kind(next) == eof) return failure(expected_close_brace, next);
         const bool declares = starts_declaration(next);
-        if (!declares) scope.leading = false;
         const auto item = declares ? declaration(next, scope) : parse(next, nesting + 1, enclosing, &scope);
         if (!item) return std::unexpected(item.error());
         children.push_back({item->first, next - at});

@@ -349,6 +349,12 @@ void automatic_record_limits() {
   for (auto first : {"Block", "Pad"})
     reject(types + std::format("int f(void) {{ struct {} a; struct Block b; struct Byte extra; return 0; }}", first),
            "extra");
+  // #4491. 524287 bytes, one padding byte, then two quarter-MiB records.
+  const auto grouped = types + "struct Quarter { long words[32768]; }; ";
+  source(session, file, grouped + "int f(void) { struct Pad p; struct Quarter a, b; return 0; }");
+  check(!session.get<pl::TuFront>(tu).has_errors(), "the second grouped slot reaches the aligned budget exactly");
+  reject(grouped + "int f(void) { struct Pad p; struct Quarter a, b, excess; return 0; }", "excess");
+  reject("struct Lane; int f(void) { struct Lane *p, incomplete, *q; return 0; }", "incomplete");
   reject("struct Job; int f(void) { struct Job before; return 0; } struct Job { int id; };", "before");
   reject("union Job; int f(void) { struct Job wrong; return 0; }", "Job wrong");
   // Valid C forms deferred beyond #4465. The unsupported operation
@@ -394,7 +400,7 @@ void record_pointer_locals() {
       "    struct PendingLane *cursor;\n"
       "    return 37;\n}\n";
   const auto unused_slot = [](pl::Session& session, std::string_view function_name, std::string_view name,
-                              ast::Cv pointer_cv, ast::Cv pointee_cv) {
+                              ast::Cv pointer_cv, ast::Cv pointee_cv, std::size_t expected = 1) {
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto entity = std::ranges::find(unit.entities, function_name, &pl::Entity::name);
     if (entity == unit.entities.end()) return false;
@@ -417,26 +423,29 @@ void record_pointer_locals() {
     const auto& generated = session.get<pl::FunctionIr>({tu, entity->id});
     if (!generated.body || !ir::verify(*generated.body)) return false;
     const auto& body = *generated.body;
-    std::optional<ir::ValueId> address;
+    std::vector<ir::ValueId> addresses;
     for (std::uint32_t i = 0; i < body.nodes.size(); ++i) {
       if (body.nodes[i].op != ir::Op::alloc) continue;
       const auto node = ir::NodeId(i);
       const auto imms = body.imms_of(node);
       if (imms.empty() || imms.front() != std::to_underlying(type)) continue;
-      if (address || imms.size() < 3 || imms[1] != std::to_underlying(ir::Storage::automatic) ||
+      if (imms.size() < 3 || imms[1] != std::to_underlying(ir::Storage::automatic) ||
           (imms[2] & 0xffu) != std::to_underlying(ir::Init::indeterminate)) return false;
       const auto results = body.results_of(node);
       if (results.size() != 2) return false;
-      address = results.back();
+      if (std::ranges::contains(addresses, results.back())) return false;
+      addresses.push_back(results.back());
     }
-    if (!address) return false;
-    std::vector<ir::Op> lifetime;
-    for (std::uint32_t i = 0; i < body.nodes.size(); ++i) {
-      const auto uses = body.operands_of(ir::NodeId(i));
-      if (std::ranges::find(uses, *address) == uses.end()) continue;
-      lifetime.push_back(body.nodes[i].op);
+    if (addresses.size() != expected) return false;
+    for (auto address : addresses) {
+      std::vector<ir::Op> lifetime;
+      for (std::uint32_t i = 0; i < body.nodes.size(); ++i) {
+        const auto uses = body.operands_of(ir::NodeId(i));
+        if (std::ranges::contains(uses, address)) lifetime.push_back(body.nodes[i].op);
+      }
+      if (lifetime != std::vector{ir::Op::obj__begin, ir::Op::obj__end, ir::Op::dealloc}) return false;
     }
-    return lifetime == std::vector{ir::Op::obj__begin, ir::Op::obj__end, ir::Op::dealloc};
+    return true;
   };
 
   pl::Session resident;
@@ -478,6 +487,42 @@ void record_pointer_locals() {
         moved && moved->path == file && moved->offset == shadow.find("Lane"),
         "a parameter does not hide the relocated tag from a local pointer declaration");
 
+  // #4491. N3096 §§6.2.4, 6.7.6 and 6.8.2. Each declarator starts
+  // from the same specifiers, even when a preceding item was a statement.
+  source(resident, file, "struct Lane; int run(void) { struct Lane *p, *q; return 0; }");
+  check(object_bytes(resident) && unused_slot(resident, "run", "p", ast::Cv::none, ast::Cv::none, 2) &&
+        unused_slot(resident, "run", "q", ast::Cv::none, ast::Cv::none, 2),
+        "two uninitialized pointers to one opaque tag have distinct automatic lifetimes");
+  source(resident, file, "struct Lane; int run(void) { const struct Lane *volatile p, *q; return 0; }");
+  check(object_bytes(resident) && unused_slot(resident, "run", "p", ast::Cv::volatile_, ast::Cv::const_) &&
+        unused_slot(resident, "run", "q", ast::Cv::none, ast::Cv::const_),
+        "only the shared pointee qualifiers propagate to the second pointer");
+  const std::string mixed = "struct Lane { int id; }; int run(void) { int n = 1; n = 3; "
+                            "struct Lane first, *cursor, last; return n; }";
+  source(resident, file, mixed);
+  const auto mixed_slots = [&] {
+    const auto& unit = resident.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = resident.interners();
+    const auto locals = in.seqs.elements(unit.functions.front().body.locals);
+    if (locals.size() != 4 || !in.types.is<ast::TClass>(locals[1].type) ||
+        locals[2].type != ast::pointer_to(in, locals[1].type) || locals[3].type != locals[1].type) return false;
+    constexpr std::array names{"n", "first", "cursor", "last"};
+    for (ast::u32 i = 1; i < names.size(); ++i) {
+      const auto& local = locals[i];
+      if (in.names.spelling(local.name) != names[i] || !(local.flags & ast::local_flag::indeterminate) ||
+          !in.ast.is<ast::LocalVar>(local.decl)) return false;
+      const auto decl = in.ast.get<ast::LocalVar>(local.decl);
+      if (decl.local != i || decl.init.id != ast::NodeId::none) return false;
+    }
+    return true;
+  };
+  check(object_bytes(resident) && mixed_slots() &&
+        unused_slot(resident, "run", "cursor", ast::Cv::none, ast::Cv::none),
+        "each record or pointer occupies its own source-ordered declaration slot after an assignment");
+  duplicate("struct Lane { int id; };\nint run(void) {\n    struct Lane one, *middle, one; return 0; }",
+            ":3:31", 3, 17);
+
   // Valid C declarations deferred by this bounded slice.
   const auto deferred = [&](std::string_view local, std::string_view marker) {
     const auto text = std::format("struct Lane; int run(void) {{ {}; return 0; }}", local);
@@ -488,7 +533,6 @@ void record_pointer_locals() {
   };
   deferred("struct Missing *p", "Missing");
   deferred("struct Lane **p", "*p");
-  deferred("struct Lane *p, *q", ",");
   deferred("struct Lane *p = nullptr", "=");
 
   // These uses are outside #3877, not C constraint violations. The dead
