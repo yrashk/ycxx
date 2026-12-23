@@ -8366,6 +8366,108 @@ void record_definitions() {
   }
 }
 
+// #3837. N3096 §6.7.2.1. Adapt f4b95e990 and fe4c00ce9 to the shared
+// field representation. Array suffixes belong to individual declarators.
+void multiple_member_declarators() {
+  constexpr auto file = "/c23-unit/member-list.c";
+  constexpr ast::ItemId item{17};
+  HeaderHost host;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pp::Session session(host, config);
+      ast::Interners in;
+      std::pmr::monotonic_buffer_resource arena;
+      const auto analyze = [&](const pp::Region& region) {
+        return c23::analyze_translation_unit(in, *target, mode, ast::seed(file), item, region, &arena);
+      };
+      const auto array = [&](ast::QualType element, unsigned count) {
+        return ast::array_of(in, *target, element, ast::int_value(in, *target, target->size_type, count));
+      };
+      const auto equivalent = [&](std::string_view text, std::string_view split,
+                                  const std::vector<std::string_view>& names,
+                                  const std::vector<ast::QualType>& expected,
+                                  const std::vector<ast::u64>& offsets, unsigned size, bool alias = false) {
+        const auto input = pp::preprocess(session, text, file);
+        const auto unit = analyze(input.region);
+        const auto control = pp::preprocess(session, split, file);
+        const auto other = analyze(control.region);
+        if (!input.diags.empty() || !control.diags.empty() || !unit || !other ||
+            unit->records.size() != 1 || other->records.size() != 1) return false;
+        const auto& record = unit->records.front();
+        const auto& separate = other->records.front();
+        if (record.type != separate.type || record.members.size() != names.size() ||
+            separate.members.size() != names.size() || expected.size() != names.size()) return false;
+        const sema::Types types(in, *target);
+        std::vector<ast::Placed> placements;
+        for (std::size_t index = 0; index < names.size(); ++index) {
+          const auto& field = record.members[index];
+          const auto& ref = separate.members[index];
+          if (field.entity != ref.entity || field.type != ref.type || in.canonical(field.type) != expected[index] ||
+              in.names.spelling(field.name) != names[index] || ref.name != field.name ||
+              input.region.site(field.name_token).offset != text.find(names[index]) ||
+              control.region.site(ref.name_token).offset != split.find(names[index])) return false;
+          const auto placed = types.fixed_scalar_placement(field.type);
+          if (!placed) return false;
+          placements.push_back(*placed);
+        }
+        if (alias) {
+          const auto flags = record.members[0].type;
+          const auto probes = record.members[1].type;
+          if (!in.types.is<ast::STypedef>(flags) || !in.types.is<ast::TArray>(probes) ||
+              in.types.get<ast::TArray>(probes).elem != flags) return false;
+        }
+        const auto id = in.types.get<ast::TClass>(record.type).entity;
+        const auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(id));
+        return !layout.overflow && layout.size == size && layout.align == 4 && layout.offsets == offsets;
+      };
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto qualified = ast::with_cv(integer, ast::Cv::const_);
+      check(equivalent("struct List { const int left[2], middle, right[3]; int end; };",
+                       "struct List { const int left[2]; const int middle; const int right[3]; int end; };",
+                       {"left", "middle", "right", "end"}, {array(qualified, 2), qualified, array(qualified, 3), integer},
+                       {0, 8, 12, 24}, 28), "only the type specifiers are shared across member declarators");
+      check(equivalent("typedef struct { int first, second; } Pair;",
+                       "typedef struct { int first; int second; } Pair;",
+                       {"first", "second"}, {integer, integer}, {0, 4}, 8),
+            "a tagless typedef retains independent names and identities for both members");
+      const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
+      for (const auto count : {2u, 3u}) {
+        const auto policy = [&](std::string_view separator) {
+          return std::format("typedef unsigned int Count; struct Policy {{ Count flags{} probes[{}]; char tag; }};",
+                             separator, count);
+        };
+        check(equivalent(policy(","), policy("; Count"), {"flags", "probes", "tag"},
+                         {word, array(word, count), ast::builtin(in, ast::Builtin::char_)},
+                         {0, 4, 4 + 4 * count}, 8 + 4 * count, true),
+              "the typedef is written on both bases and only the array extent moves the tail");
+      }
+      const auto reject = [&](std::string_view text, std::string_view marker, bool duplicate = false) {
+        const auto input = pp::preprocess(session, text, file);
+        const auto result = analyze(input.region);
+        const auto* problem = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+        check(input.diags.empty() && !result && result.error().at.item == item &&
+              input.region.site(result.error().at.offset).offset == text.rfind(marker) &&
+              (!duplicate || (problem && *problem == c23::TranslationUnitProblem::duplicate_member &&
+                              result.error().previous && result.error().previous->item == item &&
+                              input.region.site(result.error().previous->offset).offset == text.find(marker))), text);
+      };
+      reject("typedef unsigned int Count; struct Policy { Count repeat,\n    repeat[2]; };", "repeat", true);
+      reject("struct R { int first; int second, first; };", "first", true);
+      reject("struct R { int a,; };", "; }");
+      // Valid C syntax beyond this direct declarator subset.
+      reject("struct R { int a,*b; };", "*");
+      reject("struct R { int *a,b; };", ",");
+      reject("struct R { int a,b:2; };", ":");
+      reject("struct R { int a:2,b; };", ",");
+      reject("typedef union { int a,b; } R;", ",");
+    }
+  }
+}
+
 // #3770. N3096 §§6.6, 6.7.2.1 and 6.7.6.2. Adapt 7bd61da57 and
 // 2ad6e8e3e with the active preprocessing target and an explicit source item.
 void record_array_bounds() {
@@ -10430,6 +10532,7 @@ int main() {
   function_pointer_typedefs();
   pointer_array_typedefs();
   record_definitions();
+  multiple_member_declarators();
   record_array_bounds();
   fixed_array_typedefs();
   fixed_parameter_array_limits();

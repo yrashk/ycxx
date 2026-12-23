@@ -5391,3 +5391,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   C arrow access. Preserve the declaration token for diagnostics.
   Test an insertion before the target field and restore the original
   layout in the same resident session. (#3916, #4020)
+
+- **Start each C member declarator from its shared type and placement.**
+  In `Count probes[2], flags, limits[3];` the first bound must affect
+  only `probes`. Compare the layout with separate declarations, then
+  edit one bound and check the following field offsets. Keep the name
+  token for every field so a duplicate can point back to its first
+  declaration. [#3837](https://github.com/yrashk/ycxx/issues/3837)

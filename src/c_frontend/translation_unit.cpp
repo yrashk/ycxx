@@ -883,58 +883,69 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!ast::is_pointer(in, member_type) &&
           !pointer_declarator(in, member_type, tokens, pos, RowPointers::reject, 1))
         return failure(declarator, unsupported_member_declarator);
-      if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
-      if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
-      const auto token = pos++;
-      const auto name = name_at(token);
       if (!placement) placement = types.fixed_scalar_placement(member_type);
-      if (!placement) return failure(token, unsupported_record_member);
-      if (kind(pos) == colon) {
-        const auto colon_at = pos++;
-        if (is_union) return failure(colon_at, unsupported_union_bit_field);
-        if (!native_layout) return failure(colon_at, unsupported_bit_field_target);
-        const auto builtin = ast::builtin_of(in, member_type);
-        if (kind(type_site) == identifier || !in.types.is<ast::TBuiltin>(member_type) ||
-            (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int))
-          return failure(colon_at, unsupported_bit_field_type);
+      // N3096 §6.7.2.1/1, N3220 §6.7.3.2/1. Direct declarators share
+      // specifiers. Each suffix changes only its own type and placement.
+      const auto builtin = ast::builtin_of(in, member_type);
+      const bool ordinary_list = !is_union && !parent && builtin &&
+                                 (kind(type_site) != identifier || ast::is_integral(*builtin));
+      for (bool after_comma = false; ; after_comma = true) {
+        if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
+        if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+        const auto token = pos++;
+        const auto name = name_at(token);
+        if (!placement) return failure(token, unsupported_record_member);
+        auto field_type = member_type;
+        auto field = *placement;
+        if (kind(pos) == colon) {
+          if (after_comma) return failure(pos, unsupported_member_declarator);
+          const auto colon_at = pos++;
+          if (is_union) return failure(colon_at, unsupported_union_bit_field);
+          if (!native_layout) return failure(colon_at, unsupported_bit_field_target);
+          if (kind(type_site) == identifier || !in.types.is<ast::TBuiltin>(field_type) ||
+              (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int))
+            return failure(colon_at, unsupported_bit_field_type);
 
-        // N3096 §6.7.2.1/4–5. A named field has a positive width no
-        // greater than its base width. Only literal widths are admitted.
-        if (kind(pos) != int_lit) return failure(pos, unsupported_bit_field_width);
-        const auto& literal = region.literal(tokens[pos]);
-        if (literal.bad || literal.overflow) return failure(pos, invalid_bit_field_width);
-        if (literal.ud_suffix != lex::no_name ||
-            sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10).empty())
-          return failure(pos, unsupported_bit_field_width);
-        if (!literal.value || literal.value > ast::width_of(target, *builtin))
-          return failure(pos, invalid_bit_field_width);
+          // N3096 §6.7.2.1/4–5. A named field has a positive width no
+          // greater than its base width. Only literal widths are admitted.
+          if (kind(pos) != int_lit) return failure(pos, unsupported_bit_field_width);
+          const auto& literal = region.literal(tokens[pos]);
+          if (literal.bad || literal.overflow) return failure(pos, invalid_bit_field_width);
+          if (literal.ud_suffix != lex::no_name ||
+              sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10).empty())
+            return failure(pos, unsupported_bit_field_width);
+          if (!literal.value || literal.value > ast::width_of(target, *builtin))
+            return failure(pos, invalid_bit_field_width);
+          ++pos;
+          if (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace)
+            return failure(pos, unsupported_bit_field_width);
+          field.bit_width = ast::u8(literal.value);
+
+          // N3096 §6.7.2/7. Only plain int follows the implementation
+          // choice. AMD64 psABI Bit-Field Ranges specifies unsigned.
+          // The pinned peers and AArch64 use signed plain int.
+          if (*builtin == ast::Builtin::int_ && !explicit_signed && compatibility == ast::Compatibility::spec &&
+              target.architecture == ast::Architecture::x86_64)
+            field_type = ast::builtin(in, ast::Builtin::unsigned_int, ast::cv_of(field_type));
+        } else if (kind(pos) == l_square) {
+          if (!allows_array) return failure(pos, unsupported_member_declarator);
+          // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
+          // members. Evaluate the bound as a file-scope ICE before layout.
+          const auto array = fixed_array(field_type, pos, ArraySite::member, false, 0, &field);
+          if (!array) return std::unexpected(array.error());
+          field_type = *array;
+          if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+        }
+        const bool more = kind(pos) == comma;
+        if (kind(pos) != semi && !(more && ordinary_list)) return failure(pos, unsupported_member_declarator);
+        const auto [prior, fresh] = names.emplace(name, u32(members.size()));
+        if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
+        members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width},
+                           token, introduced_tag, inline_record});
+        placements.push_back(field);
         ++pos;
-        if (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace)
-          return failure(pos, unsupported_bit_field_width);
-        placement->bit_width = ast::u8(literal.value);
-
-        // N3096 §6.7.2/7. Only plain int follows the implementation
-        // choice. AMD64 psABI Bit-Field Ranges specifies unsigned.
-        // The pinned peers and AArch64 use signed plain int.
-        if (*builtin == ast::Builtin::int_ && !explicit_signed && compatibility == ast::Compatibility::spec &&
-            target.architecture == ast::Architecture::x86_64)
-          member_type = ast::builtin(in, ast::Builtin::unsigned_int, ast::cv_of(member_type));
-      } else if (kind(pos) == l_square) {
-        if (!allows_array) return failure(pos, unsupported_member_declarator);
-        // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
-        // members. Evaluate the bound as a file-scope ICE before layout.
-        const auto array = fixed_array(member_type, pos, ArraySite::member, false, 0, &*placement);
-        if (!array) return std::unexpected(array.error());
-        member_type = *array;
-        if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+        if (!more) break;
       }
-      if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
-      const auto [prior, fresh] = names.emplace(name, u32(members.size()));
-      if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
-      members.push_back({{.name = name, .type = member_type, .bit_width = placement->bit_width},
-                         token, introduced_tag, inline_record});
-      placements.push_back(*placement);
-      ++pos;
     }
     if (members.empty()) return failure(pos, unsupported_record_member);
     ++pos;
