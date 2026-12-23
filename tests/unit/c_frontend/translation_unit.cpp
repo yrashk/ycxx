@@ -2824,12 +2824,70 @@ void record_typedef_parameters(const ast::Target& target) {
     reject(nested_pointer, unsupported_callback_signature, nested_pointer.rfind("Ref"));
     constexpr std::string_view by_value = "typedef struct H { int x; } Alias; int f(Alias value);";
     reject(by_value, unsupported_parameter_declarator, by_value.rfind("value"), by_value.find("Alias"));
+    // #4028. N3096 §§6.2.3, 6.2.7, 6.7 and 6.9.1. Adapt 076415622
+    // to the existing #3656 forwarding body and typed argument conversion.
+    constexpr std::string_view hidden_definition =
+        "typedef struct H Alias; int f(int Alias, Alias *value) { return 0; }";
+    reject(hidden_definition, unsupported_parameter_type, hidden_definition.rfind("Alias"));
     constexpr std::string_view extra_star = "typedef struct H Alias; int f(Alias **);";
     reject(extra_star, unsupported_parameter_declarator, extra_star.rfind('*'), extra_star.find("Alias"));
+    constexpr std::string_view extra_star_definition = "typedef struct H Alias; int f(Alias **value) { return 0; }";
+    reject(extra_star_definition, unsupported_parameter_declarator, extra_star_definition.rfind('*'),
+           extra_star_definition.find("Alias"));
+    constexpr std::string_view by_value_definition =
+        "typedef struct H { int member; } Alias; int f(Alias value) { return 0; }";
+    reject(by_value_definition, unsupported_parameter_declarator, by_value_definition.rfind("value"),
+           by_value_definition.find("Alias"));
     constexpr std::string_view array = "typedef struct H Alias; int f(Alias *values[]);";
     reject(array, unsupported_parameter_declarator, array.find('['), array.find("Alias"));
     constexpr std::string_view body = "typedef struct H Alias; int f(Alias *value) { return 0; }";
-    reject(body, unsupported_record_typedef_parameter_definition, body.rfind("Alias"), body.find("Alias"));
+    const auto incomplete = pp::preprocess(session, body, path);
+    const auto incomplete_body = analyze(incomplete.region);
+    check(incomplete.diags.empty() && incomplete_body && incomplete_body->functions.size() == 1 &&
+          incomplete_body->functions.front().definition,
+          "define a function with a direct pointer to a visible incomplete record typedef");
+
+    constexpr std::string_view definition =
+        "typedef struct Packet { int code; } Wire;\n"
+        "typedef Wire Input;\n"
+        "#define PARAM Input\n"
+        "int receive(const struct Packet *);\n"
+        "int transfer(const struct Packet *);\n"
+        "int transfer(const PARAM *const incoming) { return receive(incoming); }\n";
+    const auto defined_input = pp::preprocess(session, definition, path);
+    const auto defined = analyze(defined_input.region);
+    const bool complete = defined && defined->functions.size() == 3 && defined->records.size() == 2 &&
+        defined->functions.back().definition && defined->record_parameter_typedefs.size() == 1;
+    check(defined_input.diags.empty() && complete,
+          "bind a one-star record typedef definition to its earlier tagged prototype");
+    if (complete) {
+      const auto& declaration = defined->functions[1];
+      const auto& function = defined->functions.back();
+      const auto& use = defined->record_parameter_typedefs.front();
+      const auto& alias = defined->records.back();
+      const auto pointee = in.qualified(defined->records.front().type, ast::Cv::const_);
+      const auto pointer = ast::pointer_to(in, pointee);
+      const auto signature = ast::function_type(in, ast::builtin(in, ast::Builtin::int_),
+                                                std::array{pointer}, {.linkage = ast::LangLinkage::c});
+      check(declaration.declaration.type == signature && function.declaration.type == signature &&
+            declaration.group.identity == function.group.identity,
+            "both declarations share the nominal const pointee and adjusted C signature");
+      const auto locals = in.seqs.elements(function.definition->body.locals);
+      check(locals.size() == 1 && in.canonical(locals.front().type) == ast::with_cv(pointer, ast::Cv::const_) &&
+            in.names.spelling(locals.front().name) == "incoming",
+            "retain the outer const on the written parameter object in the definition");
+      const auto call = in.ast.get<ast::Call>(returned_expression(in, *function.definition));
+      const auto args = in.ast.children(call.args);
+      check(call.function == defined->functions.front().declaration.entity && args.size() == 1 &&
+            in.ast.is<ast::ImplicitConversion>(args.front().id) &&
+            in.canonical(in.ast.get<ast::ImplicitConversion>(args.front().id).info.type) == pointer,
+            "forward the adjusted pointer through the same typed call as the raw-tag form");
+      check(alias.alias != ast::EntityId::none && use.declaration_token == alias.alias_token &&
+            defined_input.region.site(alias.alias_token).offset == definition.find("Input;") &&
+            defined_input.region.site(use.use_token).offset == definition.find("PARAM *const") &&
+            defined_input.region.locs[use.use_token].expansion != 0,
+            "the macro-expanded formal names the written typedef at the use site");
+    }
     constexpr std::string_view tagless = "typedef struct { int x; } Alias; int f(Alias *);";
     reject(tagless, unsupported_parameter_type, tagless.rfind("Alias"));
   }
@@ -12328,6 +12386,12 @@ int main() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) &&
           result.error().at.item == item && input.region.site(result.error().at.offset).offset == text.rfind(site), text);
   };
+  reject_forward("typedef struct A Input; struct B; int take(struct B *); "
+                 "int relay(Input *slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::incompatible_address_argument);
+  reject_forward("typedef struct A Input; int take(struct A *); "
+                 "int relay(const Input *slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   reject_forward("typedef struct First *FirstPtr; typedef struct Second *SecondPtr; "
                  "int take(FirstPtr); int relay(SecondPtr slot) { return take(slot); }",
                  "slot", c23::DirectIntCallProblem::incompatible_address_argument);
