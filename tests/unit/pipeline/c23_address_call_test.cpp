@@ -1570,7 +1570,7 @@ void callback_member_calls() {
         at(call_at + args[1].at) != original.find("Accent", field) ||
         at(call_at + args[2].at) != original.find("left", field)) return false;
     const auto& front = session.get<pl::TuFront>(tu);
-    const auto field_byte = records.find("selected;");
+    const auto field_byte = records.find("selected");
     const auto field_site = std::ranges::find_if(front.declared, [&](const auto& declaration) {
       return declaration.first == member.member && session.byte_offset(tu, declaration.second) == field_byte;
     });
@@ -1655,6 +1655,19 @@ void callback_member_calls() {
               }), "the receiver field needs no named callback symbol");
       }
 
+      // #4476, N3096 §§6.7.2.1 and 6.7.6.1–3. Changing only the
+      // declarator spelling must retain the typed call and its field offset.
+      const std::string grouped = std::string(layout_prefix) +
+          "  int (*const selected)(int left, int middle, int right);\n  Evaluate alternate;\n" +
+          std::string(layout_suffix);
+      install_layout(warm, grouped);
+      pl::Session direct;
+      install_layout(direct, grouped);
+      install(direct, original);
+      check(first && object(warm) == first && object(direct) == first &&
+            inspect(warm, *target, grouped, 1) && inspect(direct, *target, grouped, 1),
+            "a grouped callback field and a pointer typedef produce equivalent calls cold and resident");
+
       install_layout(warm, reordered);
       pl::Session cold;
       install_layout(cold, reordered);
@@ -1683,6 +1696,15 @@ void callback_member_calls() {
                 "the rejected callback access cites the field declaration in the header");
         }
       };
+      auto changed = grouped;
+      changed.insert(changed.find("int middle"), "unsigned ");
+      install_layout(warm, changed);
+      rejects(original, "selected", "C callback call currently requires an int result and fixed int parameters",
+              "selected)", changed);
+      install_layout(warm, grouped);
+      check(first && object(warm) == first && inspect(warm, *target, grouped, 1),
+            "repair of a grouped parameter type restores navigation and indirect call code");
+
       for (const std::string_view replacement : {"WrongResult", "WrongFormal", "Variadic"}) {
         auto wrong = layout;
         wrong.replace(wrong.find("Evaluate const selected"), std::string_view("Evaluate").size(), replacement);
