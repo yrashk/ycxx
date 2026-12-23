@@ -62,6 +62,8 @@ enum class IntExpressionProblem {
   expected_member_assignment_operator,
   unsupported_member_assignment_value,
   unsupported_integer_member_assignment_value,
+  unsupported_callback_assignment_value,
+  incompatible_callback_assignment_value,
   unsupported_nested_call,
   invalid_integer_constant,
   unsupported_integer_constant,
@@ -143,7 +145,7 @@ struct IntExpression {
   // Preserve through grouping, never through arithmetic or a store.
   std::optional<ast::u32> constant_token = std::nullopt;
 
-  // Kept through parentheses for a note on a mismatched callback cast.
+  // Keep the field declaration for callback comparison and assignment notes.
   std::optional<ast::u32> member_declaration = std::nullopt;
 
   bool direct_call() const {

@@ -1917,7 +1917,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos++) == semi) break;
     }
   }
-  // A called internal function needs a definition in this translation unit.
+  // An internal function used in a call or stored by address needs a definition in this translation unit.
   // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
   for (const auto& [name, token] : internal_function_uses) {
     const auto group = functions.lookup(name);
@@ -2226,12 +2226,17 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unknown_assignment_member: return "no such C struct member in assignment";
       case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
       case unsupported_assignment_member_type:
-        return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, or char pointer field";
+        return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
+               "char pointer, or C function pointer field";
       case expected_member_assignment_operator: return "C member assignment currently requires '='";
       case unsupported_member_assignment_value:
         return "C pointer member assignment currently requires a null pointer constant";
       case unsupported_integer_member_assignment_value:
         return "C integer member assignment currently requires an integer literal";
+      case unsupported_callback_assignment_value:
+        return "C callback member assignment currently requires one visible C function name";
+      case incompatible_callback_assignment_value:
+        return "C callback member assignment currently requires an exactly matching function type";
       default: break;
     }
     if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;

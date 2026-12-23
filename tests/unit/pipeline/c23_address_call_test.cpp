@@ -456,11 +456,13 @@ void null_pointer_member_stores() {
             rejected("EntryRef", "box->memo = nullptr;", "memo", immutable, locked, "memo;"),
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
-          "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, or char pointer field";
-      check(rejected("EntryRef", "box->hook = nullptr;", "hook", wrong_kind, layout, "hook;") &&
+          "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, char pointer, "
+          "or C function pointer field";
+      constexpr auto callback_rhs = "C callback member assignment currently requires one visible C function name";
+      check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
             rejected("ReadEntryRef", "box->memo = ((void *)0);", "memo", immutable, layout, "memo;"),
-            "callback, volatile-field and const-receiver stores retain their member diagnostics and declaration notes");
+            "the null callback operand and qualified targets diagnose their respective tokens");
       check(rejected("EntryRef", "box->memo = 73;", "73", pointer_rhs, layout) &&
             rejected("EntryRef", "box->memo += 0;", "+=", "C member assignment currently requires '='", layout),
             "an inadmissible operand or assignment operator preserves its exact site");
@@ -705,7 +707,8 @@ void integer_member_store_sequences() {
       };
       constexpr auto immutable = "C assignment requires a modifiable struct member";
       constexpr auto wrong_field =
-          "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, or char pointer field";
+          "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, char pointer, "
+          "or C function pointer field";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
@@ -935,6 +938,169 @@ void guarded_member_stores() {
       check(first && object(warm) == first && object(repaired) == first &&
             inspect(warm, layout, 1, 2) && inspect(repaired, layout, 1, 2),
             "repair restores the guarded statements and exact original target object");
+    }
+  }
+}
+
+// #4027. N3096 §§6.3.2.1, 6.5.16.1 and 6.7.6.3. Adapt the binding,
+// adjustment and source-point cases from 8b8a3883d and 270d8536c.
+void callback_member_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-callback-store/install.c";
+  constexpr auto header = "/c23-callback-store/records.h";
+  const std::string layout =
+      "typedef int (*StoreCallback)(const unsigned char bytes[], int count, int scale);\n"
+      "typedef struct Slot {\n"
+      "    int marker;\n"
+      "    StoreCallback alloc;\n"
+      "    StoreCallback spare;\n"
+      "} Slot;\n"
+      "typedef Slot *SlotRef; typedef const Slot *ReadSlotRef;\n"
+      "int default_alloc(const unsigned char *bytes, const int count, int scale);\n"
+      "int replacement_alloc(const unsigned char *bytes, int count, int scale);\n";
+  const std::string original =
+      "#include \"records.h\"\n"
+      "int install_callback(SlotRef const slot) {\n"
+      "    if (slot == 0) return 7;\n"
+      "    if (!slot->alloc) slot->alloc = default_alloc;\n"
+      "    return 11;\n}\n";
+  const auto replace = [](std::string text, std::string_view from, std::string_view to) {
+    text.replace(text.find(from), from.size(), to);
+    return text;
+  };
+  const auto rebound = "\n" + replace(original, "default_alloc", "replacement_alloc");
+  const auto moved = replace(layout, "alloc;\n    StoreCallback spare;", "spare;\n    StoreCallback alloc;");
+  const auto inspect = [&](pl::Session& session, const std::string& text, std::string_view name, ast::u32 ordinal) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto target = std::ranges::find(unit.entities, name, &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || target == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto statements = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (statements.size() != 3 || !tree.is<ast::If>(statements[1].id)) return false;
+    const auto selected = tree.get<ast::If>(statements[1].id).then_;
+    if (!tree.is<ast::ExprStmt>(selected.id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(selected.id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id)) return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (store.op != ast::AssignOp::assign || !tree.is<ast::Member>(store.lhs.id) ||
+        !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+    const auto member = tree.get<ast::Member>(store.lhs.id);
+    const auto decay = tree.get<ast::ImplicitConversion>(store.rhs.id);
+    const auto pointer = in.canonical(member.info.type);
+    if (!member.arrow || member.field != ordinal || member.info.category != ast::ValueCategory::lvalue ||
+        !ast::is_pointer(in, pointer) || store.info.category != ast::ValueCategory::prvalue ||
+        in.canonical(store.info.type) != pointer || decay.conversion != ast::ConversionKind::function_to_pointer ||
+        in.canonical(decay.info.type) != pointer || !tree.is<ast::DeclRef>(decay.operand.id)) return false;
+    const auto binding = tree.get<ast::DeclRef>(decay.operand.id);
+    const auto rhs = fn.body_offset + statements[1].at + selected.at + expr.at + discard.operand.at +
+                     store.rhs.at + decay.operand.at;
+    if (binding.entity != target->id || in.canonical(binding.info.type) != ast::pointee_of(in, pointer) ||
+        session.byte_offset(tu, {fn.item, rhs}) != text.find(name)) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    if (std::ranges::count(body.nodes, ir::Op::func_addr, &ir::Node::op) != 1 ||
+        std::ranges::count(body.nodes, ir::Op::ptr_member, &ir::Node::op) != 2 ||
+        std::ranges::count(body.nodes, ir::Op::call, &ir::Node::op) != 0) return false;
+    const auto first = body.succs_of(body.terminator(ir::BlockId{0}));
+    if (first.size() != 2 || body.node(body.terminator(first[0].target)).op != ir::Op::ret) return false;
+    const auto guard = first[1].target;
+    const auto edges = body.succs_of(body.terminator(guard));
+    if (edges.size() != 2 || edges[0].target == edges[1].target) return false;
+    const auto field_access = [&](ir::BlockId block, ir::Op operation) {
+      const auto nodes = body.nodes_of(block);
+      const auto address = std::ranges::find(nodes, ir::Op::ptr_member, [&](auto n) { return body.node(n).op; });
+      if (address == nodes.end()) return false;
+      const auto steps = body.imms_of(*address);
+      if (steps.size() != 3 || steps[2] != ir::encode({ir::Step::field, ordinal})) return false;
+      const auto slot = body.results_of(*address).front();
+      return std::ranges::count_if(nodes, [&](auto n) {
+        const auto args = body.operands_of(n);
+        if (body.node(n).op != operation || args.size() < 2 || args[1] != slot) return false;
+        if (operation == ir::Op::load) return body.value(body.results_of(n).back()).type == ir::Ty::of(pointer);
+        return args.size() == 3 && body.value(args[2]).type == ir::Ty::of(pointer) && !body.value(args[2]).param &&
+               body.node(ir::NodeId(body.value(args[2]).def)).op == ir::Op::func_addr;
+      }) == 1;
+    };
+    const auto join = body.succs_of(body.terminator(edges[0].target));
+    return join.size() == 1 && join.front().target == edges[1].target &&
+           field_access(guard, ir::Op::load) && field_access(edges[0].target, ir::Op::store);
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto set = [&](pl::Session& session, const std::string& source, const std::string& records) {
+        session.db().set<pp::FileContent>(pp::path_id(header), records);
+        session.set_source(tu, file, source, "install.o", {}, config);
+      };
+      const auto object = [&](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+      const auto verify = [&](const std::string& source, const std::string& records, std::string_view name, ast::u32 field) {
+        pl::Session cold;
+        set(cold, source, records);
+        set(warm, source, records);
+        const auto result = object(warm);
+        const auto symbol = target->object_format == ast::ObjectFormat::macho ? std::format("_{}", name) : std::string(name);
+        check(result && result == object(cold) && inspect(warm, source, name, field) && inspect(cold, source, name, field) &&
+              std::ranges::count_if(result->symbols, [&](const auto& s) {
+                return !s.defined() && s.name_view() == symbol;
+              }) == 1, "cold and resident guarded stores bind the selected function, decay it and emit its address");
+        return result;
+      };
+      const auto first = verify(original, layout, "default_alloc", 1);
+      const auto displaced = verify(original, moved, "default_alloc", 2);
+      const auto replacement = verify(rebound, moved, "replacement_alloc", 2);
+      check(first && displaced && replacement && displaced != first && replacement != displaced,
+            "reordering fields and then rebinding the callback independently change the native object");
+      const auto reject = [&](const std::string& text, const std::string& records, std::string_view marker,
+                              std::string_view message, bool note = false) {
+        set(warm, text, records);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        if (!front.has_errors() || front.messages.size() != 1 || object(warm)) return false;
+        const auto& diagnostic = front.messages.front();
+        return diagnostic.offset == text.rfind(marker) && diagnostic.text == message &&
+               (!note || (diagnostic.notes.size() == 1 && diagnostic.notes.front().source &&
+                          diagnostic.notes.front().source->file == header &&
+                          diagnostic.notes.front().source->first.line == 4 &&
+                          diagnostic.notes.front().source->first.column == 19));
+      };
+      constexpr auto needs_name = "C callback member assignment currently requires one visible C function name";
+      constexpr auto mismatch = "C callback member assignment currently requires an exactly matching function type";
+      const auto wrong = replace(layout, "int default_alloc", "long default_alloc");
+      check(reject(original, wrong, "default_alloc", mismatch, true),
+            "a changed return type diagnoses the designator and cites the declared field");
+      const auto late = layout.find("int default_alloc");
+      const auto declaration = layout.substr(late, layout.find(';', late) + 1 - late);
+      check(reject(original + declaration, replace(layout, declaration, ""), "default_alloc;", needs_name) &&
+            reject(replace(original, "if (slot == 0)", "int default_alloc = 3; if (slot == 0)"), layout,
+                   "default_alloc;", needs_name) &&
+            reject(replace(original, "= default_alloc", "= &default_alloc"), layout, "&default_alloc", needs_name),
+            "late declarations, local shadows and explicit address expressions do not bind the original name");
+      constexpr auto immutable = "C assignment requires a modifiable struct member";
+      check(reject(replace(original, "SlotRef const", "ReadSlotRef"), layout, "alloc =", immutable) &&
+            reject(original, replace(layout, "StoreCallback alloc", "StoreCallback const alloc"), "alloc =", immutable),
+            "a const receiver or field diagnoses the guarded assignment at the selected member");
+      check(reject(original, replace(layout, declaration, "static " + declaration), "default_alloc;",
+                   "used internal C function needs a definition in this translation unit"),
+            "taking a function address requires its internal definition");
+      const auto direct = replace(original, "if (!slot->alloc) ", "");
+      set(warm, direct, layout);
+      check(object(warm).has_value(), "the same callback conversion works outside an if");
+      check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
+                   "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
+                   "char pointer, or C function pointer field"),
+            "the volatile field is diagnosed at the store independently of a guarded read");
+      check(verify(original, layout, "default_alloc", 1) == first, "repair restores the original callback binding and object");
     }
   }
 }
@@ -2354,6 +2520,7 @@ int main(int argc, char** argv) {
     null_pointer_member_stores();
     integer_member_store_sequences();
     guarded_member_stores();
+    callback_member_stores();
     resident_null();
     resident_null_header();
     address_cancellation();
