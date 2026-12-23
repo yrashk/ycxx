@@ -85,7 +85,7 @@ bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
   result = in.canonical(result);
   const auto builtin = ast::builtin_of(in, result);
   return ast::cv_of(result) == ast::Cv::none &&
-         (builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long);
+         (ast::is_void(in, result) || builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long);
 }
 
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
