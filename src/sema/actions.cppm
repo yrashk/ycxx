@@ -2624,6 +2624,25 @@ public:
     return class_body_type(naming, cls ? *cls : incomplete, name, at, ClassBodyLookup::qualified_class, /*type_only=*/true).type;
   }
 
+  // [dcl.typedef], [basic.lookup.elab]: typedef struct S S; repeats
+  // the class name in the same scope. When the typedef is the last
+  // declaration found, retain the actual tag for type-only lookup.
+  // A name used solely for linkage does not introduce a tag.
+  void prefer_class_tag(ast::DeclSema& found, NameId name) {
+    if (found.kind != ast::DeclKind::type_alias || found.entity == EntityId::none ||
+        (found.flags & decl_flag::template_) || !types().is_class(found.type))
+      return;
+    const EntityId id = types().class_of(found.type);
+    const EntityRec& tag = w_->entities.rec(id);
+    const EntityRec& alias = w_->entities.rec(found.entity);
+    if (tag.kind != EntityKind::class_ || tag.templ != EntityId::none || !tag.has_class_tag(name) ||
+        alias.kind != EntityKind::type_alias || alias.scope != tag.scope)
+      return;
+    found.entity = id;
+    found.kind = ast::DeclKind::class_;
+    found.type = types().class_type(id);
+  }
+
   // Qualified namespace lookup for an elaborated type specifier skips non-types.
   std::optional<QualType> namespace_elaborated_type(EntityId ns, NameId name, std::optional<u32> at,
                                                   ast::DeclKind kind) {
@@ -2631,7 +2650,8 @@ public:
         w_->entities.rec(member_introduction->sema.entity).scope == ns)
       return member_introduction->sema.type;
     std::optional<ast::DeclSema> result;
-    for (const ast::DeclSema& d : q_->namespace_members(ns, name, /*type_only=*/true)) {
+    for (auto d : q_->namespace_members(ns, name, /*type_only=*/true)) {
+      if (kind == ast::DeclKind::class_) prefer_class_tag(d, name);
       if (result && result->entity != d.entity) {
         if (kind == ast::DeclKind::enum_ && types().canonical(result->type) == types().canonical(d.type)) {
           if (d.kind == kind) result = d;
