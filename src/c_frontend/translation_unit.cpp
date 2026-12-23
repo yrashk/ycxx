@@ -2439,7 +2439,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-               "char pointer, or C function pointer field";
+               "char pointer, record pointer, or C function pointer field";
       case expected_member_assignment_operator: return "C member assignment currently requires '='";
       case unsupported_member_assignment_value:
         return "C pointer member assignment currently requires a null pointer constant";
