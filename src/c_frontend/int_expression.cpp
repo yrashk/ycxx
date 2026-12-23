@@ -461,8 +461,7 @@ private:
     using enum IntExpressionProblem;
     const auto type = ast::without_cv(destination);
     if (const auto converted = null_pointer(value, type)) return *converted;
-    // #4022. Member stores share all C null pointer constants with
-    // comparisons, but do not yet accept ordinary pointer values.
+    // #4022. Character pointer fields currently admit only null stores.
     if (null_only) return failure_at(at, unsupported_member_assignment_value);
     if (value.constant_token) return failure_at(*value.constant_token, nonzero_pointer_assignment);
     if (!ast::is_pointer(in_, value.type)) return failure_at(at, unsupported_pointer_assignment);
@@ -1057,23 +1056,28 @@ private:
     return ast::is_pointer(in_, type) && ast::is_function(in_, ast::pointee_of(in_, type));
   }
 
+  enum class FieldUse { store, link, callback };
+
   // N3096 §§6.5.2.3/4, 6.5.16/2. An arrow designates a field of
   // the pointed-to object. Its receiver is read once, without loading
   // the enclosing aggregate. Keep the field lvalue for assignment().
-  Expression arrow_member(IntExpression receiver, u32 begin, u32& depth, bool callback) {
+  Expression arrow_member(IntExpression receiver, u32 begin, u32& depth, FieldUse use) {
     using enum IntExpressionProblem;
+    const bool callback = use == FieldUse::callback;
+    const auto base = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>() ? pos_ : begin;
     const auto bad_base = callback ? unsupported_callback_member_base : unsupported_member_assignment_base;
     if (!record_pointer(in_, receiver.type) || !calls_ || !calls_->lookup_member)
-      return failure_at(begin, bad_base);
+      return failure_at(base, bad_base);
     ++pos_;  // ->
     if (kind() != Tk::identifier) return failure(expected_assignment_member);
     const auto member_at = pos_++;
-    if (!callback && kind() != Tk::equal) return failure(expected_member_assignment_operator);
+    if (use == FieldUse::store && kind() == Tk::arrow) use = FieldUse::link;
+    if (use == FieldUse::store && kind() != Tk::equal) return failure(expected_member_assignment_operator);
     const auto record = in_.canonical(ast::pointee_of(in_, receiver.type));
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
     const auto member = (*calls_->lookup_member)(record, name);
     if (!member) {
-      if (member.error() != unknown_assignment_member) return failure_at(begin, bad_base);
+      if (member.error() != unknown_assignment_member) return failure_at(base, bad_base);
       return failure_at(member_at, callback ? unknown_callback_member : unknown_assignment_member);
     }
     const auto reject = [&](IntExpressionProblem problem) {
@@ -1083,6 +1087,11 @@ private:
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
     if (callback) {
       if (!callback_pointer(type) || sema::Types::is_volatile(type)) return reject(unsupported_callback_member_type);
+    } else if (use == FieldUse::link) {
+      // An intermediate field can be const. Only the final destination
+      // must be modifiable. Never strip volatile from a field read.
+      if (!record_pointer(in_, type) || sema::Types::is_volatile(type))
+        return reject(unsupported_assignment_member_type);
     } else {
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       const auto builtin = ast::builtin_of(in_, type);
@@ -1092,7 +1101,7 @@ private:
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
           !sema::Types::is_volatile(ast::pointee_of(in_, type));
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer && !character_pointer && !callback_pointer(type)))
+          (!integer && !character_pointer && !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
     if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
@@ -1102,6 +1111,22 @@ private:
     return IntExpression{builder_.add(node, pos_ - begin), type, info.category, {}, {}, member->declaration_token};
   }
 
+  // N3096 §§6.3.2.1/2, 6.5.2.3/4. Each arrow reads its receiver
+  // once. Bound the path by the same depth budget as subscripting.
+  Expression field_path(u32& depth, FieldUse use) {
+    const auto begin = pos_;
+    const auto saved = std::exchange(record_operand_site_, begin);
+    auto value = primary(depth);
+    record_operand_site_ = saved;
+    if (!value) return failure_at(begin, use == FieldUse::callback ? IntExpressionProblem::unsupported_callback_member_base
+                                                                  : IntExpressionProblem::unsupported_member_assignment_base);
+    while (value && kind() == Tk::arrow) {
+      value = arrow_member(*value, begin, depth, use);
+      if (use == FieldUse::callback) break;
+    }
+    return value;
+  }
+
   Expression postfix(u32& depth) {
     const auto begin = pos_;
     // Guard contexts admit whole callback operands only. A discarded
@@ -1109,12 +1134,7 @@ private:
     const bool callback = record_operand_site_ == begin;
     if ((callback || discarded_root_ == begin) && kind() == Tk::identifier && begin + 1 < end_ &&
         region_.tokens[begin + 1].kind == Tk::arrow) {
-      const auto saved = std::exchange(record_operand_site_, begin);
-      auto receiver = primary(depth);
-      record_operand_site_ = saved;
-      if (!receiver) return failure_at(begin, callback ? IntExpressionProblem::unsupported_callback_member_base
-                                                      : IntExpressionProblem::unsupported_member_assignment_base);
-      return arrow_member(*receiver, begin, depth, callback);
+      return field_path(depth, callback ? FieldUse::callback : FieldUse::store);
     }
     auto left = primary(depth);
     while (left && (kind() == Tk::l_square || step(kind()))) {
@@ -1537,9 +1557,11 @@ private:
       const auto type = value->type;
       const bool offset = op != A::assign && ast::is_pointer(in_, type);
       const bool member = ast::kind_of(value->node) == ast::Nodes::index_of<ast::Member>();
-      const bool callback_store = member && discarded_root_ == start && op == A::assign && callback_pointer(type) &&
-                                  value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
-      if ((!callback_store && !modifiable_scalar(in_, *value)) ||
+      const bool field_store = member && discarded_root_ == start && op == A::assign &&
+                               value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
+      const bool callback_store = field_store && callback_pointer(type);
+      const bool link_store = field_store && record_pointer(in_, type);
+      if ((!callback_store && !link_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
       if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);
@@ -1549,6 +1571,14 @@ private:
       if (callback_store) {
         value = callback_designator(*value);
         depth = 1;
+        break;
+      }
+      if (link_store && kind() == Tk::identifier &&
+          (start + 1 == end_ || region_.tokens[start + 1].kind == Tk::arrow ||
+           region_.tokens[start + 1].kind == Tk::comma)) {
+        depth = 0;
+        value = field_path(depth, FieldUse::link);
+        if (value && kind() != Tk::eof && kind() != Tk::comma) return failure(unsupported_pointer_assignment);
         break;
       }
       // #4020. Constrain the integer field operand to a signed or
@@ -1584,7 +1614,7 @@ private:
       if (pointer && target.op == A::assign) {
         if (!callback_pointer(type)) {
           const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
-          value = pointer_store_value(*value, type, rhs, member);
+          value = pointer_store_value(*value, type, rhs, member && !record_pointer(in_, type));
           if (!value) return value;
         }
         converted = value->node;

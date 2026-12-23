@@ -457,7 +457,7 @@ void null_pointer_member_stores() {
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, char pointer, "
-          "or C function pointer field";
+          "record pointer, or C function pointer field";
       constexpr auto callback_rhs = "C callback member assignment currently requires one visible C function name";
       check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
@@ -708,7 +708,7 @@ void integer_member_store_sequences() {
       constexpr auto immutable = "C assignment requires a modifiable struct member";
       constexpr auto wrong_field =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, char pointer, "
-          "or C function pointer field";
+          "record pointer, or C function pointer field";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
@@ -1098,7 +1098,7 @@ void callback_member_stores() {
       check(object(warm).has_value(), "the same callback conversion works outside an if");
       check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
                    "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-                   "char pointer, or C function pointer field"),
+                   "char pointer, record pointer, or C function pointer field"),
             "the volatile field is diagnosed at the store independently of a guarded read");
       check(verify(original, layout, "default_alloc", 1) == first, "repair restores the original callback binding and object");
     }
@@ -2002,6 +2002,105 @@ void resident_indirect_store() {
         "repairing the pointed-to type restores the cold native image");
 }
 
+// #4462. N3096 §§6.3.2.1, 6.5.2.3 and 6.5.16.1. The const RHS
+// receiver qualifies the link lvalue, not the record reached through it.
+void record_link_edits() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/links/links.h";
+  const std::string root =
+      "#include \"links.h\"\nvoid splice(struct Link *a, const struct Link *b) { a->prev->next = b->next; }\n";
+  const std::string original = "struct Link { int id; struct Link *prev; struct Link *next; };\n";
+  const std::string moved = "struct Link { struct Link *next; int id; struct Link *prev; };\n";
+  const std::string locked = "struct Link { struct Link *next; int id; const struct Link *prev; };\n";
+  const auto inspect = [&](pl::Session& session, const std::string& header_text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::ExprStmt>(stmts[0].id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts[0].id).expr;
+    const auto discarded = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discarded.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discarded.operand.id))
+      return false;
+    const auto store = tree.get<ast::ScalarAssign>(discarded.operand.id);
+    const auto target = tree.get<ast::Member>(store.lhs.id);
+    const auto read_link = tree.get<ast::ImplicitConversion>(target.object.id);
+    const auto prev = tree.get<ast::Member>(read_link.operand.id);
+    const auto read_rhs = tree.get<ast::ImplicitConversion>(store.rhs.id);
+    const auto next = tree.get<ast::Member>(read_rhs.operand.id);
+    const auto pointer = in.canonical(target.info.type);
+    if (store.op != ast::AssignOp::assign || store.info.category != ast::ValueCategory::prvalue ||
+        !ast::is_pointer(in, pointer) || in.canonical(store.computation) != pointer ||
+        target.info.category != ast::ValueCategory::lvalue || !target.arrow || !prev.arrow || !next.arrow ||
+        target.member != next.member || prev.member == next.member ||
+        prev.field != (header_text == moved ? 2u : 1u) || next.field != (header_text == moved ? 0u : 2u) ||
+        read_link.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read_link.info.type) != pointer ||
+        read_rhs.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read_rhs.info.type) != pointer ||
+        in.canonical(next.info.type) != ast::with_cv(pointer, ast::Cv::const_)) return false;
+    const auto base = fn.body_offset + stmts[0].at + expr.at + discarded.operand.at;
+    if (session.byte_offset(tu, {fn.item, base + store.lhs.at + 4}) != root.find("next =") ||
+        session.byte_offset(tu, {fn.item, base + store.rhs.at + 2}) != root.rfind("next")) return false;
+    const auto& front = session.get<pl::TuFront>(tu);
+    if (!std::ranges::any_of(front.declared, [&](const auto& decl) {
+          return decl.first == next.member && session.byte_offset(tu, decl.second) == header_text.find("next;");
+        })) return false;
+    const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    unsigned reads = 0, writes = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      const auto op = graph.node(node).op;
+      if (op != ir::Op::load && op != ir::Op::store) continue;
+      const auto address = graph.value(graph.operands_of(node)[1]);
+      if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::ptr_member) continue;
+      if (op == ir::Op::load) ++reads;
+      else ++writes;
+    }
+    return reads == 2 && writes == 1;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto open = [&](pl::Session& session) {
+        session.set_source(tu, "/links/splice.c", root, "splice.o", {}, config);
+      };
+      pl::Session warm;
+      open(warm);
+      const auto object = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+      warm.db().set<pp::FileContent>(pp::path_id(header), original);
+      const auto before = object(warm);
+      check(before && inspect(warm, original), "one nested assignment reads two links and writes one");
+      for (const auto* text : {&moved, &locked, &original}) {
+        pl::Session cold;
+        open(cold);
+        for (auto* session : {&warm, &cold}) {
+          session->db().set<pp::FileContent>(pp::path_id(header), *text);
+          if (text == &locked) {
+            const auto& bad = session->get<pl::TuFront>(tu);
+            check(bad.has_errors() && bad.messages.size() == 1 && !object(*session) &&
+                  bad.messages.front().text == "C assignment requires a modifiable struct member" &&
+                  bad.messages.front().offset == root.find("next =") && bad.messages.front().notes.size() == 1 &&
+                  bad.messages.front().notes.front().source &&
+                  bad.messages.front().notes.front().source->first.column == locked.find("next;") + 1,
+                  "a const intermediate pointee disables the final store and cites the selected declaration");
+          } else {
+            const auto after = object(*session);
+            check(after && (after == before) == (text == &original) && inspect(*session, *text),
+                  "a link reorder changes field offsets and restoring the layout restores the object");
+          }
+        }
+        check(object(warm) == object(cold), "resident and cold link edits agree through failure and repair");
+      }
+    }
+  }
+}
+
 // #4461. Completing the pointee preserves the call ABI. Changing a
 // formal's nominal type or dropping pointee const invalidates the call.
 void void_record_forwarding() {
@@ -2851,6 +2950,7 @@ int main(int argc, char** argv) {
     discarded_call_results();
     assignment_arguments();
     value_updates();
+    record_link_edits();
     void_record_forwarding();
     void_definitions();
     conditional_void_calls();

@@ -12821,6 +12821,40 @@ int main() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) &&
           result.error().at.item == item && input.region.site(result.error().at.offset).offset == text.rfind(site), text);
   };
+  // #4462. N3096 §§6.5.2.3 and 6.5.16.1. A link may point at
+  // an incomplete type, but a further selection needs its definition.
+  reject_forward("struct Other; struct Link { struct Link *next; }; "
+                 "void f(struct Link *p, struct Other *q) { p->next = q; }",
+                 "q;", c23::IntExpressionProblem::unsupported_pointer_assignment);
+  reject_forward("struct Link { struct Link *next; const struct Link *view; }; "
+                 "void f(struct Link *p) { p->next = p->view; }",
+                 "p->view", c23::IntExpressionProblem::unsupported_pointer_assignment);
+  reject_forward("struct Other; struct Link { struct Other *next; }; "
+                 "void f(struct Link *p) { p->next->missing = 0; }",
+                 "->missing", c23::IntExpressionProblem::unsupported_member_assignment_base);
+  reject_forward("struct Link { struct Link *volatile next; }; "
+                 "void f(struct Link *p) { p->next = p; }",
+                 "next =", c23::IntExpressionProblem::unsupported_assignment_member_type);
+  {
+    const auto links = [&](unsigned depth) {
+      std::string text = "struct Link { struct Link *next; }; void update(struct Link *p) { p";
+      for (unsigned i = 0; i < depth; ++i) text += "->next";
+      return text + " = p; }";
+    };
+    const auto input = pp::preprocess(pointer_session, links(100), "/c23-unit/long-link.c");
+    check(input.diags.empty() && analyze(input.region, owner).has_value(),
+          "a long sequence of link selections within the depth budget accepts a self pointer");
+    const auto text = links(140);
+    const auto deep = pp::preprocess(pointer_session, text, "/c23-unit/deep-link.c");
+    const auto failed = analyze(deep.region, owner);
+    check(deep.diags.empty() && !failed && c23::describe(failed.error().failure).contains("nested too deeply") &&
+          text.substr(deep.region.site(failed.error().at.offset).offset, 4) == "next",
+          "reject excessive link depth at a selected name");
+    constexpr auto stores = "struct Link { struct Link *next; }; "
+                            "void clear(struct Link *p) { p->next = nullptr; p->next = 0; }";
+    const auto nulls = pp::preprocess(pointer_session, stores, "/c23-unit/clear-link.c");
+    check(nulls.diags.empty() && analyze(nulls.region, owner).has_value(), "both null constants clear a record link");
+  }
   reject_forward("struct A; struct B; void take(struct A *, struct B *); "
                  "void relay(struct A *slot) { take(slot, slot); }",
                  "slot", c23::DirectIntCallProblem::incompatible_address_argument);
