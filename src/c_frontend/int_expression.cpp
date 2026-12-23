@@ -478,7 +478,7 @@ private:
   // (f(x)) is an ordinary grouped expression, not a grouped designator.
   struct DirectName { u32 token, after; };
 
-  enum class NameUse { ordinary, equality, negated_member };
+  enum class NameUse { ordinary, equality, negation };
   std::optional<DirectName> direct_name(NameUse use = NameUse::ordinary) const {
     u32 cursor = pos_;
     while (cursor < end_ && region_.tokens[cursor].kind == Tk::l_paren) {
@@ -494,8 +494,6 @@ private:
     if (use != NameUse::ordinary && end_ - cursor >= 2 && region_.tokens[cursor].kind == Tk::arrow &&
         region_.tokens[cursor + 1].kind == Tk::identifier) {
       cursor += 2;
-    } else if (use == NameUse::negated_member) {
-      return std::nullopt;
     } else if (use == NameUse::equality && groups && end_ - cursor >= 2 &&
                region_.tokens[cursor].kind == Tk::r_paren && region_.tokens[cursor + 1].kind == Tk::int_lit) {
       --groups;
@@ -870,7 +868,7 @@ private:
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
             // N3096 §§6.3.2.1/2, 6.5.2.2–3, 6.5.9. A direct call
-            // or null comparison can read the pointer without a layout.
+            // or a null test can read the pointer without a layout.
             // Arrow access separately requires a completed definition.
             if (record_pointer(in_, type)) {
               if (record_operand_site_ != pos_ || !(local.flags & sema::local_flag::parameter) ||
@@ -1363,11 +1361,12 @@ private:
         if (next != Tk::l_square && next != Tk::l_paren && !step(next)) address_name_ = name->token;
       }
     }
-    // N3096 §6.5.3.3. Only ! directly applied to a callback field
-    // can consume the pointer. Postfix operators bind more tightly.
+    // N3096 §6.5.3.3. Negating the parameter itself needs no record
+    // layout. Negating its callback field still requires member lookup.
+    // Postfix operators bind more tightly in both cases.
     const auto saved_site = record_operand_site_;
     if (!constant_ && at != begin && region_.tokens[at - 1].kind == Tk::exclaim) {
-      if (const auto name = direct_name(NameUse::negated_member)) {
+      if (const auto name = direct_name(NameUse::negation)) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
         if (next != Tk::l_square && next != Tk::l_paren && next != Tk::arrow && next != Tk::period && !step(next))
           record_operand_site_ = name->token;

@@ -2725,6 +2725,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Test the pointer guard separately from the guarded field.** A passing
+  `!p->callback` test can hide a rejected `!p`. Check both forms in the
+  same short circuit and use an opaque pointee to prove that testing the
+  parameter needs no layout. A header-only callback change in #4455 exposed
+  this distinction (#3928).
+
 - **Check preprocessing acceptance without diagnostic pattern matching.**
   Require a single literal no-diagnostics comment and a successful reference
   run with empty stderr. Leave recipes that require diagnostic wording
