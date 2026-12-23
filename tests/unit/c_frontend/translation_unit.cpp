@@ -7615,6 +7615,127 @@ void automatic_array_aliases() {
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
 }
 
+// #3815. N3096 §§6.7/3, 6.7.6.3 and 6.7.8. Adapt 151ce1e25 and
+// fab1573b0 to the common typedef and prototype adjustment paths.
+void file_scope_function_type_typedefs() {
+  using enum c23::TranslationUnitProblem;
+  constexpr ast::ItemId item{1};
+  constexpr auto file = "/c23-unit/function-type-typedef.c";
+  constexpr std::string_view declarations =
+      "typedef long Read(void *context, char values[3], unsigned long count);\n"
+      "typedef long Read(void *const state, char *values, const unsigned long count);\n"
+      "typedef Read Reader;\n"
+      "typedef long Reader(void *, char *, unsigned long);\n"
+      "typedef char const *Render(int);\n"
+      "typedef int Finish();\n"
+      "typedef int Finish(void);\n"
+      "typedef int (*PointerControl)(void);\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &ast::x86_64_linux;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, *config.target, mode, ast::seed(file), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, declarations, file);
+    const auto result = analyze(input.region);
+    check(input.diags.empty() && result && result->functions.empty() && result->objects.empty() &&
+          result->records.empty(), "function typedefs reconcile adjusted parameter types without defining entities");
+
+    if (result && result->standalone_aliases.size() == 4) {
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto opaque = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+      const auto bytes = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_));
+      const auto immutable = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_));
+      const auto count = ast::builtin(in, ast::Builtin::unsigned_long);
+      const auto read = ast::function_type(in, ast::builtin(in, ast::Builtin::long_),
+                                           std::array{opaque, bytes, count}, {.linkage = ast::LangLinkage::c});
+      const auto render = ast::function_type(in, immutable, std::array{integer}, {.linkage = ast::LangLinkage::c});
+      const auto finish = ast::function_type(in, integer, {}, {.linkage = ast::LangLinkage::c});
+      const auto& aliases = result->standalone_aliases;
+      constexpr std::array names{"Read", "Reader", "Render", "Finish"};
+      const std::array signatures{read, read, render, finish};
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto& alias = aliases[i];
+        check(in.names.spelling(alias.name) == names[i] && in.types.is<ast::STypedef>(alias.type) &&
+              in.types.get<ast::STypedef>(alias.type).alias == alias.entity &&
+              in.canonical(alias.type) == signatures[i] &&
+              input.region.site(alias.first_token).offset == declarations.find(names[i]),
+              "each direct function alias retains its first site and canonical C function type");
+      }
+      check(aliases[0].entity != aliases[1].entity &&
+            in.types.is<ast::STypedef>(aliases[1].type) &&
+            in.types.get<ast::STypedef>(aliases[1].type).type == aliases[0].type,
+            "the synonym is a distinct binding to the original written function alias");
+    } else {
+      check(false, "publish one standalone alias for each distinct function typedef name");
+    }
+
+    const auto reject = [&](std::string_view spelling, c23::TranslationUnitProblem problem) {
+      const auto input = pp::preprocess(session, spelling, file);
+      const auto result = analyze(input.region);
+      const auto* error = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+      check(input.diags.empty() && error && *error == problem && result.error().at.item == item &&
+            input.region.site(result.error().at.offset).offset == spelling.rfind("Handler") &&
+            result.error().previous && result.error().previous->item == item &&
+            input.region.site(result.error().previous->offset).offset == spelling.find("Handler"), spelling);
+    };
+    reject("typedef long Handler(int); typedef int Handler(int);", conflicting_typedef_type);
+    reject("typedef int Handler(const char *); typedef int Handler(char *);", conflicting_typedef_type);
+    reject("typedef int Handler(); typedef int Handler(int);", conflicting_typedef_type);
+    reject("typedef int Handler(int); typedef int (*Handler)(int);", conflicting_typedef_type);
+    reject("int Handler(void); typedef int Handler(void);", ordinary_name_conflict);
+    reject("typedef int Handler(void); int Handler(void);", ordinary_name_conflict);
+    reject("int Handler; typedef int Handler(void);", object_name_conflict);
+    reject("typedef int Handler(void); int Handler;", object_name_conflict);
+
+    const auto reject_bound = [&](std::string_view spelling, c23::PrototypeProblem problem,
+                                  std::string_view token) {
+      const auto input = pp::preprocess(session, spelling, file);
+      const auto result = analyze(input.region);
+      const auto* error = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
+      check(input.diags.empty() && error && error->problem == problem &&
+            input.region.site(result.error().at.offset).offset == spelling.find(token), spelling);
+    };
+    using BoundProblem = c23::PrototypeProblem;
+    // Fixed array adjustment now also applies to the pointer typedef and definition controls.
+    for (const auto spelling : {"typedef int (*PointerControl)(char[3]);",
+                                "int read_fixed(char values[3]) { return 0; }",
+                                "typedef int Scan(int n, char values[n]); typedef int Scan(int, char *);"}) {
+      const auto control = pp::preprocess(session, spelling, file);
+      check(control.diags.empty() && analyze(control.region).has_value(), spelling);
+    }
+    reject_bound("int install(int (*callback)(char[3]));", BoundProblem::unsupported_parameter_declarator, "[");
+    reject_bound("typedef int Invalid(char[0]);", BoundProblem::invalid_array_bound, "0");
+    reject_bound("typedef int Invalid(int n, char bytes[missing]);",
+                 BoundProblem::unknown_array_bound_parameter, "missing");
+    for (const auto suffix : {"Handler *callback;", "Handler callback;"}) {
+      const auto text = std::format("typedef int Handler(void); struct Owner {{ {} }};", suffix);
+      const auto field = pp::preprocess(session, text, file);
+      const auto parsed = analyze(field.region);
+      const auto* problem = parsed ? nullptr : std::get_if<c23::TranslationUnitProblem>(&parsed.error().failure);
+      check(field.diags.empty() && problem && *problem == unsupported_record_member &&
+            field.region.site(parsed.error().at.offset).offset == text.rfind("Handler"), text);
+    }
+
+    for (const std::string_view deferred : {
+             "typedef int Handler(void) { return 0; }",
+             "typedef int Handler(void); typedef Handler *Pointer;",
+             "typedef int Handler(void); int install(Handler callback);",
+             "typedef int Handler(void); Handler run;",
+             "typedef int Handler(void); int run(void) { return sizeof(Handler); }",
+         }) {
+      const auto input = pp::preprocess(session, deferred, file);
+      check(input.diags.empty() && !analyze(input.region), deferred);
+    }
+  }
+}
+
 // N3096 §§6.2.1/4, 6.7.3/2, 6.7.6.1, 6.7.6.3 and 6.7.8 (#3590).
 // Adapt the grouped typedef checks from 254b57eab and 48c262a58.
 void function_pointer_typedefs() {
@@ -10940,6 +11061,7 @@ int main() {
   automatic_matrix_objects();
   computed_automatic_array_bounds();
   automatic_array_aliases();
+  file_scope_function_type_typedefs();
   function_pointer_typedefs();
   pointer_array_typedefs();
   record_definitions();

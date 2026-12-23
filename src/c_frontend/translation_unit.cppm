@@ -267,7 +267,7 @@ struct FileScopeEnum {
 struct FileScopeDeclarations {
   std::vector<FileScopeEnum> enums;
   std::vector<FileScopeRecord> records;
-  // Array and enum aliases in source order. Record aliases accompany their records.
+  // Array, enum and function aliases in source order. Record aliases accompany their records.
   std::vector<FileScopeTypeAlias> standalone_aliases;
   std::vector<FileScopeFunction> functions;
   // Both direct declarations and grouped callback typedefs contribute

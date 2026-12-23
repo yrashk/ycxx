@@ -348,10 +348,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   FileScopeFunctions functions(in, owner);
   std::unordered_map<ast::NameId, TypedefBinding> typedefs;
   const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
-  const auto lookup_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+  const auto declared_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     const auto found = typedefs.find(name_at(token));
     if (found == typedefs.end()) return std::nullopt;
     return found->second.type;
+  };
+  // A bare function type can supply a file-scope typedef synonym.
+  // Other uses need their own declarator adjustment or expression checks.
+  const auto lookup_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto type = declared_typedef(token);
+    if (type && ast::is_function(in, *type)) return std::nullopt;
+    return type;
   };
   FileScopeDeclarations result;
   std::unordered_map<ast::NameId, std::size_t> object_names;
@@ -746,14 +753,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(token, conflicting_typedef_type, prior->second.at);
       return ast::EntityId::none;
     }
-    const bool array = ast::is_array(in, type);
-    const bool enumeration = types.is_enum(type);
-    const bool published = array || enumeration || types.is_class(type) || record_pointer(in, type);
+    const bool standalone = ast::is_array(in, type) || types.is_enum(type) || ast::is_function(in, type);
+    const bool published = standalone || types.is_class(type) || record_pointer(in, type);
     const auto entity = published ? bind_alias(name, type)
         : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
     const auto alias = in.intern_type(ast::STypedef{type, entity});
     typedefs.emplace(name, TypedefBinding{alias, {source_item, token}});
-    if (array || enumeration) result.standalone_aliases.push_back({name, alias, entity, token});
+    if (standalone) result.standalone_aliases.push_back({name, alias, entity, token});
     return entity;
   };
   // Only completed, nonfixed tagless enums have a selected integer
@@ -1690,7 +1696,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
                  token == kw_struct || token == kw_union || token == kw_enum || token == kw_static_assert) {
         return failure(pos, unsupported_declaration_specifier);
-      } else if (!specifiers.add(token, pos, LookupTypedef{lookup_typedef})) {
+      } else if (!specifiers.add(token, pos, LookupTypedef{declared_typedef})) {
         break;
       } else if (token == identifier) {
         alias_specifier = pos;
@@ -1737,6 +1743,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const bool array_alias = ast::is_array(in, **type);
     const bool record_alias = types.is_class(**type);
     const bool enum_alias = types.is_enum(**type);
+    const bool function_alias = ast::is_function(in, **type);
+    if (function_alias && !is_typedef) return failure(pos, unsupported_declarator);
+    if (function_alias && specifiers.qualifiers() != ast::Cv::none)
+      return failure(begin, unsupported_typedef_declarator);
     if (enum_alias && !is_typedef) return failure(pos, unsupported_enum_declarator);
     const auto record_kind = named_record_kind(**type);
     // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
@@ -1767,25 +1777,31 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         pos += 2;  // Leave pos on the last token, but return the identifier site.
         return pos - 1;
       }
-      // N3096 §§6.7.6.1, 6.7.6.3. Only a function suffix binds
-      // inside this grouped star. Leave (*p) and (*p)[n] to object_name.
-      if (is_typedef && kind(pos) == l_paren) {
-        if (const auto group = grouped_function_pointer(tokens, pos); group && group->name) {
-          if (group->restricted) return failure(*group->restricted, restricted_function_pointer);
-          pos = group->prototype_open;
-          const auto prototype = parse_prototype(declared, name_at(*group->name));
+      // N3096 §§6.7.6.1, 6.7.6.3, 6.7.8/3. Form one adjusted C
+      // function type for either typedef. Only a grouped star wraps
+      // that type in a pointer. Leave (*p) and (*p)[n] to object_name.
+      if (is_typedef) {
+        const auto group = grouped_function_pointer(tokens, pos);
+        const bool direct = kind(pos) == identifier && kind(pos + 1) == l_paren &&
+                            !record_alias && !enum_alias && !record_pointer(in, declared);
+        if (direct || (group && group->name)) {
+          if (group && group->restricted) return failure(*group->restricted, restricted_function_pointer);
+          const auto name = direct ? pos : *group->name;
+          pos = direct ? pos + 1 : group->prototype_open;
+          const auto prototype = parse_prototype(declared, name_at(name));
           if (!prototype) return std::unexpected(prototype.error());
           if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(pos))
-            return failure(*group->name, unsupported);
+            return failure(name, unsupported);
           // A pointer typedef can supply the entire parameter without
           // passing through the written-star checks above.
           for (const auto& parameter : prototype->parameters)
             if (record_pointer(in, parameter.object_type) &&
                 named_record_kind(ast::pointee_of(in, parameter.object_type)) != kw_struct)
-              return failure(*group->name, unsupported);
-          declared = ast::pointer_to(in, prototype->function_type, group->qualifiers);
+              return failure(name, unsupported);
+          declared = prototype->function_type;
+          if (group) declared = ast::pointer_to(in, declared, group->qualifiers);
           --pos;  // file_name leaves pos on the last token of the declarator.
-          return *group->name;
+          return name;
         }
       }
       const auto outer = declared;
@@ -1820,7 +1836,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             return failure(start, unsupported_typedef_declarator);
         }
         const bool pointer_alias = record_pointer(in, alias_type);
-        if ((record_alias || pointer_alias || enum_alias) && kind(pos) != identifier)
+        if ((record_alias || pointer_alias || enum_alias || function_alias) && kind(pos) != identifier)
           return failure(pos, unsupported_typedef_declarator);
         const auto site = file_name(alias_type, expected_typedef_name);
         if (!site) return std::unexpected(site.error());
@@ -1829,7 +1845,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(*site, unsupported_typedef_declarator);
         const u32 name_token = *site;
         ++pos;
-        if ((pointer_alias || enum_alias) && !declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
+        if ((pointer_alias || enum_alias || function_alias) && !declarator_end(pos))
+          return failure(pos, unsupported_typedef_declarator);
         if (tag_specifier && kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
         if (kind(pos) == l_square) {
           // Naming a volatile integer array does not access an object.

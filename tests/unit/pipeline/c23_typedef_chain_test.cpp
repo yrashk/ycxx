@@ -1,11 +1,13 @@
 import std;
 import ycxx.ast;
+import ycxx.engine;
 import ycxx.ir;
 import ycxx.lex;
 import ycxx.obj;
 import ycxx.obj.elf;
 import ycxx.pipeline;
 import ycxx.pp;
+import ycxx.sema;
 import ycxx.unit;
 
 namespace ast = ycxx::ast;
@@ -13,15 +15,47 @@ namespace pl = ycxx::pipeline;
 namespace pp = ycxx::pp;
 using ycxx::unit::check;
 
+namespace c23_typedef_chain_test {
+
+// #3815. Check both C aliases directly against the C++ linkage control.
+struct FunctionAliasType {
+  using Key = pl::TuId;
+  using Value = ast::Fp128;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.has_errors() || front.declared.size() != 2) co_return Value{};
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    constexpr std::array names{"Reader", "Synonym"};
+    Value fingerprint{};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      const auto* alias = world.entities.find(front.declared[i].first);
+      if (!alias || alias->kind != ycxx::sema::EntityKind::type_alias || alias->linkage != ast::Linkage::none ||
+          world.ins.names.spelling(alias->name) != names[i]) co_return Value{};
+      const auto type = world.ins.canonical(alias->type);
+      if (!world.ins.types.is<ast::TFunction>(type) ||
+          world.ins.types.get<ast::TFunction>(type).linkage != ast::LangLinkage::c) co_return Value{};
+      const auto signature = world.ins.types.fp(type);
+      if (i && signature != fingerprint) co_return Value{};
+      fingerprint = signature;
+    }
+    co_return fingerprint;
+  }
+};
+
+}  // namespace c23_typedef_chain_test
+
 namespace {
 
 constexpr pl::TuId consumer{0}, aliases_only{1};
 constexpr auto header_path = "/c23-alias/number.h";
 
-void source(pl::Session& session, pl::TuId tu, std::string path, std::string text) {
+void source(pl::Session& session, pl::TuId tu, std::string path, std::string text,
+            const ast::Target& target = ast::x86_64_linux, ast::Compatibility mode = ast::Compatibility::spec) {
   pp::Config config;
   config.standard = ycxx::lex::SourceStandard::c23;
-  config.target = &ast::x86_64_linux;
+  config.target = &target;
+  config.compatibility = mode;
   session.set_source(tu, std::move(path), std::move(text), std::format("alias-{}.o", tu.n), {}, std::move(config));
 }
 
@@ -361,9 +395,103 @@ void edit_callback_header(const ast::Target& target, ast::Compatibility mode) {
         "repair restores the original callback signature and native object");
 }
 
+// #3815, N3096 §§6.7.6.3 and 6.7.8. Adapt 151ce1e25 and fab1573b0.
+void edit_direct_function_typedef_header() {
+  using Probe = c23_typedef_chain_test::FunctionAliasType;
+  constexpr auto path = "/c23-alias/function-type.c";
+  constexpr auto root = "#include \"number.h\"\n"
+                        "typedef Reader Synonym;\n"
+                        "typedef long Reader(void *, const char *, unsigned long);\n";
+  constexpr auto initial = "typedef long Reader(void *, const char values[], unsigned long);\n";
+  constexpr auto adjusted = "typedef long Reader(void *context, const char values[3], unsigned long count);\n";
+  constexpr auto incompatible = "\ntypedef long Reader(void *, char *, unsigned long);\n";
+  const auto exercise = [&](const ast::Target& target, ast::Compatibility mode) {
+    pl::Session resident;
+    source(resident, consumer, path, root, target, mode);
+    header(resident, initial);
+    const auto original = resident.get<pl::Tu>({consumer}).object;
+    const auto signature = resident.get<Probe>(consumer);
+    const auto& front = resident.get<pl::TuFront>(consumer);
+    check(signature != ast::Fp128{} && front.declared.size() == 2 &&
+          resident.byte_offset(consumer, front.declared[0].second) == std::string_view(initial).find("Reader") &&
+          resident.byte_offset(consumer, front.declared[1].second) == std::string_view(root).find("Synonym"),
+          "the header and source each publish one alias at its first written name");
+    const auto& unit = resident.get<pl::TuUnit>(consumer);
+    check(!unit.front_failed && unit.entities.empty() && unit.variables.empty() && original &&
+          original->symbols.empty() &&
+          std::ranges::all_of(original->sections, [](const auto& section) { return section.relocs.empty(); }),
+          "a direct function typedef and its typedef synonym require no native binding, symbol or relocation");
+
+    pl::Session cold;
+    source(cold, consumer, path, root, target, mode);
+    header(cold, adjusted);
+    header(resident, adjusted);
+    check(original && resident.get<Probe>(consumer) == signature && cold.get<Probe>(consumer) == signature &&
+          resident.get<pl::Tu>({consumer}).object == original &&
+          cold.get<pl::Tu>({consumer}).object == original,
+          "adding the bound and parameter names leaves the adjusted typedef type and both objects equivalent");
+
+    const std::string bounded = "typedef long Reader(void *context, const char values[3], unsigned long count);\n"
+                                "typedef int Scan(int length, char data[length]);\n";
+    header(resident, bounded);
+    const auto limit = resident.get<pl::DefinitionAt>(
+        {consumer, pp::path_id(header_path), static_cast<ast::u32>(bounded.rfind("length"))});
+    check(limit && limit->path == header_path && limit->offset == bounded.find("length") &&
+          resident.get<pl::Tu>({consumer}).object == original,
+          "an adjusted array in a function typedef navigates to its own prior parameter");
+
+    header(resident, incompatible);
+    const auto& bad = resident.get<pl::TuFront>(consumer);
+    if (bad.has_errors() && bad.messages.size() == 1) {
+      const auto& message = bad.messages.front();
+      check(message.text == "conflicting types for C typedef" &&
+            message.where.ends_with("function-type.c:3:14") && message.notes.size() == 1 &&
+            message.notes.front().source && message.notes.front().source->file.ends_with("number.h") &&
+            message.notes.front().source->first.line == 2 && message.notes.front().source->first.column == 14 &&
+            !resident.get<pl::Tu>({consumer}).object,
+            "an incompatible pointed-to qualification reports the new name and the moved prior header site");
+    } else {
+      check(false, "an incompatible edited function typedef produces one diagnostic");
+    }
+    header(resident, initial);
+    check(original && resident.get<Probe>(consumer) == signature && resident.get<pl::Tu>({consumer}).object == original,
+          "restoring the function typedef regenerates the same declaration-only type and object");
+    return signature;
+  };
+
+  pl::Session cxx;
+  pp::Config cxx_config;
+  cxx_config.standard = ycxx::lex::SourceStandard::cxx26;
+  cxx_config.target = &ast::x86_64_linux;
+  cxx.set_source(consumer, "/c23-alias/function-type.cpp",
+                 "extern \"C\" {\n"
+                 "typedef long Reader(void *, const char *, unsigned long);\n"
+                 "long read_sample(void *, const char *, unsigned long);\n"
+                 "static_assert(__is_same(Reader, decltype(read_sample)));\n"
+                 "}\n",
+                 "function-type.o", {}, std::move(cxx_config));
+  const auto c_linkage_signature = [](pl::Session& session) -> std::optional<ast::Fp128> {
+    const auto& unit = session.get<pl::TuUnit>(consumer);
+    if (unit.front_failed || unit.entities.size() != 1) return std::nullopt;
+    const auto& in = session.interners();
+    const auto type = in.canonical(unit.entities.front().type);
+    if (!in.types.is<ast::TFunction>(type) || in.types.get<ast::TFunction>(type).linkage != ast::LangLinkage::c)
+      return std::nullopt;
+    return in.types.fp(type);
+  };
+  const auto cpp_signature = c_linkage_signature(cxx);
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      const auto actual = exercise(*target, mode);
+      if (target == &ast::x86_64_linux)
+        check(cpp_signature && actual == *cpp_signature, "the C function aliases match the explicit C-linkage C++ type");
+    }
+}
+
 }  // namespace
 
 int main() {
+  edit_direct_function_typedef_header();
   edit_header();
   edit_sizeof_header();
   edit_cast_header();
