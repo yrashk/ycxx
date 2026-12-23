@@ -12854,6 +12854,21 @@ int main() {
                             "void clear(struct Link *p) { p->next = nullptr; p->next = 0; }";
     const auto nulls = pp::preprocess(pointer_session, stores, "/c23-unit/clear-link.c");
     check(nulls.diags.empty() && analyze(nulls.region, owner).has_value(), "both null constants clear a record link");
+    // N3096 §6.3.2.3. All four are valid C. This slice supports the
+    // null pointer constant but defers general void pointer conversions
+    // and nested assignment expressions.
+    for (const std::string_view rhs : {"(void *)0", "v", "(void *)v", "v = 0"}) {
+      const auto source = std::format("struct Link {{ struct Link *next; }}; "
+                                      "void f(struct Link *p, void *v) {{ p->next = {}; }}", rhs);
+      const auto tokens = pp::preprocess(pointer_session, source, "/c23-unit/link-void.c");
+      const auto result = analyze(tokens.region, owner);
+      if (rhs == "(void *)0") {
+        check(tokens.diags.empty() && result.has_value(), source);
+      } else {
+        check(tokens.diags.empty() && !result && result.error().at.item == item &&
+              tokens.region.site(result.error().at.offset).offset == source.rfind(rhs), source);
+      }
+    }
   }
   reject_forward("struct A; struct B; void take(struct A *, struct B *); "
                  "void relay(struct A *slot) { take(slot, slot); }",

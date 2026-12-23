@@ -457,12 +457,19 @@ private:
     return IntExpression{builder_.add(conversion, prefix + builder_.width(value.node)), to};
   }
 
-  Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at, bool null_only = false) {
+  Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at, bool member = false) {
     using enum IntExpressionProblem;
     const auto type = ast::without_cv(destination);
     if (const auto converted = null_pointer(value, type)) return *converted;
-    // #4022. Character pointer fields currently admit only null stores.
-    if (null_only) return failure_at(at, unsupported_member_assignment_value);
+    if (member) {
+      // #4022, #4462. Only a record link can also take a non-null
+      // operand. Read its parameter or field designator exactly once.
+      if (!record_pointer(in_, type)) return failure_at(at, unsupported_member_assignment_value);
+      if (!record_pointer(in_, value.type) || value.category != ast::ValueCategory::lvalue ||
+          (ast::kind_of(value.node) != ast::Nodes::index_of<ast::LocalRef>() &&
+           ast::kind_of(value.node) != ast::Nodes::index_of<ast::Member>()))
+        return failure_at(at, unsupported_pointer_assignment);
+    }
     if (value.constant_token) return failure_at(*value.constant_token, nonzero_pointer_assignment);
     if (!ast::is_pointer(in_, value.type)) return failure_at(at, unsupported_pointer_assignment);
     const auto from = ast::pointee_of(in_, value.type);
@@ -1614,7 +1621,7 @@ private:
       if (pointer && target.op == A::assign) {
         if (!callback_pointer(type)) {
           const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
-          value = pointer_store_value(*value, type, rhs, member && !record_pointer(in_, type));
+          value = pointer_store_value(*value, type, rhs, member);
           if (!value) return value;
         }
         converted = value->node;
