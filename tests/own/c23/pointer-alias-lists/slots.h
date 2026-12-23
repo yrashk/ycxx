@@ -1,9 +1,9 @@
-typedef int (*Hook)(int);
-struct Slots { Hook first, spare; };
-
 #ifdef __cplusplus
 extern "C" {
 #endif
+typedef int (*Hook)(int);
+struct Slots { Hook first, spare; };
+
 int alpha(int);
 int bravo(int);
 long wrong(int);
