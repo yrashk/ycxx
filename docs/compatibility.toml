@@ -39,14 +39,14 @@ id = "c23-repeated-structure-nested-tag"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
 reference = "N3096 §§6.2.7/1, 6.7.2.3/1,4,9 and N3220 §§6.2.7/1, 6.7.3.4/1,4,9 (#3530, #4405)"
-probe = "Give Unit and Lot the same int field, then define struct Pack twice, first with a struct Unit member and then with a struct Lot member."
+probe = "Give Unit and Lot the same int field, then define struct Pack twice, first with a struct Unit member and then with a struct Lot member. Also compare two definitions of struct Map with a double pointer to different incomplete tags (#3759)."
 spec = "Reject the second definition. The corresponding members have distinct types."
 gcc = "Reject the second definition and retain the first location."
 clang = "YCXX currently rejects the conflicting definition in this profile too."
-gcc_observed = "GCC 16.2.0 rejects the second definition under -std=c23 -pedantic-errors on Linux x86-64."
-clang_observed = "Clang 23.1.6 accepts both definitions with the same options on Linux x86-64."
+gcc_observed = "GCC 16.2.0 rejects the second definition in both probes under -std=c23 -pedantic-errors on Linux x86-64."
+clang_observed = "Clang 23.1.6 accepts both definitions with the same options on Linux x86-64. It also accepts the double pointer mismatch on Linux AArch64 and Darwin arm64."
 limits = "Selecting the observable member type and layout for Clang compatibility requires the member access and ABI checks tracked in #4405."
-evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp"]
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp", "tests/own/c23/record-pointer-chain/distinct.reject.c"]
 
 [[divergence]]
 id = "c23-gnu-noreturn-direct-prototype"
