@@ -1506,14 +1506,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         auto record = sema::static_local_record(local, type, entity, ordinals[local]++, ast::LangLinkage::c, origin);
         return register_entity(std::move(record));
       };
+      const auto local_struct = [&](u32 token) {
+        const auto tag = prototype_struct(token);
+        if (tag) result.local_struct_tags.emplace_back(token, tag->declaration_token);
+        return tag;
+      };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
                                                              remaining_table_bytes, source_item, warn, declare_extern},
                                           LookupStructMember{lookup_member}, LookupIntEnumerator{body_enumerator},
-                                          va_list_parameter);
+                                          va_list_parameter, LookupPrototypeStruct{local_struct});
       if (!sema) {
+        if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
+            problem && *problem == IntReturnBodyProblem::unknown_local_struct_tag) {
+          if (const auto prior = conflicting_tag(sema.error().token - 1))
+            return failure(sema.error().token, conflicting_tag_kind, prior);
+        }
         const auto previous = sema.error().prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
         return failure(sema.error().token, sema.error(), previous);
       }
@@ -2416,6 +2426,7 @@ std::string describe(const TranslationUnitFailure& failure) {
   if (const auto* problem = std::get_if<IntReturnBodyProblem>(&body.problem)) {
     using enum IntReturnBodyProblem;
     switch (*problem) {
+      case unknown_local_struct_tag: return "C local struct pointer requires a prior visible struct tag";
       case duplicate_local_name: return "duplicate name in the same C block";
       case self_initializer: return "reading a C object in its own initializer is unsupported";
       case missing_return_value: return "a return statement in a non-void C function requires a value";

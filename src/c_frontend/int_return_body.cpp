@@ -173,7 +173,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use,
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
-    std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter) {
+    std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
+    std::optional<LookupPrototypeStruct> lookup_struct) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -332,6 +333,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::vector<std::pair<ast::NameId, std::optional<Binding>>> previous;
     bool switch_entry;
     u32 automatic_elements = 0;
+    bool leading = true;
   };
   u32 active_elements = 0;
   // Each direct entry emits fresh storage for each crossed local.
@@ -354,7 +356,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return alias;
   };
   const auto starts_declaration = [&](u32 at) {
-    return kind(at) == kw_typedef || kind(at) == kw_extern || (statics && kind(at) == kw_static) ||
+    if (kind(at) == kw_volatile) {
+      while (kind(at) == kw_const || kind(at) == kw_volatile) ++at;
+      return kind(at) == kw_struct;
+    }
+    return kind(at) == kw_struct || kind(at) == kw_typedef || kind(at) == kw_extern ||
+           (statics && kind(at) == kw_static) ||
            kind(at) == kw_int || kind(at) == kw_long ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
            kind(at) == kw_bool || kind(at) == kw_const || kind(at) == kw_void ||
@@ -805,8 +812,27 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       ++pos;
     }
     const bool is_static = storage == kw_static;
-    const auto resolved = specs.resolve(in);
+    auto resolved = specs.resolve(in);
     if (!resolved) return failure(unsupported_local_declarator, resolved.error().token);
+    // N3096 §§6.2.3, 6.7.2.3, 6.7.6.1. A tag uses its own namespace.
+    // Resolve the base here, then let the normal declarator qualify the
+    // pointer separately and bind the automatic slot, even for an opaque tag.
+    const bool tagged = kind(pos) == kw_struct;
+    if (tagged) {
+      if (*resolved || storage != eof || scope.nested || !scope.leading ||
+          function.ret != ast::builtin(in, ast::Builtin::int_))
+        return failure(unsupported_local_declarator, pos);
+      if (kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
+      const auto binding = lookup_struct ? (*lookup_struct)(begin + pos) : std::nullopt;
+      if (!binding) return failure(unknown_local_struct_tag, pos);
+      ++pos;
+      while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
+        specs.add(kind(pos), pos);
+        ++pos;
+      }
+      *resolved = in.qualified(binding->type, specs.qualifiers());
+      if (kind(pos) != star) return failure(unsupported_local_declarator, pos);
+    }
     if (!*resolved) return failure(unsupported_local_declarator, at);
     std::vector<ast::Child> vars;
     while (true) {
@@ -814,7 +840,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       auto type = in.canonical(**resolved);
       const auto declarator = pos;
       const auto base = type;
-      if (!pointer_declarator(in, type, tokens, pos, RowPointers::bind)) return failure(unsupported_local_declarator, pos);
+      if (!pointer_declarator(in, type, tokens, pos, RowPointers::bind, tagged ? 1u : max_pointer_depth))
+        return failure(unsupported_local_declarator, pos);
+      if (tagged && kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
       const auto outer = type;
       const auto site = object_name(in, type, tokens, pos);
       if (!site) return failure(unsupported_local_declarator, pos);
@@ -832,7 +860,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         pos = suffix - 1;
         type = bind_row_pointer(in, type, *row);
       }
-      const bool pointer = admitted_call_pointer(in, type);
+      const bool pointer = tagged || admitted_call_pointer(in, type);
       if (type != base && !pointer) return failure(unsupported_local_declarator, declarator);
       const auto name_token = *site;
       const auto name = name_at(name_token);
@@ -905,8 +933,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         ++pos;
         continue;
       }
-      if (same_scope) return failure(duplicate_local_name, name_token);
+      if (same_scope) {
+        auto error = failure(duplicate_local_name, name_token);
+        const auto* slot = std::get_if<u32>(&prior->value);
+        if (tagged || (slot && record_pointer(in, locals[*slot].type))) {
+          if (prior->at) error.error().prior_token = begin + prior->at;
+          else if (slot) error.error().prior_token = prototype.parameters[*slot].name;
+        }
+        return error;
+      }
       ++pos;
+      if (tagged && kind(pos) != semi) return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies
       // the same element and extent as a written fixed declarator.
       std::optional<ast::u64> alias_bound;
@@ -925,7 +962,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level for
       // either storage duration. Each clause converts to one scalar.
       const auto leaf = array ? sema::Types(in, target).innermost_array_element(type) : type;
-      if (!(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
+      if (!tagged && !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). An automatic
       // scalar already has storage for &name. Reads remain unsupported here.
@@ -1209,7 +1246,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       u32 next = at + 1;
       while (kind(next) != r_brace) {
         if (kind(next) == eof) return failure(expected_close_brace, next);
-        const auto item = starts_declaration(next) ? declaration(next, scope) : parse(next, nesting + 1, enclosing, &scope);
+        const bool declares = starts_declaration(next);
+        if (!declares) scope.leading = false;
+        const auto item = declares ? declaration(next, scope) : parse(next, nesting + 1, enclosing, &scope);
         if (!item) return std::unexpected(item.error());
         children.push_back({item->first, next - at});
         next = item->second;

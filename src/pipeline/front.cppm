@@ -141,6 +141,7 @@ struct SemaResult {
   std::vector<std::pair<std::uint32_t, std::uint32_t>> assertion_enumerators;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> member_bound_enumerators;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> body_enumerators;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> local_struct_tags;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
@@ -4371,7 +4372,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
       }
     }
   }
-  const auto place_enumerator = [&](const auto& site, std::string_view label) {
+  const auto place_reference = [&](const auto& site, std::string_view label) {
     const auto [use, declaration] = site;
     out.declaration_references.push_back({use, declaration});
     if (full) return;
@@ -4381,12 +4382,14 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   };
   const bool prototypes_full = full;
   for (const auto& site : sema.member_bound_enumerators)
-    place_enumerator(site, "C member bound enumerator");
+    place_reference(site, "C member bound enumerator");
   const bool bounds_full = full;
   // Body uses normalize to integer literals. Their distinct source
   // declarations still matter for navigation after value-only edits.
   for (const auto& site : sema.body_enumerators)
-    place_enumerator(site, "C body enumerator");
+    place_reference(site, "C body enumerator");
+  for (const auto& site : sema.local_struct_tags)
+    place_reference(site, "C local struct tag");
   const bool bodies_full = full;
   const auto& nodes = universe().in->ast;
   auto reference = sema.assertion_enumerators.begin();
@@ -4400,7 +4403,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     // Both lists are in token order. Keep distinct declarations even
     // when literal interning makes their normalized operands identical.
     while (reference != sema.assertion_enumerators.end() && reference->first <= last) {
-      place_enumerator(*reference++, "  C enumerator");
+      place_reference(*reference++, "  C enumerator");
     }
   }
   const bool assertions_full = full;
