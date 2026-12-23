@@ -33,6 +33,14 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   return std::move(*linked);
 }
 
+std::optional<std::vector<std::uint8_t>> object_bytes(pl::Session& session) {
+  const auto& generated = session.get<pl::Tu>({tu});
+  if (!generated.object || !generated.errors.empty()) return std::nullopt;
+  auto bytes = obj::elf::write_object(*generated.object);
+  if (!bytes) return std::nullopt;
+  return std::move(*bytes);
+}
+
 // #3877. Adapt the independent controls at 1985652c5 to current C local flags.
 void record_pointer_locals() {
   namespace ast = ycxx::ast;
@@ -373,14 +381,6 @@ void record_null_guards() {
       }
     }
   }
-}
-
-std::optional<std::vector<std::uint8_t>> object_bytes(pl::Session& session) {
-  const auto& generated = session.get<pl::Tu>({tu});
-  if (!generated.object || !generated.errors.empty()) return std::nullopt;
-  auto bytes = obj::elf::write_object(*generated.object);
-  if (!bytes) return std::nullopt;
-  return std::move(*bytes);
 }
 
 // #3916, #4020 and #4022. N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.3, 6.5.16.1 and 6.8.3.
