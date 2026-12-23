@@ -1748,6 +1748,12 @@ tests = [
   "byte-strings/pointer.reject.c",
   "call-subscripts/discarded.run.c",
   "call-subscripts/once.run.c",
+  "callback-member-call/dispatch.run.c",
+  "callback-member-call/few.reject.c",
+  "callback-member-call/invoke.run.c",
+  "callback-member-call/many.reject.c",
+  "callback-member-call/pointer.reject.c",
+  "callback-member-call/scalar.reject.c",
   "character-casts/call.reject.c",
   "const-matrix/parameter.reject.c",
   "const-matrix/parameter.run.c",
@@ -1851,6 +1857,8 @@ scope = "leaf"
 owner = 3420
 tests = [
   "callback-guards/comparisons.run.c",
+  "callback-member-call/dispatch.run.c",
+  "callback-member-call/invoke.run.c",
   "callback-member-store/const-receiver.reject.c",
   "callback-member-store/install.run.c",
   "callback-negation/guards.run.c",

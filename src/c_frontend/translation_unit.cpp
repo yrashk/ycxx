@@ -2122,6 +2122,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     using enum DirectIntCallProblem;
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
+      case unsupported_callback_prototype:
+        return "C callback call currently requires an int result and fixed int parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
