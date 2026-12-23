@@ -2485,7 +2485,7 @@ prior = "Preserve distinct C function types on declarators. Erase the type's C l
 spec = "Keep C and C++ function types distinct, including typedefs, redeclarations, and overloads. Use FY for a C function type in a mangled signature. A name declared with C language linkage keeps its unmangled symbol."
 gcc = "Treat function types with otherwise identical C and C++ signatures as one type and use F in mangled signatures. Keep name linkage, including inherited C linkage and diagnostics for explicitly conflicting redeclarations."
 clang = "Same as GCC."
-evidence = ["src/ast/types.cppm", "tests/draft/dcl/dcl.link-2.accept.cpp", "tests/draft/DISAGREEMENTS.md", "tests/daemon/compatibility.py"]
+evidence = ["src/ast/types.cppm", "tests/draft/dcl/dcl.link-2.accept.cpp", "tests/own/callback-linkage/data.accept.cpp", "tests/draft/DISAGREEMENTS.md", "tests/daemon/compatibility.py"]
 probe = 'extern "C" typedef int C(); using Cxx = int(); static_assert(!__is_same(C, Cxx));'
 
 [[divergence]]
