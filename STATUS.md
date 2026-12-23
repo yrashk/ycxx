@@ -71,6 +71,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   The callee can add `const` to the pointed-to structure (#4461).
   The parameter can also be compared with zero or `nullptr` in
   return expressions and guards (#3882).
+  Logical negation reads the structure pointer parameter once and returns
+  C `int`, even when the pointed-to structure is incomplete (#3928).
   Direct pointer parameters can name an earlier structure tag, even
   before its definition (#3551). A typedef naming the structure can
   supply the pointee in a prototype or callback typedef (#3650)

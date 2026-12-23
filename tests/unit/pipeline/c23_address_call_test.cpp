@@ -94,6 +94,83 @@ void named_record_pointer_formals() {
   }
 }
 
+// #3928. N3096 §§6.3.2.1 and 6.5.3.3/5. Negation reads the pointer,
+// regardless of whether a definition of its pointee is visible.
+void record_pointer_negation() {
+  namespace ast = ycxx::ast;
+  constexpr auto header = "/c23-negation/check.h";
+  const std::string opaque = "struct Frame;\nint absent(const struct Frame *const p) { return !(p); }\n";
+  const std::string complete = "struct Frame { int id; };\nint absent(const struct Frame *const p) { return !p; }\n";
+  const std::string invalid = "struct Frame;\nint absent(const struct Frame *const p) { return !(missing); }\n";
+  const auto typed = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+    const auto value = tree.get<ast::Return>(stmts.front().id).value;
+    if (!tree.is<ast::ImplicitConversion>(value.id)) return false;
+    const auto result = tree.get<ast::ImplicitConversion>(value.id);
+    if (result.conversion != ast::ConversionKind::integral || result.info.type != ast::builtin(in, ast::Builtin::int_) ||
+        !tree.is<ast::Unary>(result.operand.id)) return false;
+    const auto op = tree.get<ast::Unary>(result.operand.id);
+    if (op.op != ast::UnaryOp::not_ || !tree.is<ast::ImplicitConversion>(op.operand.id)) return false;
+    const auto truth = tree.get<ast::ImplicitConversion>(op.operand.id);
+    if (truth.conversion != ast::ConversionKind::boolean || truth.info.type != ast::builtin(in, ast::Builtin::bool_) ||
+        !tree.is<ast::ImplicitConversion>(truth.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(truth.operand.id);
+    auto id = read.operand.id;
+    if (text == opaque) {
+      if (!tree.is<ast::Paren>(id)) return false;
+      id = tree.get<ast::Paren>(id).operand.id;
+    }
+    if (!tree.is<ast::LocalRef>(id)) return false;
+    const auto ref = tree.get<ast::LocalRef>(id);
+    const auto pointer = in.canonical(ref.info.type);
+    return ref.local == 0 && ast::cv_of(pointer) == ast::Cv::const_ && ast::is_pointer(in, pointer) &&
+           ast::cv_of(in.canonical(ast::pointee_of(in, pointer))) == ast::Cv::const_ &&
+           read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+           in.canonical(read.info.type) == ast::without_cv(pointer) &&
+           tree.width(value.id) == (text == opaque ? 4u : 2u) &&
+           session.byte_offset(tu, {fn.item, fn.body_offset + stmts.front().at + value.at}) == text.find('!');
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto open = [&](pl::Session& session) {
+        session.set_source(tu, "/c23-negation/check.c", "#include \"check.h\"\n", "check.o", {}, config);
+      };
+      pl::Session warm;
+      open(warm);
+      for (const auto& text : {opaque, complete, invalid, opaque}) {
+        pl::Session cold;
+        open(cold);
+        for (auto* session : {&warm, &cold}) {
+          session->db().set<pp::FileContent>(pp::path_id(header), text);
+          const auto& front = session->get<pl::TuFront>(tu);
+          const auto& native = session->get<pl::Tu>({tu});
+          if (text == invalid) {
+            check(front.has_errors() && front.messages.size() == 1 && !native.object &&
+                  front.messages.front().where.ends_with(std::format("check.h:2:{}", text.find("missing") - text.find('\n'))),
+                  "an undeclared negation operand clears the previous object and retains its header location");
+          } else {
+            check(native.object && native.errors.empty() && typed(*session, text),
+                  "negation reads one qualified record pointer and returns C int at the written site");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "record completion, invalid negation and restoration agree cold and resident");
+      }
+    }
+  }
+}
+
 // #3882. N3096 §§6.3.2.3/3 and 6.5.9. Only the predicate changes.
 // An incomplete nominal pointee is sufficient for a null comparison.
 void record_null_guards() {
@@ -2934,6 +3011,7 @@ int main(int argc, char** argv) {
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     named_record_pointer_formals();
+    record_pointer_negation();
     record_null_guards();
     callback_member_null_comparisons();
     null_pointer_member_stores();

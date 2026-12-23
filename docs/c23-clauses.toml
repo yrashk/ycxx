@@ -2095,6 +2095,9 @@ tests = [
   "nullptr-conditions/complement.reject.c",
   "nullptr-conditions/logical-type.run.c",
   "nullptr-conditions/selected.run.c",
+  "record-negation/guards.run.c",
+  "record-negation/int-result.run.c",
+  "record-negation/void.reject.c",
 ]
 
 [[clauses]]
