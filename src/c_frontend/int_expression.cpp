@@ -830,11 +830,20 @@ private:
       return call(depth, *name);
     switch (kind()) {
       case Tk::identifier: {
-        // N3096 §6.6/8. Only an unevaluated sizeof operand can use
-        // the type of a visible object in the closed integer subset.
+        const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
+        // N3096 §§6.6/8, 6.7.2.2/11,14. Check names even on skipped
+        // paths. An ordinary enumerator denotes an int, not an object.
+        if (calls_ && calls_->lookup_enumerator) {
+          const auto value = (*calls_->lookup_enumerator)(name, pos_);
+          if (value != ast::ConstId::none) {
+            ++pos_;
+            const auto type = ast::builtin(in_, ast::Builtin::int_);
+            return IntExpression{builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, value}, 1), type};
+          }
+        }
+        // Only an unevaluated sizeof operand can use an object's type.
         if (constant_ && !unevaluated_) return failure(unresolved_identifier);
         if (constant_ && !resolve_ && (!calls_ || !calls_->lookup_object)) return failure(unsupported_identifier_operand);
-        const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
         // N3096 §6.3.2.1. Completed arrays decay here. Scalar objects
         // remain designators until the surrounding operator is known.
         if (calls_ && calls_->find_slot) {

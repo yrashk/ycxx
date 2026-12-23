@@ -24,6 +24,11 @@ struct PendingEnumerator {
   ast::Bits128 value;
 };
 
+struct EnumeratorBinding {
+  ast::u32 token;
+  ast::ConstId value;
+};
+
 struct TypedefBinding {
   ast::QualType type;
   ast::Loc at;
@@ -394,11 +399,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto* object = find_object(name)) return ast::Loc{source_item, object->first_token};
     return std::nullopt;
   };
-  std::unordered_map<ast::NameId, ast::u32> enumerator_names;
+  std::unordered_map<ast::NameId, EnumeratorBinding> enumerator_names;
   const auto lookup_enumerator = [&](ast::NameId name) -> std::optional<ast::Loc> {
     const auto found = enumerator_names.find(name);
     if (found == enumerator_names.end()) return std::nullopt;
-    return ast::Loc{source_item, found->second};
+    return ast::Loc{source_item, found->second.token};
+  };
+  const auto assertion_enumerator = [&](ast::NameId name, u32 use) {
+    const auto found = enumerator_names.find(name);
+    if (found == enumerator_names.end()) return ast::ConstId::none;
+    result.assertion_enumerators.emplace_back(use, found->second.token);
+    return found->second.value;
   };
   const auto prior_ordinary = [&](ast::NameId name) -> std::optional<ast::Loc> {
     if (const auto existing = lookup_enumerator(name)) return existing;
@@ -1488,7 +1499,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (ast::wrap(value, int_width, true) != value) return failure(value_token, enumerator_out_of_range);
         if (kind(pos) != comma && kind(pos) != r_brace) return failure(pos, unsupported_enumerator_value);
         // Its ordinary scope begins after this defining enumerator (both drafts §6.2.1/7).
-        enumerator_names.emplace(name, token);
+        enumerator_names.emplace(name, EnumeratorBinding{token, ast::int_value(in, target, int_type, value)});
         pending.push_back({name, token, value});
         if (kind(pos) == r_brace) break;
         ++pos;
@@ -1518,14 +1529,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             .type = int_type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
         enumeration.record.enumerators.push_back(
             {member.name, member_entity, ast::int_value(in, target, compatible, member.value)});
-        enumeration.sources.push_back({member.token, ast::int_value(in, target, int_type, member.value)});
+        enumeration.sources.push_back({member.token, enumerator_names.at(member.name).value});
       }
       result.enums.push_back(std::move(enumeration));
       continue;
     }
     if (kind(pos) == kw_static_assert) {
+      auto scope = file_scope;
+      scope.lookup_enumerator = LookupIntEnumerator{assertion_enumerator};
       const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
-                                                      file_scope);
+                                                      scope);
       if (!assertion) return std::unexpected(assertion.error());
       result.static_assertions.emplace_back(begin, assertion->first);
       pos = assertion->second;

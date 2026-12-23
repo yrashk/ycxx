@@ -293,6 +293,8 @@ tests = [
   "array-consumers/restored.run.c",
   "array-expressions/later.reject.c",
   "array-synonym/local.run.c",
+  "assert-enumerators/header.accept.c",
+  "assert-enumerators/later.reject.c",
   "auto-storage/mixed-declarators.run.c",
   "block-address/automatic.reject.c",
   "block-address/parameter.reject.c",
@@ -529,6 +531,8 @@ tests = [
   "alias-results/later.reject.c",
   "alias-results/spaces.accept.c",
   "alias-results/spaces.reject.c",
+  "assert-enumerators/spaces.accept.c",
+  "assert-enumerators/tag-only.reject.c",
   "block-typedefs/alias-first.reject.c",
   "block-typedefs/object-first.reject.c",
   "block-typedefs/object.run.c",
@@ -2882,6 +2886,9 @@ tests = [
   "array-alias/repeat.accept.c",
   "array-expressions/index.reject.c",
   "array-expressions/static.reject.c",
+  "assert-enumerators/mutable.reject.c",
+  "assert-enumerators/signed.accept.c",
+  "assert-enumerators/skipped.accept.c",
   "block-address/arrays.run.c",
   "block-address/automatic.reject.c",
   "block-address/imported.run.c",
@@ -3445,6 +3452,9 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "assert-enumerators/equal.accept.c",
+  "assert-enumerators/false-message.reject.c",
+  "assert-enumerators/signed.accept.c",
   "enum-constants/duplicate.reject.c",
   "enum-constants/implicit.accept.c",
   "enum-constants/maximum.accept.c",
@@ -5291,6 +5301,15 @@ title = "Static assertions"
 scope = "leaf"
 owner = 3421
 tests = [
+  "assert-enumerators/equal.accept.c",
+  "assert-enumerators/false-message.reject.c",
+  "assert-enumerators/header.accept.c",
+  "assert-enumerators/later.reject.c",
+  "assert-enumerators/mutable.reject.c",
+  "assert-enumerators/signed.accept.c",
+  "assert-enumerators/skipped.accept.c",
+  "assert-enumerators/spaces.accept.c",
+  "assert-enumerators/tag-only.reject.c",
   "expressions/shifts/negative-left-in-ice.reject.c",
   "expressions/shifts/shift-ice.accept.c",
   "expressions/shifts/shift-unevaluated.accept.c",

@@ -71,6 +71,13 @@ void file_scope_assertions() {
       "static_assert((1LL << 32) == 4294967296LL);\n"
       "static_assert(false ? (1 << 4294967296ULL) : (1 << 30));\n"
       "static_assert(1 || (2147483647 + 2));\n";
+  // #3597. N3096 §§6.2.1/7, 6.6/7–8, 6.7.2.2/11,14 and 6.7.11.
+  constexpr std::string_view enumerator_assertions =
+      "struct survey_step;\n"
+      "enum { survey_step = 11U, survey_next, spare = 11U };\n"
+      "static_assert(survey_next - survey_step == 1);\n"
+      "static_assert(survey_step - 12 < 0, \"enumerator arithmetic uses int\");\n"
+      "static_assert(1 || spare / 0);\n";
   struct RejectedAssertion {
     std::string_view source;
     Kind kind;
@@ -100,7 +107,11 @@ void file_scope_assertions() {
       RejectedAssertion{"extern int rows[]; static_assert(sizeof (rows) == 12); int rows[3];",
                         Kind::ineligible, "constant expression", "(rows)"},
       RejectedAssertion{"int rows[3]; static_assert(rows[0]);", Kind::ineligible, "constant expression", "rows"},
-      RejectedAssertion{"int value = 2; static_assert(1 || value);", Kind::ineligible, "constant expression", "value"}};
+      RejectedAssertion{"int value = 2; static_assert(1 || value);", Kind::ineligible, "constant expression", "value"},
+      RejectedAssertion{"static_assert(1 || future_level); enum { future_level = 11 };",
+                        Kind::ineligible, "constant expression", "future_level"},
+      RejectedAssertion{"enum { gate_level = 11 }; static_assert(gate_level == 12, \"gate level changed\");",
+                        Kind::failed, "gate level changed", "gate_level"}};
   for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
     pp::Config config;
     config.standard = lex::SourceStandard::c23;
@@ -229,6 +240,31 @@ void file_scope_assertions() {
               shifted.region.site(result.error().at.offset).offset == input.find_first_of("123"), input);
       }
     }
+    const auto enum_source = pp::preprocess(session, enumerator_assertions, file);
+    const auto enum_result = analyze(enum_source.region);
+    check(enum_source.diags.empty() && enum_result && enum_result->static_assertions.size() == 3 &&
+          enum_result->enums.size() == 1 && enum_result->assertion_enumerators.size() == 4,
+          "compile earlier int enumerators as signed constants and check names in a skipped operand");
+    if (enum_result && enum_result->enums.size() == 1 && enum_result->assertion_enumerators.size() == 4) {
+      const auto& enumeration = enum_result->enums.front();
+      const auto& references = enum_result->assertion_enumerators;
+      check(enumeration.sources.size() == 3 && enumeration.sources[0].value == enumeration.sources[2].value &&
+            references[0].second == enumeration.sources[1].token &&
+            references[1].second == enumeration.sources[0].token &&
+            references[2].second == enumeration.sources[0].token &&
+            references[3].second == enumeration.sources[2].token,
+            "preserve distinct source bindings for equal-valued named constants");
+      const auto first = enumerator_assertions.find("static_assert");
+      const std::array sites{enumerator_assertions.find("survey_next", first),
+                             enumerator_assertions.find("survey_step", first),
+                             enumerator_assertions.rfind("survey_step"), enumerator_assertions.rfind("spare")};
+      for (std::size_t i = 0; i < sites.size(); ++i) {
+        const auto [use, declaration] = references[i];
+        check(use > declaration && enum_source.region.site(use).offset == sites[i],
+              "keep the source-ordered use token even for a skipped division");
+      }
+    }
+
     for (const auto& [input, expected, message, anchor] : rejected_assertions) {
       const auto bad_source = pp::preprocess(session, input, file);
       const auto rejected = analyze(bad_source.region);
