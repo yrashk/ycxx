@@ -128,6 +128,7 @@ struct SemaResult {
   std::vector<std::pair<std::uint32_t, ast::NodeId>> static_assertions;
   // Use and declaration tokens survive interning of equal int values.
   std::vector<std::pair<std::uint32_t, std::uint32_t>> assertion_enumerators;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> member_bound_enumerators;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
@@ -4357,7 +4358,18 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
       }
     }
   }
+  const auto place_enumerator = [&](const auto& site, std::string_view label) {
+    const auto [use, declaration] = site;
+    out.declaration_references.push_back({use, declaration});
+    if (full) return;
+    const auto name = region.name(region.tokens[use]);
+    full = !append(std::format("{} {} at {} declared at {}\n", label, diagnostics::display_diagnostic_text(name),
+                               token_site(use), token_site(declaration)));
+  };
   const bool prototypes_full = full;
+  for (const auto& site : sema.member_bound_enumerators)
+    place_enumerator(site, "C member bound enumerator");
+  const bool bounds_full = full;
   const auto& nodes = universe().in->ast;
   auto reference = sema.assertion_enumerators.begin();
   for (const auto& [token, node] : sema.static_assertions) {
@@ -4370,15 +4382,10 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     // Both lists are in token order. Keep distinct declarations even
     // when literal interning makes their normalized operands identical.
     while (reference != sema.assertion_enumerators.end() && reference->first <= last) {
-      const auto [use, declaration] = *reference++;
-      out.declaration_references.push_back({use, declaration});
-      if (full) continue;
-      const auto name = region.name(region.tokens[use]);
-      full = !append(std::format("  C enumerator {} at {} declared at {}\n",
-                                 diagnostics::display_diagnostic_text(name), token_site(use), token_site(declaration)));
+      place_enumerator(*reference++, "  C enumerator");
     }
   }
-  if (full) detail += prototypes_full ? truncated : assertion_truncated;
+  if (full) detail += prototypes_full ? truncated : bounds_full ? "C bound trace truncated\n" : assertion_truncated;
   co_return out;
 }
 

@@ -271,6 +271,7 @@ struct FileScopeDeclarations {
   std::vector<std::pair<ast::u32, ast::NodeId>> static_assertions;
   // Use and declaration tokens survive interning of equal int values.
   std::vector<std::pair<ast::u32, ast::u32>> assertion_enumerators;
+  std::vector<std::pair<ast::u32, ast::u32>> member_bound_enumerators;
 };
 
 // A consumer may publish the normalized declaration in its own entity table before

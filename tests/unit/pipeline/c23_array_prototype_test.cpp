@@ -676,6 +676,67 @@ void record_typedef_references(const ast::Target& target, ast::Compatibility mod
         "restoring the included declaration restores its original trace and navigation");
 }
 
+// #3860, N3096 §§6.6/7–8 and 6.7.6.2/1–4. Adapt 6793ff143 and
+// cbc26cb15 to follow the physical enum bindings across header edits.
+void enum_member_bound_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto root = "/c23-bound/consumer.c";
+  constexpr auto header = "/c23-bound/sizes.h";
+  const std::string text =
+      "#include \"sizes.h\"\nstruct Stage { char before; int slots[Width + Padding - 1]; char after; };\n";
+  const std::string initial = "enum { Width = 2, Padding = 3 };\n";
+  const std::string changed = "\nenum { Width = 4, Padding = 3 };\n";
+  const auto edit = [&](pl::Session& session, const std::string& bytes) {
+    session.db().set<pp::FileContent>(pp::path_id(header), bytes);
+  };
+  const auto install = [&](pl::Session& session, const std::string& bytes) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    session.set_source(c, root, text, "bound.o", {}, config);
+    edit(session, bytes);
+  };
+  const auto inspect = [&](pl::Session& session, const std::string& bytes, unsigned count, unsigned line) {
+    const auto& front = session.get<pl::TuFront>(c);
+    if (front.has_errors() || front.shapes.classes.size() != 1) return false;
+    const auto& fields = front.shapes.classes.front().fields;
+    auto& in = session.interners();
+    const auto extent = ast::int_value(in, target, target.size_type, count);
+    if (fields.size() != 3 || fields[1] != ast::array_of(in, target, ast::builtin(in, ast::Builtin::int_), extent))
+      return false;
+    const auto rendered = pl::TuFront::show(front);
+    if (rendered.contains("C StaticAssert") || rendered.contains("C enumerator ")) return false;
+    for (auto name : {"Width", "Padding"}) {
+      const auto use = text.find(name);
+      const auto site = definition(session, c, root, use);
+      if (!site || site->path != header || site->offset != bytes.find(name) ||
+          !rendered.contains(std::format("C member bound enumerator {} at {}:2:{} declared at {}:{}:{}",
+                                        name, root, use - text.find('\n'), header, line, initial.find(name) + 1)))
+        return false;
+    }
+    return true;
+  };
+  pl::Session resident, cold;
+  install(resident, initial);
+  const auto object = resident.get<pl::Tu>({c}).object;
+  check(object && object->symbols.empty() && inspect(resident, initial, 4, 1),
+        "the fixed member bound links both uses to the header without inventing assertions");
+  edit(resident, changed);
+  install(cold, changed);
+  check(inspect(resident, changed, 6, 2) && inspect(cold, changed, 6, 2) &&
+        resident.get<pl::Tu>({c}).object == object && cold.get<pl::Tu>({c}).object == object,
+        "the edited extent and both moved declarations agree with a cold compilation");
+  edit(resident, "enum { Width = -2, Padding = 3 };\n");
+  const auto& failed = resident.get<pl::TuFront>(c);
+  check(failed.has_errors() && failed.messages.size() == 1 && failed.messages.front().source &&
+        failed.messages.front().source->file == root && failed.messages.front().source->first.line == 2 &&
+        failed.messages.front().source->first.column == 39 && !resident.get<pl::Tu>({c}).object,
+        "a zero extent diagnoses the start of the member expression and withdraws the object");
+  edit(resident, initial);
+  check(inspect(resident, initial, 4, 1) && resident.get<pl::Tu>({c}).object == object,
+        "repair restores the array type, both references and the original symbol-free object");
+}
+
 // #3652. A grouped callback has its own prototype scope. The macro
 // below denotes both a file-scope alias and an earlier parameter.
 void grouped_callback_references() {
@@ -977,6 +1038,7 @@ int main() {
       enum_prototype_source_facts(*target, mode);
       record_typedef_references(*target, mode);
       record_prototype_result_header(*target, mode);
+      enum_member_bound_edits(*target, mode);
     }
   grouped_callback_references();
   enum_prototype_reference_limit();
