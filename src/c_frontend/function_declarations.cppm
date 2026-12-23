@@ -70,7 +70,8 @@ public:
 
   // Keep the written type separate from the composite visible after each declaration.
   std::expected<FunctionDeclarationGroup, FunctionDeclarationError> declare(const FunctionDeclaration& declaration,
-      std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt);
+      std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt,
+      std::optional<ast::QualType> va_list_parameter = std::nullopt);
   void note_use(ast::NameId name, ast::Loc at);
   std::optional<FunctionDeclarationGroup> lookup(ast::NameId name) const;
 

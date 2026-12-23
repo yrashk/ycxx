@@ -7635,10 +7635,10 @@ void file_scope_va_list_aliases() {
     HeaderHost host;
     pp::Session session(host, config);
     std::pmr::monotonic_buffer_resource arena;
-    const auto analyze = [&](std::string_view source) {
+    const auto analyze = [&](std::string_view source, ast::Compatibility mode = ast::Compatibility::spec) {
       const auto preprocessed = pp::preprocess(session, source, file);
       check(preprocessed.diags.empty(), "preprocess the builtin va_list declaration fixture as C23");
-      return c23::analyze_translation_unit(in, *target, ast::Compatibility::spec, ast::seed(file), item, preprocessed.region,
+      return c23::analyze_translation_unit(in, *target, mode, ast::seed(file), item, preprocessed.region,
           &arena, {}, false, {}, {}, {}, builtin);
     };
     const auto aliases = analyze(declarations);
@@ -7721,10 +7721,98 @@ void file_scope_va_list_aliases() {
       const auto text = std::format("typedef __builtin_va_list Hidden; typedef Hidden List; {}", suffix);
       check(!analyze(text), text);
     }
-    const auto prototype = analyze("typedef __builtin_va_list List; int consume(List source);");
-    check(!prototype && prototype.error().at.offset == 7 &&
-          std::holds_alternative<c23::PrototypeError>(prototype.error().failure),
-          "a builtin va_list alias stays out of the supported parameter grammar even when it denotes a pointer");
+    // #3777 and #3863, N3096 §§6.2.1, 6.7.6.3, 6.7.8 and 7.16/4.
+    // Adapt f111f0094 to both target forms before any call ABI lowering.
+    if (target == &ast::aarch64_linux || (target == &ast::x86_64_linux && in.types.is<ast::TArray>(builtin))) {
+      const auto adjusted = target == &ast::aarch64_linux
+          ? builtin : ast::pointer_to(in, in.types.get<ast::TArray>(builtin).elem);
+      constexpr std::string_view prototypes =
+          "typedef __builtin_va_list Direct; typedef Direct Chain;\n"
+          "int collect(int channel, const char *format, Chain payload);\n"
+          "int collect(int, const char *, Direct);";
+      for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+        const auto parsed = analyze(prototypes, mode);
+        check(parsed && parsed->functions.size() == 2 && parsed->standalone_aliases.size() == 2,
+              "a bare va_list alias and its chain can name compatible parameters");
+        if (!parsed || parsed->functions.size() != 2 || parsed->standalone_aliases.size() != 2) continue;
+        const auto& first = parsed->functions[0];
+        const auto& second = parsed->functions[1];
+        check(first.declaration.entity == second.declaration.entity &&
+              first.declaration.type == second.declaration.type && !first.definition && !second.definition,
+              "both declarations share one C entity and signature");
+        for (const auto* function : {&first, &second}) {
+          const auto signature = in.types.get<ast::TFunction>(in.canonical(function->declaration.type));
+          const auto parameters = in.seqs.elements(signature.params);
+          const auto semantic = in.seqs.elements(function->declaration.params);
+          const auto& written = function->written_parameters;
+          check(parameters.size() == 3 && semantic.size() == 3 && written.size() == 3 &&
+                signature.linkage == ast::LangLinkage::c, "keep the adjusted parameter in its written slot");
+          if (parameters.size() != 3 || semantic.size() != 3 || written.size() != 3) continue;
+          const bool named = function == &first;
+          check(parameters[2] == adjusted && in.canonical(semantic[2].type) == adjusted &&
+                in.canonical(written[2].object_type) == adjusted &&
+                written[2].written_va_list == parsed->standalone_aliases[named ? 1 : 0].type &&
+                written[2].begin == (named ? 19u : 32u) && written[2].end == (named ? 21u : 33u) &&
+                written[2].name == (named ? std::optional{ast::u32{20}} : std::nullopt),
+                "adjust only array representations and retain each written typedef and name");
+        }
+      }
+
+      using enum c23::PrototypeProblem;
+      const auto reject_parameter = [&](std::string_view source, c23::PrototypeProblem reason, ast::u32 token,
+                                        std::optional<ast::u32> prior = std::nullopt) {
+        const auto rejected = analyze(source);
+        const auto* error = rejected ? nullptr : std::get_if<c23::PrototypeError>(&rejected.error().failure);
+        check(error && error->problem == reason && rejected.error().at == ast::Loc{item, token} &&
+              error->prior_token == prior, source);
+      };
+      reject_parameter("typedef __builtin_va_list List; int collect(List *payload);",
+                       unsupported_va_list_parameter, 8);
+      reject_parameter("typedef __builtin_va_list List; int collect(const List payload);",
+                       unsupported_va_list_parameter, 7);
+      reject_parameter("typedef __builtin_va_list List; int collect(List const payload);",
+                       unsupported_va_list_parameter, 8);
+      reject_parameter("typedef __builtin_va_list List; int collect(List payload[]);",
+                       unsupported_va_list_parameter, 9);
+      reject_parameter("typedef __builtin_va_list List; int collect(List payload, ...);",
+                       unsupported_va_list_parameter, 7);
+      reject_parameter("typedef __builtin_va_list List; int collect(List payload) { return 0; }",
+                       unsupported_va_list_parameter, 7);
+      reject_parameter("typedef __builtin_va_list List; int collect(List payload) "
+                       "__attribute__((nothrow)) { return 0; }",
+                       unsupported_va_list_parameter, 7);
+      reject_parameter("typedef __builtin_va_list List; int apply(int (*handler)(List));",
+                       unsupported_va_list_parameter, 13);
+      reject_parameter("typedef __builtin_va_list List; int collect(int List, List hidden);",
+                       unsupported_parameter_type, 10);
+      reject_parameter("typedef __builtin_va_list List; int collect(List payload, List payload);",
+                       repeated_parameter_name, 11, 8);
+      reject_parameter("typedef __builtin_va_list List; typedef int Handler(List);",
+                       unsupported_va_list_parameter, 8);
+      reject_parameter("typedef __builtin_va_list List; typedef int (*Handler)(List);",
+                       unsupported_va_list_parameter, 11);
+      // A declaration does not admit a call even when zero could convert
+      // to the adjusted pointer on AMD64.
+      const auto call = analyze("typedef __builtin_va_list List; int collect(List); "
+                                "int invoke(void) { return collect(0); }");
+      const auto* failure = call ? nullptr : std::get_if<c23::IntReturnBodyError>(&call.error().failure);
+      check(failure && has_return_problem(*failure, c23::DirectIntCallProblem::unsupported_prototype) &&
+            call.error().at == ast::Loc{item, 17}, "va_list parameters remain declaration-only");
+      const auto mismatch = analyze("typedef __builtin_va_list List; "
+                                    "int collect(List payload); int collect(int payload);");
+      const auto* error = mismatch ? nullptr : std::get_if<c23::FunctionDeclarationError>(&mismatch.error().failure);
+      check(error && error->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+            mismatch.error().at == ast::Loc{item, 12} && mismatch.error().previous == ast::Loc{item, 5},
+            "an incompatible redeclaration reaches the signature check and locates both names");
+    } else {
+      for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+        const auto prototype = analyze("typedef __builtin_va_list List; int consume(List source);", mode);
+        const auto* issue = prototype ? nullptr : std::get_if<c23::PrototypeError>(&prototype.error().failure);
+        check(issue && issue->problem == c23::PrototypeProblem::unsupported_parameter_type &&
+              prototype.error().at == ast::Loc{item, 7},
+              "the Darwin character pointer representation does not open the Linux parameter path");
+      }
+    }
     const auto conflicting = analyze("typedef __builtin_va_list List; typedef int List;");
     const auto* problem = conflicting ? nullptr : std::get_if<c23::TranslationUnitProblem>(&conflicting.error().failure);
     check(problem && *problem == conflicting_typedef_type && conflicting.error().at.offset == 6 &&

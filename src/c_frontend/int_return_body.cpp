@@ -173,7 +173,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use,
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
-    std::optional<LookupIntEnumerator> lookup_enumerator) {
+    std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -317,7 +317,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
-                          !result_or_condition || ast::without_cv(function.ret) != ast::builtin(in, ast::Builtin::int_)};
+                          !result_or_condition || ast::without_cv(function.ret) != ast::builtin(in, ast::Builtin::int_),
+                          va_list_parameter};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token};

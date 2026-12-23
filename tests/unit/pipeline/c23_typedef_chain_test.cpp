@@ -516,6 +516,117 @@ void edit_va_list_alias(const ast::Target& target, ast::Compatibility mode) {
         "repair restores the same ABI alias and symbol-free object in both engine paths");
 }
 
+// #3777 and #3863. N3096 §§6.7.6.3 and 7.16/4. Preserve the profile
+// linkage distinction from 01a9d35e6 and f75253c39.
+void direct_va_list_record_signature(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto unit_path = "/c23-va-signature/consume.c";
+  constexpr auto include_path = "/c23-va-signature/ledger.h";
+  const std::string aliases = "typedef __builtin_va_list LedgerCursor;\n"
+                              "typedef LedgerCursor ReportCursor;\n"
+                              "typedef ReportCursor DispatchCursor;\n";
+  const std::string root = "#include \"ledger.h\"\n"
+                           "extern int route_log(unsigned, LedgerCursor, int);\n"
+                           "extern int route_log(unsigned channel, DispatchCursor state, int tag);\n";
+  const auto provide = [&](pl::Session& session, const std::string& contents) {
+    session.db().set<pp::FileContent>(pp::path_id(include_path), contents);
+  };
+  const auto open = [&](pl::Session& session, const std::string& contents) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(consumer, unit_path, root, "consume.o", {}, std::move(config));
+    provide(session, contents);
+  };
+  struct Signature {
+    ast::LangLinkage type_linkage;
+    ast::Fp128 canonical_type;
+    ast::Fp128 c_linkage_type;
+    bool operator==(const Signature&) const = default;
+  };
+  const auto signature = [&](pl::Session& session) -> std::optional<Signature> {
+    const auto& unit = session.get<pl::TuUnit>(consumer);
+    const auto entry = std::ranges::find(unit.entities, std::string_view("route_log"), &pl::Entity::name);
+    if (unit.front_failed || !unit.functions.empty() || entry == unit.entities.end()) return std::nullopt;
+    auto& in = session.interners();
+    const auto type = in.canonical(entry->type);
+    if (!entry->is_function || entry->lang != ast::LangLinkage::c || entry->linkage != ast::Linkage::external ||
+        !in.types.is<ast::TFunction>(type))
+      return std::nullopt;
+    const auto& function = in.types.get<ast::TFunction>(type);
+    const auto parameters = in.seqs.elements(function.params);
+    if (function.variadic || parameters.size() != 3 ||
+        in.canonical(function.ret) != ast::builtin(in, ast::Builtin::int_) ||
+        in.canonical(parameters[0]) != ast::builtin(in, ast::Builtin::unsigned_int) ||
+        in.canonical(parameters[2]) != ast::builtin(in, ast::Builtin::int_))
+      return std::nullopt;
+    const auto valist = in.canonical(parameters[1]);
+    if (&target == &ast::x86_64_linux) {
+      if (!in.types.is<ast::TPointer>(valist) || !in.types.is<ast::TClass>(in.types.get<ast::TPointer>(valist).pointee))
+        return std::nullopt;
+    } else if (!in.types.is<ast::TClass>(valist)) {
+      return std::nullopt;
+    }
+    auto c_linkage = function;
+    c_linkage.linkage = ast::LangLinkage::c;
+    return Signature{function.linkage, in.types.fp(type), in.types.fp(in.intern_type(c_linkage))};
+  };
+
+  if (&target == &ast::aarch64_darwin) {
+    pl::Session darwin;
+    open(darwin, aliases);
+    const auto& rejected = darwin.get<pl::TuFront>(consumer);
+    check(rejected.has_errors() && rejected.messages.size() == 1 &&
+          rejected.messages.front().where.ends_with("consume.c:2:32") && !darwin.get<pl::Tu>({consumer}).object,
+          "a Darwin builtin alias in a prototype stays deferred at its first written use");
+    return;
+  }
+
+  pl::Session resident;
+  open(resident, aliases);
+  const auto first = signature(resident);
+  check(first && first->type_linkage == ast::LangLinkage::c && symbol_free(resident, consumer),
+        "publish a canonical C va_list parameter of the target's kind in a C function type");
+  const auto object = resident.get<pl::Tu>({consumer}).object;
+  pl::Session cxx;
+  pp::Config cxx_config;
+  cxx_config.standard = ycxx::lex::SourceStandard::cxx26;
+  cxx_config.target = &target;
+  cxx_config.compatibility = mode;
+  cxx.set_source(consumer, "/c23-va-signature/consume.cpp", aliases +
+                 "extern \"C\" int route_log(unsigned, DispatchCursor, int);\n",
+                 "consume.o", {}, std::move(cxx_config));
+  const auto cxx_signature = signature(cxx);
+  const bool spec = mode == ast::Compatibility::spec;
+  const auto cxx_type_linkage = spec ? ast::LangLinkage::c : ast::LangLinkage::cxx;
+  check(first && cxx_signature && cxx_signature->type_linkage == cxx_type_linkage &&
+        first->c_linkage_type == cxx_signature->c_linkage_type &&
+        (first->canonical_type == cxx_signature->canonical_type) == spec && symbol_free(cxx, consumer),
+        "match C and C++ signature components and apply the profile's C++ function-type linkage rule");
+
+  std::string moved = "\n" + aliases;
+  provide(resident, moved);
+  pl::Session fresh;
+  open(fresh, moved);
+  check(first && signature(resident) == first && signature(fresh) == first &&
+        resident.get<pl::Tu>({consumer}).object == object && fresh.get<pl::Tu>({consumer}).object == object,
+        "moving the alias preserves its signature and native object in resident and fresh sessions");
+  constexpr std::string_view spelling = "typedef ReportCursor DispatchCursor;";
+  moved.replace(moved.find(spelling), spelling.size(), "typedef int DispatchCursor;");
+  provide(resident, moved);
+  const auto& failure = resident.get<pl::TuFront>(consumer);
+  check(failure.has_errors() && failure.messages.size() == 1 &&
+        failure.messages.front().where.ends_with("consume.c:3:12") &&
+        failure.messages.front().notes.size() == 1 && failure.messages.front().notes.front().source &&
+        failure.messages.front().notes.front().source->first.line == 2 &&
+        failure.messages.front().notes.front().source->first.column == 12 &&
+        !resident.get<pl::Tu>({consumer}).object,
+        "rebinding the alias diagnoses the incompatible declaration with its first source site");
+  provide(resident, aliases);
+  check(first && signature(resident) == first && resident.get<pl::Tu>({consumer}).object == object,
+        "restoring the va_list alias restores the original declaration and object");
+}
+
 // #3815, N3096 §§6.7.6.3 and 6.7.8. Adapt 151ce1e25 and fab1573b0.
 void edit_direct_function_typedef_header() {
   using Probe = c23_typedef_chain_test::FunctionAliasType;
@@ -625,6 +736,7 @@ int main() {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       edit_callback_header(*target, mode);
       edit_va_list_alias(*target, mode);
+      direct_va_list_record_signature(*target, mode);
     }
   return ycxx::unit::result("pipeline.c23_typedef_chain");
 }

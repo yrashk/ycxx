@@ -31,10 +31,11 @@ public:
                   std::optional<LookupPrototypeTypedef> lookup_typedef,
                   std::optional<ResolveParameterRows> resolve_rows,
                   std::optional<LookupPrototypeStruct> lookup_struct, PrototypeContext context,
-                  std::optional<NominalTypedefSite> nominal_typedef_site)
+                  std::optional<NominalTypedefSite> nominal_typedef_site,
+                  std::optional<ast::QualType> builtin_va_list)
       : in_(in), tokens_(tokens), first_token_(first_token), lookup_typedef_(lookup_typedef),
         resolve_rows_(resolve_rows), lookup_struct_(lookup_struct), context_(context),
-        nominal_typedef_site_(nominal_typedef_site) {}
+        nominal_typedef_site_(nominal_typedef_site), builtin_va_list_(builtin_va_list) {}
 
   std::expected<DirectPrototype, DirectPrototypeError> parse(ast::QualType ret, ast::Compatibility mode) {
     if (!take(Tk::l_paren)) return failure(PrototypeProblem::expected_open_paren, token());
@@ -76,8 +77,12 @@ public:
     }
     if (!take(Tk::r_paren)) return failure(PrototypeProblem::expected_close_paren, token());
 
-    if (kind() == Tk::l_brace) {
+    const bool definition = kind() == Tk::l_brace;
+    if (definition || variadic) {
       for (const auto& parameter : parameters) {
+        if (parameter.written_va_list)
+          return failure(PrototypeProblem::unsupported_va_list_parameter, parameter.begin);
+        if (!definition) continue;
         if (!parameter.array) continue;
         const auto at = parameter.array->bound_token;
         const auto bound = tokens_[at - first_token_].kind;
@@ -169,7 +174,7 @@ private:
     };
     PrototypeParser nested(in_, tokens_.subspan(group.prototype_open), prototype_open,
                            LookupPrototypeTypedef{visible_typedef}, std::nullopt, std::nullopt,
-                           PrototypeContext::callback, nominal_typedef_site_);
+                           PrototypeContext::callback, nominal_typedef_site_, builtin_va_list_);
     auto prototype = nested.parse(ret, mode);
     if (!prototype)
       return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, prototype.error());
@@ -233,6 +238,22 @@ private:
     }
 
     auto type = **base;
+    // Check the original alias before an array qualifier can migrate to its element.
+    if (alias_site && builtin_va_list_ && in_.canonical(*specifiers.written_alias()) == *builtin_va_list_) {
+      if (context_ != PrototypeContext::direct_declaration || begin != *alias_site)
+        return failure(PrototypeProblem::unsupported_va_list_parameter, begin);
+      if (specifiers.qualifiers() != ast::Cv::none)
+        return failure(PrototypeProblem::unsupported_va_list_parameter, *alias_site + 1);
+      std::optional<u32> name;
+      if (take(Tk::identifier)) name = token() - 1;
+      if (kind() != Tk::comma && kind() != Tk::r_paren)
+        return failure(PrototypeProblem::unsupported_va_list_parameter, token());
+      // N3096 §6.7.6.3/6. The AMD64 array becomes an element pointer.
+      // The AAPCS64 record remains a value, independent of ABI transport.
+      Result result(std::in_place, ast::adjust_parameter(in_, type), begin, token(), name);
+      result->written_va_list = type;
+      return result;
+    }
     // N3096 §§6.7.6.1/1–2, 6.7.8/3, 6.9.1. Preserve the ordinary
     // typedef spelling. Structs require a pointer and enums a direct
     // by-value declarator in a nondefining prototype.
@@ -373,6 +394,7 @@ private:
   std::optional<LookupPrototypeStruct> lookup_struct_;
   PrototypeContext context_;
   std::optional<NominalTypedefSite> nominal_typedef_site_;
+  std::optional<ast::QualType> builtin_va_list_;
   std::unordered_map<u32, ParameterBinding> names_;
   u32 pos_ = 0;
 };
@@ -401,9 +423,11 @@ std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     ast::Interners& in, ast::QualType return_type, ast::Compatibility compatibility,
     std::span<const Tok> tokens, u32 first_token, std::optional<LookupPrototypeTypedef> lookup_typedef,
     std::optional<ResolveParameterRows> resolve_rows, std::optional<LookupPrototypeStruct> lookup_struct,
-    bool allow_grouped_callback, std::optional<NominalTypedefSite> nominal_typedef_site) {
+    bool allow_grouped_callback, std::optional<NominalTypedefSite> nominal_typedef_site,
+    std::optional<ast::QualType> builtin_va_list) {
   const auto context = allow_grouped_callback ? PrototypeContext::direct_declaration : PrototypeContext::ordinary;
-  return PrototypeParser(in, tokens, first_token, lookup_typedef, resolve_rows, lookup_struct, context, nominal_typedef_site)
+  return PrototypeParser(in, tokens, first_token, lookup_typedef, resolve_rows, lookup_struct, context,
+                         nominal_typedef_site, builtin_va_list)
       .parse(return_type, compatibility);
 }
 

@@ -23,6 +23,7 @@ public:
   // invalid specifier is consumed, with its region token index retained for diagnostics.
   bool add(lex::Tk kind, ast::u32 token, std::optional<LookupTypedef> lookup = std::nullopt);
   ast::Cv qualifiers() const { return qualifiers_; }
+  std::optional<ast::QualType> written_alias() const { return alias_; }
 
   // No type is present if only qualifiers or other declaration specifiers were seen.
   // The enclosing declaration decides whether inference permits this.

@@ -4647,6 +4647,11 @@ tests = [
   "unnamed-params/scope.run.c",
   "unnamed-params/slots.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
+  "va-list-formals/conflicting-formal.reject.c",
+  "va-list-formals/duplicate.reject.c",
+  "va-list-formals/route-aliases.accept.c",
+  "va-list-formals/shadowed-typedef.reject.c",
+  "va-list-formals/trailing.accept.c",
   "void-record-forwarding/relay.run.c",
 ]
 
