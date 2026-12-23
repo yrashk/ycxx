@@ -5446,3 +5446,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   callback against independently declared types in specification mode,
   where C and C++ function types are distinct.
   [#4490](https://github.com/yrashk/ycxx/issues/4490)
+
+- **Keep GNU allocation attribute spellings on their prototype.** The
+  zero-argument `malloc` form appears between `nothrow` and `nonnull` in real
+  libc headers. Publish its written attribute and trace the macro spelling and
+  expansion sites. Deallocator arguments and nonpointer results have separate
+  peer behavior, and optimizer assumptions require a separate implementation.
+  See the [GCC Common Function Attributes manual](https://gcc.gnu.org/onlinedocs/gcc/Common-Function-Attributes.html#index-malloc-function-attribute).
+  (#3757)
