@@ -4465,6 +4465,76 @@ void gnu_prototype_header_edits(const ast::Target& target, ast::Compatibility mo
 
 // N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
 // Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
+void declaration_only_stream_pointers(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto main_path = "/c23-extern-pointers/streams.c";
+  constexpr auto header_path = "/c23-extern-pointers/provider.h";
+  const std::string provider = "typedef struct StreamState FILE;\nextern FILE *stdin;\n"
+                               "extern FILE *stdout;\nextern FILE *stderr;\n#define stdin stdin\n";
+  const std::string include = "#include \"provider.h\"\n";
+  const std::string source_text = include + "extern struct StreamState *stdin;\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto set_inputs = [&](pl::Session& session, const std::string& header, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header_path), header);
+    session.set_source(tu, main_path, text, "streams.o", {}, config);
+  };
+  const auto input_entity = [](const pl::SemaResult& sema) {
+    return std::ranges::find_if(sema.unit.entities, [](const auto& entity) { return entity.name == "stdin"; });
+  };
+  pl::Session warm;
+  set_inputs(warm, provider, source_text);
+  const auto& opaque = warm.get<pl::TuSema>(tu);
+  const auto input = input_entity(opaque);
+  if (opaque.has_errors() || input == opaque.unit.entities.end()) {
+    check(false, "the C provider declares an opaque stream pointer");
+    return;
+  }
+  const auto entity = input->id;
+  const auto type = input->type;
+  const auto first_object = warm.get<pl::Tu>({tu}).object;
+  const auto streams = std::ranges::count_if(opaque.unit.entities, [](const auto& value) {
+    return value.name == "stdin" || value.name == "stdout" || value.name == "stderr";
+  });
+  check(streams == 3 && warm.interners().types.is<ast::TPointer>(type) &&
+        input->lang == ast::LangLinkage::c && input->linkage == ast::Linkage::external &&
+        opaque.unit.variables.empty() && first_object && first_object->symbols.empty() &&
+        std::ranges::all_of(first_object->sections, [](const auto& section) { return section.relocs.empty(); }),
+        "three C extern pointer declarations publish types without objects, references or relocations");
+
+  const auto completed = provider + "struct StreamState { int position; };\n";
+  set_inputs(warm, completed, source_text);
+  const auto& warm_sema = warm.get<pl::TuSema>(tu);
+  const auto completed_input = input_entity(warm_sema);
+  pl::Session cold;
+  set_inputs(cold, completed, source_text);
+  check(!warm_sema.has_errors() && completed_input != warm_sema.unit.entities.end() &&
+        completed_input->id == entity && completed_input->type == type && warm_sema.unit.variables.empty() &&
+        first_object && warm.get<pl::Tu>({tu}).object == first_object && cold.get<pl::Tu>({tu}).object == first_object,
+        "completing the pointee retains the C entity and matches the cold empty object");
+
+  set_inputs(warm, "\n" + completed, include + "extern const FILE *stdin;\n");
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  if (bad.has_errors() && bad.messages.size() == 1) {
+    const auto& message = bad.messages.front();
+    check(message.source && message.source->first.line == 2 && message.source->first.column == 20 &&
+          message.notes.size() == 1 && message.notes.front().source &&
+          message.notes.front().source->first.line == 3 && message.notes.front().source->first.column == 14 &&
+          !warm.get<pl::Tu>({tu}).object,
+          "a new qualifier conflict and its moved header declaration retain their physical sites");
+  } else {
+    check(false, "a pointee qualifier conflict yields one diagnostic");
+  }
+
+  set_inputs(warm, provider, source_text);
+  const auto& restored = warm.get<pl::TuSema>(tu);
+  const auto restored_input = input_entity(restored);
+  check(!restored.has_errors() && restored_input != restored.unit.entities.end() &&
+        restored_input->id == entity && restored_input->type == type && first_object &&
+        warm.get<pl::Tu>({tu}).object == first_object, "restoring the opaque declarations recovers their native object");
+}
+
 void declaration_only_pointer_arrays(const ast::Target& target, ast::Compatibility mode) {
   using enum ast::Cv;
   const std::string two = "#define POINTER_CV const volatile\n"
@@ -8038,6 +8108,7 @@ int main() {
       edit_record_parameter_header(*target, mode);
       alias_result_edits(*target, mode);
       gnu_prototype_header_edits(*target, mode);
+      declaration_only_stream_pointers(*target, mode);
       declaration_only_pointer_arrays(*target, mode);
       omitted_tentative_array(*target, mode);
       fixed_tentative_arrays(*target, mode);

@@ -3373,6 +3373,87 @@ void grouped_prototype_names(const ast::Target& target, ast::Compatibility mode)
 // #3657 and #3805. GNU Common Function Attributes, pure and const.
 // Adapt 5fcbe0cd6 and 7b4e6d9c1. The trailing GNU syntax is separate
 // from the N3096 §6.7.12 standard attribute syntax.
+void file_scope_extern_pointer_objects() {
+  using Problem = c23::TranslationUnitProblem;
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  constexpr auto file = "/c23-unit/extern-pointer.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "typedef struct Endpoint Handle; typedef Handle Stream;\n"
+      "extern Stream *input; extern struct Endpoint *input;\n"
+      "struct Endpoint { int position; }; extern Stream *input;\n"
+      "extern const Stream *output; extern const struct Endpoint *output;\n"
+      "typedef int Index; extern Index *aux; extern int *aux;\n"
+      "extern volatile void *sink;\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, file);
+    const auto accepted = analyze(input.region);
+    check(input.diags.empty() && accepted && accepted->objects.size() == 4 && accepted->functions.empty(),
+          "coalesce compatible pointer declarations using opaque and completed tags and typedefs");
+    if (accepted && accepted->objects.size() == 4) {
+      const auto& objects = accepted->objects;
+      check(std::ranges::all_of(objects, [](const auto& object) {
+        return !object.first_tentative && !object.initializer;
+      }), "the extern pointer objects have no tentative or initialized definitions");
+      const auto pointer = in.canonical(objects[0].type);
+      if (in.types.is<ast::TPointer>(pointer)) {
+        const auto pointee = in.types.get<ast::TPointer>(pointer).pointee;
+        check(in.types.is<ast::TClass>(pointee) && !accepted->records.empty() &&
+              pointee == in.canonical(accepted->records.front().type) &&
+              in.canonical(objects[1].type) == ast::pointer_to(in, ast::with_cv(pointee, ast::Cv::const_)),
+              "canonical pointers retain the reconciled record identity and distinct pointee const");
+      } else {
+        check(false, "the opaque record object retains a pointer type");
+      }
+      check(in.canonical(objects[2].type) == ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_)) &&
+            in.canonical(objects[3].type) ==
+                ast::pointer_to(in, ast::with_cv(ast::builtin(in, ast::Builtin::void_), ast::Cv::volatile_)),
+            "builtin typedef and qualified void pointees retain their canonical pointer types");
+      check(input.region.site(objects[0].first_token).offset == source.find("input"),
+            "the compatible repeats keep the initial extern name site");
+    }
+    for (const auto [text, expected] : std::array{
+             std::pair{std::string_view{"typedef struct End Handle; struct Other; extern Handle *slot; "
+                                        "extern struct Other *slot;"}, Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef struct End Handle; extern const Handle *slot; extern Handle *slot;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef struct End Handle; int slot(void); extern Handle *slot;"},
+                       Problem::object_name_conflict},
+             std::pair{std::string_view{"typedef struct End Handle; typedef int slot; extern Handle *slot;"},
+                       Problem::object_name_conflict},
+         }) {
+      const auto conflicting = pp::preprocess(session, text, file);
+      const auto rejected = analyze(conflicting.region);
+      const auto* reason = rejected ? nullptr : std::get_if<Problem>(&rejected.error().failure);
+      check(reason && *reason == expected && rejected.error().previous &&
+            conflicting.region.site(rejected.error().at.offset).offset == text.rfind("slot") &&
+            conflicting.region.site(rejected.error().previous->offset).offset == text.find("slot"), text);
+    }
+    for (const std::string_view deferred : {
+             "extern struct End *slot;", "typedef struct End Handle; extern Handle * const slot;",
+             "typedef struct End Handle; extern Handle **slot;", "typedef struct End Handle; Handle *slot;",
+             "typedef struct End Handle; extern Handle *slot = nullptr;",
+             "typedef struct End Handle; extern Handle *slot[2];",
+             "typedef struct End Handle; typedef Handle *HandlePtr; extern HandlePtr slot;",
+             "typedef struct End Handle; extern Handle *slot; int value(void) { return slot != nullptr; }",
+         }) {
+      const auto outside = pp::preprocess(session, deferred, file);
+      check(!analyze(outside.region), deferred);
+    }
+  }
+}
+
 void gnu_asm_labels() {
   constexpr auto path = "/c23-unit/gnu-asm-label.c";
   constexpr ast::ItemId item{1};
@@ -11743,6 +11824,7 @@ int main() {
   integer_typedef_casts();
   block_scalar_typedefs();
   grouped_object_declarators();
+  file_scope_extern_pointer_objects();
   gnu_asm_labels();
   gnu_pure_prototypes();
   gnu_const_prototypes();

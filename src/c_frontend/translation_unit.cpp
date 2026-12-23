@@ -2093,7 +2093,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto site = file_name(object_type, declarator == first ? expected_function_name : expected_object_declarator);
       if (!site) return std::unexpected(site.error());
       const bool is_function = kind(pos + 1) == l_paren;
-      if (record_alias && !is_function) return failure(*site, unsupported_record_use);
+      // N3096 §§6.7.6.1, 6.9.2. A declaration alone needs neither a
+      // pointee layout nor a supported load. Keep the ordinary object
+      // group and its checks for type, linkage and name conflicts.
+      const bool extern_pointer = declarator == first && storage == ast::Storage::extern_ && kind(pos + 1) == semi &&
+          kind(declarator) == star && *site == declarator + 1 &&
+          (record_alias || ast::builtin_of(in, base_type).has_value());
+      if (record_alias && !is_function && !extern_pointer) return failure(*site, unsupported_record_use);
       if (always_inline && !is_function)
         return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
@@ -2204,7 +2210,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(name_token, incompatible_object_type, ast::Loc{source_item, previous});
       }
       const auto canonical = in.canonical(object_type);
-      if (!array && !admitted_scalar_object(in, canonical)) return failure(pos, unsupported_declarator);
+      if (!array && !extern_pointer && !admitted_scalar_object(in, canonical))
+        return failure(pos, unsupported_declarator);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
       if (prior && prior->linkage != linkage)
         return failure(name_token, unsupported_mixed_object_linkage, ast::Loc{source_item, prior->first_token});
