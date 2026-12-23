@@ -101,6 +101,19 @@ void gnu_const_prototype_trace() {
     const auto cpp_object = warm.get<pl::Tu>({cpp}).object;
     const auto detail = trace(warm);
     const auto type = signature(warm, c, "packet_value");
+    const auto cpp_type = signature(warm, cpp, "packet_value");
+    auto& in = warm.interners();
+    if (type && cpp_type && in.types.is<ast::TFunction>(*type) && in.types.is<ast::TFunction>(*cpp_type)) {
+      const bool spec = mode == ast::Compatibility::spec;
+      auto normalized = in.types.get<ast::TFunction>(*cpp_type);
+      check(normalized.linkage == (spec ? ast::LangLinkage::c : ast::LangLinkage::cxx) &&
+            in.types.get<ast::TFunction>(*type).linkage == ast::LangLinkage::c && (*type == *cpp_type) == spec,
+            "extern C function types respect the C++ compatibility profile");
+      normalized.linkage = ast::LangLinkage::c;
+      check(in.intern_type(normalized) == *type, "C and C++ packet_value types agree after linkage normalization");
+    } else {
+      check(false, "both packet_value declarations have function types");
+    }
     const auto object = warm.get<pl::Tu>({c}).object;
     check(type && object &&
           std::ranges::count_if(object->symbols, [](const auto& symbol) {
@@ -116,10 +129,11 @@ void gnu_const_prototype_trace() {
     const auto pure_detail = trace(warm);
     check(type && object && pure_detail.contains("__pure__ at /c23-gnu-const/api.h:2:59 "
           "(spelled at /c23-gnu-const/api.h:1:33)") && !pure_detail.contains("const at ") &&
-          signature(warm, c, "packet_value") == type && warm.get<pl::Tu>({c}).object == object &&
-          cpp_object && warm.get<pl::Tu>({cpp}).object == cpp_object &&
-          signature(warm, cpp, "packet_value") == type && !trace_value(warm, cpp).contains("C prototype"),
-          "switching the GNU contract preserves the native call and the independent C++ declaration");
+          signature(warm, c, "packet_value") == type && warm.get<pl::Tu>({c}).object == object,
+          "switching the GNU contract preserves the native C call");
+    check(cpp_type && cpp_object && warm.get<pl::Tu>({cpp}).object == cpp_object &&
+          signature(warm, cpp, "packet_value") == cpp_type && !trace_value(warm, cpp).contains("C prototype"),
+          "switching the GNU contract preserves the independent C++ declaration");
     warm.db().set<pp::FileContent>(pp::path_id(header), pure +
         "extern int packet_value(int) __attribute__((const));\n");
     const auto& bad = warm.get<pl::TuFront>(c);
