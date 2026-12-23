@@ -98,9 +98,15 @@ struct EnumPrototypeTypeSite {
   ast::QualType adjusted, visible;
 };
 
+// GNU prototype attribute names and written arguments in the TU's preprocessed region.
 struct PrototypeAttributeSite {
+  struct Format {
+    std::uint32_t selector, string_index_token, first_to_check_token;
+    std::uint32_t string_index, first_to_check;
+  };
   ast::NameId function;
   std::uint32_t token;
+  std::optional<Format> format{};
 };
 
 // The parser resolves both sites in the TU's preprocessed token stream.
@@ -4285,6 +4291,18 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   for (const auto& attribute : sema.prototype_attributes) {
     if (full) break;
     const auto name = universe().in->names.spelling(attribute.function);
+    if (const auto& format = attribute.format) {
+      const auto spelled = [&](std::uint32_t token) {
+        return diagnostics::display_diagnostic_text(region.spelling(region.tokens[token]));
+      };
+      full = !append(std::format("C prototype {} GNU format {} ({}, {}) at {}\n"
+                                 "  selector at {}\n  format argument {} at {}\n  first argument to check {} at {}\n",
+          diagnostics::display_diagnostic_text(name), spelled(format->selector), format->string_index,
+          format->first_to_check, token_site(attribute.token), token_site(format->selector),
+          spelled(format->string_index_token), token_site(format->string_index_token),
+          spelled(format->first_to_check_token), token_site(format->first_to_check_token)));
+      continue;
+    }
     const auto spelling = region.spelling(region.tokens[attribute.token]);
     full = !append(std::format("C prototype {} GNU attribute {} at {}\n",
                               diagnostics::display_diagnostic_text(name), diagnostics::display_diagnostic_text(spelling),

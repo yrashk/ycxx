@@ -1076,6 +1076,57 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     functions.note_use(name, {source_item, token});
     if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
   };
+  // Both nonnull and format use ordinary integer literal ordinals.
+  const auto ordinal_type = [&](u32 token) -> std::optional<ast::Builtin> {
+    if (kind(token) != int_lit) return std::nullopt;
+    const auto& literal = region.literal(tokens[token]);
+    if (literal.bad || literal.ud_suffix != lex::no_name) return std::nullopt;
+    return sema::select_integer_literal_type(target, literal);
+  };
+  const auto read_gnu_format = [&](u32 attribute, u32& next, const DirectPrototype& prototype)
+      -> std::expected<GnuFormat, TranslationUnitError> {
+    if (kind(next) != l_paren) return failure(next, invalid_gnu_format_arguments);
+    const auto selector_token = ++next;
+    if (kind(selector_token) != identifier) return failure(selector_token, invalid_gnu_format_arguments);
+    const auto selector = region.spelling(tokens[selector_token]);
+    GnuFormatFamily family;
+    if (selector == "printf" || selector == "__printf__") family = GnuFormatFamily::printf;
+    else if (selector == "scanf" || selector == "__scanf__") family = GnuFormatFamily::scanf;
+    else return failure(selector_token, unsupported_gnu_format_selector);
+    if (kind(++next) != comma) return failure(next, invalid_gnu_format_arguments);
+    const auto read_ordinal = [&](u32 token) -> std::optional<ast::u64> {
+      if (!ordinal_type(token))
+        return std::nullopt;
+      return region.literal(tokens[token]).value;
+    };
+    const auto string_index_token = ++next;
+    const auto string_index = read_ordinal(string_index_token);
+    if (!string_index) return failure(string_index_token, invalid_gnu_format_arguments);
+    if (kind(++next) != comma) return failure(next, invalid_gnu_format_arguments);
+    const auto first_to_check_token = ++next;
+    const auto first_to_check = read_ordinal(first_to_check_token);
+    if (!first_to_check) return failure(first_to_check_token, invalid_gnu_format_arguments);
+    if (kind(++next) != r_paren) return failure(next, invalid_gnu_format_arguments);
+    ++next;
+
+    // GNU ordinals name the adjusted fixed parameters and the variadic boundary.
+    // The supported zero form describes a va_list declaration without changing its ABI.
+    const auto& parameters = prototype.parameters;
+    if (*string_index == 0 || *string_index > parameters.size())
+      return failure(string_index_token, GnuFormatError{family, GnuFormatError::Reason::string_index});
+    const auto format_type = parameters[*string_index - 1].object_type;
+    if (!ast::is_pointer(in, format_type) || ast::builtin_of(in, ast::pointee_of(in, format_type)) != ast::Builtin::char_)
+      return failure(string_index_token, GnuFormatError{family, GnuFormatError::Reason::string_type});
+    const auto variadic = in.types.get<ast::TFunction>(prototype.function_type).variadic;
+    if (*first_to_check != 0) {
+      if (!variadic || *first_to_check != parameters.size() + 1)
+        return failure(first_to_check_token, GnuFormatError{family, GnuFormatError::Reason::variadic_index});
+    } else if (variadic || !parameters.back().written_va_list) {
+      return failure(first_to_check_token, GnuFormatError{family, GnuFormatError::Reason::unsupported_va_list});
+    }
+    return GnuFormat{family, attribute, selector_token, string_index_token, first_to_check_token,
+                     u32(*string_index), u32(*first_to_check)};
+  };
   u32 pos = 0;
 
   // Prototype bounds are analyzed before the signature is validated.
@@ -1291,6 +1342,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 
     auto prototype = parse_prototype(return_type, name, true);
     if (!prototype) return std::unexpected(prototype.error());
+    std::vector<GnuFormat> formats;
     const u32 attribute_begin = pos;
     std::vector<u32> nothrow_tokens, noreturn_tokens;
     std::vector<u32> nonnull_tokens;
@@ -1318,6 +1370,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const u32 attribute = pos++;
         const auto spelling = region.spelling(tokens[attribute]);
         if (kind(pos) == coloncolon) return failure(pos, invalid_gnu_function_attribute);
+        const bool gnu_format = spelling == "format" || spelling == "__format__";
         std::vector<ast::Child> arguments;
         if (spelling == "nothrow" || spelling == "__nothrow__") {
           nothrow_tokens.push_back(attribute);
@@ -1338,13 +1391,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             if (kind(pos) == comma || kind(pos) == semi || kind(pos) == eof ||
                 (kind(pos) == r_paren && !arguments.empty()))
               return failure(pos, invalid_gnu_function_attribute);
-            if (kind(pos) != int_lit) return failure(pos, unsupported_gnu_nonnull_arguments);
+            const auto type = ordinal_type(pos);
+            if (!type) return failure(pos, unsupported_gnu_nonnull_arguments);
             const u32 argument = pos++;
-            const auto& literal = region.literal(tokens[argument]);
-            const auto type = sema::select_integer_literal_type(target, literal);
-            if (literal.bad || literal.ud_suffix != lex::no_name || !type)
-              return failure(argument, unsupported_gnu_nonnull_arguments);
-            const auto ordinal = literal.value;
+            const auto ordinal = region.literal(tokens[argument]).value;
             if (ordinal == 0 || ordinal > prototype->parameters.size())
               return failure(argument, gnu_nonnull_parameter_index);
             if (!ast::is_pointer(in, prototype->parameters[ordinal - 1].object_type))
@@ -1381,6 +1431,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
           if (!gnu_purity) gnu_purity = GnuPurityAttribute{purity, {source_item, attribute}};
           (gnu_const ? const_tokens : pure_tokens).push_back(attribute);
+        } else if (gnu_format) {
+          const auto format = read_gnu_format(attribute, pos, *prototype);
+          if (!format) return std::unexpected(format.error());
+          formats.push_back(*format);
         } else if (spelling == "warn_unused_result" || spelling == "__warn_unused_result__") {
           // Preserve the GNU declaration attribute separately from C23
           // nodiscard (N3096 §6.7.12.2). Call diagnostics belong to #3421.
@@ -1394,7 +1448,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         if (builder.draft_count() >= ast::max_node_index - 1)
           return failure(attribute, unsupported_gnu_function_attribute);
-        retain_attribute(attribute, pos - attribute, arguments);
+        // Format metadata retains all three operand sites on the written prototype.
+        if (!gnu_format) retain_attribute(attribute, pos - attribute, arguments);
         if (kind(pos) == comma) ++pos;
         else if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
       }
@@ -1421,7 +1476,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (pos != attribute_begin) {
       const auto prior = functions.lookup(name);
-      if (definition || (!attribute_nodes.empty() && prior && prior->definition))
+      if (definition || ((!attribute_nodes.empty() || !formats.empty()) && prior && prior->definition))
         return failure(attribute_begin, unsupported_gnu_function_attribute_position);
     }
     if ((definition && !first) || kind(pos) == l_square) return failure(pos, unsupported_declarator);
@@ -1537,7 +1592,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                 always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag,
                                 return_record_typedef, std::move(prototype->parameters),
                                 std::move(const_tokens), std::move(pure_tokens), std::move(warn_unused_result_tokens),
-                                std::move(noreturn_tokens)});
+                                std::move(noreturn_tokens), std::move(formats)});
     return {};
   };
 
@@ -2210,6 +2265,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 }
 
 std::string describe(const TranslationUnitFailure& failure) {
+  if (const auto* format = std::get_if<GnuFormatError>(&failure)) {
+    const auto name = format->family == GnuFormatFamily::printf ? "printf" : "scanf";
+    using enum GnuFormatError::Reason;
+    switch (format->reason) {
+      case string_index: return std::format("GNU {} format string index is outside the fixed parameter list", name);
+      case string_type: return std::format("GNU {} format string index must select a pointer to char", name);
+      case variadic_index:
+        return std::format("a positive C GNU {} format check index must select the first variadic argument", name);
+      case unsupported_va_list:
+        return std::format("C GNU {} format index zero requires a nonvariadic prototype with a supported trailing va_list parameter",
+                           name);
+    }
+  }
   constexpr auto excess_elements = "excess elements in C array initializer";
   if (const auto* enumeration = std::get_if<EnumeratorEvaluationError>(&failure))
     return "C enumerator value is not an integer constant expression: " + enumeration->detail;
@@ -2321,6 +2389,8 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "GNU nonnull currently requires explicit integer literal parameter indices";
       case gnu_nonnull_parameter_index: return "GNU nonnull parameter index is outside the explicit parameter list";
       case gnu_nonnull_parameter_type: return "GNU nonnull parameter index must select a pointer parameter";
+      case invalid_gnu_format_arguments: return "GNU format requires a selector and two integer literal indices";
+      case unsupported_gnu_format_selector: return "unsupported GNU format selector on a C prototype; use printf or scanf";
       case unsupported_gnu_function_attribute_position:
         return "GNU function attributes are supported on C prototypes before a definition";
       case unsupported_gnu_always_inline_position:

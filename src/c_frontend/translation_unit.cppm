@@ -35,6 +35,8 @@ enum class TranslationUnitProblem {
   unsupported_gnu_nonnull_arguments,
   gnu_nonnull_parameter_index,
   gnu_nonnull_parameter_type,
+  invalid_gnu_format_arguments,
+  unsupported_gnu_format_selector,
   unsupported_gnu_function_attribute_position,
   unsupported_gnu_always_inline_position,
   gnu_always_inline_arguments,
@@ -149,10 +151,18 @@ struct StaticAssertionError {
   std::string detail;
 };
 
+enum class GnuFormatFamily { printf, scanf };
+
+struct GnuFormatError {
+  enum class Reason { string_index, string_type, variadic_index, unsupported_va_list };
+  GnuFormatFamily family;
+  Reason reason;
+};
+
 using TranslationUnitFailure = std::variant<TranslationUnitProblem, BuiltinSpecifierError, PrototypeError,
                                             FunctionDeclarationError, IntReturnBodyError, StaticAssertionError,
                                             ObjectInitializerError, MemberArrayBoundEvaluationError,
-                                            EnumeratorEvaluationError>;
+                                            EnumeratorEvaluationError, GnuFormatError>;
 
 struct TranslationUnitError {
   ast::Loc at;
@@ -166,6 +176,13 @@ struct FunctionDefinition {
   // Body slot and region token of each static object's identifier,
   // including declarations in nested blocks.
   std::vector<std::pair<ast::u32, ast::u32>> static_locals;
+};
+
+// Validated GNU format declaration data, separate from C function types.
+struct GnuFormat {
+  GnuFormatFamily family;
+  ast::u32 attribute_token, selector_token, string_index_token, first_to_check_token;
+  ast::u32 string_index, first_to_check;
 };
 
 struct FileScopeFunction {
@@ -194,6 +211,7 @@ struct FileScopeFunction {
   std::vector<ast::u32> gnu_pure_tokens{};
   std::vector<ast::u32> gnu_warn_unused_result_tokens{};
   std::vector<ast::u32> gnu_noreturn_tokens{};
+  std::vector<GnuFormat> gnu_formats{};
   bool enum_prototype_group = false;
   std::span<const ast::u32> inline_tokens() const {
     if (!inline_sites) return {};
