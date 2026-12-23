@@ -5439,6 +5439,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   preserves the external name and emits no symbol or relocation, and that
   an incompatible redeclaration still points to the prior header.
   [#3799](https://github.com/yrashk/ycxx/issues/3799)
+- In an `extern "C"` block, apply the C++ member function exception
+  to the outer function type after building its declarator. Erasing the
+  enclosing linkage before parsing also changes callback fields and
+  nested parameters. Test both a field and a static method taking that
+  callback against independently declared types in specification mode,
+  where C and C++ function types are distinct.
+  [#4490](https://github.com/yrashk/ycxx/issues/4490)
 
 - **Keep GNU allocation attribute spellings on their prototype.** The
   zero-argument `malloc` form appears between `nothrow` and `nonnull` in real
