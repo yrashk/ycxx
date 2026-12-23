@@ -19,3 +19,12 @@ unsigned long ticket_value(const Ticket *p, unsigned long value) {
     if (!((p))) return (3UL);
     return ((saved));
 }
+
+// N3096 6.5.14p4. A null receiver skips the callback member access.
+typedef int (*Callback)(int);
+typedef struct Dispatch { Callback callback; } Dispatch;
+
+int callback_missing(const Dispatch *p) {
+    if (!p || !p->callback) return 1;
+    return 0;
+}
