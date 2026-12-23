@@ -751,6 +751,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (array || enumeration) result.standalone_aliases.push_back({name, alias, entity, token});
     return entity;
   };
+  // Only completed, nonfixed tagless enums have a selected integer
+  // in this translation unit. Representation is not nominal identity.
+  std::unordered_map<ast::EntityId, ast::QualType> enum_integers;
+  const auto enum_integer = [&](ast::QualType type) -> std::optional<ast::QualType> {
+    if (!types.is_enum(type)) return std::nullopt;
+    const auto found = enum_integers.find(types.enum_of(type));
+    if (found == enum_integers.end()) return std::nullopt;
+    return found->second;
+  };
   const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||
                              target.triple == ast::aarch64_darwin.triple;
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
@@ -855,6 +864,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           record_declaration = alias->second.at;
           if (binding && types.class_of(member_type) == binding->entity)
             return failure(type_site, incomplete_record_member, record_declaration);
+        } else if (types.is_enum(member_type)) {
+          // N3096 §§6.7.2.1/3, 6.7.2.2/12, 6.7.2.3/1,9. Only placement
+          // uses the compatible integer. Keep the written, qualified enum
+          // for field identity and same-scope definition checks.
+          if (is_union || kind(pos) != identifier || kind(pos + 1) != semi)
+            return failure(start, unsupported_record_member);
+          const auto integer = enum_integer(member_type);
+          if (!integer) return failure(start, unsupported_record_member);
+          placement = types.fixed_scalar_placement(*integer);
+          if (!placement) return failure(start, unsupported_record_member);
         } else if (!ast::builtin_of(in, member_type) && !ast::is_pointer(in, member_type)) {
           return failure(start, unsupported_record_member);
         }
@@ -1579,6 +1598,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto bound = declare_alias(*alias_token, enumeration.type, true);
         if (!bound) return std::unexpected(bound.error());
       }
+      enum_integers.emplace(entity, compatible);
       result.enums.push_back(std::move(enumeration));
       continue;
     }

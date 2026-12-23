@@ -373,6 +373,20 @@ limits = "Named partition loading and semantic validation of a re-export are pen
 evidence = ["tests/draft/module/module.import-1.reject.cpp"]
 
 [[divergence]]
+id = "c23-repeated-struct-enum-member-type"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §§6.2.7/1, 6.7.2.2/12, 6.7.2.3/1,9; N3220 §§6.2.7/1, 6.7.3.3/13, 6.7.3.4/1,9; #3855"
+probe = "Repeat a definition of a named C struct in the same scope. Spell the qualified field with a synonym of the same tagless enum. Independently substitute a distinct tagless enum of the same representation, or replace a qualified enum with its qualified compatible integer."
+spec = "Accept the same nominal enum through a synonym with the same qualifications. Diagnose the distinct enum or compatible integer in a repeated definition and point to the earlier definition."
+gcc = "Apply the same-type check to the corresponding members in these two definitions."
+clang = "YCXX currently applies the specification's same-type rule. Matching the measured peer acceptance of the two changed field types is pending."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux accepts the same-enum synonym and rejects the distinct enum and compatible-integer repeats with an earlier-definition note in strict C23."
+clang_observed = "Clang 23.1.6 accepts all three repeats in strict C23 on x86-64 Linux, AArch64 Linux and arm64 Darwin. It distinguishes the two same-representation enum pointer types in an independent generic selection."
+limits = "Single ordinary named members of complete structs, using a previously completed file-scope nonfixed tagless enum typedef or synonym. The scope is same-tag definitions in the same scope. Qualified enum pointer compatibility in generic selections, cross-TU compatibility and enum-valued function roles have separate requirements."
+evidence = ["tests/own/c23/enum-typedef-fields/repeat-distinct-enum.reject.c", "tests/own/c23/enum-typedef-fields/repeat-compatible-integer.reject.c", "tests/own/c23/enum-typedef-fields/signed-unsigned-fields.accept.c", "https://github.com/yrashk/ycxx/issues/3855"]
+
+[[divergence]]
 id = "c23-mixed-source-standard-option"
 status = "recorded"
 mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
