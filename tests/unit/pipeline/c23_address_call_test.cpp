@@ -41,6 +41,144 @@ std::optional<std::vector<std::uint8_t>> object_bytes(pl::Session& session) {
   return std::move(*bytes);
 }
 
+// #4465. N3096 §§6.2.4, 6.7.2.3 and 6.7.10. The local's nominal
+// type is unchanged when a header edit changes the storage it needs.
+void automatic_record_storage() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/c23-jobs/run.c";
+  constexpr auto header = "/c23-jobs/job.h";
+  const std::string root = "#include \"job.h\"\nint run(void) { struct Job first; struct Job second; return 17; }\n";
+  const std::string small = "struct Job { int id[3]; };\n";
+  const std::string large = "\nstruct Job { int id; struct Job *prev; struct Job *next; };\n";
+  const std::string incomplete = "struct Job;\n";
+  const std::string removed = "\n";
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 2 || locals[0].type != locals[1].type || !in.types.is<ast::TClass>(locals[0].type))
+      return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& slot = locals[i];
+      if (in.names.spelling(slot.name) != (i ? "second" : "first") || !in.ast.is<ast::LocalVar>(slot.decl) ||
+          !(slot.flags & ast::local_flag::indeterminate)) return false;
+      const auto decl = in.ast.get<ast::LocalVar>(slot.decl);
+      if (decl.local != i || decl.init.id != ast::NodeId::none) return false;
+      const auto pos = i ? root.rfind("Job") : root.find("Job");
+      const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(pos)});
+      if (!site || site->path != header || site->offset != text.find("Job")) return false;
+    }
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = session.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    std::vector<ir::ValueId> slots;
+    for (auto node : body.nodes_of(ir::BlockId{0})) {
+      if (body.node(node).op != ir::Op::alloc) continue;
+      const auto imms = body.imms_of(node);
+      if (imms.size() < 3 || imms[0] != std::to_underlying(locals[0].type) ||
+          imms[1] != std::to_underlying(ir::Storage::automatic) ||
+          (imms[2] & 0xffu) != std::to_underlying(ir::Init::indeterminate)) return false;
+      slots.push_back(body.results_of(node).back());
+    }
+    if (slots.size() != 2 || slots[0] == slots[1]) return false;
+    for (auto addr : slots) {
+      std::vector<ir::Op> uses;
+      for (auto node : body.nodes_of(ir::BlockId{0}))
+        if (std::ranges::contains(body.operands_of(node), addr)) uses.push_back(body.node(node).op);
+      if (uses != std::vector{ir::Op::obj__begin, ir::Op::obj__end, ir::Op::dealloc}) return false;
+    }
+    const auto& lowered = session.get<pl::Lower>(key);
+    if (!lowered.body) return false;
+    const auto& native = lowered.body->f;
+    unsigned allocations = 0;
+    for (ast::u32 i = 0; i < native.nodes.size(); ++i) {
+      if (native.nodes[i].op != l2::Op::alloca) continue;
+      const auto imms = native.imms_of(ir::NodeId(i));
+      if (imms.size() < 2 || imms[0] != (text == large ? 24u : 12u) || imms[1] != (text == large ? 8u : 4u))
+        return false;
+      ++allocations;
+    }
+    return allocations == 2;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto open = [&](pl::Session& session) { session.set_source(tu, file, root, "run.o", {}, config); };
+      pl::Session warm;
+      open(warm);
+      for (const auto* text : {&small, &large, &incomplete, &removed, &small}) {
+        pl::Session cold;
+        open(cold);
+        for (auto* session : {&warm, &cold}) {
+          session->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = session->get<pl::TuFront>(tu);
+          const auto& native = session->get<pl::Tu>({tu});
+          if (text == &incomplete || text == &removed) {
+            check(front.has_errors() && front.messages.size() == 1 && !native.object &&
+                  front.messages.front().offset == root.find(text == &removed ? "Job" : "first"),
+                  "loss of the definition or tag diagnoses the first affected declaration and clears output");
+          } else {
+            check(!front.has_errors() && native.object && inspect(*session, *text),
+                  "two unused records have independent lifetimes and track the current size, alignment and tag");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "automatic record edits and recovery agree cold and resident");
+      }
+    }
+  }
+}
+
+void automatic_record_limits() {
+  constexpr auto file = "/c23-jobs/budget.c";
+  const std::string types = "struct Block { long words[65536]; }; struct Pad { char bytes[524287]; }; "
+                            "struct Byte { char x; }; ";
+  pl::Session session;
+  source(session, file, types);
+  check(!session.get<pl::TuFront>(tu).has_errors(), "large member bounds alone require no automatic storage");
+  source(session, file, types + "int f(void) { struct Block a; struct Block b; return 0; }");
+  check(!session.get<pl::TuFront>(tu).has_errors(), "two half-MiB records fit the per-function budget");
+  const auto reject = [&](const std::string& text, std::string_view site) {
+    source(session, file, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == text.rfind(site) &&
+          !session.get<pl::Tu>({tu}).object, text);
+  };
+  // The second case needs one byte of inter-object padding before b.
+  for (auto first : {"Block", "Pad"})
+    reject(types + std::format("int f(void) {{ struct {} a; struct Block b; struct Byte extra; return 0; }}", first),
+           "extra");
+  reject("struct Job; int f(void) { struct Job before; return 0; } struct Job { int id; };", "before");
+  reject("union Job; int f(void) { struct Job wrong; return 0; }", "Job wrong");
+  // Valid C forms deferred beyond #4465. The unsupported operation
+  // must be the one diagnosed, even after the local has been bound.
+  const std::string local = "struct Job { int id; }; int accept(struct Job *); int f(void) { struct Job item";
+  for (std::string_view suffix : {"; return accept(&item); }", "; item.id = 3; return 0; }",
+                                  " = {3}; return 0; }", "[2]; return 0; }"}) {
+    const auto text = local + std::string(suffix);
+    const auto start = local.size() + (suffix.starts_with(';') ? 2u : 0u);
+    source(session, file, text);
+    const auto& bad = session.get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset >= start &&
+          bad.messages.front().offset < text.find(';', start) && !session.get<pl::Tu>({tu}).object, text);
+  }
+  const std::string duplicate = "struct Job { int id; }; int f(void) { struct Job one; struct Job one; return 0; }";
+  reject(duplicate, "one;");
+  const auto& front = session.get<pl::TuFront>(tu);
+  check(front.messages.size() == 1 && front.messages.front().notes.size() == 1 &&
+        front.messages.front().notes.front().source &&
+        front.messages.front().notes.front().source->first.column == duplicate.find("one;") + 1,
+        "the duplicate local cites the first record object");
+}
+
 // #3877. Adapt the independent controls at 1985652c5 to current C local flags.
 void record_pointer_locals() {
   namespace ast = ycxx::ast;
@@ -3169,6 +3307,8 @@ int main(int argc, char** argv) {
   if (argc == 3) write_fixture_object(argv[1], argv[2]);
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+    automatic_record_storage();
+    automatic_record_limits();
     record_pointer_locals();
     named_record_pointer_formals();
     record_pointer_negation();

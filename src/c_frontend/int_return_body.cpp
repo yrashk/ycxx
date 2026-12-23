@@ -174,7 +174,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
-    std::optional<LookupPrototypeStruct> lookup_struct) {
+    std::optional<LookupLocalStruct> lookup_struct) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -367,6 +367,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            kind(at) == kw_bool || kind(at) == kw_const || kind(at) == kw_void ||
            (kind(at) == identifier && object_alias(at));
   };
+  // The array element budget does not account for arrays inside a
+  // record. Bound aligned storage for all automatic records together.
+  constexpr ast::u64 record_limit = 1024 * 1024;
+  ast::u64 record_bytes = 0;
   u32 remaining_elements = max_array_elements;
   // Replacing a row leaves its old edges in the draft builder.
   u32 remaining_replaced_elements = max_array_elements;
@@ -831,7 +835,19 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         ++pos;
       }
       *resolved = in.qualified(binding->type, specs.qualifiers());
-      if (kind(pos) != star) return failure(unsupported_local_declarator, pos);
+      if (kind(pos) != star) {
+        if (kind(pos) != identifier || specs.qualifiers() != ast::Cv::none)
+          return failure(unsupported_local_declarator, pos);
+        if (!binding->align) return failure(incomplete_local_struct, pos);
+        // N3096 §§6.2.4, 6.7.10/11. Use the shared indeterminate slot
+        // below. Check padding and size before either addition.
+        const auto offset = record_bytes % binding->align;
+        const auto padding = offset ? binding->align - offset : 0;
+        if (padding > record_limit - record_bytes ||
+            binding->size > record_limit - record_bytes - padding)
+          return failure(local_struct_storage_limit, pos);
+        record_bytes += padding + binding->size;
+      }
     }
     if (!*resolved) return failure(unsupported_local_declarator, at);
     std::vector<ast::Child> vars;
@@ -860,7 +876,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         pos = suffix - 1;
         type = bind_row_pointer(in, type, *row);
       }
-      const bool pointer = tagged || admitted_call_pointer(in, type);
+      const bool pointer = tagged ? ast::is_pointer(in, type) : admitted_call_pointer(in, type);
       if (type != base && !pointer) return failure(unsupported_local_declarator, declarator);
       const auto name_token = *site;
       const auto name = name_at(name_token);
@@ -936,7 +952,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (same_scope) {
         auto error = failure(duplicate_local_name, name_token);
         const auto* slot = std::get_if<u32>(&prior->value);
-        if (tagged || (slot && record_pointer(in, locals[*slot].type))) {
+        if (tagged || (slot && (record_pointer(in, locals[*slot].type) ||
+                               in.types.is<ast::TClass>(in.canonical(locals[*slot].type))))) {
           if (prior->at) error.error().prior_token = begin + prior->at;
           else if (slot) error.error().prior_token = prototype.parameters[*slot].name;
         }
