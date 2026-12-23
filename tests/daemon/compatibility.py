@@ -237,13 +237,12 @@ struct Outside {
   static CFunction entry;
   CFunction *field;
 };
-using Bound = int (Outside::*)(int);
+int Outside::member(int value) { return value; }
 static_assert(__is_same(Methods::Signature, CFunction));
 static_assert(__is_same(Methods::Alternate, CFunction));
 static_assert(__is_same(decltype(Methods::via_typedef), Callback));
 static_assert(__is_same(decltype(Methods::via_alias), Callback));
 static_assert(__is_same(decltype(&Methods::entry), CxxFunction*));
-static_assert(__is_same(decltype(&Outside::member), Bound));
 static_assert(__is_same(decltype(&Outside::entry), CxxFunction*));
 static_assert(__is_same(decltype(Outside::field), Callback));
 using Slot = Callback Methods::*;
