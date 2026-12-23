@@ -90,7 +90,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   Direct prototype parameters preserve outermost `restrict` on the
   written pointer. Function types ignore this qualifier (#3554).
   Pointer typedefs, including callbacks, work as direct fields or as
-  elements of fixed arrays (#3601).
+  elements of fixed arrays (#3601). A structure can declare several
+  direct fields with one pointer typedef, as in `Hook first, spare;` (#4458).
   A named pointer parameter can update a field in a completed tagged
   structure through `->`. Supported stores include integer literals
   to `int`, `unsigned int` and `unsigned long` fields and null pointer

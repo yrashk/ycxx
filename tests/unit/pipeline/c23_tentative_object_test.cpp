@@ -3074,6 +3074,73 @@ void named_pointer_alias_edits(const ast::Target& target) {
         "repair restores the original alias, function type and object");
 }
 
+// #4458. N3096 §§6.7.2.1, 6.7.6.1 and 6.7.8. A pointer typedef
+// supplies the complete type of every direct declarator in the list.
+void pointer_alias_lists(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const std::string prefix = "typedef const int *Data; typedef int (*Hook)(int);\n";
+  const auto grouped = prefix + "struct Slots { Data const left, right; Hook first, spare; };\n";
+  const auto split = prefix + "struct Slots { Data const left; Data const right; Hook first; Hook spare; };\n";
+  const auto duplicate = prefix + "struct Slots { Data const left, right; Hook first, first; };\n";
+  const auto open = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/slots/read.c", "#include \"slots.h\"\n", "read.o", {}, config);
+  };
+  const auto edit = [](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id("/slots/slots.h"), text);
+  };
+  using Members = std::array<ast::Fp128, 4>;
+  const auto inspect = [](pl::Session& session, const std::string& text) -> std::optional<Members> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (front.has_errors() || front.shapes.classes.size() != 1 || front.declared.size() != 5 ||
+        !native.object || !native.object->symbols.empty() ||
+        session.get<Probe>(tu) != Probe::Value{32, 8, 0, 8, 16, 24}) return std::nullopt;
+    auto& in = session.interners();
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto data = ast::pointer_to(in, ast::with_cv(integer, ast::Cv::const_), ast::Cv::const_);
+    const auto hook = ast::pointer_to(in, ast::function_type(in, integer, std::array{integer},
+                                                            {.linkage = ast::LangLinkage::c}));
+    const auto& fields = session.get<pl::UnitShapes>(tu).classes.front().fields;
+    constexpr std::array names{"left", "right", "first", "spare"};
+    Members members;
+    if (fields.size() != names.size()) return std::nullopt;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      const auto& [entity, loc] = front.declared[i + 1];
+      if (!in.types.is<ast::STypedef>(fields[i]) || in.canonical(fields[i]) != (i < 2 ? data : hook) ||
+          session.byte_offset(tu, loc) != text.find(names[i])) return std::nullopt;
+      members[i] = in.entities.fp(entity);
+    }
+    if (members[0] == members[1] || members[2] == members[3]) return std::nullopt;
+    return members;
+  };
+  pl::Session warm;
+  open(warm);
+  edit(warm, split);
+  const auto original = inspect(warm, split);
+  for (const auto& text : {grouped, duplicate, grouped}) {
+    pl::Session cold;
+    open(cold);
+    for (auto* session : {&warm, &cold}) {
+      edit(*session, text);
+      if (text == grouped) {
+        check(original && inspect(*session, text) == original, "grouped fields retain separate identities and offsets");
+      } else {
+        const auto& bad = session->get<pl::TuFront>(tu);
+        check(bad.has_errors() && bad.messages.size() == 1 && bad.shapes.classes.empty() &&
+              bad.messages.front().text == "duplicate C record member name" &&
+              bad.messages.front().where.ends_with("slots.h:2:52") && bad.messages.front().notes.size() == 1 &&
+              bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 2 &&
+              bad.messages.front().notes.front().source->first.column == 45 && !session->get<pl::Tu>({tu}).object,
+              "duplicate callback names identify both declarations and invalidate the record");
+      }
+    }
+  }
+}
+
 // N3096 §§6.7.2.1, 6.7.3 and 6.7.6.1–2 (#3601). Adapt 14db5c0f4
 // to check a callback signature independently of pointer CV and array extent.
 void pointer_alias_members(const ast::Target& target) {
@@ -7828,6 +7895,7 @@ int main() {
       named_int_bit_fields(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
+      pointer_alias_lists(*target, mode);
       function_member_edits(*target, mode);
       grouped_callback_edits(*target, mode);
       record_extent_edits(*target, mode, false);
