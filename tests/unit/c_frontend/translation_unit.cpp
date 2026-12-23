@@ -9588,8 +9588,19 @@ void record_definitions() {
   reject("enum { N = 4 }; struct R { int x[N + late]; }; enum { late };", "late]", unsupported_member_array_bound);
   reject("enum { N = 4 }; struct R { int x[N - 4]; };", "N -", invalid_object_array_bound);
   reject("enum { N = 4 }; struct R { int x[N - 5]; };", "N -", invalid_object_array_bound);
-  reject("enum { N = 4 }; struct R { int x[N][2]; };", "[2]", unsupported_member_array_rank);
-  reject("typedef struct { int x[2][3]; } Pair;", "[3]", unsupported_member_array_rank);
+  // #3866. Retain the failing bracket or expression in either dimension.
+  reject("enum { N = 4 }; struct R { int x[N][2][3]; };", "[3]", unsupported_member_array_rank);
+  reject("typedef struct { int x[2][3][4]; } Pair;", "[4]", unsupported_member_array_rank);
+  reject("struct R { int x[0][3]; };", "0", invalid_object_array_bound);
+  reject("struct R { int x[3][0]; };", "0", invalid_object_array_bound);
+  reject("struct R { int x[3][1 - 2]; };", "1 -", invalid_object_array_bound);
+  reject("int width; struct R { int x[width][2]; };", "width]", unsupported_member_array_bound);
+  reject("int width; struct R { int x[2][width]; };", "width]", unsupported_member_array_bound);
+  reject("struct R { int x[2][]; };", "[]", unsupported_member_array_bound);
+  reject("struct R { int x[2][3; };", "; }", expected_member_array_close);
+  reject("struct R { unsigned short x[4294967296ULL][4294967295ULL]; };",
+         "4294967295ULL", object_array_bound_too_large);
+  reject("struct R { int x[2][3]; }; struct R { int x[3][2]; };", "R", incompatible_struct_definition, true);
   reject("typedef struct { int x[2; } Pair;", "; }", expected_member_array_close);
 
   // Matching byte layout alone does not establish compatible definitions.
@@ -9874,6 +9885,50 @@ void record_array_bounds() {
               "the WebAssembly guard still diagnoses the enum declaration");
         check(inspect("33025", 33025).has_value(), "literal control remains available on WebAssembly");
       } else {
+        // #3866. N3096 §§6.7.2.1 and 6.7.6.2. Equal total bytes cannot
+        // distinguish reversed dimensions, so check the complete row type.
+        const auto matrix = [&](std::string_view text, bool named) {
+          const auto input = pp::preprocess(session, text, file);
+          const auto unit = analyze(input.region);
+          if (!input.diags.empty() || !unit || unit->records.size() != 1) return false;
+          const auto& record = unit->records.front();
+          if (record.members.size() != 3) return false;
+          const auto field = record.members[1].type;
+          const auto element = ast::builtin(in, ast::Builtin::unsigned_short);
+          const auto row = ast::array_of(in, *target, element, ast::int_value(in, *target, target->size_type, 5));
+          if (in.canonical(field) != ast::array_of(in, *target, row, ast::int_value(in, *target, target->size_type, 3)) ||
+              !in.types.is<ast::TArray>(field)) return false;
+          const auto written = in.types.get<ast::TArray>(field).elem;
+          if (!in.types.is<ast::TArray>(written) ||
+              in.types.is<ast::STypedef>(in.types.get<ast::TArray>(written).elem) != named) return false;
+          const auto& uses = unit->member_bound_enumerators;
+          if (uses.size() != (named ? 2u : 0u)) return false;
+          for (std::size_t i = 0; i != uses.size(); ++i) {
+            const auto name = i == 0 ? "Rows" : "Columns";
+            const auto [use, decl] = uses[i];
+            if (input.region.site(use).offset != text.rfind(name) ||
+                input.region.site(decl).offset != text.find(name)) return false;
+          }
+          const sema::Types types(in, *target);
+          std::vector<ast::Placed> placements;
+          for (const auto& member : record.members) {
+            const auto placed = types.fixed_scalar_placement(member.type);
+            if (!placed) return false;
+            placements.push_back(*placed);
+          }
+          const auto id = in.types.get<ast::TClass>(record.type).entity;
+          const auto layout = ast::record_layout({}, placements, false, true, std::to_underlying(id));
+          return !layout.overflow && layout.size == 36 && layout.align == 4 &&
+                 layout.offsets == std::vector<ast::u64>{0, 2, 32};
+        };
+        check(matrix("typedef struct { char start; unsigned short cells[3][5]; int end; } Grid;", false),
+              "tagless literal rows place the following integer after three ten-byte rows");
+        check(matrix("typedef unsigned short Word; enum { Rows = 3, Columns = 4 }; "
+                     "struct Grid { char start; Word cells[Rows][Columns + 1]; int end; };", true),
+              "tagged rows retain the written typedef and both enumerator sites in dimension order");
+        const auto large = pp::preprocess(session, "struct Large { char cells[65536][65536]; };", file);
+        check(large.diags.empty() && analyze(large.region).has_value(),
+              "a 4 GiB field does not overflow the native 64-bit array byte limit");
         const auto computed = inspect("Dictionary + Match - 1", 33025, constants);
         check(computed && computed == inspect("33025", 33025, constants),
               "a bound using two prior enumerators matches the literal member identity, type and padded layout");
