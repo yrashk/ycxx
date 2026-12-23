@@ -59,6 +59,161 @@ bool has_return_problem(const c23::IntReturnBodyError& error, Problem expected) 
   return problem && *problem == expected;
 }
 
+// #4007 and #4019. N3096 §§6.2.1, 6.5.1, 6.5.2.2, 6.7.2.2 and 6.8.6.4.
+// Adapt 4954f98fb and 44acc7fac to the common body expression path.
+void body_enum_operands() {
+  HeaderHost host;
+  ast::Interners in;
+  const auto& target = ast::x86_64_linux;
+  constexpr auto path = "/c23-unit/enum-body.c";
+  constexpr ast::ItemId item{1};
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region, ast::Compatibility mode = ast::Compatibility::spec) {
+    return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+  };
+  constexpr std::string_view enum_call_source =
+      "enum { Mode = 11, Next };\n"
+      "#define SELECTED Mode\n"
+      "int collect(int, unsigned long, const unsigned char *, int);\n"
+      "int relay(const unsigned char *data, unsigned long amount) {\n"
+      "  return collect(SELECTED, amount + 2UL, data, Next);\n"
+      "}\n";
+  const auto enum_call_input = pp::preprocess(session, enum_call_source, "/c23-unit/enum-call.c");
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    const auto call_facts = analyze(enum_call_input.region, mode);
+    check(call_facts && call_facts->body_enumerators.size() == 2 &&
+          call_facts->assertion_enumerators.empty(), "only the two call arguments bind enumerators");
+    if (!call_facts) continue;
+    const auto* parsed_enum_call = &call_facts->functions;
+    check(enum_call_input.diags.empty() && parsed_enum_call->size() == 2 &&
+          parsed_enum_call->back().definition, "visible enumerators can supply fixed int arguments in a mixed call");
+    if (parsed_enum_call->size() != 2 || !parsed_enum_call->back().definition) continue;
+    const auto& definition = *parsed_enum_call->back().definition;
+    const auto result = returned_expression(in, definition);
+    check(in.ast.is<ast::Call>(result), "the enum arguments use the ordinary direct call node");
+    if (!in.ast.is<ast::Call>(result)) continue;
+    const auto call = in.ast.get<ast::Call>(result);
+    const auto arguments = in.ast.children(call.args);
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    check(call.function == parsed_enum_call->front().declaration.entity && call.info.type == int_type &&
+          arguments.size() == 4, "retain the resolved prototype and all four arguments in source order");
+    if (arguments.size() != 4) continue;
+    check(in.ast.is<ast::Binary>(arguments[1].id) && in.ast.is<ast::ImplicitConversion>(arguments[2].id),
+          "retain the adjacent wide expression and pointer read");
+    for (const auto index : {0u, 3u}) {
+      const auto& argument = arguments[index];
+      check(in.ast.is<ast::Literal>(argument.id), "the enumerator contributes a typed integer constant");
+      if (!in.ast.is<ast::Literal>(argument.id)) continue;
+      const auto& literal = in.ast.get<ast::Literal>(argument.id);
+      const auto site = enum_call_input.region.site(definition.begin + 2 + argument.at);
+      const auto spelling = index == 0 ? "SELECTED" : "Next";
+      check(literal.info.type == int_type && literal.info.category == ast::ValueCategory::prvalue &&
+            literal.value == ast::int_value(in, target, int_type, index == 0 ? 11 : 12) &&
+            in.ast.width(argument.id) == 1 && site.offset == enum_call_source.rfind(spelling),
+            "each constant retains its int value and the written argument location, including the macro use");
+    }
+  }
+  constexpr std::string_view enum_return_source =
+      "enum { Error = -17, Ready = 6, Next };\n"
+      "#define STATUS Error\n"
+      "int probe(int input) { if (input == Ready) return STATUS; return Next + input; }\n";
+  const auto enum_return_input = pp::preprocess(session, enum_return_source, "/c23-unit/enum-return.c");
+  const auto enum_return_tu = analyze(enum_return_input.region, ast::Compatibility::spec).transform(function_declarations);
+  check(enum_return_input.diags.empty() && enum_return_tu && enum_return_tu->size() == 1 &&
+        enum_return_tu->front().definition, "resolve enum constants in the condition and both int returns");
+  if (enum_return_tu && enum_return_tu->size() == 1 && enum_return_tu->front().definition) {
+    const auto& definition = *enum_return_tu->front().definition;
+    const auto& tree = in.ast;
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    const auto literal_is = [&](ast::NodeId node, std::int64_t value) {
+      if (!tree.is<ast::Literal>(node)) return false;
+      const auto literal = tree.get<ast::Literal>(node);
+      return literal.info.type == int_type && literal.info.category == ast::ValueCategory::prvalue &&
+          literal.value == ast::int_value(in, target, int_type, value) && tree.width(node) == 1;
+    };
+    const auto block = tree.get<ast::Compound>(definition.body.tree);
+    const auto statements = tree.children(block.stmts);
+    check(statements.size() == 2 && tree.is<ast::If>(statements.front().id),
+          "the early enum return remains inside its if statement");
+    if (statements.size() == 2 && tree.is<ast::If>(statements.front().id)) {
+      const auto branch = tree.get<ast::If>(statements.front().id);
+      const auto& region = enum_return_input.region;
+      if (tree.is<ast::Return>(branch.then_.id)) {
+        const auto value = tree.get<ast::Return>(branch.then_.id).value;
+        const auto token = definition.begin + statements.front().at + branch.then_.at + value.at;
+        check(literal_is(value.id, -17) && region.site(token).offset == enum_return_source.find("STATUS;") &&
+              region.locs[token].expansion != 0, "the negative int enum keeps the early return's macro invocation span");
+      } else {
+        check(false, "the selected branch retains its return node");
+      }
+      if (tree.is<ast::ImplicitConversion>(branch.condition.id)) {
+        const auto truth = tree.get<ast::ImplicitConversion>(branch.condition.id);
+        const auto comparison = tree.is<ast::ImplicitConversion>(truth.operand.id)
+            ? tree.get<ast::ImplicitConversion>(truth.operand.id).operand.id : ast::NodeId::none;
+        check(truth.conversion == ast::ConversionKind::boolean && tree.is<ast::Binary>(comparison) &&
+              tree.get<ast::Binary>(comparison).op == ast::BinaryOp::eq &&
+              literal_is(tree.get<ast::Binary>(comparison).rhs.id, 6),
+              "the condition compares the input against an int enum constant");
+      } else {
+        check(false, "the enum comparison feeds the ordinary conditional conversion");
+      }
+    }
+    const auto returned = returned_expression(in, definition);
+    check(tree.is<ast::Binary>(returned) && tree.get<ast::Binary>(returned).op == ast::BinaryOp::add &&
+          literal_is(tree.get<ast::Binary>(returned).lhs.id, 7),
+          "the fallthrough return uses the implicit next enumerator in int arithmetic");
+  }
+
+  constexpr std::string_view scopes =
+      "enum { Mode = 11, Limit = 11 }; int take(int);\n"
+      "int hidden(int Mode) { return take(Mode); }\n"
+      "int loop(int n) { while (n < Limit) { int Mode = n; n = Mode + 1; } return take(Mode); }\n";
+  const auto input = pp::preprocess(session, scopes, path);
+  const auto unit = analyze(input.region);
+  if (input.diags.empty() && unit && unit->body_enumerators.size() == 2) {
+    const auto& references = unit->body_enumerators;
+    const auto refers = [&](std::size_t index, std::string_view spelling) {
+      const auto [use, declaration] = references[index];
+      return input.region.site(use).offset == scopes.rfind(spelling) &&
+             input.region.site(declaration).offset == scopes.find(spelling);
+    };
+    check(refers(0, "Limit") && refers(1, "Mode"),
+          "equal values retain distinct bindings after parameter and block hiding");
+  } else {
+    check(false, "only the while test and post-block argument use file-scope enumerators");
+  }
+  const auto reject = [&](std::string_view code, std::string_view marker, auto problem) {
+    const auto bad = pp::preprocess(session, code, path);
+    const auto result = analyze(bad.region);
+    const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+    check(bad.diags.empty() && error && has_return_problem(*error, problem) && result.error().at.item == item &&
+          bad.region.site(result.error().at.offset).offset == code.rfind(marker), code);
+  };
+  using CallProblem = c23::DirectIntCallProblem;
+  reject("int take(int); int f(void) { return take(Later); } enum { Later };",
+         "Later)", CallProblem::unsupported_argument);
+  reject("enum { Mode = 11 }; int take(int); int f(int *Mode) { return take(Mode); }",
+         "Mode", CallProblem::unsupported_argument);
+  reject("enum { Mode = 11 }; int take(int,int); int f(void) { return take(Mode); }",
+         ")", CallProblem::wrong_argument_count);
+  reject("enum { Mode = 11 }; int f(void) { int Mode = Mode; return 0; }",
+         "Mode", c23::IntReturnBodyProblem::self_initializer);
+  reject("enum { Mode = 11 }; int take(int); int f(void) { int Mode = take(Mode); return 0; }",
+         "Mode", c23::IntReturnBodyProblem::self_initializer);
+  reject("enum { Mode = 11 }; int take(unsigned long); int f(void) { return take(Mode); }",
+         "Mode", CallProblem::unsupported_argument);
+  reject("enum Fixed : unsigned char { Mode }; int take(int); int f(void) { return take(Mode); }",
+         "Mode", CallProblem::unsupported_argument);
+  reject("enum Fixed : unsigned char { Mode }; int f(void) { return Mode; }",
+         "Mode", c23::IntExpressionProblem::unsupported_fixed_enumerator_use);
+  reject("int f(void) { return Later; } enum { Later };",
+         "Later;", c23::IntExpressionProblem::unresolved_identifier);
+}
+
 // #3658 and #3825. N3096 §§6.2.1/7, 6.3.1.3, 6.5.4, 6.6/3–8 and 6.7.2.2/9–14.
 // Adapt c11765d29 and 41dd72b86 to the ordinary integer expression reader.
 void file_scope_enum_casts(const ast::Target& target) {
@@ -10750,6 +10905,7 @@ void hosted_main_arguments() {
 
 int main() {
   file_scope_assertions();
+  body_enum_operands();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     file_scope_enum_casts(*target);
   prototype_declarator_lists();

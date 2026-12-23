@@ -644,6 +644,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   out.static_assertions = std::move(analyzed->static_assertions);
   out.assertion_enumerators = std::move(analyzed->assertion_enumerators);
   out.member_bound_enumerators = std::move(analyzed->member_bound_enumerators);
+  out.body_enumerators = std::move(analyzed->body_enumerators);
   for (const auto& [owner_name, array] : analyzed->prototype_arrays)
     out.prototype_arrays.push_back({owner_name, array.open, array.close, array.bound_token, array.bound_parameter});
   for (const auto& reference : analyzed->record_parameter_typedefs)

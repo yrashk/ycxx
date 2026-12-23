@@ -322,6 +322,10 @@ tests = [
   "enum-initializers/later.reject.c",
   "enum-initializers/scope.accept.c",
   "enum-initializers/self.reject.c",
+  "enum-operands/hidden.reject.c",
+  "enum-operands/late-call.reject.c",
+  "enum-operands/late-condition.reject.c",
+  "enum-operands/late-return.reject.c",
   "extern-first/before.reject.c",
   "extern-first/blocks.run.c",
   "extern-first/escaped.reject.c",
@@ -1791,6 +1795,9 @@ tests = [
   "character-casts/call.reject.c",
   "const-matrix/parameter.reject.c",
   "const-matrix/parameter.run.c",
+  "enum-operands/call.run.c",
+  "enum-operands/extra.reject.c",
+  "enum-operands/hidden.reject.c",
   "expressions/discard-parameter/argument.reject.c",
   "expressions/discard-parameter/calls.run.c",
   "expressions/fixed-string-arguments/embedded-units.run.c",
@@ -5822,6 +5829,8 @@ title = "The return statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "enum-operands/body.run.c",
+  "enum-operands/late-return.reject.c",
   "expressions/discard-parameter/return.reject.c",
   "expressions/discard-parameter/update.run.c",
   "hosted-args/return.reject.c",

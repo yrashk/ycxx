@@ -425,6 +425,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto initializer_enumerator = enumerator_lookup(nullptr);
   const auto assertion_enumerator = enumerator_lookup(&result.assertion_enumerators);
   const auto member_enumerator = enumerator_lookup(&result.member_bound_enumerators);
+  const auto body_enumerator = enumerator_lookup(&result.body_enumerators);
   const auto prior_ordinary = [&](ast::NameId name) -> std::optional<ast::Loc> {
     if (const auto existing = lookup_enumerator(name)) return existing;
     if (const auto alias = typedefs.find(name); alias != typedefs.end()) return alias->second.at;
@@ -1445,7 +1446,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
                                                              remaining_table_bytes, source_item, warn, declare_extern},
-                                          LookupStructMember{lookup_member});
+                                          LookupStructMember{lookup_member}, LookupIntEnumerator{body_enumerator});
       if (!sema) {
         const auto previous = sema.error().prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
         return failure(sema.error().token, sema.error(), previous);
@@ -2353,6 +2354,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
     switch (*problem) {
       using enum IntExpressionProblem;
+      case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
       case unsupported_callback_member_base:
         return "C callback access requires a named parameter pointing to a visible complete struct";
       case unknown_callback_member: return "no such C struct member";

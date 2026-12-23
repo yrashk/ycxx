@@ -172,7 +172,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
     LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use,
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
-    std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member) {
+    std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
+    std::optional<LookupIntEnumerator> lookup_enumerator) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -309,11 +310,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   // A declaration may relocate locals. Borrow the current span only for
   // the duration of one expression.
-  const auto call_context = [&] {
+  // Body enumerators are available in int returns and their control
+  // expressions (#4019), and independently at fixed int formals (#4007).
+  const auto call_context = [&](bool result_or_condition = false) {
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
-                          statics ? statics->warn : std::nullopt, lookup_member};
+                          statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
+                          !result_or_condition || ast::without_cv(function.ret) != ast::builtin(in, ast::Builtin::int_)};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token};
@@ -983,7 +987,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return failure(missing_indirection_operand, semicolon_at);
     // Return converts as for assignment (N3096 §6.8.6.4/3, N3220 §6.8.7.5/3).
     // A matching pointer call is already a prvalue of the destination type.
-    auto calls = call_context();
+    auto calls = call_context(true);
     calls.destination = function.ret;
     const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
                                               ResolveIntLocal{resolve}, &calls, ExpressionUse::returned_value);
@@ -1115,7 +1119,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
   };
   const auto condition = [&](u32 condition_at, u32 close_paren) -> std::expected<ast::NodeId, IntReturnBodyError> {
-    const auto calls = call_context();
+    const auto calls = call_context(true);
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);
     if (!test) return std::unexpected(expression_error(test.error()));
@@ -1220,7 +1224,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(at + 1) != l_paren) return failure(expected_switch_open_paren, at + 1);
       const auto close = clause_end(at + 2);
       if (kind(close) != r_paren) return failure(expected_switch_close_paren, close);
-      const auto calls = call_context();
+      const auto calls = call_context(true);
       const auto test = analyze_int_expression(in, builder, target, region, begin + at + 2, begin + close,
                                                ResolveIntLocal{resolve}, &calls);
       if (!test) return std::unexpected(expression_error(test.error()));

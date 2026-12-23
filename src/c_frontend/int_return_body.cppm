@@ -159,6 +159,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupTypedef> lookup_typedef = std::nullopt, bool hosted_main = false,
     std::optional<LookupIntObject> lookup_object = std::nullopt,
     std::optional<StaticLocalContext> statics = std::nullopt,
-    std::optional<LookupStructMember> lookup_member = std::nullopt);
+    std::optional<LookupStructMember> lookup_member = std::nullopt,
+    std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt);
 
 }  // namespace ycxx::c23

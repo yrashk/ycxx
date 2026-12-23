@@ -803,6 +803,68 @@ void record_reference_limit() {
         "the trace limit bounds repeated typedef spellings without losing the last navigation target");
 }
 
+// #4007 and #4019. N3096 §§6.2.1, 6.5.1, 6.5.2.2 and 6.8.6.4.
+// Changing a macro can redirect a use even when its value is unchanged.
+void body_enumerator_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/enum-body/use.c";
+  constexpr auto header = "/enum-body/options.h";
+  const std::string text =
+      "#include \"options.h\"\nint take(int);\n"
+      "int relay(int x) { if (x == Ready) return PICK; return take(Ready); }\n";
+  const std::string values = "enum { Fallback = -7, Backup = -7, Ready = 4 };\n";
+  const auto initial = values + "#define PICK Fallback\n";
+  const auto alternative = values + "#define PICK Backup\n";
+  const std::string changed = "enum { Fallback = -7, Backup = -8, Ready = 4 };\n#define PICK Backup\n";
+  const auto set_header = [&](pl::Session& session, const std::string& content) {
+    session.db().set<pp::FileContent>(pp::path_id(header), content);
+  };
+  const auto install = [&](pl::Session& session, const std::string& content) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(c, file, text, "use.o", {}, config);
+    set_header(session, content);
+  };
+  const auto inspect = [&](pl::Session& session, std::string_view selected) {
+    const auto& front = session.get<pl::TuFront>(c);
+    const auto detail = pl::TuFront::show(front);
+    const auto refers = [&](std::size_t offset, std::string_view name) {
+      const auto site = definition(session, c, file, offset);
+      return site && site->path == header && site->offset == values.find(name);
+    };
+    return !front.has_errors() && refers(text.find("Ready"), "Ready") && refers(text.rfind("Ready"), "Ready") &&
+           refers(text.find("PICK"), selected) && !detail.contains("C StaticAssert") &&
+           detail.contains("C body enumerator Ready at /enum-body/use.c:3:29 declared at /enum-body/options.h:1:36") &&
+           detail.contains("C body enumerator Ready at /enum-body/use.c:3:61 declared at /enum-body/options.h:1:36") &&
+           detail.contains(std::format("C body enumerator {} at /enum-body/use.c:3:43 "
+                                       "(spelled at /enum-body/options.h:2:14) declared at /enum-body/options.h:1:{}",
+                                       selected, values.find(selected) + 1));
+  };
+  pl::Session warm, cold;
+  install(warm, initial);
+  const auto object = warm.get<pl::Tu>({c}).object;
+  check(object && inspect(warm, "Fallback"), "the guard, argument and expanded early return retain their source sites");
+  set_header(warm, alternative);
+  check(inspect(warm, "Backup") && warm.get<pl::Tu>({c}).object == object,
+        "a macro retargets navigation independently of the equal emitted constant");
+  set_header(warm, changed);
+  install(cold, changed);
+  const auto updated = warm.get<pl::Tu>({c}).object;
+  check(updated && updated != object && updated == cold.get<pl::Tu>({c}).object &&
+        inspect(warm, "Backup") && inspect(cold, "Backup"),
+        "changing the selected enumerator regenerates the same native bytes as a cold build");
+  set_header(warm, "enum { Fallback = -7, Backup = -8, Gone = 4 };\n#define PICK Backup\n");
+  const auto& failed = warm.get<pl::TuFront>(c);
+  check(failed.has_errors() && failed.messages.size() == 1 && failed.messages.front().source &&
+        failed.messages.front().source->file == file && failed.messages.front().source->first.line == 3 &&
+        failed.messages.front().source->first.column == 29 && !warm.get<pl::Tu>({c}).object,
+        "removing the guard's declaration diagnoses its first use and withdraws the previous object");
+  set_header(warm, initial);
+  check(inspect(warm, "Fallback") && warm.get<pl::Tu>({c}).object == object,
+        "restoration recovers the three bindings and original native object");
+}
+
 // N3096 §§6.7, 6.7.6.3 and 6.9.1 (#4340). Only the declarator
 // containing the star returns a pointer. Definitions follow in reverse order.
 void prototype_lists() {
@@ -1039,6 +1101,7 @@ int main() {
       record_typedef_references(*target, mode);
       record_prototype_result_header(*target, mode);
       enum_member_bound_edits(*target, mode);
+      body_enumerator_edits(*target, mode);
     }
   grouped_callback_references();
   enum_prototype_reference_limit();

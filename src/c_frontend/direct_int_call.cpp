@@ -9,7 +9,8 @@ namespace ycxx::c23 {
 std::expected<ast::NodeId, DirectIntCallError> analyze_direct_int_call(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target, ast::NameId name,
     const ast::DeclSema& declaration, const pp::Region& region, ast::u32 begin, ast::u32 end,
-    std::optional<ResolveIntLocal> resolve) {
+    std::optional<ResolveIntLocal> resolve,
+    std::optional<LookupIntEnumerator> lookup_enumerator) {
   using ast::u32;
   using enum DirectIntCallProblem;
 
@@ -22,7 +23,9 @@ std::expected<ast::NodeId, DirectIntCallError> analyze_direct_int_call(
 
   const auto lookup = [&](ast::NameId id) { return id == name ? &declaration : nullptr; };
   const auto hidden = [](ast::NameId) { return false; };
-  const IntCallContext calls{lookup, std::nullopt, {}, hidden};
+  IntCallContext calls{lookup, std::nullopt, {}, hidden};
+  calls.lookup_enumerator = lookup_enumerator;
+  calls.enumerator_arguments_only = true;
   const auto result = builder.try_append([&] {
     return analyze_int_expression(in, builder, target, region, begin, end, resolve, &calls,
                                   ExpressionUse::integer_call);
