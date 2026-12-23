@@ -27,6 +27,7 @@ struct PendingEnumerator {
 struct TypedefBinding {
   ast::QualType type;
   ast::Loc at;
+  bool va_list_alias = false;
 };
 
 // Find an item boundary without parsing statements. The body analyzer owns the grammar.
@@ -297,7 +298,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
     std::optional<BindFileFunction> bind, bool hosted, std::optional<BindFileIntObject> bind_object,
-    std::optional<BindEntity> bind_entity, std::optional<ReportWarning> warn) {
+    std::optional<BindEntity> bind_entity, std::optional<ReportWarning> warn,
+    std::optional<ast::QualType> builtin_va_list) {
   using ast::u32;
   using enum lex::Tk;
   using enum TranslationUnitProblem;
@@ -350,7 +352,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
   const auto declared_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     const auto found = typedefs.find(name_at(token));
-    if (found == typedefs.end()) return std::nullopt;
+    // Even on a pointer ABI a va_list alias is not yet a supported
+    // object, member, prototype parameter or expression type.
+    if (found == typedefs.end() || found->second.va_list_alias) return std::nullopt;
     return found->second.type;
   };
   // Bare function types supply typedef synonyms and member pointees.
@@ -438,6 +442,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto alias = typedefs.find(name); alias != typedefs.end()) return alias->second.at;
     if (const auto function = functions.lookup(name)) return function->first.at;
     return object_location(name);
+  };
+  // N3096 §§6.2.1, 6.2.3, 7.16/4. Allow the ABI type only in file
+  // declaration specifiers. A visible ordinary name hides the builtin.
+  const auto file_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto name = name_at(token);
+    if (const auto found = typedefs.find(name); found != typedefs.end()) return found->second.type;
+    if (builtin_va_list && in.names.spelling(name) == "__builtin_va_list" && !prior_ordinary(name))
+      return builtin_va_list;
+    return std::nullopt;
   };
   const auto lookup_object = [&](ast::NameId name) -> std::optional<ast::DeclRef> {
     const auto* object = find_object(name);
@@ -741,7 +754,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
   // an anchor. A tagless definition always introduces a distinct type,
   // even when recovery would intern it under the same alias spelling.
-  const auto declare_alias = [&](u32 token, ast::QualType type, bool tagless = false)
+  bool earlier_alias_published = false;
+  const auto declare_alias = [&](u32 token, ast::QualType type, bool tagless = false, bool va_list_alias = false)
       -> std::expected<ast::EntityId, TranslationUnitError> {
     const auto name = name_at(token);
     if (const auto prior = lookup_enumerator(name)) return failure(token, enumerator_name_conflict, prior);
@@ -751,14 +765,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
       if (tagless || !in.same_type(prior->second.type, type))
         return failure(token, conflicting_typedef_type, prior->second.at);
-      return ast::EntityId::none;
+      if (!va_list_alias || prior->second.va_list_alias) return ast::EntityId::none;
+      // On a pointer ABI an earlier ordinary pointer synonym may be
+      // compatible. Publish it at its original site and retain the guard.
+      token = prior->second.at.offset;
+      type = in.types.get<ast::STypedef>(prior->second.type).type;
+      earlier_alias_published = true;
     }
-    const bool standalone = ast::is_array(in, type) || types.is_enum(type) || ast::is_function(in, type);
+    const bool standalone = va_list_alias || ast::is_array(in, type) || types.is_enum(type) || ast::is_function(in, type);
     const bool published = standalone || types.is_class(type) || record_pointer(in, type);
     const auto entity = published ? bind_alias(name, type)
         : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
     const auto alias = in.intern_type(ast::STypedef{type, entity});
-    typedefs.emplace(name, TypedefBinding{alias, {source_item, token}});
+    typedefs.insert_or_assign(name, TypedefBinding{alias, {source_item, token}, va_list_alias});
     if (standalone) result.standalone_aliases.push_back({name, alias, entity, token});
     return entity;
   };
@@ -1709,7 +1728,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
                  token == kw_struct || token == kw_union || token == kw_enum || token == kw_static_assert) {
         return failure(pos, unsupported_declaration_specifier);
-      } else if (!specifiers.add(token, pos, LookupTypedef{declared_typedef})) {
+      } else if (!specifiers.add(token, pos, LookupTypedef{file_typedef})) {
         break;
       } else if (token == identifier) {
         alias_specifier = pos;
@@ -1751,6 +1770,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
     }
     if (!*type) return failure(pos, missing_type_specifier);
+    // N3096 §§6.7/3, 6.7.8/3. Keep the ABI type before any array
+    // adjustment. Only an implicit builtin lacks a prior typedef here.
+    if (alias_specifier) {
+      const auto binding = typedefs.find(name_at(*alias_specifier));
+      if (binding == typedefs.end() || binding->second.va_list_alias) {
+        if (!is_typedef || specifiers.qualifiers() != ast::Cv::none)
+          return failure(*alias_specifier, unsupported_builtin_va_list_use);
+        if (!inline_tokens.empty()) return failure(inline_tokens.front(), inline_requires_function);
+        if (kind(pos) != identifier) return failure(pos, unsupported_builtin_va_list_use);
+        if (kind(pos + 1) != semi) return failure(pos + 1, unsupported_builtin_va_list_use);
+        const auto bound = declare_alias(pos, **type, false, true);
+        if (!bound) return std::unexpected(bound.error());
+        pos += 2;
+        continue;
+      }
+    }
     // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies the
     // element qualifiers and bound. Further derivations are separate.
     const bool array_alias = ast::is_array(in, **type);
@@ -2071,6 +2106,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos++) == semi) break;
     }
   }
+  if (earlier_alias_published)
+    std::ranges::sort(result.standalone_aliases, {}, &FileScopeTypeAlias::first_token);
   // A later declaration can introduce the group's first enum. Preserve
   // the visible type and location saved at each earlier declaration.
   if (!enum_integers.empty())
@@ -2173,6 +2210,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_typedef_name: return "expected a C typedef name";
       case restricted_function_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_typedef_declarator: return "unsupported C typedef declarator";
+      case unsupported_builtin_va_list_use: return "C builtin va_list is supported only in bare typedefs";
       case unsupported_array_typedef_element: return "C array typedef requires a supported integer or pointer element type";
       case expected_array_typedef_bound: return "C array typedef currently requires a written fixed bound";
       case expected_array_typedef_close_bracket: return "expected ']' after C array typedef bound";

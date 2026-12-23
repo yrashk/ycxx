@@ -108,6 +108,7 @@ enum class TranslationUnitProblem {
   incompatible_union_definition,
   expected_typedef_name,
   unsupported_typedef_declarator,
+  unsupported_builtin_va_list_use,
   restricted_function_pointer,
   unsupported_array_typedef_element,
   expected_array_typedef_bound,
@@ -268,7 +269,7 @@ struct FileScopeEnum {
 struct FileScopeDeclarations {
   std::vector<FileScopeEnum> enums;
   std::vector<FileScopeRecord> records;
-  // Array, enum and function aliases in source order. Record aliases accompany their records.
+  // Array, enum, function and va_list aliases in source order. Record aliases accompany their records.
   std::vector<FileScopeTypeAlias> standalone_aliases;
   std::vector<FileScopeFunction> functions;
   // Both direct declarations and grouped callback typedefs contribute
@@ -307,7 +308,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<BindFileFunction> bind = std::nullopt, bool hosted = false,
     std::optional<BindFileIntObject> bind_object = std::nullopt,
     std::optional<BindEntity> bind_entity = std::nullopt,
-    std::optional<ReportWarning> warn = std::nullopt);
+    std::optional<ReportWarning> warn = std::nullopt, std::optional<ast::QualType> builtin_va_list = std::nullopt);
 
 std::string describe(const TranslationUnitFailure& failure);
 

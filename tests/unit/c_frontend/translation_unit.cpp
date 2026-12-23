@@ -7615,6 +7615,124 @@ void automatic_array_aliases() {
   reject("typedef int Row[2]; void f(void) { const Row a = {}; a[0] = 1; }", "[", unmodifiable_indexed_target);
 }
 
+// #3615. N3096 §§6.2.1, 6.2.3, 6.7/3, 6.7.8/3 and 7.16/4.
+// Adapt f259df84f to the common standalone typedef publication path.
+void file_scope_va_list_aliases() {
+  constexpr ast::ItemId item{1};
+  constexpr auto file = "/c23-unit/varargs-aliases.c";
+  constexpr std::string_view declarations =
+      "#define ABI_LIST __builtin_va_list\n"
+      "typedef ABI_LIST Internal; typedef Internal Public;\n"
+      "typedef Public Public; typedef __builtin_va_list Internal;\n";
+  using enum c23::TranslationUnitProblem;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    ast::Interners in;
+    sema::World world(in, *target);
+    const auto builtin = world.builtin_va_list();
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = target;
+    HeaderHost host;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](std::string_view source) {
+      const auto preprocessed = pp::preprocess(session, source, file);
+      check(preprocessed.diags.empty(), "preprocess the builtin va_list declaration fixture as C23");
+      return c23::analyze_translation_unit(in, *target, ast::Compatibility::spec, ast::seed(file), item, preprocessed.region,
+          &arena, {}, false, {}, {}, {}, builtin);
+    };
+    const auto aliases = analyze(declarations);
+    check(aliases && aliases->standalone_aliases.size() == 2 && aliases->objects.empty() &&
+          aliases->functions.empty() && aliases->records.empty(),
+          "bare builtin va_list chains and repeated aliases create only two source declarations");
+    if (aliases && aliases->standalone_aliases.size() == 2) {
+      const auto& direct = aliases->standalone_aliases[0];
+      const auto& chain = aliases->standalone_aliases[1];
+      const auto first = in.types.get<ast::STypedef>(direct.type);
+      const auto second = in.types.get<ast::STypedef>(chain.type);
+      check(first.alias != second.alias && first.type == builtin && second.type == direct.type &&
+            in.canonical(chain.type) == builtin && direct.first_token == 2 && chain.first_token == 6,
+            "retain the first alias tokens, two distinct identities and the chain's named type");
+    }
+    if (target == &ast::x86_64_linux) {
+      const bool array_type = in.types.is<ast::TArray>(builtin);
+      check(array_type, "SysV x86-64 builtin va_list is an array type");
+      if (array_type) {
+        const auto array = in.types.get<ast::TArray>(builtin);
+        check(in.types.is<ast::TClass>(array.elem) && ast::int_bits(in, array.bound).lo == 1,
+              "SysV x86-64 builtin va_list is an array of one shared ABI record");
+      }
+    } else if (target == &ast::aarch64_linux) {
+      check(in.types.is<ast::TClass>(builtin), "AAPCS64 builtin va_list is the shared ABI record");
+    } else {
+      const bool pointer_type = in.types.is<ast::TPointer>(builtin);
+      check(pointer_type, "Darwin arm64 builtin va_list is a pointer type");
+      if (pointer_type)
+        check(ast::builtin_of(in, in.types.get<ast::TPointer>(builtin).pointee) == ast::Builtin::char_,
+              "Darwin arm64 builtin va_list points to plain char");
+      // A compatible repeat can introduce the builtin origin through
+      // an older, ordinary character-pointer name on Darwin.
+      const std::string mixed = "typedef char *A; typedef __builtin_va_list B; typedef B A; typedef A C;";
+      const auto repeated = analyze(mixed);
+      if (repeated && repeated->standalone_aliases.size() == 3) {
+        const auto& names = repeated->standalone_aliases;
+        check(names[0].first_token == 3 && in.names.spelling(names[0].name) == "A" &&
+              names[1].first_token == 7 && in.names.spelling(names[1].name) == "B" &&
+              names[2].first_token == 15 && in.names.spelling(names[2].name) == "C" &&
+              in.canonical(names[2].type) == builtin,
+              "publish the first ordinary anchor when a compatible repeat discovers the ABI alias");
+      } else {
+        check(false, "the Darwin character pointer agrees with the builtin type");
+      }
+      for (const auto suffix : {" A object;", " C object;"}) {
+        const auto storage = analyze(mixed + suffix);
+        const auto* issue = storage ? nullptr : std::get_if<c23::TranslationUnitProblem>(&storage.error().failure);
+        check(issue && *issue == unsupported_builtin_va_list_use && storage.error().at == ast::Loc{item, 17},
+              "the compatible spelling and its synonym both retain the storage restriction");
+      }
+    }
+
+    const auto shadowed = analyze("typedef int __builtin_va_list; "
+                                  "typedef __builtin_va_list Count; Count current(Count);");
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    check(shadowed && shadowed->standalone_aliases.empty() && shadowed->functions.size() == 1 &&
+          in.types.get<ast::TFunction>(in.canonical(shadowed->functions.front().declaration.type)).ret == int_type,
+          "a visible ordinary typedef hides the target builtin spelling");
+    const auto shadowed_by_object = analyze("extern int __builtin_va_list; typedef __builtin_va_list Count;");
+    check(!shadowed_by_object && shadowed_by_object.error().at.offset == 5 &&
+          std::get_if<c23::TranslationUnitProblem>(&shadowed_by_object.error().failure) &&
+          std::get<c23::TranslationUnitProblem>(shadowed_by_object.error().failure) == missing_type_specifier,
+          "a visible non-type name also prevents implicit builtin lookup");
+
+    constexpr std::array outside_scope{
+        "typedef __builtin_va_list List; List value;",
+        "typedef __builtin_va_list List; typedef List *Derived;",
+        "typedef __builtin_va_list List; typedef List const Qualified;",
+        "typedef __builtin_va_list List; typedef List Rows[2];",
+        "typedef __builtin_va_list List; typedef List Reader(void);"};
+    for (const auto* source : outside_scope) {
+      const auto rejected = analyze(source);
+      const auto* problem = rejected ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejected.error().failure);
+      check(problem && *problem == unsupported_builtin_va_list_use,
+            "defer builtin va_list storage and qualified or derived aliases on every target");
+    }
+    for (const auto suffix : {"struct Holder { List member; };", "int f(void) { return sizeof(List); }",
+                              "int f(void) { List local; return 0; }"}) {
+      const auto text = std::format("typedef __builtin_va_list Hidden; typedef Hidden List; {}", suffix);
+      check(!analyze(text), text);
+    }
+    const auto prototype = analyze("typedef __builtin_va_list List; int consume(List source);");
+    check(!prototype && prototype.error().at.offset == 7 &&
+          std::holds_alternative<c23::PrototypeError>(prototype.error().failure),
+          "a builtin va_list alias stays out of the supported parameter grammar even when it denotes a pointer");
+    const auto conflicting = analyze("typedef __builtin_va_list List; typedef int List;");
+    const auto* problem = conflicting ? nullptr : std::get_if<c23::TranslationUnitProblem>(&conflicting.error().failure);
+    check(problem && *problem == conflicting_typedef_type && conflicting.error().at.offset == 6 &&
+          conflicting.error().previous == ast::Loc{item, 2},
+          "conflicting typedefs keep the new alias name and its first declaration site");
+  }
+}
+
 // #3815. N3096 §§6.7/3, 6.7.6.3 and 6.7.8. Adapt 151ce1e25 and
 // fab1573b0 to the common typedef and prototype adjustment paths.
 void file_scope_function_type_typedefs() {
@@ -11141,6 +11259,7 @@ int main() {
   automatic_matrix_objects();
   computed_automatic_array_bounds();
   automatic_array_aliases();
+  file_scope_va_list_aliases();
   file_scope_function_type_typedefs();
   file_scope_function_pointer_members();
   function_pointer_typedefs();

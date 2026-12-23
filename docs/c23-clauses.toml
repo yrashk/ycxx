@@ -4947,6 +4947,12 @@ tests = [
   "value-members/tagless.accept.c",
   "value-members/union.accept.c",
   "variably-modified/typedef-bound-evaluation.run.c",
+  "va-list-alias/alias-type.reject.c",
+  "va-list-alias/aliases.accept.c",
+  "va-list-alias/chain.reject.c",
+  "va-list-alias/function-name.reject.c",
+  "va-list-alias/object-name.reject.c",
+  "va-list-alias/repeated.accept.c",
 ]
 
 [[clauses]]
