@@ -18,6 +18,7 @@ enum class IntReturnBodyProblem {
   unsupported_parameter_type,
   unsupported_local_declarator,
   duplicate_local_name,
+  unknown_local_struct_tag,
   missing_local_initializer,
   unsupported_local_initializer,
   expected_array_designator_index,
@@ -161,6 +162,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<StaticLocalContext> statics = std::nullopt,
     std::optional<LookupStructMember> lookup_member = std::nullopt,
     std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt,
-    std::optional<ast::QualType> va_list_parameter = std::nullopt);
+    std::optional<ast::QualType> va_list_parameter = std::nullopt,
+    std::optional<LookupPrototypeStruct> lookup_struct = std::nullopt);
 
 }  // namespace ycxx::c23

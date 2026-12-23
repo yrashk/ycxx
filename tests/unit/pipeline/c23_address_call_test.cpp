@@ -33,6 +33,151 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   return std::move(*linked);
 }
 
+// #3877. Adapt the independent controls at 1985652c5 to current C local flags.
+void record_pointer_locals() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-address/record-local.c";
+  // A pointer to an incomplete tag is a complete object type. With no initializer, the automatic
+  // pointer is indeterminate. N3096 §§6.2.4, 6.7.10p11 and N3220 §§6.2.4, 6.7.11p11.
+  const std::string complete = "struct Lane { int sequence; };\n"
+      "int scan_lane(int amount) {\n"
+      "    struct Lane *cursor;\n"
+      "    int checkpoint = amount;\n"
+      "    return checkpoint;\n}\n"
+      "int main(void) { return scan_lane(53); }\n";
+  const std::string qualified = "struct Lane { int sequence; };\n"
+      "int scan_lane(void) {\n"
+      "    const struct Lane *volatile cursor;\n"
+      "    struct Lane *const stable;\n"
+      "    return 41;\n}\n";
+  const std::string incomplete = "struct PendingLane;\n"
+      "int wait_for_lane(void) {\n"
+      "    struct PendingLane *cursor;\n"
+      "    return 37;\n}\n";
+  const auto unused_slot = [](pl::Session& session, std::string_view function_name, std::string_view name,
+                              ast::Cv pointer_cv, ast::Cv pointee_cv) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entity = std::ranges::find(unit.entities, function_name, &pl::Entity::name);
+    if (entity == unit.entities.end()) return false;
+    const auto fn = std::ranges::find(unit.functions, entity->id, &pl::FunctionDef::entity);
+    if (fn == unit.functions.end()) return false;
+    auto& in = session.interners();
+    const auto locals = in.seqs.elements(fn->body.locals);
+    const auto local = std::ranges::find_if(locals, [&](const ast::LocalRec& slot) {
+      return in.names.spelling(slot.name) == name;
+    });
+    if (local == locals.end() || local->decl == ast::NodeId::none || !in.ast.is<ast::LocalVar>(local->decl)) return false;
+    const auto decl = in.ast.get<ast::LocalVar>(local->decl);
+    const auto type = in.canonical(local->type);
+    if (!ast::is_pointer(in, type) || ast::cv_of(type) != pointer_cv ||
+        decl.local != static_cast<ast::u32>(local - locals.begin()) || decl.init.id != ast::NodeId::none ||
+        !(local->flags & ast::local_flag::indeterminate)) return false;
+    const auto pointee = in.canonical(ast::pointee_of(in, type));
+    if (!in.types.is<ast::TClass>(pointee) || ast::cv_of(pointee) != pointee_cv) return false;
+
+    const auto& generated = session.get<pl::FunctionIr>({tu, entity->id});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    std::optional<ir::ValueId> address;
+    for (std::uint32_t i = 0; i < body.nodes.size(); ++i) {
+      if (body.nodes[i].op != ir::Op::alloc) continue;
+      const auto node = ir::NodeId(i);
+      const auto imms = body.imms_of(node);
+      if (imms.empty() || imms.front() != std::to_underlying(type)) continue;
+      if (address || imms.size() < 3 || imms[1] != std::to_underlying(ir::Storage::automatic) ||
+          (imms[2] & 0xffu) != std::to_underlying(ir::Init::indeterminate)) return false;
+      const auto results = body.results_of(node);
+      if (results.size() != 2) return false;
+      address = results.back();
+    }
+    if (!address) return false;
+    std::vector<ir::Op> lifetime;
+    for (std::uint32_t i = 0; i < body.nodes.size(); ++i) {
+      const auto uses = body.operands_of(ir::NodeId(i));
+      if (std::ranges::find(uses, *address) == uses.end()) continue;
+      lifetime.push_back(body.nodes[i].op);
+    }
+    return lifetime == std::vector{ir::Op::obj__begin, ir::Op::obj__end, ir::Op::dealloc};
+  };
+
+  pl::Session resident;
+  source(resident, file, complete);
+  const auto first = image(resident);
+  check(first && unused_slot(resident, "scan_lane", "cursor", ast::Cv::none, ast::Cv::none),
+        "a complete-tag pointer local has an indeterminate automatic slot with no value access");
+  const auto tag = resident.get<pl::DefinitionAt>(
+      {tu, pp::path_id(file), static_cast<std::uint32_t>(complete.rfind("Lane *"))});
+  const auto& trace = resident.get<pl::TuFront>(tu).source_declaration_trace;
+  check(tag && tag->path == file && tag->offset == complete.find("Lane") && trace.contains(std::format(
+            "C local struct tag Lane at {}:3:12 declared at {}:1:8", file, file)),
+        "the local tag trace and navigation identify its file-scope definition");
+
+  const auto duplicate = [&](std::string text, std::string_view where, unsigned line, unsigned column) {
+    source(resident, file, std::move(text));
+    const auto& front = resident.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().where.ends_with(where) &&
+          front.messages.front().text == "duplicate name in the same C block" &&
+          front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+          front.messages.front().notes.front().source->file == file &&
+          front.messages.front().notes.front().source->first.line == line &&
+          front.messages.front().notes.front().source->first.column == column && !resident.get<pl::Tu>({tu}).object,
+          "a same-block collision identifies the new name and the original declaration");
+  };
+  duplicate("struct Lane { int sequence; };\nint scan_lane(int cursor) {\n"
+            "    struct Lane *cursor;\n    return 41;\n}\n", ":3:18", 2, 19);
+  duplicate("struct Lane { int sequence; };\nint scan_lane(void) {\n"
+            "    struct Lane *cursor;\n    int cursor = 41;\n    return 41;\n}\n", ":4:9", 3, 18);
+
+  // The tag namespace remains visible even when a parameter uses the
+  // same spelling. An empty macro between the tag and star retains the site.
+  const std::string shadow =
+      "#define FAR\nstruct Lane;\nint scan_lane(int Lane) { struct Lane FAR *cursor; return Lane; }\n";
+  source(resident, file, shadow);
+  const auto moved = resident.get<pl::DefinitionAt>(
+      {tu, pp::path_id(file), static_cast<ast::u32>(shadow.rfind("Lane FAR"))});
+  check(object_bytes(resident) && unused_slot(resident, "scan_lane", "cursor", ast::Cv::none, ast::Cv::none) &&
+        moved && moved->path == file && moved->offset == shadow.find("Lane"),
+        "a parameter does not hide the relocated tag from a local pointer declaration");
+
+  // Valid C declarations deferred by this bounded slice.
+  const auto deferred = [&](std::string_view local, std::string_view marker) {
+    const auto text = std::format("struct Lane; int run(void) {{ {}; return 0; }}", local);
+    source(resident, file, text);
+    const auto& front = resident.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == text.rfind(marker) &&
+          !resident.get<pl::Tu>({tu}).object, text);
+  };
+  deferred("struct Missing *p", "Missing");
+  deferred("struct Lane **p", "*p");
+  deferred("struct Lane *p, *q", ",");
+  deferred("struct Lane *p = nullptr", "=");
+
+  const std::string wrong_kind = "union Lane; int run(void) { struct Lane *p; return 0; }";
+  source(resident, file, wrong_kind);
+  const auto& conflict = resident.get<pl::TuFront>(tu);
+  check(conflict.has_errors() && conflict.messages.size() == 1 &&
+        conflict.messages.front().offset == wrong_kind.rfind("Lane") && !resident.get<pl::Tu>({tu}).object,
+        "a union tag cannot supply the visible struct declaration");
+
+  source(resident, file, qualified);
+  check(object_bytes(resident) && unused_slot(resident, "scan_lane", "cursor", ast::Cv::volatile_, ast::Cv::const_) &&
+        unused_slot(resident, "scan_lane", "stable", ast::Cv::const_, ast::Cv::none),
+        "qualifiers on the pointee and pointer slot remain independent without creating a memory access");
+  source(resident, file, incomplete);
+  check(object_bytes(resident) && unused_slot(resident, "wait_for_lane", "cursor", ast::Cv::none, ast::Cv::none),
+        "a pointer to a visible incomplete tag needs no pointee allocation or layout");
+
+  source(resident, file, complete);
+  const auto restored = image(resident);
+  pl::Session cold;
+  source(cold, file, complete);
+  check(first && restored == first && image(cold) == first &&
+        unused_slot(resident, "scan_lane", "cursor", ast::Cv::none, ast::Cv::none) &&
+        unused_slot(cold, "scan_lane", "cursor", ast::Cv::none, ast::Cv::none),
+        "repair restores the cold executable and the same uninitialized local semantics");
+}
+
 // #4028. N3096 §§6.2.3, 6.2.7 and 6.9.1. Adapt 076415622 to
 // #3656 forwarding. callback_member_null_comparisons covers #4023.
 void named_record_pointer_formals() {
@@ -2820,6 +2965,7 @@ int main(int argc, char** argv) {
   if (argc == 3) write_fixture_object(argv[1], argv[2]);
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+    record_pointer_locals();
     named_record_pointer_formals();
     record_pointer_negation();
     record_null_guards();
