@@ -803,24 +803,27 @@ void record_link_initializers() {
     }
   }
   pl::Session session;
-  const auto reject = [&](std::string_view body, std::string_view marker) {
+  const auto reject = [&](std::string_view body, std::string_view marker, std::string_view diagnostic = {}) {
     const auto text = initial + "struct Peer { int value; }; int f(const struct Node *input) { " +
                       std::string(body) + " return 0; }";
     source(session, "invalid.c", text);
     const auto& front = session.get<pl::TuFront>(tu);
     check(front.has_errors() && !session.get<pl::Tu>({tu}).object && !front.messages.empty() &&
-          front.messages.front().offset == text.rfind(marker), text);
+          front.messages.front().offset == text.rfind(marker) &&
+          (diagnostic.empty() || front.messages.front().text == diagnostic), text);
   };
   reject("struct Node *p = input;", "input");
   reject("struct Peer item; struct Node *p = &item;", "&item");
   // Guard against uninitialized reads in this subset. Do not execute them.
-  reject("struct Node *self = self;", "self");
-  reject("struct Node *raw; struct Node *p = raw;", "raw");
-  const auto bypass = initial + "int f(int n) { switch (n) { case 1: struct Node *p = nullptr; "
+  reject("struct Node *self = self;", "self", "unsupported C local initializer");
+  reject("struct Node *raw; struct Node *p = raw;", "raw", "unsupported C local initializer");
+  const auto nested = initial + "int f(int n) { switch (n) { case 1: struct Node *p = nullptr; "
                                 "case 2: return p == 0; } return 0; }";
-  source(session, "bypass.c", bypass);
-  check(session.get<pl::TuFront>(tu).has_errors() && !session.get<pl::Tu>({tu}).object,
-        "a switch can bypass the initializer, so a later case cannot rely on an initialized slot");
+  source(session, "nested.c", nested);
+  const auto& front = session.get<pl::TuFront>(tu);
+  check(front.has_errors() && !session.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == nested.rfind("struct Node"),
+        "the nested switch scope rejects the record declaration at its type specifier");
 }
 
 // #4493. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.2 and 6.5.9.

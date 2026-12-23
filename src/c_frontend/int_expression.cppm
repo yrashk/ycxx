@@ -58,6 +58,8 @@ enum class IntExpressionProblem {
   incompatible_record_pointer_types,
   unsupported_comparison_member_base,
   unsupported_comparison_member_type,
+  unsupported_link_initializer_base,
+  unsupported_link_initializer_type,
   unsupported_member_assignment_base,
   expected_assignment_member,
   unknown_assignment_member,
