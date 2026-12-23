@@ -161,6 +161,20 @@ void record_pointer_locals() {
   deferred("struct Lane *p, *q", ",");
   deferred("struct Lane *p = nullptr", "=");
 
+  // These uses are outside #3877, not C constraint violations. The dead
+  // branches never evaluate an indeterminate pointer.
+  for (std::string_view use : {"if (0) return observe(cursor);", "if (0) return cursor == 0;",
+                               "cursor = 0;", "if (0) return &cursor != 0;"}) {
+    const std::string prefix = "struct Lane; int observe(struct Lane *); "
+                               "int run(void) { struct Lane *cursor; ";
+    const auto text = prefix + std::string(use) + " return 0; }";
+    source(resident, file, text);
+    const auto& front = resident.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().offset >= prefix.size() && front.messages.front().offset < prefix.size() + use.size() &&
+          !resident.get<pl::Tu>({tu}).object, text);
+  }
+
   const std::string wrong_kind = "union Lane; int run(void) { struct Lane *p; return 0; }";
   source(resident, file, wrong_kind);
   const auto& conflict = resident.get<pl::TuFront>(tu);
