@@ -618,9 +618,13 @@ private:
         // Permit an opaque parameter only as a whole argument.
         // A nested call has its own argument sites.
         const auto outer_argument = record_operand_site_;
-        if (pointer_param && admits_record_forwarding(in_, fn.ret) && kind() == Tk::identifier &&
-            pos_ + 1 < end_ && (region_.tokens[pos_ + 1].kind == Tk::comma || region_.tokens[pos_ + 1].kind == Tk::r_paren))
-          record_operand_site_ = at;
+        if (pointer_param && admits_record_forwarding(in_, fn.ret)) {
+          if (kind() == Tk::identifier && pos_ + 1 < end_ &&
+              (region_.tokens[pos_ + 1].kind == Tk::comma || region_.tokens[pos_ + 1].kind == Tk::r_paren))
+            record_operand_site_ = at;
+          else if (kind() == Tk::amp && record_pointer(in_, param))
+            record_operand_site_ = at;
+        }
         const auto outer_enumerator = std::exchange(allow_enumerator_, param == int_type);
         const auto arg = assignment(arg_depth);
         allow_enumerator_ = outer_enumerator;
@@ -890,8 +894,13 @@ private:
               return array_identifier(int_local_designator(builder_, type, *slot).node, type);
             // N3096 §§6.2.1/7, 6.3.2.1/2. Neither sizeof nor direct
             // address formation reads the scalar being initialized.
-            const bool address = address_name_ == pos_ && local.decl == ast::NodeId::none &&
-                                 admitted_scalar_object(in_, type);
+            // A completed automatic struct also supplies an lvalue to
+            // a direct address argument. Its contents can be indeterminate.
+            const bool address = address_name_ == pos_ &&
+                ((local.decl == ast::NodeId::none && admitted_scalar_object(in_, type)) ||
+                 (record_operand_site_ == pos_ && local.decl != ast::NodeId::none &&
+                  ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
+                  in_.types.is<ast::TClass>(in_.canonical(type))));
             if (address || (unevaluated_ &&
                             (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type)))) {
               ++pos_;
@@ -1381,18 +1390,22 @@ private:
     // N3096 §§6.5.1/6, 6.5.3.2. Only the name in &x or &((x))
     // designates the object directly. In &x[i], x itself is read.
     // Keep normal grouping, source locations and depth checks.
+    const auto saved_site = record_operand_site_;
     const auto saved_name = address_name_;
     const bool addressing = at != begin && region_.tokens[at - 1].kind == Tk::amp;
     if (addressing && resolve_ && !constant_) {
       if (const auto name = direct_name()) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
         if (next != Tk::l_square && next != Tk::l_paren && !step(next)) address_name_ = name->token;
+        // N3096 §§6.5.2.2, 6.5.3.2. A whole &name argument may group
+        // the name. Keep casts, offsets and postfix uses out of this path.
+        if (saved_site == begin && at == begin + 1 && (next == Tk::comma || next == Tk::r_paren))
+          record_operand_site_ = name->token;
       }
     }
     // N3096 §6.5.3.3. Negating the parameter itself needs no record
     // layout. Negating its callback field still requires member lookup.
     // Postfix operators bind more tightly in both cases.
-    const auto saved_site = record_operand_site_;
     if (!constant_ && at != begin && region_.tokens[at - 1].kind == Tk::exclaim) {
       if (const auto name = direct_name(NameUse::negation)) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
@@ -1435,8 +1448,9 @@ private:
         *operand = before_decay(*operand);
         const auto object = sema::Types(in_, target_).rec(operand->type);
         const bool fixed = object.kind == sema::TypeKind::array && object.bound_value != ast::ConstId::none;
+        const bool record = saved_site == at && in_.types.is<ast::TClass>(in_.canonical(operand->type));
         if (operand->category != ast::ValueCategory::lvalue ||
-            (!fixed && (!admitted_scalar_object(in_, operand->type) ||
+            (!fixed && !record && (!admitted_scalar_object(in_, operand->type) ||
                         pointer_depth(in_, operand->type) >= max_pointer_depth)))
           return failure_at(operand_at, IntExpressionProblem::unsupported_address_operand);
         const auto type = ast::pointer_to(in_, operand->type);
