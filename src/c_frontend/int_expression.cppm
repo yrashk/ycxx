@@ -55,6 +55,7 @@ enum class IntExpressionProblem {
   unsupported_callback_null_cast,
   nonzero_callback_null_cast,
   incompatible_callback_pointer_types,
+  incompatible_record_pointer_types,
   unsupported_member_assignment_base,
   expected_assignment_member,
   unknown_assignment_member,

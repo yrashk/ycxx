@@ -494,16 +494,29 @@ private:
       if (cursor - pos_ == max_depth) return std::nullopt;
       ++cursor;
     }
+    // For equality the operand site of &((x)) is the ampersand.
+    // Unary analysis checks the addressable object and its lifetime.
+    const auto site = cursor;
+    const bool address = use == NameUse::equality && cursor < end_ && region_.tokens[cursor].kind == Tk::amp;
+    if (address) {
+      ++cursor;
+      while (cursor < end_ && region_.tokens[cursor].kind == Tk::l_paren) {
+        if (cursor - pos_ > max_depth) return std::nullopt;
+        ++cursor;
+      }
+    }
     if (cursor == end_ || region_.tokens[cursor].kind != Tk::identifier) return std::nullopt;
-    const auto name = cursor++;
-    auto groups = name - pos_;
+    auto groups = cursor - pos_ - unsigned(address);
+    ++cursor;
     // Only the comparison and negation contexts admit one direct
     // member. Equality also permits a typed null, (Alias)0. A cast's
     // opening parenthesis belongs to the type, not to a group.
-    if (use != NameUse::ordinary && end_ - cursor >= 2 && region_.tokens[cursor].kind == Tk::arrow &&
+    if (!address && use != NameUse::ordinary && end_ - cursor >= 2 &&
+        (region_.tokens[cursor].kind == Tk::arrow ||
+         (use == NameUse::equality && region_.tokens[cursor].kind == Tk::period)) &&
         region_.tokens[cursor + 1].kind == Tk::identifier) {
       cursor += 2;
-    } else if (use == NameUse::equality && groups && end_ - cursor >= 2 &&
+    } else if (!address && use == NameUse::equality && groups && end_ - cursor >= 2 &&
                region_.tokens[cursor].kind == Tk::r_paren && region_.tokens[cursor + 1].kind == Tk::int_lit) {
       --groups;
       cursor += 2;
@@ -512,7 +525,7 @@ private:
       if (cursor == end_ || region_.tokens[cursor].kind != Tk::r_paren) return std::nullopt;
       ++cursor;
     }
-    return DirectName{name, cursor};
+    return DirectName{site, cursor};
   }
 
   std::expected<const ast::DeclSema*, DirectIntCallProblem> visible_function(ast::NameId name) const {
@@ -651,6 +664,7 @@ private:
             case E::unsupported_callback_member_type:
             case E::unsupported_callback_null_cast:
             case E::nonzero_callback_null_cast:
+            case E::incompatible_record_pointer_types:
             case E::incompatible_callback_pointer_types:
             case E::invalid_boolean_pointer_compound:
             case E::invalid_update_target:
@@ -901,7 +915,8 @@ private:
             // when the aggregate contents are still indeterminate.
             const bool address = address_name_ == pos_ && local.decl == ast::NodeId::none &&
                                  admitted_scalar_object(in_, type);
-            const bool dot = discarded_root_ == pos_ && pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period;
+            const bool dot = (discarded_root_ == pos_ || comparison_site_ == pos_) &&
+                             pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period;
             const bool record = record_operand_site_ == pos_ && (address_name_ == pos_ || dot) &&
                                 local.decl != ast::NodeId::none &&
                                 ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
@@ -1092,20 +1107,21 @@ private:
     return ast::is_pointer(in_, type) && ast::is_function(in_, ast::pointee_of(in_, type));
   }
 
-  enum class FieldUse { store, link, callback };
+  enum class FieldUse { store, link, callback, comparison };
 
   // N3096 §§6.5.2.3/3–4, 6.5.16/2. Dot preserves the object
   // designator. Arrow reads its pointer once. Neither loads the record.
   Expression field_member(IntExpression receiver, u32 begin, u32& depth, FieldUse use) {
     using enum IntExpressionProblem;
-    const bool callback = use == FieldUse::callback;
+    const bool callback = use == FieldUse::callback || use == FieldUse::comparison;
     const auto base = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>() ? pos_ : begin;
     const auto bad_base = callback ? unsupported_callback_member_base : unsupported_member_assignment_base;
     const bool arrow = kind() == Tk::arrow;
     if (!calls_ || !calls_->lookup_member) return failure_at(base, bad_base);
     if (arrow) {
       if (!record_pointer(in_, receiver.type)) return failure_at(base, bad_base);
-    } else if (use != FieldUse::store || receiver.category != ast::ValueCategory::lvalue ||
+    } else if ((use != FieldUse::store && use != FieldUse::comparison) ||
+               receiver.category != ast::ValueCategory::lvalue ||
                !in_.types.is<ast::TClass>(in_.canonical(receiver.type))) {
       return failure_at(base, bad_base);
     }
@@ -1127,7 +1143,9 @@ private:
     sema::Types types(in_, target_);
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
     if (callback) {
-      if (!callback_pointer(type) || sema::Types::is_volatile(type)) return reject(unsupported_callback_member_type);
+      const bool link = use == FieldUse::comparison && record_pointer(in_, type);
+      if ((!link && !callback_pointer(type)) || sema::Types::is_volatile(type))
+        return reject(unsupported_callback_member_type);
     } else if (use == FieldUse::link) {
       // An intermediate field can be const. Only the final destination
       // must be modifiable. Never strip volatile from a field read.
@@ -1159,24 +1177,27 @@ private:
     const auto saved = std::exchange(record_operand_site_, begin);
     auto value = primary(depth);
     record_operand_site_ = saved;
-    if (!value) return failure_at(begin, use == FieldUse::callback ? IntExpressionProblem::unsupported_callback_member_base
-                                                                  : IntExpressionProblem::unsupported_member_assignment_base);
+    const bool guard = use == FieldUse::callback || use == FieldUse::comparison;
+    if (!value) return failure_at(begin, guard ? IntExpressionProblem::unsupported_callback_member_base
+                                              : IntExpressionProblem::unsupported_member_assignment_base);
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
-      if (use == FieldUse::callback) break;
+      if (guard) break;
     }
     return value;
   }
 
   Expression postfix(u32& depth) {
     const auto begin = pos_;
-    // Guard contexts admit whole callback operands only. A discarded
+    // Equality reads one link or callback pointer. A discarded
     // store instead subjects the member to the modifiable-lvalue checks.
-    const bool callback = record_operand_site_ == begin;
-    if ((callback || discarded_root_ == begin) && kind() == Tk::identifier && begin + 1 < end_ &&
+    const bool guard = record_operand_site_ == begin;
+    const auto use = comparison_site_ == begin ? FieldUse::comparison
+                    : guard ? FieldUse::callback : FieldUse::store;
+    if ((guard || discarded_root_ == begin) && kind() == Tk::identifier && begin + 1 < end_ &&
         (region_.tokens[begin + 1].kind == Tk::arrow ||
-         (!callback && region_.tokens[begin + 1].kind == Tk::period))) {
-      return field_path(depth, callback ? FieldUse::callback : FieldUse::store);
+         (use != FieldUse::callback && region_.tokens[begin + 1].kind == Tk::period))) {
+      return field_path(depth, use);
     }
     auto left = primary(depth);
     while (left && (kind() == Tk::l_square || step(kind()))) {
@@ -1410,7 +1431,8 @@ private:
         if (next != Tk::l_square && next != Tk::l_paren && !step(next)) address_name_ = name->token;
         // N3096 §§6.5.2.2, 6.5.3.2. A whole &name operand may group
         // the name. Keep casts, offsets and postfix uses out of this path.
-        if (saved_site == begin && at == begin + 1 && (next == Tk::comma || next == Tk::r_paren || next == Tk::eof))
+        if (saved_site == begin && at == begin + 1 &&
+            (comparison_site_ == begin || next == Tk::comma || next == Tk::r_paren || next == Tk::eof))
           record_operand_site_ = name->token;
       }
     }
@@ -1856,8 +1878,10 @@ private:
   Expression binary_operands(u32& depth, unsigned minimum_precedence) {
     const u32 begin = pos_;
     const auto saved_site = record_operand_site_;
-    if (!saved_site) record_operand_site_ = equality_name(minimum_precedence);
+    const auto saved_comparison = comparison_site_;
+    if (!saved_site) comparison_site_ = record_operand_site_ = equality_name(minimum_precedence);
     auto left = unary(depth);
+    comparison_site_ = saved_comparison;
     record_operand_site_ = saved_site;
     if (!left) return left;
     while (const auto op = sema::common_binary_operator(kind())) {
@@ -1897,8 +1921,13 @@ private:
         // Two pointer values would bypass the null conversion. A cast
         // of integer constant zero to void * retains its constant site.
         if (lp && rp && !left->constant_token && !right->constant_token) {
-          if (record_pointer(in_, left->type) || record_pointer(in_, right->type)) {
-            auto site = record_pointer(in_, left->type) ? begin : right_at;
+          // Two record pointers use the ordinary pointee compatibility
+          // and qualifier join below. Mixed record/void values remain
+          // outside this subset, unlike a null pointer constant.
+          const bool left_record = record_pointer(in_, left->type);
+          const bool right_record = record_pointer(in_, right->type);
+          if (left_record != right_record) {
+            auto site = left_record ? begin : right_at;
             while (site < pos_ && region_.tokens[site].kind == Tk::l_paren) ++site;
             return failure_at(site, IntExpressionProblem::unsupported_identifier_operand);
           }
@@ -1937,6 +1966,8 @@ private:
         } else {
           const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality &&
                                 matching_pointees(element, ast::pointee_of(in_, right->type));
+          if (!equality && op->precedence == BinaryPrecedence::equality && record_pointer(in_, left->type))
+            return failure_at(right_at, IntExpressionProblem::incompatible_record_pointer_types);
           const bool offset = lp != rp && (token == Tk::plus || (lp && token == Tk::minus));
           const bool difference = compatible && token == Tk::minus;
           if (!equality && (!(offset || difference) || ast::is_void(in_, element)))
@@ -1978,6 +2009,7 @@ private:
   u32 root_ = 0;
   std::optional<u32> address_name_;
   std::optional<u32> record_operand_site_;
+  std::optional<u32> comparison_site_;
   std::optional<u32> discarded_root_;
   std::optional<VoidContext> void_context_;
 };

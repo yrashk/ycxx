@@ -2666,6 +2666,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_callback_null_cast:
         return "C typed callback null needs a visible unqualified function pointer typedef";
       case nonzero_callback_null_cast: return "C callback null cast currently requires a zero integer literal";
+      case incompatible_record_pointer_types: return "C equality compares pointers to incompatible record types";
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
       case unsupported_member_assignment_base:
         return "C member assignment requires a complete tagged struct via a pointer parameter or automatic object";
