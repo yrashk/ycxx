@@ -346,6 +346,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return *value;
   };
   sema::Types types(in, target);
+  // GNU Alternate Keywords. Consume a prefix only at a declaration
+  // boundary. The tokens and their expansion sites stay in the region.
+  const auto skip_extension_markers = [&](u32& cursor) {
+    while (kind(cursor) == kw___extension__) ++cursor;
+  };
   const auto declarator_end = [&](u32 token) { return kind(token) == semi || kind(token) == comma; };
   FileScopeFunctions functions(in, owner);
   std::unordered_map<ast::NameId, TypedefBinding> typedefs;
@@ -812,6 +817,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     u32 depth = 1;
     std::unordered_map<ast::NameId, u32> names;
     while (kind(pos) != r_brace) {
+      // N3096 §6.7.2.1. The underlying member supplies its type site,
+      // including for an inline record introduced after a macro.
+      skip_extension_markers(pos);
+      if (kind(pos) == r_brace) return failure(pos - 1, unsupported_record_member);
       const u32 start = pos;
       BuiltinSpecifiers specs;
       // N3096 §§6.2.3, 6.7.2.1, 6.7.8. Resolve an ordinary typedef
@@ -1663,7 +1672,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // at the first marker. Dispatch and relative offsets (including
     // static_assert) start at the underlying external declaration.
     const u32 written_begin = pos;
-    while (kind(pos) == kw___extension__) ++pos;
+    skip_extension_markers(pos);
     if (kind(pos) == eof) return failure(pos - 1, missing_declaration_after_gnu_extension);
     const u32 begin = pos;
     const auto type_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;

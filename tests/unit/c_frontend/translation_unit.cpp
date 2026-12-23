@@ -8941,6 +8941,30 @@ void record_definitions() {
                      input.region.site(result.error().previous->offset).offset == text.find(prior.empty() ? token : prior))),
           text);
   };
+  // #3646. A GNU prefix alone cannot declare a member (N3096 §6.7.2.1).
+  // Distinguish a closing brace from a truncated record at end of input.
+  {
+    const auto dangling = [&](std::string_view text, bool eof) -> std::optional<c23::TranslationUnitProblem> {
+      pp::Session session(host, config);
+      ast::Interners in;
+      std::pmr::monotonic_buffer_resource arena;
+      const auto input = pp::preprocess(session, text, file);
+      const auto result = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                        item, input.region, &arena);
+      const auto* problem = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+      if (!input.diags.empty() || !problem || result.error().at.item != item) return std::nullopt;
+      const auto token = result.error().at.offset;
+      if (token >= input.region.tokens.size()) return std::nullopt;
+      if (eof ? token + 1 != input.region.tokens.size() :
+                input.region.site(token).offset != text.rfind("__extension__")) return std::nullopt;
+      return *problem;
+    };
+    check(dangling("struct Counter { int value; __extension__ __extension__ };", false).has_value(),
+          "a bare member prefix before the closing brace diagnoses the last marker");
+    const auto unfinished = dangling("struct Counter { int value;", true);
+    check(unfinished && dangling("struct Counter { int value; __extension__", true) == unfinished,
+          "a trailing marker preserves the ordinary missing record brace diagnostic at EOF");
+  }
   // #3661 and #3824, N3096 §§6.2.3, 6.2.7, 6.7.2.1, 6.7.2.3 and 6.7.8.
   // Adapt baeb30e09 and b900e84b5 to the shared FileScopeRecord.
   {
