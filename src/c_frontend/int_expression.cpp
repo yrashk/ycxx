@@ -462,12 +462,15 @@ private:
     const auto type = ast::without_cv(destination);
     if (const auto converted = null_pointer(value, type)) return *converted;
     if (member) {
-      // #4022, #4462. Only a record link can also take a non-null
-      // operand. Read its parameter or field designator exactly once.
+      // Link values either read a designator once or use an address
+      // directly. Both go through the same pointee compatibility check.
       if (!record_pointer(in_, type)) return failure_at(at, unsupported_member_assignment_value);
-      if (!record_pointer(in_, value.type) || value.category != ast::ValueCategory::lvalue ||
-          (ast::kind_of(value.node) != ast::Nodes::index_of<ast::LocalRef>() &&
-           ast::kind_of(value.node) != ast::Nodes::index_of<ast::Member>()))
+      const auto kind = ast::kind_of(value.node);
+      const bool read = value.category == ast::ValueCategory::lvalue &&
+                        (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>());
+      const bool address = kind == ast::Nodes::index_of<ast::Unary>() &&
+                           builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
+      if (!record_pointer(in_, value.type) || (!read && !address))
         return failure_at(at, unsupported_pointer_assignment);
     }
     if (value.constant_token) return failure_at(*value.constant_token, nonzero_pointer_assignment);
@@ -894,14 +897,16 @@ private:
               return array_identifier(int_local_designator(builder_, type, *slot).node, type);
             // N3096 §§6.2.1/7, 6.3.2.1/2. Neither sizeof nor direct
             // address formation reads the scalar being initialized.
-            // A completed automatic struct also supplies an lvalue to
-            // a direct address argument. Its contents can be indeterminate.
-            const bool address = address_name_ == pos_ &&
-                ((local.decl == ast::NodeId::none && admitted_scalar_object(in_, type)) ||
-                 (record_operand_site_ == pos_ && local.decl != ast::NodeId::none &&
-                  ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
-                  in_.types.is<ast::TClass>(in_.canonical(type))));
-            if (address || (unevaluated_ &&
+            // Dot stores and direct addresses designate storage even
+            // when the aggregate contents are still indeterminate.
+            const bool address = address_name_ == pos_ && local.decl == ast::NodeId::none &&
+                                 admitted_scalar_object(in_, type);
+            const bool dot = discarded_root_ == pos_ && pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period;
+            const bool record = record_operand_site_ == pos_ && (address_name_ == pos_ || dot) &&
+                                local.decl != ast::NodeId::none &&
+                                ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
+                                in_.types.is<ast::TClass>(in_.canonical(type));
+            if (record || address || (unevaluated_ &&
                             (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type)))) {
               ++pos_;
               return int_local_designator(builder_, type, *slot);
@@ -1089,22 +1094,27 @@ private:
 
   enum class FieldUse { store, link, callback };
 
-  // N3096 §§6.5.2.3/4, 6.5.16/2. An arrow designates a field of
-  // the pointed-to object. Its receiver is read once, without loading
-  // the enclosing aggregate. Keep the field lvalue for assignment().
-  Expression arrow_member(IntExpression receiver, u32 begin, u32& depth, FieldUse use) {
+  // N3096 §§6.5.2.3/3–4, 6.5.16/2. Dot preserves the object
+  // designator. Arrow reads its pointer once. Neither loads the record.
+  Expression field_member(IntExpression receiver, u32 begin, u32& depth, FieldUse use) {
     using enum IntExpressionProblem;
     const bool callback = use == FieldUse::callback;
     const auto base = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>() ? pos_ : begin;
     const auto bad_base = callback ? unsupported_callback_member_base : unsupported_member_assignment_base;
-    if (!record_pointer(in_, receiver.type) || !calls_ || !calls_->lookup_member)
+    const bool arrow = kind() == Tk::arrow;
+    if (!calls_ || !calls_->lookup_member) return failure_at(base, bad_base);
+    if (arrow) {
+      if (!record_pointer(in_, receiver.type)) return failure_at(base, bad_base);
+    } else if (use != FieldUse::store || receiver.category != ast::ValueCategory::lvalue ||
+               !in_.types.is<ast::TClass>(in_.canonical(receiver.type))) {
       return failure_at(base, bad_base);
-    ++pos_;  // ->
+    }
+    ++pos_;
     if (kind() != Tk::identifier) return failure(expected_assignment_member);
     const auto member_at = pos_++;
-    if (use == FieldUse::store && kind() == Tk::arrow) use = FieldUse::link;
+    if (arrow && use == FieldUse::store && kind() == Tk::arrow) use = FieldUse::link;
     if (use == FieldUse::store && kind() != Tk::equal) return failure(expected_member_assignment_operator);
-    const auto record = in_.canonical(ast::pointee_of(in_, receiver.type));
+    const auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
     const auto member = (*calls_->lookup_member)(record, name);
     if (!member) {
@@ -1137,8 +1147,8 @@ private:
     }
     if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
     const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0};
-    const auto node = sema::field_access_node(info, member->field, member->ordinal, true, false,
-                                              {pointer_value(receiver).node, 0});
+    const auto node = sema::field_access_node(info, member->field, member->ordinal, arrow, false,
+                                              {arrow ? pointer_value(receiver).node : receiver.node, 0});
     return IntExpression{builder_.add(node, pos_ - begin), type, info.category, {}, {}, member->declaration_token};
   }
 
@@ -1151,8 +1161,8 @@ private:
     record_operand_site_ = saved;
     if (!value) return failure_at(begin, use == FieldUse::callback ? IntExpressionProblem::unsupported_callback_member_base
                                                                   : IntExpressionProblem::unsupported_member_assignment_base);
-    while (value && kind() == Tk::arrow) {
-      value = arrow_member(*value, begin, depth, use);
+    while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
+      value = field_member(*value, begin, depth, use);
       if (use == FieldUse::callback) break;
     }
     return value;
@@ -1164,7 +1174,8 @@ private:
     // store instead subjects the member to the modifiable-lvalue checks.
     const bool callback = record_operand_site_ == begin;
     if ((callback || discarded_root_ == begin) && kind() == Tk::identifier && begin + 1 < end_ &&
-        region_.tokens[begin + 1].kind == Tk::arrow) {
+        (region_.tokens[begin + 1].kind == Tk::arrow ||
+         (!callback && region_.tokens[begin + 1].kind == Tk::period))) {
       return field_path(depth, callback ? FieldUse::callback : FieldUse::store);
     }
     auto left = primary(depth);
@@ -1397,9 +1408,9 @@ private:
       if (const auto name = direct_name()) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
         if (next != Tk::l_square && next != Tk::l_paren && !step(next)) address_name_ = name->token;
-        // N3096 §§6.5.2.2, 6.5.3.2. A whole &name argument may group
+        // N3096 §§6.5.2.2, 6.5.3.2. A whole &name operand may group
         // the name. Keep casts, offsets and postfix uses out of this path.
-        if (saved_site == begin && at == begin + 1 && (next == Tk::comma || next == Tk::r_paren))
+        if (saved_site == begin && at == begin + 1 && (next == Tk::comma || next == Tk::r_paren || next == Tk::eof))
           record_operand_site_ = name->token;
       }
     }
@@ -1608,6 +1619,14 @@ private:
       if (callback_store) {
         value = callback_designator(*value);
         depth = 1;
+        break;
+      }
+      if (link_store && kind() == Tk::amp) {
+        depth = 0;
+        const auto saved = std::exchange(record_operand_site_, start);
+        value = unary(depth);
+        record_operand_site_ = saved;
+        if (value && kind() != Tk::eof && kind() != Tk::comma) return failure(unsupported_pointer_assignment);
         break;
       }
       if (link_store && kind() == Tk::identifier &&
