@@ -712,6 +712,115 @@ void record_pointer_negation() {
   }
 }
 
+// #4493. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.2 and 6.5.9.
+// Both forms read one link. Only the arrow needs a read of the receiver.
+void record_link_equality() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/equal/check.c";
+  constexpr auto header = "/equal/node.h";
+  const std::string root =
+      "#include \"node.h\"\n"
+      "int matches(const struct Node *node, struct Node *expect) { return node->next == expect; }\n"
+      "int local(void) { struct Node a, b; a.next = &b; return a.next != &a; }\n";
+  const std::string initial = "struct Node { int id; struct Node *next; };\n";
+  const std::string moved = "struct Node { struct Node *next; int id; };\n";
+  const std::string renamed = "struct Node { int id; struct Node *prev; };\n";
+  const std::string wrong = "struct Peer; struct Node { int id; struct Peer *next; };\n";
+  const auto inspect = [&](pl::Session& session, bool arrow, const std::string& layout) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    const auto& fn = unit.functions[arrow ? 0 : 1];
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
+    const auto value = tree.get<ast::Return>(stmts.back().id).value;
+    if (!tree.is<ast::ImplicitConversion>(value.id)) return false;
+    const auto result = tree.get<ast::ImplicitConversion>(value.id);
+    if (result.conversion != ast::ConversionKind::integral || result.info.type != ast::builtin(in, ast::Builtin::int_) ||
+        !tree.is<ast::Binary>(result.operand.id)) return false;
+    const auto cmp = tree.get<ast::Binary>(result.operand.id);
+    if (cmp.op != (arrow ? ast::BinaryOp::eq : ast::BinaryOp::ne) ||
+        cmp.info.type != ast::builtin(in, ast::Builtin::bool_) || !tree.is<ast::ImplicitConversion>(cmp.lhs.id))
+      return false;
+    const auto read = tree.get<ast::ImplicitConversion>(cmp.lhs.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(read.operand.id)) return false;
+    const auto member = tree.get<ast::Member>(read.operand.id);
+    if (member.arrow != arrow || member.field != (layout == moved ? 0u : 1u) ||
+        member.info.category != ast::ValueCategory::lvalue || !ast::is_pointer(in, read.info.type) ||
+        member.info.type != ast::with_cv(read.info.type, arrow ? ast::Cv::const_ : ast::Cv::none)) return false;
+    if (arrow) {
+      for (auto id : {member.object.id, cmp.rhs.id})
+        if (!tree.is<ast::ImplicitConversion>(id) ||
+            tree.get<ast::ImplicitConversion>(id).conversion != ast::ConversionKind::lvalue_to_rvalue) return false;
+    } else {
+      if (!tree.is<ast::LocalRef>(member.object.id) || !tree.is<ast::Unary>(cmp.rhs.id)) return false;
+      const auto address = tree.get<ast::Unary>(cmp.rhs.id);
+      if (address.op != ast::UnaryOp::address_of || address.info.type != read.info.type ||
+          !tree.is<ast::LocalRef>(address.operand.id) || tree.get<ast::LocalRef>(address.operand.id).local != 0)
+        return false;
+    }
+    const auto use = arrow ? root.find("next ==") : root.find("next !=");
+    const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+    if (!site || site->path != header || site->offset != layout.find("next")) return false;
+    const auto& generated = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    unsigned links = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op != ir::Op::load) continue;
+      const auto address = graph.value(graph.operands_of(node)[1]);
+      if (!address.param && graph.node(ir::NodeId(address.def)).op == ir::Op::ptr_member) ++links;
+      if (!arrow && graph.value(graph.results_of(node).back()).type != ir::Ty::of(read.info.type)) return false;
+    }
+    return links == 1 && (arrow || std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) == 1);
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto open = [&](pl::Session& s) { s.set_source(tu, file, root, "check.o", {}, config); };
+      pl::Session warm;
+      open(warm);
+      for (const auto* layout : {&initial, &moved, &renamed, &wrong, &initial}) {
+        pl::Session cold;
+        open(cold);
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &renamed || layout == &wrong) {
+            const auto operand = root.find(layout == &renamed ? "next ==" : "expect;");
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == operand,
+                  "the invalidated comparison diagnoses the field or incompatible operands and removes stale output");
+          } else {
+            check(!front.has_errors() && native.object && inspect(*s, true, *layout) && inspect(*s, false, *layout),
+                  "one field load, typed pointer comparison and C int result retain the current declaration site");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "cold and resident record link comparisons agree across edits and repair");
+      }
+    }
+  }
+  // Current subset boundaries. Dead branches avoid evaluating uninitialized data.
+  pl::Session session;
+  const auto prefix = initial + "int test(struct Node *p) { struct Node a, *q; if (0) return ";
+  for (std::string_view expr : {"p == &a + 1", "p->next->next == p", "p == q", "a == a"}) {
+    const auto text = prefix + std::string(expr) + "; return 0; }";
+    source(session, "boundary.c", text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && !session.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset >= prefix.size() && front.messages.front().offset < prefix.size() + expr.size(),
+          text);
+  }
+}
+
 // #3882. N3096 §§6.3.2.3/3 and 6.5.9. Only the predicate changes.
 // An incomplete nominal pointee is sufficient for a null comparison.
 void record_null_guards() {
@@ -2211,6 +2320,26 @@ void callback_member_null_comparisons() {
       const auto absent_guard = comparison_source("!state->missing");
       install(resident, absent_guard);
       rejects(absent_guard, "missing", "no such C struct member");
+      // #4493. The comparison path can select links as well as callbacks.
+      // Calls and unary negation retain their narrower callback diagnostics.
+      constexpr auto comparison_field =
+          "unsupported C member comparison (expected a nonvolatile record link or arrow-selected callback)";
+      const auto attempts = comparison_source("state->attempts == 0");
+      install(resident, attempts);
+      rejects(attempts, "attempts", comparison_field, 4, 9);
+      const auto comparison_error = [&](const std::string& text, std::string_view marker, std::string_view message) {
+        install(resident, text);
+        const auto& front = resident.get<pl::TuFront>(tu);
+        check(front.has_errors() && front.messages.size() == 1 && front.messages.front().text == message &&
+              front.messages.front().offset == text.rfind(marker) && !resident.get<pl::Tu>({tu}).object, text);
+      };
+      comparison_error("struct N { struct N *volatile next; }; int f(struct N *p) { return p->next == p; }",
+                       "next", comparison_field);
+      comparison_error("struct N; int f(struct N *p) { return p->next == p; }",
+                       "p->next", "C member comparison requires a visible complete struct");
+      // The deferred dot form must not execute an uninitialized callback read.
+      comparison_error(include + "int f(void) { struct StateRecord local; if (0) return local.open == 0; return 0; }",
+                       "open", comparison_field);
       constexpr auto wrong_field = "C callback access requires a nonvolatile function pointer member";
       const auto ordinary = comparison_source("!state->attempts");
       install(resident, ordinary);
@@ -3624,6 +3753,7 @@ int main(int argc, char** argv) {
     named_record_pointer_formals();
     record_pointer_negation();
     record_null_guards();
+    record_link_equality();
     callback_member_null_comparisons();
     null_pointer_member_stores();
     integer_member_store_sequences();
