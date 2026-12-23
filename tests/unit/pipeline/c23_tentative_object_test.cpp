@@ -4463,8 +4463,7 @@ void gnu_prototype_header_edits(const ast::Target& target, ast::Compatibility mo
   }
 }
 
-// N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
-// Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
+// N3096 §§6.2.2, 6.7.6.1, 6.9.2, 7.23.1 (#3799).
 void declaration_only_stream_pointers(const ast::Target& target, ast::Compatibility mode) {
   constexpr auto main_path = "/c23-extern-pointers/streams.c";
   constexpr auto header_path = "/c23-extern-pointers/provider.h";
@@ -4535,6 +4534,8 @@ void declaration_only_stream_pointers(const ast::Target& target, ast::Compatibil
         warm.get<pl::Tu>({tu}).object == first_object, "restoring the opaque declarations recovers their native object");
 }
 
+// N3096 §§6.2.2, 6.2.7, 6.7.6.1–2 and 6.9.2 (#3576).
+// Adapt the declaration and qualifier edits from f98953ade and bf05cb172.
 void declaration_only_pointer_arrays(const ast::Target& target, ast::Compatibility mode) {
   using enum ast::Cv;
   const std::string two = "#define POINTER_CV const volatile\n"
