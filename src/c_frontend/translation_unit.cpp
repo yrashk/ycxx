@@ -1347,6 +1347,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     auto prototype = parse_prototype(return_type, name, true);
     if (!prototype) return std::unexpected(prototype.error());
     std::vector<GnuFormat> formats;
+    std::optional<FunctionAsmLabel> asm_label;
+    if (kind(pos) == kw_asm) {
+      const u32 label_begin = pos++;
+      if (kind(pos) != l_paren) return failure(pos, invalid_gnu_asm_label);
+      ++pos;
+      const auto after = ordinary_string_end(region, pos);
+      if (!after) return failure(pos, invalid_gnu_asm_label_string);
+      const auto& units = region.literal(tokens[pos]).units;
+      if (units.empty() || std::ranges::contains(units, 0u)) return failure(pos, invalid_gnu_asm_label_string);
+      pos = *after;
+      if (kind(pos) != r_paren) return failure(pos, invalid_gnu_asm_label);
+      ++pos;
+      std::string spelling;
+      spelling.reserve(units.size());
+      for (u32 unit : units) spelling.push_back(static_cast<char>(unit));
+      asm_label = FunctionAsmLabel{in.names.intern(spelling), {source_item, label_begin}, pos - label_begin};
+    }
     const u32 attribute_begin = pos;
     std::vector<u32> nothrow_tokens, noreturn_tokens;
     std::vector<u32> nonnull_tokens;
@@ -1459,6 +1476,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       if (!gnu_attribute_parens(r_paren)) return failure(pos, invalid_gnu_function_attribute);
     }
+    if (kind(pos) == kw_asm) return failure(pos, unsupported_gnu_asm_label_position);
     const bool definition = kind(pos) == l_brace;
     if (always_inline && !definition)
       return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
@@ -1489,7 +1507,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<ast::Loc> nothrow;
     if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
     const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
-                                          storage, definition, nothrow, gnu_purity},
+                                          storage, definition, nothrow, gnu_purity, asm_label},
                                          LookupPrototypeEnumInteger{enum_integer}, va_list_parameter);
     if (!group) {
       const auto& error = group.error();
@@ -1596,7 +1614,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                 always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag,
                                 return_record_typedef, std::move(prototype->parameters),
                                 std::move(const_tokens), std::move(pure_tokens), std::move(warn_unused_result_tokens),
-                                std::move(noreturn_tokens), std::move(formats)});
+                                std::move(noreturn_tokens), std::move(formats), asm_label});
     return {};
   };
 
@@ -2379,6 +2397,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_declaration_end: return "expected ';' or a C function body";
       case invalid_gnu_function_attribute: return "malformed GNU attribute list on a C function";
       case unsupported_gnu_function_attribute: return "unsupported GNU attribute on a C function";
+      case invalid_gnu_asm_label: return "malformed C function asm label";
+      case invalid_gnu_asm_label_string: return "C function asm label requires an ordinary nonempty string without NUL";
+      case unsupported_gnu_asm_label_position:
+        return "C function prototype accepts one asm label before its trailing attributes";
       case gnu_nothrow_arguments: return "the GNU nothrow attribute takes no arguments";
       case gnu_noreturn_arguments: return "the GNU noreturn attribute takes no arguments";
       case gnu_warn_unused_result_arguments:
@@ -2442,6 +2464,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_storage: return "unsupported C function storage class";
       case conflicting_linkage: return "conflicting linkage for C function";
       case incompatible_type: return "incompatible declarations of C function";
+      case unsupported_asm_label_scope: return "C function asm labels are supported only on external prototypes";
+      case conflicting_asm_label: return "conflicting C function asm label";
+      case asm_label_after_use: return "first C function asm label must precede its first use or definition";
       case duplicate_definition: return "redefinition of C function";
       case unsupported_enum_prototype_definition:
         return "C functions declared with an enum parameter are currently supported only in prototypes";

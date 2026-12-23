@@ -5425,3 +5425,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   supported variadic cursor. Replay the unmodified library header after
   the plain prototype passes and verify the attribute sites separately.
   [#3867](https://github.com/yrashk/ycxx/issues/3867)
+
+- **Keep a C prototype's name separate from its assembler label.** Glibc's
+  redirect concatenates an empty string with the raw symbol name. Transfer
+  the joined name and source site to the shared symbol, including when a
+  compatible later prototype first supplies it. Test the reference in an
+  object and after a resident label edit. [#3784](https://github.com/yrashk/ycxx/issues/3784)

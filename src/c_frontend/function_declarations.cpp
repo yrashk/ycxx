@@ -90,6 +90,11 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     return std::unexpected(FunctionDeclarationError{problem, declaration.prototype, previous});
   };
 
+  const auto& asm_label = declaration.asm_label;
+  const auto label_failure = [&](FunctionDeclarationProblem problem, std::optional<PrototypeSite> previous = {}) {
+    return std::unexpected(FunctionDeclarationError{problem, {declaration.prototype.type, asm_label->at}, previous});
+  };
+
   const auto use = declaration.definition ? PrototypeUse::definition : PrototypeUse::declaration;
   const auto canonical = in_.canonical(declaration.prototype.type);
   if (!in_.types.is<ast::TFunction>(canonical)) return failure(unsupported_type);
@@ -116,6 +121,8 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   const auto prior = groups_.find(declaration.name);
   const auto inherited = prior == groups_.end() ? ast::Linkage::external : prior->second.group.linkage;
   const auto linkage = file_scope_linkage(ast::DeclKind::function, storage, inherited);
+  if (asm_label && (linkage != ast::Linkage::external || declaration.definition))
+    return label_failure(unsupported_asm_label_scope);
 
   if (prior != groups_.end()) {
     auto& [group, enum_sites, first_use] = prior->second;
@@ -164,6 +171,15 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       const PrototypeSite previous{group.first.type, group.first_gnu_purity->at};
       return std::unexpected(FunctionDeclarationError{conflicting_gnu_purity, current, previous});
     }
+    if (asm_label) {
+      if (group.asm_label && group.asm_label->spelling != asm_label->spelling)
+        return label_failure(conflicting_asm_label, PrototypeSite{group.first.type, group.asm_label->at});
+      if (!group.asm_label) {
+        if (first_use) return label_failure(asm_label_after_use, PrototypeSite{group.first.type, *first_use});
+        if (group.definition) return label_failure(asm_label_after_use, group.definition);
+        group.asm_label = asm_label;
+      }
+    }
     if (declaration.definition) {
       if (group.definition) return failure(duplicate_definition, group.definition);
       group.definition = declaration.prototype;
@@ -180,6 +196,7 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   FunctionDeclarationGroup group{identity, linkage, declaration.prototype, std::nullopt,
                                  declaration.gnu_nothrow, declaration.gnu_purity};
   if (declaration.definition) group.definition = declaration.prototype;
+  group.asm_label = asm_label;
   group.visible = {canonical, declaration.prototype.at};
   auto& state = groups_.emplace(declaration.name, State{group}).first->second;
   remember(state);

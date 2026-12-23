@@ -27,6 +27,14 @@ struct GnuPurityAttribute {
   bool operator==(const GnuPurityAttribute&) const = default;
 };
 
+struct FunctionAsmLabel {
+  ast::NameId spelling;
+  ast::Loc at;
+  ast::u32 width;
+
+  bool operator==(const FunctionAsmLabel&) const = default;
+};
+
 struct FunctionDeclaration {
   ast::NameId name;
   PrototypeSite prototype;
@@ -34,6 +42,7 @@ struct FunctionDeclaration {
   bool definition = false;
   std::optional<ast::Loc> gnu_nothrow = std::nullopt;
   std::optional<GnuPurityAttribute> gnu_purity = std::nullopt;
+  std::optional<FunctionAsmLabel> asm_label = std::nullopt;
 };
 
 struct FunctionDeclarationGroup {
@@ -48,11 +57,14 @@ struct FunctionDeclarationGroup {
   PrototypeSite visible{};
   std::optional<PrototypeSite> first_enum_formal{};
 
+  std::optional<FunctionAsmLabel> asm_label = std::nullopt;
+
   bool operator==(const FunctionDeclarationGroup&) const = default;
 };
 
 enum class FunctionDeclarationProblem { unsupported_type, unsupported_storage, conflicting_linkage,
                                         incompatible_type, duplicate_definition, conflicting_gnu_purity,
+                                        unsupported_asm_label_scope, conflicting_asm_label, asm_label_after_use,
                                         unsupported_enum_prototype_definition, unsupported_enum_prototype_after_use };
 
 struct FunctionDeclarationError {

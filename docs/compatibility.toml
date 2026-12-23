@@ -5588,3 +5588,14 @@ gcc_observed = "GCC 16.2.0 accepts both zero-argument forms, rejects integer and
 clang_observed = "Clang 23.1.6 accepts both zero-argument forms and a string argument, rejects an integer argument, and warns on a void result. It warns that the attribute must precede a definition for the late prototype. An explicit void cast suppresses the GNU ignored-result warning."
 limits = "Shared declaration retention and source traces. Call-site warning behavior and standard C nodiscard are tracked under #3421. Allocation-size attributes are separate."
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp"]
+
+[[divergence]]
+id = "c23-direct-function-asm-labels"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU Asm Labels; #3784 (common direct C prototype form), #3783 (C peer differences)"
+probe = "Compile direct external C prototypes with adjacent ordinary label literals before GNU attributes. Compare identical labels, a late first label before and after use, differing labels and reversed attribute order under -std=c23 -pedantic-errors."
+spec = "Accept the common prototype form and preserve the chosen native symbol. Diagnose competing labels, labels introduced after use or definition, and labels after attributes."
+gcc = "The common form is supported. GCC 16.2 warns and keeps the first differing label and permits a first label after use. These extensions are pending."
+clang = "The common form is supported. Clang 23.1 rejects differing labels and first labels after use, and accepts a label after a trailing attribute. The latter placement is pending."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp"]
