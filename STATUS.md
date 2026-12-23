@@ -95,6 +95,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   to `int`, `unsigned int` and `unsigned long` fields and null pointer
   constants to `char *` or `const char *` fields (#3916, #4020, #4022).
   An `if` can guard these stores alongside early returns (#4025).
+  Structure pointer fields can receive compatible links, parameters
+  and nulls through repeated `->` selections (#4462).
   A guard can test a function pointer field through a structure
   pointer parameter with `!`, `==` or `!=` (#3886, #4023). A mutable
   field can receive a visible function with the same adjusted C
