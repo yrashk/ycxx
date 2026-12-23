@@ -18,12 +18,12 @@ struct ParameterArray {
   std::optional<ast::u32> static_token = std::nullopt;
 };
 
-struct PrototypeRecordUse {
+struct PrototypeTypedefUse {
   ast::u32 use_token;
   ast::u32 declaration_token;
 };
 
-using PrototypeStructTagUse = PrototypeRecordUse;
+using PrototypeStructTagUse = PrototypeTypedefUse;
 
 struct GroupedCallbackDeclarator {
   ast::u32 open, star, prototype_open;
@@ -47,9 +47,10 @@ struct ParameterDeclaration {
   std::optional<ParameterArray> array = std::nullopt;
   std::optional<PrototypeStructTagUse> struct_tag = std::nullopt;
   std::vector<ast::u32> restrict_tokens{};
-  std::optional<PrototypeRecordUse> record_typedef{};
+  std::optional<PrototypeTypedefUse> record_typedef{};
   std::optional<GroupedCallbackDeclarator> callback{};
   std::vector<ParameterDeclaration> callback_parameters{};
+  std::optional<PrototypeTypedefUse> enum_typedef{};
 };
 
 struct DirectPrototype {
@@ -95,8 +96,8 @@ struct PrototypeError {
 using DirectPrototypeError = std::variant<BuiltinSpecifierError, PrototypeError>;
 using LookupPrototypeTypedef = LookupTypedef;
 // Query the ordinary declaration only after prototype-scope lookup
-// accepted this spelling as a record typedef.
-using RecordTypedefSite = std::function_ref<std::optional<ast::u32>(ast::u32)>;
+// accepted this spelling as a nominal typedef.
+using NominalTypedefSite = std::function_ref<std::optional<ast::u32>(ast::u32)>;
 
 struct PrototypeStructBinding {
   ast::QualType type;
@@ -119,6 +120,6 @@ std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     std::optional<ResolveParameterRows> resolve_rows = std::nullopt,
     std::optional<LookupPrototypeStruct> lookup_struct = std::nullopt,
     bool allow_grouped_callback = false,
-    std::optional<RecordTypedefSite> record_typedef_site = std::nullopt);
+    std::optional<NominalTypedefSite> nominal_typedef_site = std::nullopt);
 
 }  // namespace ycxx::c23

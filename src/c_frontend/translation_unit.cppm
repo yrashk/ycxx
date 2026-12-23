@@ -177,12 +177,13 @@ struct FileScopeFunction {
   std::optional<ast::u32> gnu_always_inline_token{};
   // The two spellings have independent namespaces and source anchors.
   std::optional<PrototypeStructTagUse> return_struct_tag{};
-  std::optional<PrototypeRecordUse> return_record_typedef{};
+  std::optional<PrototypeTypedefUse> return_record_typedef{};
   std::vector<ParameterDeclaration> written_parameters{};
   std::vector<ast::u32> gnu_const_tokens{};
   std::vector<ast::u32> gnu_pure_tokens{};
   std::vector<ast::u32> gnu_warn_unused_result_tokens{};
   std::vector<ast::u32> gnu_noreturn_tokens{};
+  bool enum_prototype_group = false;
   std::span<const ast::u32> inline_tokens() const {
     if (!inline_sites) return {};
     return *inline_sites;
@@ -264,7 +265,7 @@ struct FileScopeDeclarations {
   // Both direct declarations and grouped callback typedefs contribute
   // written references. A callback typedef has no FileScopeFunction.
   std::vector<std::pair<ast::NameId, ParameterArray>> prototype_arrays;
-  std::vector<PrototypeRecordUse> record_parameter_typedefs;
+  std::vector<PrototypeTypedefUse> record_parameter_typedefs;
   std::vector<FileScopeIntObject> objects;
   // TU token and semantic node for each checked assertion declaration.
   std::vector<std::pair<ast::u32, ast::NodeId>> static_assertions;

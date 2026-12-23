@@ -23,6 +23,13 @@ void expect_problem(FileScopeFunctions& functions, const FunctionDeclaration& de
         result.error().previous == previous, "retain the problem and the two relevant prototype sites");
 }
 
+bool advances_prototype(const c23::FunctionDeclarationGroup& before,
+                        c23::FunctionDeclarationGroup after, ast::Loc at) {
+  if (after.visible.at != at) return false;
+  after.visible.at = before.visible.at;
+  return before == after;
+}
+
 void return_qualifiers(ast::Interners& in, ast::Fp128 owner, ast::QualType int_type) {
   using ast::Compatibility;
   using lex::Tk;
@@ -41,7 +48,7 @@ void return_qualifiers(ast::Interners& in, ast::Fp128 owner, ast::QualType int_t
     check(initial && initial->first == prior, "retain the first function prototype and location");
     if (compatible) {
       const auto repeated = groups.declare({name, later});
-      check(initial && repeated && *repeated == *initial,
+      check(initial && repeated && advances_prototype(*initial, *repeated, later.at),
             "top-level result qualification does not split the declaration group");
     } else {
       expect_problem(groups, {name, later}, FunctionDeclarationProblem::incompatible_type, prior);
@@ -82,21 +89,23 @@ int main() {
   const PrototypeSite empty_list{plain, at(3, 1)};
   const auto original = functions.declare({name, explicit_void});
   const auto repeated = functions.declare({name, empty_list, ast::Storage::extern_});
-  check(original && repeated && *original == *repeated && original->linkage == ast::Linkage::external,
+  check(original && repeated && advances_prototype(*original, *repeated, at(3, 1)) &&
+        original->linkage == ast::Linkage::external,
         "equivalent empty prototypes and extern share the original group");
 
   expect_problem(functions, {name, {different, at(4, 1)}}, FunctionDeclarationProblem::incompatible_type, explicit_void);
-  check(original && functions.lookup(name) == *original, "an incompatible declaration leaves the group untouched");
+  check(repeated && functions.lookup(name) == *repeated, "an incompatible declaration leaves the group untouched");
 
   const PrototypeSite definition{plain, at(5, 1)};
   const auto defined = functions.declare({name, definition, ast::Storage::none, true});
   check(original && defined && defined->identity == original->identity && defined->first == explicit_void &&
         defined->definition == definition, "a definition records its site without changing group identity");
   const auto after_definition = functions.declare({name, {plain, at(6, 1)}});
-  check(after_definition && defined && *after_definition == *defined, "a later prototype preserves the definition");
+  check(after_definition && defined && advances_prototype(*defined, *after_definition, at(6, 1)),
+        "a later prototype preserves the definition");
   expect_problem(functions, {name, {plain, at(7, 1)}, ast::Storage::none, true},
                  FunctionDeclarationProblem::duplicate_definition, definition);
-  check(defined && functions.lookup(name) == *defined, "a rejected second definition preserves the first");
+  check(after_definition && functions.lookup(name) == *after_definition, "a rejected second definition preserves the first");
 
   FileScopeFunctions edited(in, owner);
   const auto edited_group = edited.declare({name, {different, at(9, 10)}});
@@ -114,7 +123,9 @@ int main() {
   const auto header_extern = functions.declare({header_name, {plain, at(12, 1)}, ast::Storage::extern_});
   const auto header_plain = functions.declare({header_name, {plain, at(13, 1)}});
   check(header_a && header_a->linkage == ast::Linkage::internal && header_extern && header_plain &&
-        *header_extern == *header_a && *header_plain == *header_a, "later extern and plain declarations inherit internal linkage");
+        advances_prototype(*header_a, *header_extern, at(12, 1)) &&
+        advances_prototype(*header_extern, *header_plain, at(13, 1)),
+        "later extern and plain declarations inherit internal linkage");
   expect_problem(functions, {name, {plain, at(14, 2)}, ast::Storage::static_},
                  FunctionDeclarationProblem::conflicting_linkage, explicit_void);
 
@@ -125,7 +136,8 @@ int main() {
   const PrototypeSite spelled_site{spelled, at(15, 1)};
   const auto spelled_group = functions.declare({alias_name, spelled_site});
   const auto canonical_group = functions.declare({alias_name, {plain, at(16, 1)}});
-  check(spelled != plain && spelled_group && canonical_group && *spelled_group == *canonical_group &&
+  check(spelled != plain && spelled_group && canonical_group &&
+        advances_prototype(*spelled_group, *canonical_group, at(16, 1)) &&
         canonical_group->first == spelled_site, "canonical comparison keeps the original written prototype handle");
 
   const auto different_sign = ast::function_type(in, int_type, std::array{uint_type}, {.linkage = ast::LangLinkage::c});
@@ -145,7 +157,7 @@ int main() {
   const PrototypeSite pointer_site{ptr_param, at(19, 1)};
   const auto pointer_group = functions.declare({pointer_name, pointer_site});
   const auto pointer_repeat = functions.declare({pointer_name, {cv_param, at(20, 1)}});
-  check(pointer_group && pointer_repeat && *pointer_group == *pointer_repeat,
+  check(pointer_group && pointer_repeat && advances_prototype(*pointer_group, *pointer_repeat, at(20, 1)),
         "adjusted top-level parameter cv does not distinguish simple pointer prototypes");
   expect_problem(functions, {pointer_name, {const_param, at(21, 1)}},
                  FunctionDeclarationProblem::incompatible_type, pointer_site);

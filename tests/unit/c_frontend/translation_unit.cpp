@@ -36,6 +36,13 @@ public:
   }
 };
 
+bool advances_prototype(const c23::FunctionDeclarationGroup& before, c23::FunctionDeclarationGroup after,
+                        ast::Loc first, ast::Loc second) {
+  if (before.first.at != first || before.visible.at != first || after.visible.at != second) return false;
+  after.visible.at = first;
+  return before == after;
+}
+
 auto function_declarations(c23::FileScopeDeclarations&& declarations) {
   return std::move(declarations.functions);
 }
@@ -7490,7 +7497,11 @@ void function_pointer_typedefs() {
     const auto fn = in.types.get<ast::TFunction>(in.canonical(callback.declaration.type));
     const auto args = in.seqs.elements(fn.params);
     const auto written = in.seqs.elements(callback.declaration.params);
-    check(callback.group == unit->functions[1].group &&
+    const ast::Loc first{item, callback.begin + 1};
+    const ast::Loc second{item, unit->functions[1].begin + 1};
+    check(input.region.site(first.offset).offset == text.find("inspect") &&
+          input.region.site(second.offset).offset == text.rfind("inspect") &&
+          advances_prototype(callback.group, unit->functions[1].group, first, second) &&
           in.types.get<ast::TFunction>(in.canonical(unit->functions[2].declaration.type)).ret ==
               ast::builtin(in, ast::Builtin::unsigned_long),
           "callback declarations coalesce and a prototype parameter leaves the outer Size typedef visible");
@@ -8936,10 +8947,11 @@ void file_scope_enum_typedefs(const ast::Target& target) {
       const auto tokens = pp::preprocess(session, text, path);
       check(tokens.diags.empty() && !analyze(tokens.region), text);
     }
-    // N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3. Keep enum arithmetic out
-    // of unevaluated bounds for explicit and array-adjusted pointers.
+    // #3852. N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3. A direct enum
+    // reaches the bound guard. Derived forms stop at the first written star.
     for (const auto declaration : {"int f(E *p, int a[sizeof(1 ? *p : 0)]);",
-                                   "int f(E *p[], int a[sizeof(1 ? **p : 0)]);"}) {
+                                   "int f(E *p[], int a[sizeof(1 ? **p : 0)]);",
+                                   "int f(E p, int a[sizeof(1 ? p : 0)]);"}) {
       const auto suffix = std::format(" {}", declaration);
       const auto control = "typedef int E;" + suffix;
       const auto ordinary = pp::preprocess(session, control, path);
@@ -8948,9 +8960,13 @@ void file_scope_enum_typedefs(const ast::Target& target) {
       const auto tokens = pp::preprocess(session, deferred, path);
       const auto parsed = analyze(tokens.region);
       const auto* error = parsed ? nullptr : std::get_if<c23::PrototypeError>(&parsed.error().failure);
-      check(tokens.diags.empty() && error && error->problem == c23::PrototypeProblem::unsupported_array_bound &&
-            parsed.error().at.item == item && tokens.region.site(parsed.error().at.offset).offset == deferred.find("sizeof"),
-            deferred);
+      const bool pointer = deferred.contains('*');
+      const auto expected = pointer ? c23::PrototypeProblem::unsupported_parameter_declarator
+                                    : c23::PrototypeProblem::unsupported_array_bound;
+      check(tokens.diags.empty() && error && error->problem == expected && parsed.error().at.item == item &&
+            tokens.region.site(parsed.error().at.offset).offset == deferred.find(pointer ? "*" : "sizeof") &&
+            (!pointer || (parsed.error().previous && parsed.error().previous->item == item &&
+                          tokens.region.site(parsed.error().previous->offset).offset == deferred.find("E;"))), deferred);
     }
     constexpr std::string_view shadow =
         "typedef enum { A } E; int f(int *E, int a[sizeof(1 ? *E : 0)]); typedef E Again;";
@@ -10701,8 +10717,8 @@ int main() {
             "Clang retains top-level result CV and diagnoses the second written prototype");
     } else {
       check(redeclared && redeclared->size() == 2 &&
-            (*redeclared)[0].group.first.at == first_cv && (*redeclared)[0].group == (*redeclared)[1].group,
-            "spec and GCC form one declaration group with the first prototype's site");
+            advances_prototype((*redeclared)[0].group, (*redeclared)[1].group, first_cv, second_cv),
+            "spec and GCC retain the first prototype and advance the visible site to the second name");
     }
   }
   constexpr std::string_view source =

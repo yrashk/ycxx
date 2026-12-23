@@ -25,7 +25,9 @@ bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_vo
 
 enum class PrototypeUse { declaration, definition, callback };
 
-bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse use) {
+bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse use,
+                         std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt,
+                         std::set<ast::QualType>* checked_callbacks = nullptr) {
   const bool direct_declaration = use == PrototypeUse::declaration;
   const auto canonical = in.canonical(type);
   if (!in.types.is<ast::TFunction>(canonical)) return false;
@@ -46,13 +48,21 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     if (ast::is_pointer(in, parameter) && ast::is_array(in, ast::pointee_of(in, parameter)))
       return admitted_call_pointer(in, parameter);
     if (supported_type(in, parameter, false, record_parameters)) return true;
+    if (direct_declaration && in.types.is<ast::TEnum>(parameter) && lookup_enum_integer &&
+        (*lookup_enum_integer)(parameter)) return true;
     // A declaration may take a direct pointer to an otherwise supported C
     // prototype (N3096 §§6.7.6.1, 6.7.6.3). Body parameters and signatures
     // nested more deeply remain outside this slice.
     const auto canonical_parameter = in.canonical(parameter);
     if (!direct_declaration || !in.types.is<ast::TPointer>(canonical_parameter)) return false;
-    const auto pointee = in.types.get<ast::TPointer>(canonical_parameter).pointee;
-    return supported_prototype(in, pointee, PrototypeUse::callback);
+    // A callback typedef can recur in many parameters and prototypes.
+    // Its canonical signature needs this structural check once per TU.
+    // Callback checks never depend on the current enum representation.
+    const auto pointee = in.canonical(in.types.get<ast::TPointer>(canonical_parameter).pointee);
+    if (checked_callbacks && checked_callbacks->contains(pointee)) return true;
+    if (!supported_prototype(in, pointee, PrototypeUse::callback)) return false;
+    if (checked_callbacks) checked_callbacks->insert(pointee);
+    return true;
   });
 }
 
@@ -71,31 +81,80 @@ ast::Linkage file_scope_linkage(ast::DeclKind kind, ast::Storage storage, ast::L
 }
 
 std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunctions::declare(
-    const FunctionDeclaration& declaration) {
+    const FunctionDeclaration& declaration, std::optional<LookupPrototypeEnumInteger> lookup_enum_integer) {
   using enum FunctionDeclarationProblem;
   auto failure = [&](FunctionDeclarationProblem problem, std::optional<PrototypeSite> previous = std::nullopt) {
     return std::unexpected(FunctionDeclarationError{problem, declaration.prototype, previous});
   };
 
   const auto use = declaration.definition ? PrototypeUse::definition : PrototypeUse::declaration;
-  if (!supported_prototype(in_, declaration.prototype.type, use))
+  const auto canonical = in_.canonical(declaration.prototype.type);
+  if (!in_.types.is<ast::TFunction>(canonical)) return failure(unsupported_type);
+  const auto incoming = in_.types.get<ast::TFunction>(canonical);
+  const auto params = in_.seqs.elements(incoming.params);
+  const auto enumeration = [&](ast::QualType p) { return in_.types.is<ast::TEnum>(p); };
+  const bool enum_formal = std::ranges::any_of(params, enumeration);
+  if (enum_formal && declaration.definition) return failure(unsupported_enum_prototype_definition);
+  if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_))
     return failure(unsupported_type);
   const auto storage = declaration.storage;
   if (storage != ast::Storage::none && storage != ast::Storage::extern_ && storage != ast::Storage::static_)
     return failure(unsupported_storage);
 
+  const auto remember = [&](State& state) {
+    if (!enum_formal) return;
+    if (!state.group.first_enum_formal) {
+      state.group.first_enum_formal = declaration.prototype;
+      state.enum_sites.resize(params.size());
+    }
+    for (std::size_t i = 0; i < params.size(); ++i)
+      if (enumeration(params[i]) && !state.enum_sites[i]) state.enum_sites[i] = declaration.prototype;
+  };
   const auto prior = groups_.find(declaration.name);
-  const auto inherited = prior == groups_.end() ? ast::Linkage::external : prior->second.linkage;
+  const auto inherited = prior == groups_.end() ? ast::Linkage::external : prior->second.group.linkage;
   const auto linkage = file_scope_linkage(ast::DeclKind::function, storage, inherited);
 
   if (prior != groups_.end()) {
-    auto& group = prior->second;
+    auto& [group, enum_sites, first_use] = prior->second;
     // Mixed internal and external linkage in one TU is undefined (§6.2.2/7).
     if (group.linkage != linkage) return failure(conflicting_linkage, group.first);
-    // Both inputs have adjusted C parameter types. Canonical equality suffices
-    // for these component types, including nominal record results in this TU
-    // (N3096 §§6.7/4, 6.7.6.3/14).
-    if (!in_.same_type(group.first.type, declaration.prototype.type)) return failure(incompatible_type, group.first);
+    // N3096 §§6.2.7/3–4, 6.7/4, 6.7.6.3/14. An integer cannot
+    // bridge two distinct enums. Keep the enum of a compatible pair
+    // in either order, and remember which declaration supplied it.
+    auto visible = group.visible.type;
+    if (visible != canonical) {
+      auto composite = in_.types.get<ast::TFunction>(visible);
+      const auto old = in_.seqs.elements(composite.params);
+      if (!lookup_enum_integer || composite.ret != incoming.ret || composite.noexcept_ != incoming.noexcept_ ||
+          composite.variadic != incoming.variadic || composite.cv != incoming.cv || composite.ref != incoming.ref ||
+          composite.linkage != incoming.linkage || old.size() != params.size())
+        return failure(incompatible_type, group.first);
+      const auto first = in_.seqs.elements(in_.types.get<ast::TFunction>(in_.canonical(group.first.type)).params);
+      std::vector<ast::QualType> merged(old.begin(), old.end());
+      std::optional<PrototypeSite> conflict;
+      for (std::size_t i = 0; i < params.size(); ++i) {
+        if (old[i] == params[i] || (enumeration(old[i]) && (*lookup_enum_integer)(old[i]) == params[i])) continue;
+        const auto integer = enumeration(params[i]) ? (*lookup_enum_integer)(params[i]) : std::nullopt;
+        if (integer == old[i]) {
+          merged[i] = params[i];
+          continue;
+        }
+        // Only a distinct incoming enum can conflict with the visible
+        // type while remaining compatible with the first integer.
+        if (first[i] == old[i] || integer != first[i])
+          return failure(incompatible_type, group.first);
+        const auto& site = *enum_sites[i];
+        if (!conflict || site.at.offset < conflict->at.offset) conflict = site;
+      }
+      if (conflict) return failure(incompatible_type, conflict);
+      composite.params = in_.intern_seq(std::span<const ast::QualType>(merged));
+      visible = in_.intern_type(composite);
+    }
+    if (enum_formal && group.definition) return failure(unsupported_enum_prototype_definition, group.definition);
+    if (group.first_enum_formal && declaration.definition)
+      return failure(unsupported_enum_prototype_definition, group.first_enum_formal);
+    if (enum_formal && first_use)
+      return failure(unsupported_enum_prototype_after_use, PrototypeSite{group.first.type, *first_use});
     if (declaration.gnu_purity && group.first_gnu_purity &&
         declaration.gnu_purity->kind != group.first_gnu_purity->kind) {
       const PrototypeSite current{declaration.prototype.type, declaration.gnu_purity->at};
@@ -106,6 +165,8 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       if (group.definition) return failure(duplicate_definition, group.definition);
       group.definition = declaration.prototype;
     }
+    remember(prior->second);
+    group.visible = {visible, declaration.prototype.at};
     if (!group.first_gnu_purity) group.first_gnu_purity = declaration.gnu_purity;
     if (!group.first_gnu_nothrow) group.first_gnu_nothrow = declaration.gnu_nothrow;
     return group;
@@ -116,14 +177,21 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   FunctionDeclarationGroup group{identity, linkage, declaration.prototype, std::nullopt,
                                  declaration.gnu_nothrow, declaration.gnu_purity};
   if (declaration.definition) group.definition = declaration.prototype;
-  groups_.emplace(declaration.name, group);
-  return group;
+  group.visible = {canonical, declaration.prototype.at};
+  auto& state = groups_.emplace(declaration.name, State{group}).first->second;
+  remember(state);
+  return state.group;
 }
 
 std::optional<FunctionDeclarationGroup> FileScopeFunctions::lookup(ast::NameId name) const {
   const auto found = groups_.find(name);
   if (found == groups_.end()) return std::nullopt;
-  return found->second;
+  return found->second.group;
+}
+
+void FileScopeFunctions::note_use(ast::NameId name, ast::Loc at) {
+  const auto found = groups_.find(name);
+  if (found != groups_.end() && !found->second.first_use) found->second.first_use = at;
 }
 
 }  // namespace ycxx::c23

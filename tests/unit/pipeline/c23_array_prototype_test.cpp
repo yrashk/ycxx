@@ -409,6 +409,101 @@ void gnu_noreturn_prototype_trace(const ast::Target& target) {
   }
 }
 
+// #3852. N3096 §§6.2.7, 6.7/4, 6.7.2.2/12 and 6.7.6.3/14.
+// Adapt cbc26cb15 to the registered prototype and declaration reference tests.
+void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId tu{0};
+  const std::string file = "/c23-enum-prototype/consumer.c";
+  const std::string header = "/c23-enum-prototype/api.h";
+  const std::string original_header = "typedef enum { clear, active } State;\ntypedef State Reading;\n";
+  const std::string changed_header = "typedef enum { clear = -1, active } State;\ntypedef State Reading;\n";
+  const std::string scalar = "#include \"api.h\"\nint inspect(unsigned int);\n";
+  const std::string mixed = scalar + "int inspect(const Reading argument);\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session resident;
+  const auto update_header = [&](const std::string& bytes) {
+    resident.db().set<pp::FileContent>(pp::path_id(header), bytes);
+  };
+  const auto update_source = [&](const std::string& bytes) {
+    resident.set_source(tu, file, bytes, "enum-prototype.o", {}, config);
+  };
+  const auto function = [&]() -> std::optional<pl::Entity> {
+    const auto& unit = resident.get<pl::TuUnit>(tu);
+    const auto found = std::ranges::find(unit.entities, std::string_view("inspect"), &pl::Entity::name);
+    return found == unit.entities.end() ? std::nullopt : std::optional{*found};
+  };
+  update_header(original_header);
+  update_source(scalar);
+  const auto before = function();
+  const auto object = resident.get<pl::Tu>({tu}).object;
+
+  update_source(mixed);
+  const auto after = function();
+  const auto trace = resident.get<pl::TuFront>(tu).source_declaration_trace;
+  const auto reference = definition(resident, tu, file, mixed.find("Reading"));
+  const auto nominal = [&](const pl::Entity& fn) {
+    auto& in = resident.interners();
+    const auto type = in.canonical(fn.type);
+    if (!in.types.is<ast::TFunction>(type)) return false;
+    const auto params = in.seqs.elements(in.types.get<ast::TFunction>(type).params);
+    return params.size() == 1 && in.types.is<ast::TEnum>(params.front()) &&
+           ast::cv_of(params.front()) == ast::Cv::none;
+  };
+  check(before && after && before->id == after->id && before->type != after->type && nominal(*after) &&
+        reference && reference->path == header && reference->offset == original_header.find("Reading") &&
+        trace.contains("C enum prototype inspect at /c23-enum-prototype/consumer.c:2:5") &&
+        trace.contains("C enum prototype inspect at /c23-enum-prototype/consumer.c:3:5") &&
+        trace.contains("C prototype enum typedef Reading at /c23-enum-prototype/consumer.c:3:19"
+                       " declared at /c23-enum-prototype/api.h:2:15") &&
+        trace.contains("compatible with unsigned int") && object && object->symbols.empty() &&
+        resident.get<pl::Tu>({tu}).object == object,
+        "an enum refines the visible signature and adds a typedef reference without replacing the scalar entity");
+
+  update_header(changed_header);
+  const auto& failed = resident.get<pl::TuFront>(tu);
+  check(failed.has_errors() && failed.messages.size() == 1 && failed.messages.front().source &&
+        failed.messages.front().source->first.line == 3 && failed.messages.front().source->first.column == 5 &&
+        failed.messages.front().notes.size() == 1 &&
+        failed.messages.front().notes.front().source && failed.messages.front().notes.front().source->first.line == 2 &&
+        failed.messages.front().notes.front().source->first.column == 5 && !resident.get<pl::Tu>({tu}).object,
+        "changing the compatible integer diagnoses the later prototype and cites the earlier declaration");
+
+  update_header(original_header);
+  const auto repaired = function();
+  check(after && repaired && repaired->id == after->id && repaired->type == after->type &&
+        resident.get<pl::Tu>({tu}).object == object && resident.get<pl::TuFront>(tu).source_declaration_trace == trace,
+        "restoring the enum restores the published composite");
+  update_source(scalar);
+  const auto restored = function();
+  check(before && restored && restored->id == before->id && restored->type == before->type &&
+        resident.get<pl::Tu>({tu}).object == object,
+        "removing the enum redeclaration restores the scalar signature and preserves identity");
+
+  // The integer is compatible with either enum but does not make them
+  // compatible with one another. A note must identify an actual conflict.
+  update_source("#include \"api.h\"\nint inspect(Reading);\nint inspect(unsigned int);\n");
+  const auto reversed = function();
+  check(reversed && after && nominal(*reversed) && reversed->type == after->type &&
+        resident.get<pl::Tu>({tu}).object == object,
+        "the composite retains the enum in either declaration order");
+  update_header(original_header + "typedef enum { idle, busy } Other;\n");
+  for (const bool scalar_first : {false, true}) {
+    const std::string declarations = scalar_first ? "int inspect(unsigned int);\nint inspect(Reading);\n"
+                                                  : "int inspect(Reading);\nint inspect(unsigned int);\n";
+    update_source("#include \"api.h\"\n" + declarations + "int inspect(Other);\n");
+    const auto& bad = resident.get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().source &&
+          bad.messages.front().source->first.line == 4 && bad.messages.front().source->first.column == 5 &&
+          bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+          bad.messages.front().notes.front().source->first.line == (scalar_first ? 3u : 2u) &&
+          bad.messages.front().notes.front().source->first.column == 5 && !resident.get<pl::Tu>({tu}).object,
+          "the enum declaration is the incompatible predecessor, even with an intervening integer");
+  }
+}
+
 // #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. A by-value result
 // declaration may precede completion without requiring an ABI lowering.
 void record_prototype_result_header(const ast::Target& target, ast::Compatibility mode) {
@@ -606,6 +701,27 @@ void grouped_callback_references() {
   session.db().set<pp::FileContent>(pp::path_id(header_path), mixed);
   check(!session.get<pl::TuFront>(c).has_errors() && !definition(session, c, header_path, mixed.rfind("MIX")),
         "restoring the mixed macro does not retain a stale unique destination");
+}
+
+// #3852. A short source can expand quadratically when a function type
+// is printed for each use of the same callback typedef.
+void enum_prototype_reference_limit() {
+  std::string text = "typedef enum { ready } E;\ntypedef int (*Callback)(int";
+  for (unsigned i = 1; i < 144; ++i) text += ", int";
+  text += ");\nint f(E";
+  for (unsigned i = 0; i < 144; ++i) text += ", Callback";
+  text += ");\nint final_use(E);\n";
+  pl::Session session;
+  inputs(session, text);
+  const auto rendered = trace_value(session, c);
+  check(!session.get<pl::TuFront>(c).has_errors() && rendered.size() <= 65536 &&
+        rendered.contains("C prototype trace truncated") && !rendered.contains("C enum prototype final_use at"),
+        "expanded callback signatures share the 64 KiB prototype trace limit");
+  for (const auto use : {text.find("E", text.find("int f(")), text.rfind("E")}) {
+    const auto destination = definition(session, c, header_path, use);
+    check(destination && destination->path == header_path && destination->offset == text.find("E;"),
+          "enum typedef navigation survives truncation for both the large and the following declaration");
+  }
 }
 
 // A short macro invocation may expand to a very long typedef name.
@@ -858,10 +974,12 @@ int main() {
         "the array definition adds its own bracket site while preserving the header prototype and cold image");
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      enum_prototype_source_facts(*target, mode);
       record_typedef_references(*target, mode);
       record_prototype_result_header(*target, mode);
     }
   grouped_callback_references();
+  enum_prototype_reference_limit();
   record_reference_limit();
   return ycxx::unit::result("pipeline.c23_array_prototype");
 }

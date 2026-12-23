@@ -92,6 +92,12 @@ struct PrototypeArraySite {
   std::optional<std::uint32_t> earlier_parameter;
 };
 
+struct EnumPrototypeTypeSite {
+  ast::NameId function;
+  std::uint32_t token;
+  ast::QualType adjusted, visible;
+};
+
 struct PrototypeAttributeSite {
   ast::NameId function;
   std::uint32_t token;
@@ -115,6 +121,9 @@ struct SemaResult {
   std::vector<PrototypeAttributeSite> prototype_attributes;
   std::vector<SourceDeclarationReference> record_parameter_typedefs;
   std::vector<SourceDeclarationReference> record_result_typedefs;
+  std::vector<SourceDeclarationReference> enum_parameter_typedefs;
+  std::vector<EnumPrototypeTypeSite> enum_prototype_types;
+  std::vector<std::uint32_t> enum_definition_tokens;  // C source sites parallel to shapes.enums
   // Checked C declarations without a native entity, indexed by TU token.
   std::vector<std::pair<std::uint32_t, ast::NodeId>> static_assertions;
   // Use and declaration tokens survive interning of equal int values.
@@ -4267,16 +4276,87 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
                               diagnostics::display_diagnostic_text(name), diagnostics::display_diagnostic_text(spelling),
                               token_site(attribute.token)));
   }
-  const auto place_record_typedef = [&](const SourceDeclarationReference& reference, std::string_view role) {
+  const auto place_prototype_typedef = [&](const SourceDeclarationReference& reference, std::string_view role) {
     out.declaration_references.push_back(reference);
     if (full) return;
     const auto name = region.name(region.tokens[reference.use]);
-    full = !append(std::format("C prototype {}record typedef {} at {} declared at {}\n",
+    full = !append(std::format("C prototype {} typedef {} at {} declared at {}\n",
                               role, diagnostics::display_diagnostic_text(name), token_site(reference.use),
                               token_site(reference.declaration)));
   };
-  for (const auto& reference : sema.record_parameter_typedefs) place_record_typedef(reference, "");
-  for (const auto& reference : sema.record_result_typedefs) place_record_typedef(reference, "result ");
+  for (const auto& reference : sema.record_parameter_typedefs) place_prototype_typedef(reference, "record");
+  for (const auto& reference : sema.record_result_typedefs) place_prototype_typedef(reference, "result record");
+  for (const auto& reference : sema.enum_parameter_typedefs) place_prototype_typedef(reference, "enum");
+  if (!full && !sema.enum_prototype_types.empty()) {
+    const auto& world = *universe().world_for(*unit_source.config.target);
+    std::unordered_map<EntityId, std::size_t> indices;
+    for (std::size_t i = 0; i < sema.enum_definition_tokens.size(); ++i)
+      indices.emplace(sema.shapes.enums[i].entity, i);
+    const auto type_name = [&](EntityId entity) -> std::string {
+      const auto it = indices.find(entity);
+      if (it == indices.end()) return diagnostics::display_diagnostic_text(world.types.class_name(entity));
+      return std::format("enum defined at {} (compatible with {})", token_site(sema.enum_definition_tokens[it->second]),
+                         world.types.spell(sema.shapes.enums[it->second].underlying));
+    };
+    // A short typedef can expand to a large callback at every occurrence.
+    // Bound the expanded spelling before Types::spell copies parameter
+    // lists or constructs nested declarators. Visit interned parameters
+    // individually, charging repeated subtrees and stopping at the limit.
+    const auto& in = world.ins;
+    const auto fits = [&](this auto&& self, ast::QualType type, std::size_t& budget, unsigned depth) -> bool {
+      if (depth >= 64) return false;
+      const auto charge = [&](std::size_t bytes) {
+        if (bytes > budget) return false;
+        budget -= bytes;
+        return true;
+      };
+      const auto q = in.canonical(type);
+      if (ast::cv_of(q) != ast::Cv::none && !charge(sizeof("const volatile ") - 1)) return false;
+      if (in.types.is<ast::TFunction>(q)) {
+        const auto fn = in.types.get<ast::TFunction>(q);
+        // Only C prototypes enter this trace. Reserve "(, ...)" for
+        // a variadic list and account for each separator below.
+        if (fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none || fn.linkage != ast::LangLinkage::c)
+          return false;
+        if (!charge(fn.variadic ? 7 : 2) || !self(fn.ret, budget, depth + 1)) return false;
+        const auto count = in.seqs.size(fn.params);
+        for (std::uint32_t i = 0; i < count; ++i)
+          if ((i && !charge(2)) || !self(in.seqs.at(fn.params, i), budget, depth + 1)) return false;
+        return true;
+      }
+      // Include grouping around a pointer and up to 20 decimal
+      // digits between brackets for a 64-bit array bound.
+      if (in.types.is<ast::TPointer>(q))
+        return charge(3) && self(in.types.get<ast::TPointer>(q).pointee, budget, depth + 1);
+      if (in.types.is<ast::TArray>(q))
+        return charge(22) && self(in.types.get<ast::TArray>(q).elem, budget, depth + 1);
+      if (in.types.is<ast::TBuiltin>(q))
+        return charge(sema::spelling(in.types.get<ast::TBuiltin>(q).b).size() + 1);
+      if (in.types.is<ast::TEnum>(q)) return charge(type_name(in.types.get<ast::TEnum>(q).entity).size() + 1);
+      if (in.types.is<ast::TClass>(q)) return charge(type_name(in.types.get<ast::TClass>(q).entity).size() + 1);
+      return false;
+    };
+    for (const auto& prototype : sema.enum_prototype_types) {
+      const auto start = detail.size();
+      const auto name = in.names.spelling(prototype.function);
+      const auto render = [&] {
+        if (name.size() > declaration_limit - marker_size - start ||
+            !append("C enum prototype ") || !append(diagnostics::display_diagnostic_text(name)) ||
+            !append(" at ") || !append(token_site(prototype.token))) return false;
+        auto remaining = declaration_limit - marker_size - detail.size();
+        if (!fits(prototype.adjusted, remaining, 0) || !fits(prototype.visible, remaining, 0)) return false;
+        return append("\n  adjusted signature ") &&
+               append(world.types.spell_with_names(prototype.adjusted, type_name)) &&
+               append("\n  visible composite ") &&
+               append(world.types.spell_with_names(prototype.visible, type_name)) && append("\n");
+      };
+      if (!render()) {
+        detail.resize(start);
+        full = true;
+        break;
+      }
+    }
+  }
   const bool prototypes_full = full;
   const auto& nodes = universe().in->ast;
   auto reference = sema.assertion_enumerators.begin();

@@ -45,11 +45,15 @@ struct FunctionDeclarationGroup {
   std::optional<ast::Loc> first_gnu_nothrow = std::nullopt;
   std::optional<GnuPurityAttribute> first_gnu_purity = std::nullopt;
 
+  PrototypeSite visible{};
+  std::optional<PrototypeSite> first_enum_formal{};
+
   bool operator==(const FunctionDeclarationGroup&) const = default;
 };
 
 enum class FunctionDeclarationProblem { unsupported_type, unsupported_storage, conflicting_linkage,
-                                        incompatible_type, duplicate_definition, conflicting_gnu_purity };
+                                        incompatible_type, duplicate_definition, conflicting_gnu_purity,
+                                        unsupported_enum_prototype_definition, unsupported_enum_prototype_after_use };
 
 struct FunctionDeclarationError {
   FunctionDeclarationProblem problem;
@@ -57,20 +61,30 @@ struct FunctionDeclarationError {
   std::optional<PrototypeSite> previous;
 };
 
+using LookupPrototypeEnumInteger = std::function_ref<std::optional<ast::QualType>(ast::QualType)>;
+
 class FileScopeFunctions {
 public:
   // The owner identifies a TU across edits. It must not be a fingerprint of its source bytes.
   FileScopeFunctions(ast::Interners& in, ast::Fp128 owner) : in_(in), owner_(owner) {}
 
-  // Consume normalized file-scope declarations in source order. The visible type is the same
-  // canonical prototype throughout this subset. Keep the original type for source diagnostics.
-  std::expected<FunctionDeclarationGroup, FunctionDeclarationError> declare(const FunctionDeclaration& declaration);
+  // Keep the written type separate from the composite visible after each declaration.
+  std::expected<FunctionDeclarationGroup, FunctionDeclarationError> declare(const FunctionDeclaration& declaration,
+      std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt);
+  void note_use(ast::NameId name, ast::Loc at);
   std::optional<FunctionDeclarationGroup> lookup(ast::NameId name) const;
 
 private:
   ast::Interners& in_;
   ast::Fp128 owner_;
-  std::unordered_map<ast::NameId, FunctionDeclarationGroup> groups_;
+  struct State {
+    FunctionDeclarationGroup group;
+    // First written enum at each position, for incompatible redeclaration notes.
+    std::vector<std::optional<PrototypeSite>> enum_sites{};
+    std::optional<ast::Loc> first_use{};
+  };
+  std::unordered_map<ast::NameId, State> groups_;
+  std::set<ast::QualType> checked_callbacks_;
 };
 
 }  // namespace ycxx::c23

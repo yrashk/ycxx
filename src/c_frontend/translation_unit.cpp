@@ -1028,6 +1028,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
+    functions.note_use(name, {source_item, token});
     if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
   };
   u32 pos = 0;
@@ -1060,9 +1061,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto& member = result.records[definition.index].members[index->second];
     return StructMember{member, index->second, member.name_token};
   };
-  const auto record_typedef_site = [&](u32 token) -> std::optional<u32> {
+  const auto nominal_typedef_site = [&](u32 token) -> std::optional<u32> {
     const auto alias = typedefs.find(name_at(token));
-    if (alias == typedefs.end() || named_record_kind(alias->second.type) != kw_struct) return std::nullopt;
+    if (alias == typedefs.end() ||
+        (named_record_kind(alias->second.type) != kw_struct && !enum_integer(alias->second.type))) return std::nullopt;
     return alias->second.at.offset;
   };
   const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
@@ -1147,7 +1149,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
                                             LookupPrototypeTypedef{lookup_typedef}, ResolveParameterRows{resolve_rows},
                                             LookupPrototypeStruct{prototype_struct}, allow_grouped_callback,
-                                            RecordTypedefSite{record_typedef_site});
+                                            NominalTypedefSite{nominal_typedef_site});
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
         if (error->problem == PrototypeProblem::unknown_parameter_struct_tag ||
@@ -1210,7 +1212,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                     const std::shared_ptr<const std::vector<u32>>& inline_sites,
                                     const std::optional<AlwaysInlinePrefix>& always_inline,
                                     const std::optional<PrototypeStructTagUse>& return_struct_tag,
-                                    const std::optional<PrototypeRecordUse>& return_record_typedef)
+                                    const std::optional<PrototypeTypedefUse>& return_record_typedef)
       -> std::expected<void, TranslationUnitError> {
     const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
     const auto name = name_at(name_token);
@@ -1363,7 +1365,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<ast::Loc> nothrow;
     if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
     const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
-                                          storage, definition, nothrow, gnu_purity});
+                                          storage, definition, nothrow, gnu_purity}, LookupPrototypeEnumInteger{enum_integer});
     if (!group) {
       const auto& error = group.error();
       const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
@@ -1395,7 +1397,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::u16 flags = sema::decl_flag::lang_c;
     if (definition) flags |= sema::decl_flag::definition;
     if (function.variadic) flags |= sema::decl_flag::variadic;
-    const auto entity = bind ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
+    // Keep scalar-first World identities unchanged when an enum refines
+    // the visible prototype. Enum-first groups are declaration-only.
+    const auto entity = bind && group->first_enum_formal != group->first
+        ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
     auto attributes = in.intern_seq(std::span<const ast::NodeId>{});
     if (!attribute_nodes.empty())
       attributes = builder.commit(builder.seq(std::span<const ast::NodeId>(attribute_nodes)));
@@ -1406,13 +1411,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         in.intern_seq(std::span<const ast::TemplateParamSema>{})};
 
     // The current function's name is visible in its body (N3096 and N3220 §6.2.1/7).
-    // Earlier groups appear in the source-ordered functions, and their admitted redeclarations
-    // share the first declaration's canonical type.
+    // A group containing an enum is declaration-only. Expose its first
+    // nominal spelling so neither calls nor address stores can use it.
     auto lookup = [&](ast::NameId callee) -> const ast::DeclSema* {
       if (callee == name) return &declaration;
       const auto prior = functions.lookup(callee);
       if (!prior) return nullptr;
-      const auto after = std::ranges::upper_bound(result.functions, prior->first.at.offset, {}, &FileScopeFunction::begin);
+      const auto site = prior->first_enum_formal.value_or(prior->first);
+      const auto after = std::ranges::upper_bound(result.functions, site.at.offset, {}, &FileScopeFunction::begin);
       return &std::prev(after)->declaration;
     };
     std::optional<FunctionDefinition> body;
@@ -1701,11 +1707,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto record_kind = named_record_kind(**type);
     // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
     // separately from the nominal result or pointee type.
-    std::optional<PrototypeRecordUse> return_record_typedef;
+    std::optional<PrototypeTypedefUse> return_record_typedef;
     if (record_alias && !is_typedef && !return_struct_tag) {
       if (!alias_specifier) return failure(begin, unsupported_record_use);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
-      return_record_typedef = PrototypeRecordUse{*alias_specifier, alias.at.offset};
+      return_record_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
     }
     if (is_typedef && !inline_tokens.empty()) return failure(inline_tokens.front(), inline_requires_function);
     // N3096 §6.7.6/1,6. Only a single pair around the identifier
@@ -2001,6 +2007,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos++) == semi) break;
     }
   }
+  // A later declaration can introduce the group's first enum. Preserve
+  // the visible type and location saved at each earlier declaration.
+  if (!enum_integers.empty())
+    for (auto& function : result.functions)
+      function.enum_prototype_group = functions.lookup(function.name)->first_enum_formal.has_value();
   // An internal function used in a call or stored by address needs a definition in this translation unit.
   // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
   for (const auto& [name, token] : internal_function_uses) {
@@ -2173,6 +2184,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case conflicting_linkage: return "conflicting linkage for C function";
       case incompatible_type: return "incompatible declarations of C function";
       case duplicate_definition: return "redefinition of C function";
+      case unsupported_enum_prototype_definition:
+        return "C functions declared with an enum parameter are currently supported only in prototypes";
+      case unsupported_enum_prototype_after_use:
+        return "C enum parameter prototypes are currently unsupported after a use of the function";
       case conflicting_gnu_purity: return "combining GNU const and pure on the same C function is unsupported";
     }
   }

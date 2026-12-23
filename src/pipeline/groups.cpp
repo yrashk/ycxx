@@ -635,6 +635,8 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     const auto* declaration = std::get_if<c23::FunctionDeclarationError>(&problem.failure);
     if (declaration && declaration->problem == c23::FunctionDeclarationProblem::conflicting_gnu_purity)
       error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier GNU function attribute is here");
+    else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::unsupported_enum_prototype_after_use)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier C function use is here");
     else
       error(problem.at.offset, c23::describe(problem.failure), problem.previous);
     return out;
@@ -669,6 +671,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
         if (!declare_at(member.entity, enumeration->sources[index].token)) return false;
       }
       out.shapes.enums.push_back({entity, *enumeration->record.underlying});
+      out.enum_definition_tokens.push_back(enumeration->enum_token);
       ++enumeration;
     }
     return true;
@@ -738,7 +741,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     }
     return true;
   };
-  std::set<EntityId> declared;
+  std::map<EntityId, std::size_t> declared;
   auto object = analyzed->objects.begin();
   for (const auto& function : analyzed->functions) {
     while (object != analyzed->objects.end() && object->first_token < function.begin)
@@ -772,11 +775,22 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
         alias && in.types.is<ast::TClass>(in.canonical(function.written_return_type)) &&
         (out.record_result_typedefs.empty() || out.record_result_typedefs.back().use != alias->use_token))
       out.record_result_typedefs.push_back({alias->use_token, alias->declaration_token});
-    if (declared.insert(declaration.entity).second) {
+    const auto [position, fresh] = declared.emplace(declaration.entity, out.unit.entities.size());
+    if (fresh) {
       const ast::Loc at{id, function.group.first.at.offset - item->begin};
       out.declared.emplace_back(declaration.entity, at);
       out.unit.entities.push_back({.id = declaration.entity, .name = std::string(spelling), .type = declaration.type,
                                    .is_function = true, .lang = ast::LangLinkage::c, .linkage = declaration.linkage, .at = at});
+    }
+    if (function.enum_prototype_group) {
+      // Preserve every written type and publish the final composite
+      // independently of the stable linkage identity.
+      const auto& visible = function.group.visible;
+      out.unit.entities[position->second].type = visible.type;
+      out.enum_prototype_types.push_back({function.name, visible.at.offset, declaration.type, visible.type});
+      for (const auto& parameter : function.written_parameters)
+        if (const auto& alias = parameter.enum_typedef)
+          out.enum_parameter_typedefs.push_back({alias->use_token, alias->declaration_token});
     }
     if (!function.definition) continue;
     const auto& definition = *function.definition;
