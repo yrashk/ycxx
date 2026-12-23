@@ -659,6 +659,8 @@ private:
             case E::invalid_pointer_conditional:
             case E::invalid_pointer_order:
             case E::invalid_pointer_equality_operand:
+            case E::unsupported_comparison_member_base:
+            case E::unsupported_comparison_member_type:
             case E::unsupported_callback_member_base:
             case E::unknown_callback_member:
             case E::unsupported_callback_member_type:
@@ -1109,13 +1111,20 @@ private:
 
   enum class FieldUse { store, link, callback, comparison };
 
+  static IntExpressionProblem member_base_problem(FieldUse use) {
+    using enum IntExpressionProblem;
+    if (use == FieldUse::comparison) return unsupported_comparison_member_base;
+    if (use == FieldUse::callback) return unsupported_callback_member_base;
+    return unsupported_member_assignment_base;
+  }
+
   // N3096 §§6.5.2.3/3–4, 6.5.16/2. Dot preserves the object
   // designator. Arrow reads its pointer once. Neither loads the record.
   Expression field_member(IntExpression receiver, u32 begin, u32& depth, FieldUse use) {
     using enum IntExpressionProblem;
-    const bool callback = use == FieldUse::callback || use == FieldUse::comparison;
+    const bool guard = use == FieldUse::callback || use == FieldUse::comparison;
     const auto base = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>() ? pos_ : begin;
-    const auto bad_base = callback ? unsupported_callback_member_base : unsupported_member_assignment_base;
+    const auto bad_base = member_base_problem(use);
     const bool arrow = kind() == Tk::arrow;
     if (!calls_ || !calls_->lookup_member) return failure_at(base, bad_base);
     if (arrow) {
@@ -1135,17 +1144,17 @@ private:
     const auto member = (*calls_->lookup_member)(record, name);
     if (!member) {
       if (member.error() != unknown_assignment_member) return failure_at(base, bad_base);
-      return failure_at(member_at, callback ? unknown_callback_member : unknown_assignment_member);
+      return failure_at(member_at, guard ? unknown_callback_member : unknown_assignment_member);
     }
     const auto reject = [&](IntExpressionProblem problem) {
       return Expression(std::unexpect, member_at, problem, std::nullopt, std::nullopt, member->declaration_token);
     };
     sema::Types types(in_, target_);
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
-    if (callback) {
+    if (guard) {
       const bool link = use == FieldUse::comparison && record_pointer(in_, type);
-      if ((!link && !callback_pointer(type)) || sema::Types::is_volatile(type))
-        return reject(unsupported_callback_member_type);
+      if (sema::Types::is_volatile(type) || (!link && !(arrow && callback_pointer(type))))
+        return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_callback_member_type);
     } else if (use == FieldUse::link) {
       // An intermediate field can be const. Only the final destination
       // must be modifiable. Never strip volatile from a field read.
@@ -1178,8 +1187,7 @@ private:
     auto value = primary(depth);
     record_operand_site_ = saved;
     const bool guard = use == FieldUse::callback || use == FieldUse::comparison;
-    if (!value) return failure_at(begin, guard ? IntExpressionProblem::unsupported_callback_member_base
-                                              : IntExpressionProblem::unsupported_member_assignment_base);
+    if (!value) return failure_at(begin, member_base_problem(use));
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
       if (guard) break;

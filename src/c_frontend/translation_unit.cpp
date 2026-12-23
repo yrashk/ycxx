@@ -2659,6 +2659,9 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*problem) {
       using enum IntExpressionProblem;
       case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
+      case unsupported_comparison_member_base: return "C member comparison requires a visible complete struct";
+      case unsupported_comparison_member_type:
+        return "unsupported C member comparison (expected a nonvolatile record link or arrow-selected callback)";
       case unsupported_callback_member_base:
         return "C callback access requires a named parameter pointing to a visible complete struct";
       case unknown_callback_member: return "no such C struct member";

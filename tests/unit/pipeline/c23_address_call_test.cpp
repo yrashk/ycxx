@@ -2320,6 +2320,26 @@ void callback_member_null_comparisons() {
       const auto absent_guard = comparison_source("!state->missing");
       install(resident, absent_guard);
       rejects(absent_guard, "missing", "no such C struct member");
+      // #4493. The comparison path can select links as well as callbacks.
+      // Calls and unary negation retain their narrower callback diagnostics.
+      constexpr auto comparison_field =
+          "unsupported C member comparison (expected a nonvolatile record link or arrow-selected callback)";
+      const auto attempts = comparison_source("state->attempts == 0");
+      install(resident, attempts);
+      rejects(attempts, "attempts", comparison_field, 4, 9);
+      const auto comparison_error = [&](const std::string& text, std::string_view marker, std::string_view message) {
+        install(resident, text);
+        const auto& front = resident.get<pl::TuFront>(tu);
+        check(front.has_errors() && front.messages.size() == 1 && front.messages.front().text == message &&
+              front.messages.front().offset == text.rfind(marker) && !resident.get<pl::Tu>({tu}).object, text);
+      };
+      comparison_error("struct N { struct N *volatile next; }; int f(struct N *p) { return p->next == p; }",
+                       "next", comparison_field);
+      comparison_error("struct N; int f(struct N *p) { return p->next == p; }",
+                       "p->next", "C member comparison requires a visible complete struct");
+      // The deferred dot form must not execute an uninitialized callback read.
+      comparison_error(include + "int f(void) { struct StateRecord local; if (0) return local.open == 0; return 0; }",
+                       "open", comparison_field);
       constexpr auto wrong_field = "C callback access requires a nonvolatile function pointer member";
       const auto ordinary = comparison_source("!state->attempts");
       install(resident, ordinary);
