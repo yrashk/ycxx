@@ -1082,7 +1082,7 @@ void record_cursor_edits() {
     else
       check(front.has_errors() && !native.object && !front.messages.empty() &&
             front.messages.front().text == "C expression nested too deeply" &&
-            chain.substr(front.messages.front().offset, 4) == "next", "bound the comparison chain at a member");
+            front.messages.front().offset && chain.substr(*front.messages.front().offset, 4) == "next", "bound the comparison chain at a member");
   }
 }
 

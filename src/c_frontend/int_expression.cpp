@@ -494,7 +494,7 @@ private:
   // N3096 §§6.5.1, 6.5.2.2. Parentheses preserve a designator.
   // Recognize only a balanced group around a single name. In particular
   // (f(x)) is an ordinary grouped expression, not a grouped designator.
-  struct DirectName { u32 token, after; };
+  struct DirectName { u32 token, after; bool over_depth = false; };
 
   enum class NameUse { ordinary, equality, negation };
   std::optional<DirectName> direct_name(NameUse use = NameUse::ordinary) const {
@@ -527,7 +527,8 @@ private:
       cursor += 2;
       while (use == NameUse::equality && end_ - cursor >= 2 &&
              region_.tokens[cursor].kind == Tk::arrow && region_.tokens[cursor + 1].kind == Tk::identifier) {
-        if (cursor - site > 2 * max_depth) return std::nullopt;
+        // Let field_member diagnose the first excessive step.
+        if (cursor - site > 2 * max_depth) return DirectName{site, cursor, true};
         cursor += 2;
       }
     } else if (!address && use == NameUse::equality && groups && end_ - cursor >= 2 &&
@@ -1917,6 +1918,7 @@ private:
     if (constant_ || minimum_precedence > equality + 1) return std::nullopt;
     const auto name = direct_name(NameUse::equality);
     if (!name) return std::nullopt;
+    if (name->over_depth) return name->token;
     const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
     const auto op = sema::common_binary_operator(next);
     if (minimum_precedence <= equality) {
