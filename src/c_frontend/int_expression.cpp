@@ -1111,7 +1111,7 @@ private:
     const auto type = object.type;
     // A member designator survives inside sizeof. Keep updates
     // deferred there as well as in evaluated expressions.
-    if (ast::kind_of(object.node) == ast::Nodes::index_of<ast::Member>() ||
+    if (object.member_declaration ||
         !modifiable_scalar(in_, object) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
@@ -1685,7 +1685,7 @@ private:
                                value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool callback_store = field_store && callback_pointer(type);
       const bool link_store = field_store && record_pointer(in_, type);
-      if ((member && !field_store) ||
+      if ((value->member_declaration && !field_store) ||
           (!callback_store && !link_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
