@@ -85,7 +85,7 @@ bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
   result = in.canonical(result);
   const auto builtin = ast::builtin_of(in, result);
   return ast::cv_of(result) == ast::Cv::none &&
-         (builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long);
+         (ast::is_void(in, result) || builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long);
 }
 
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
@@ -673,9 +673,10 @@ private:
           if (!matching_pointees(from, to)) return fail(at, incompatible_address_argument);
           if (!preserves_cv(from, to))
             return fail(at, discarded_pointer_qualifiers);
-          // Preserve nominal identity and pointee CV. Qualification
-          // additions and void pointer conversions are separate cases.
-          if (forwarding && argument.type != param) return fail(at, unsupported_argument);
+          // N3096 §6.5.16.1. A compatible record pointer can add
+          // pointee qualifiers without requiring the record layout.
+          // Conversion through void * is still outside this path.
+          if (forwarding && !record_pointer(in_, param)) return fail(at, unsupported_argument);
           value = convert_pointer(argument, param);
         } else {
           if (!boolean_destination(param)) {

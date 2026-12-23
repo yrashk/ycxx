@@ -2002,6 +2002,66 @@ void resident_indirect_store() {
         "repairing the pointed-to type restores the cold native image");
 }
 
+// #4461. Completing the pointee preserves the call ABI. Changing a
+// formal's nominal type or dropping pointee const invalidates the call.
+void void_record_forwarding() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string root = "#include \"jobs.h\"\n"
+      "void relay(struct Job *at, const struct Job *job) { attach(job, at); }\n";
+  const std::string opaque = "struct Job; void attach(const struct Job *, struct Job *);\n";
+  const std::string complete = "struct Job { int id; }; void attach(const struct Job *, const struct Job *);\n";
+  const std::string wrong = "struct Job; struct Other; void attach(const struct Job *, struct Other *);\n";
+  const std::string loss = "struct Job; void attach(struct Job *, struct Job *);\n";
+  const auto state_only = [](pl::Session& session) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.functions.size() != 1) return false;
+    const auto& result = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!result.body || !ir::verify(*result.body)) return false;
+    const auto& graph = *result.body;
+    const auto ret = graph.terminator(ir::BlockId{0});
+    if (graph.node(ret).op != ir::Op::ret || graph.operands_of(ret).size() != 1 ||
+        std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 1) return false;
+    for (auto node : graph.nodes_of(ir::BlockId{0}))
+      if (graph.node(node).op == ir::Op::call)
+        return graph.operands_of(node).size() == 3 && graph.results_of(node).size() == 1 &&
+               graph.value(graph.results_of(node).front()).type == ir::Ty::state();
+    return false;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto open = [&](pl::Session& session) {
+        session.set_source(tu, "/jobs/relay.c", root, "relay.o", {}, config);
+      };
+      pl::Session warm;
+      open(warm);
+      for (const auto* text : {&opaque, &complete, &wrong, &loss, &opaque}) {
+        pl::Session cold;
+        open(cold);
+        for (auto* session : {&warm, &cold}) {
+          session->db().set<pp::FileContent>(pp::path_id("/jobs/jobs.h"), *text);
+          const auto& front = session->get<pl::TuFront>(tu);
+          const auto& native = session->get<pl::Tu>({tu});
+          if (text == &wrong || text == &loss) {
+            const auto at = root.rfind(text == &wrong ? "at)" : "job,");
+            check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == at &&
+                  !native.object, "the changed header invalidates the object at the mismatched argument");
+          } else {
+            check(!front.has_errors() && native.object && state_only(*session),
+                  "forward both pointers in one direct void call and return without a value");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "cold and resident void calls agree through completion, conflicts and recovery");
+      }
+    }
+  }
+}
+
 // N3096 §§6.8.3 and 6.8.6.4. Both paths end in a state-only return.
 // No result value is manufactured for a discarded void call.
 void void_definitions() {
@@ -2791,6 +2851,7 @@ int main(int argc, char** argv) {
     discarded_call_results();
     assignment_arguments();
     value_updates();
+    void_record_forwarding();
     void_definitions();
     conditional_void_calls();
     conditional_byte_load();
