@@ -3721,7 +3721,9 @@ void tagless_union_layout(const ast::Target& target, ast::Compatibility mode) {
         !native.errors.empty() || !native.object || !native.object->symbols.empty() ||
         session.get<Probe>(tu) != layout) return std::nullopt;
     const auto& shape = front.shapes.classes.front();
-    if (shape.union_ != overlap || shape.entity != front.declared.front().first ||
+    auto& in = session.interners();
+    if (shape.fields.size() != 2 || shape.fields[1] != ast::builtin(in, ast::Builtin::unsigned_long_long) ||
+        shape.union_ != overlap || shape.entity != front.declared.front().first ||
         session.get<pl::UnitShapes>(tu).classes.front().union_ != overlap) return std::nullopt;
     const std::array offsets{text.find(overlap ? "union" : "struct"), text.find("bytes"),
                              text.find("word"), text.find("Overlay")};
@@ -3747,6 +3749,33 @@ void tagless_union_layout(const ast::Target& target, ast::Compatibility mode) {
   check(first && replaced && (*first)[0] != (*replaced)[0] && (*first)[3] != (*replaced)[3] &&
         replaced == inspect(separate, structure, false, sequential),
         "switching to struct changes the nominal identity and offsets even at equal size and alignment");
+  // #3646. GNU member prefixes leave the N3096 §6.7.2.1 record
+  // unchanged. Source anchors must still follow each written declarator.
+  const auto marked = [](const std::string& plain) {
+    auto text = plain;
+    text.insert(text.find("unsigned long long"), "__extension__ LEAD ");
+    text.insert(text.find("unsigned char"), "LEAD LEAD ");
+    return "#define LEAD __extension__\n" + text;
+  };
+  const auto marked_union = marked(original);
+  const auto marked_struct = marked(structure);
+  pl::Session fresh;
+  check(replaced && inspect(warm, marked_struct, false, sequential) == replaced &&
+        inspect(fresh, marked_struct, false, sequential) == replaced,
+        "direct and macro prefixes preserve the struct fields, canonical types and offsets");
+  check(first && inspect(warm, marked_union, true, initial) == first && warm.get<pl::Tu>({tu}).object == object,
+        "the same marker handling preserves both overlapping fields and the declaration-only object");
+  for (const std::string token : {"__extension__", "LEAD"}) {
+    auto misplaced = marked_union;
+    misplaced.insert(misplaced.find("word"), token + " ");
+    install(warm, misplaced);
+    const auto& rejected = warm.get<pl::TuFront>(tu);
+    check(rejected.has_errors() && rejected.messages.size() == 1 && rejected.shapes.classes.empty() &&
+          rejected.messages.front().offset == misplaced.rfind(token) && !warm.get<pl::Tu>({tu}).object,
+          "a post-type marker diagnoses the misplaced token or macro invocation without stale output");
+    check(first && inspect(warm, marked_union, true, initial) == first && warm.get<pl::Tu>({tu}).object == object,
+          "repair restores the original union layout, anchors, identities and object");
+  }
   const std::string duplicate = "typedef union { int code; long code; } Overlay;\n";
   install(warm, duplicate);
   const auto& bad = warm.get<pl::TuFront>(tu);
