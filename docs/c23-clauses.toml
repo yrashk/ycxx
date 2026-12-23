@@ -1266,6 +1266,11 @@ tests = [
   "pointer-stores/replaced-local.run.c",
   "pointer-stores/runtime-zero.reject.c",
   "pointer-stores/stddef-null.run.c",
+  "record-null/comparisons.run.c",
+  "record-null/nonzero.reject.c",
+  "record-null/opaque.run.c",
+  "record-null/parameter.reject.c",
+  "record-null/reversed.reject.c",
   "scalar-braces/pointer.reject.c",
   "scalar-braces/pointers.run.c",
   "static-null/casts.run.c",
@@ -2374,6 +2379,12 @@ tests = [
   "pointer-stores/macro-arguments.run.c",
   "pointer-stores/replaced-local.run.c",
   "pointer-stores/stddef-null.run.c",
+  "record-null/comparisons.run.c",
+  "record-null/distinct.reject.c",
+  "record-null/nonzero.reject.c",
+  "record-null/opaque.run.c",
+  "record-null/parameter.reject.c",
+  "record-null/reversed.reject.c",
 ]
 
 [[clauses]]

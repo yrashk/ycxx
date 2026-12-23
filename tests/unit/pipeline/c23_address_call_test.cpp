@@ -94,6 +94,61 @@ void named_record_pointer_formals() {
   }
 }
 
+// #3882. N3096 §§6.3.2.3/3 and 6.5.9. Only the predicate changes.
+// An incomplete nominal pointee is sufficient for a null comparison.
+void record_null_guards() {
+  namespace ast = ycxx::ast;
+  constexpr auto file = "/c23-record-null/check.c";
+  constexpr auto path = "/c23-record-null/test.h";
+  const std::string body =
+      "typedef struct Frame Frame;\n"
+      "int inspect(const Frame *const input) {\n"
+      "#include \"test.h\"\n"
+      "    return 11;\n"
+      "}\n"
+      "int main(void) { return inspect(nullptr); }\n";
+  const std::string initial = "    if ((input) == 0) return 29;\n";
+  const std::string changed = "    if (nullptr != ((input))) return 29;\n";
+  const std::string invalid = "    if ((9U) == input) return 29;\n";
+  const auto edit = [&](pl::Session& session, const std::string& condition) {
+    session.db().set<pp::FileContent>(pp::path_id(path), condition);
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, body, "check.o", {}, config);
+      edit(warm, initial);
+      const auto before = warm.get<pl::Tu>({tu}).object;
+      check(before && (target != &ast::x86_64_linux || image(warm)),
+            "the grouped record pointer null guard emits code and links on Linux x86-64");
+      for (const auto& condition : {changed, invalid, initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, body, "check.o", {}, config);
+        for (auto* session : {&warm, &cold}) {
+          edit(*session, condition);
+          const auto& front = session->get<pl::TuFront>(tu);
+          const auto& native = session->get<pl::Tu>({tu});
+          if (condition == invalid) {
+            check(front.has_errors() && front.messages.size() == 1 &&
+                  front.messages.front().where.ends_with(std::format("test.h:1:{}", invalid.find("9U") + 1)) &&
+                  !native.object, "the nonzero operand is diagnosed at the included literal and clears old output");
+          } else {
+            check(!front.has_errors() && native.errors.empty() && before && native.object &&
+                  (condition == initial ? native.object == before : native.object != before),
+                  "inverting the null predicate changes native code and repair restores the original object");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "cold and resident record pointer guards agree through header edits and recovery");
+      }
+    }
+  }
+}
+
 void resident(const std::optional<std::filesystem::path>& output) {
   constexpr auto file = "/c23-address/call.c";
   const std::string provider = "int read_value(const int *point) { return *point; }\n";
@@ -1259,6 +1314,7 @@ int main(int argc, char** argv) {
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     named_record_pointer_formals();
+    record_null_guards();
     resident_null();
     resident_null_header();
     address_cancellation();
