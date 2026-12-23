@@ -829,6 +829,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       std::optional<ast::Loc> record_declaration;
       ast::QualType member_type;
       bool allows_array = true;
+      u32 member_pointer_limit = 1;
       std::optional<u32> inline_record;
       if (const auto prior = conflicting_tag(pos)) return failure(pos + 1, conflicting_tag_kind, prior);
       if ((kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace) {
@@ -872,6 +873,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) == star) {
           // N3096 §§6.2.1, 6.7.2.3. Only the pointer must be complete.
           // A previously unseen tag enters file scope at this specifier.
+          // N3096 §6.7.6.1/1–2. Each star derives a separately qualified
+          // pointer. Only the innermost referent needs a tag binding.
+          member_pointer_limit = max_pointer_depth;
           const auto& pointee = bind_tag(tag_token);
           if (pointee.first == tag_token) introduced_tag = ImplicitTag{pointee.entity, tag_token};
           member_type = in.qualified(types.class_type(pointee.entity), specs.qualifiers());
@@ -948,7 +952,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto declarator = pos;
         // A pointer typedef already supplies the complete field type.
         if (!ast::is_pointer(in, field_type) &&
-            !pointer_declarator(in, field_type, tokens, pos, RowPointers::reject, 1))
+            !pointer_declarator(in, field_type, tokens, pos, RowPointers::reject, member_pointer_limit))
           return failure(declarator, unsupported_member_declarator);
         if (restrict_qualifier(kind(pos)) && ast::is_function(in, member_type))
           return failure(pos, restricted_function_pointer);
@@ -2516,7 +2520,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-               "char pointer, or C function pointer field";
+               "char pointer, record pointer, or C function pointer field";
       case expected_member_assignment_operator: return "C member assignment currently requires '='";
       case unsupported_member_assignment_value:
         return "C pointer member assignment currently requires a null pointer constant";
