@@ -137,6 +137,94 @@ void automatic_record_storage() {
   }
 }
 
+// #4480. N3096 §§6.2.4, 6.3.2.1, 6.5.2.2 and 6.5.3.2.
+// Addressing an indeterminate local must not read any part of it.
+void automatic_record_addresses() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string root = "#include \"pair.h\"\nint run(void) { struct Job first; struct Job second; "
+                           "return compare(&first, &second, &(first)); }\n";
+  const std::string small = "struct Job { int id; };\n";
+  const std::string large = "struct Job { long id; char padding[40]; };\n";
+  const std::string good = "int compare(struct Job *, struct Job *, const struct Job *);\n";
+  const std::string wrong = small + "struct Peer { int id; }; "
+                            "int compare(struct Job *, struct Peer *, const struct Job *);\n";
+  const auto inspect = [](pl::Session& session) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 2 || locals[0].type != locals[1].type || !in.types.is<ast::TClass>(locals[0].type) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto record = locals[0].type;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
+    const auto value = tree.get<ast::Return>(stmts.back().id).value;
+    if (!tree.is<ast::Call>(value.id)) return false;
+    const auto args = tree.children(tree.get<ast::Call>(value.id).args);
+    if (args.size() != 3) return false;
+    for (unsigned i = 0; i != 3; ++i) {
+      auto id = args[i].id;
+      if (i == 2) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto cv = tree.get<ast::ImplicitConversion>(id);
+        if (cv.conversion != ast::ConversionKind::qualification ||
+            cv.info.type != ast::pointer_to(in, ast::with_cv(record, ast::Cv::const_))) return false;
+        id = cv.operand.id;
+      }
+      if (!tree.is<ast::Unary>(id)) return false;
+      const auto address = tree.get<ast::Unary>(id);
+      if (address.op != ast::UnaryOp::address_of || address.info.type != ast::pointer_to(in, record) ||
+          address.info.category != ast::ValueCategory::prvalue) return false;
+      id = address.operand.id;
+      if (i == 2) {
+        if (!tree.is<ast::Paren>(id)) return false;
+        id = tree.get<ast::Paren>(id).operand.id;
+      }
+      if (!tree.is<ast::LocalRef>(id)) return false;
+      const auto ref = tree.get<ast::LocalRef>(id);
+      if (ref.local != i % 2 || ref.info.type != record || ref.info.category != ast::ValueCategory::lvalue ||
+          !(locals[ref.local].flags & ast::local_flag::indeterminate)) return false;
+    }
+    const auto& ir_fn = session.get<pl::FunctionIr>({tu, fn.entity});
+    return ir_fn.body && ir::verify(*ir_fn.body) &&
+           std::ranges::count(ir_fn.body->nodes, ir::Op::call, &ir::Node::op) == 1 &&
+           std::ranges::count(ir_fn.body->nodes, ir::Op::load, &ir::Node::op) == 0;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto open = [&](pl::Session& s) { s.set_source(tu, "/jobs/run.c", root, "run.o", {}, config); };
+      pl::Session warm;
+      open(warm);
+      for (const auto& text : {small + good, large + good, wrong, small + good}) {
+        pl::Session cold;
+        open(cold);
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id("/jobs/pair.h"), text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& generated = s->get<pl::Tu>({tu});
+          if (text == wrong) {
+            check(front.has_errors() && front.messages.size() == 1 && !generated.object &&
+                  front.messages.front().offset == root.find("&second"),
+                  "an equally sized different tag invalidates the second address argument");
+          } else {
+            check(!front.has_errors() && generated.object && inspect(*s),
+                  "a direct call passes distinct and repeated qualified addresses without loading either record");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "header changes and recovery agree with cold record-address lowering");
+      }
+    }
+  }
+}
+
 void automatic_record_limits() {
   constexpr auto file = "/c23-jobs/budget.c";
   const std::string types = "struct Block { long words[65536]; }; struct Pad { char bytes[524287]; }; "
@@ -160,8 +248,8 @@ void automatic_record_limits() {
   reject("union Job; int f(void) { struct Job wrong; return 0; }", "Job wrong");
   // Valid C forms deferred beyond #4465. The unsupported operation
   // must be the one diagnosed, even after the local has been bound.
-  const std::string local = "struct Job { int id; }; int accept(struct Job *); int f(void) { struct Job item";
-  for (std::string_view suffix : {"; return accept(&item); }", "; item.id = 3; return 0; }",
+  const std::string local = "struct Job { int id; }; int f(void) { struct Job item";
+  for (std::string_view suffix : {"; item.id = 3; return 0; }",
                                   " = {3}; return 0; }", "[2]; return 0; }"}) {
     const auto text = local + std::string(suffix);
     const auto start = local.size() + (suffix.starts_with(';') ? 2u : 0u);
@@ -3381,6 +3469,7 @@ int main(int argc, char** argv) {
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     automatic_record_storage();
+    automatic_record_addresses();
     automatic_record_limits();
     record_pointer_locals();
     named_record_pointer_formals();
