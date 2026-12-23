@@ -106,11 +106,6 @@ void check_fixtures(ast::Compatibility mode, const pp::Config& config, pp::Sessi
     std::pmr::monotonic_buffer_resource arena;
     const auto result = c23::analyze_translation_unit(in, *config.target, mode, owner, item, source.region, &arena,
         {}, false, {}, {}, {}, world.builtin_va_list());
-    if (fixture.file == "redirect-with-scanf.c") {
-      // The asm redirect remains outside the admitted declaration grammar.
-      check(!result && source.region.site(result.error().at.offset).offset == text.find("__asm__"), fixture.file);
-      continue;
-    }
     if (fixture.problem) {
       check(!result, fixture.file);
       if (result) continue;
@@ -130,6 +125,11 @@ void check_fixtures(ast::Compatibility mode, const pp::Config& config, pp::Sessi
     for (const auto& function : result->functions) {
       for (const auto& format : function.gnu_formats) {
         ++format_count;
+        if (fixture.file == "redirect-with-scanf.c") {
+          const auto& label = function.written_asm_label;
+          check(label && label == function.group.asm_label && in.names.spelling(label->spelling) == "spruce_stdio_read" &&
+                source.region.site(label->at.offset).offset == text.find("__asm__"), fixture.file);
+        }
         check(format.family == family, fixture.file);
         if (!fixture.scanf) continue;
         const auto& expected = *fixture.scanf;

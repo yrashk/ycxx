@@ -3287,6 +3287,57 @@ void resident_pointer_results() {
   }
 }
 
+// #3784. N3096 §§6.2.2, 6.4.5 and 6.7.6.3 plus GNU asm labels.
+// The declaration remains a single C function even when its ELF spelling changes.
+void resident_asm_labels() {
+  namespace ast = ycxx::ast;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    const auto inspect = [&](pl::Session& session, std::string_view label)
+        -> std::optional<std::pair<ast::EntityId, ast::QualType>> {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = &ast::x86_64_linux;
+      config.compatibility = mode;
+      const auto text = std::format("extern int exposed(int);\n"
+                                    "extern int exposed(int) __asm__(\"\" \"{}\");\n"
+                                    "extern int exposed(int);\n"
+                                    "int invoke(int n) {{ return exposed(n); }}\n", label);
+      session.set_source(tu, "redirect.c", text, "redirect.o", {}, config);
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      const auto& native = session.get<pl::Tu>({tu});
+      const auto fn = std::ranges::find(unit.entities, std::string_view("exposed"), &pl::Entity::name);
+      if (unit.front_failed || !native.errors.empty() || !native.object || fn == unit.entities.end() ||
+          std::ranges::count(unit.entities, std::string_view("exposed"), &pl::Entity::name) != 1 ||
+          fn->asm_label != label || fn->linkage != ast::Linkage::external) return std::nullopt;
+      const auto& object = *native.object;
+      unsigned references = 0;
+      for (const auto& symbol : object.symbols)
+        if (symbol.name_view() == "exposed" || (symbol.name_view().starts_with("wire_") &&
+            (symbol.defined() || symbol.name_view() != label))) return std::nullopt;
+      for (const auto& section : object.sections)
+        for (const auto& relocation : section.relocs) {
+          if (relocation.symbol >= object.symbols.size()) return std::nullopt;
+          if (object.symbols[relocation.symbol].name_view() == label) ++references;
+        }
+      if (references != 1) return std::nullopt;
+      return std::pair{fn->id, session.interners().canonical(fn->type)};
+    };
+    pl::Session warm;
+    const auto original = inspect(warm, "wire_step");
+    const auto bytes = object_bytes(warm);
+    check(original && bytes, "the later prototype supplies the sole external call relocation");
+    for (const std::string_view label : {"wire_edit", "wire_step"}) {
+      pl::Session cold;
+      const auto current = inspect(warm, label);
+      const auto fresh = inspect(cold, label);
+      const auto edited = object_bytes(warm);
+      check(current && current == original && fresh && edited && edited == object_bytes(cold) &&
+            (edited == bytes) == (label == "wire_step"),
+            "editing and restoring only the label keeps C identity and type, with cold-equivalent ELF bytes");
+    }
+  }
+}
+
 void write_fixture_object(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -3342,6 +3393,7 @@ int main(int argc, char** argv) {
     pointer_short_circuit();
     pointer_return_abi();
     resident_pointer_results();
+    resident_asm_labels();
   }
   return ycxx::unit::result("pipeline.c23_address_call");
 }

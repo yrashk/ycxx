@@ -3370,6 +3370,111 @@ void grouped_prototype_names(const ast::Target& target, ast::Compatibility mode)
         "the prototype suffix distinguishes grouped functions from objects and preserves nested callbacks");
 }
 
+// GNU Asm Labels and N3096 §§6.2.2, 6.4.5, 6.7.6.3 (#3784).
+void gnu_asm_labels() {
+  constexpr auto path = "/c23-unit/gnu-asm-label.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "#define RAW_NAME(symbol) \"\" #symbol\n"
+      "#define REDIRECT(name, proto, symbol) name proto __asm__(RAW_NAME(symbol))\n"
+      "extern int route(int);\n"
+      "extern int REDIRECT(route, (int n), route_native) __attribute__((__nothrow__));\n"
+      "extern int route(int) __asm(\"route_native\");\n"
+      "extern int route(int);\n"
+      "int consume_route(int n) { return route(n); }\n";
+  const auto& target = ast::x86_64_linux;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 5,
+          "accept a late first asm label before use on the same C prototype");
+    if (parsed && parsed->functions.size() == 5) {
+      const auto& functions = parsed->functions;
+      const auto& first = functions[0];
+      const auto& macro = functions[1];
+      const auto& matching = functions[2];
+      const auto& plain = functions[3];
+      const auto& consumer = functions[4];
+      for (const auto* function : {&macro, &matching, &plain}) {
+        check(function->declaration.type == first.declaration.type &&
+              function->declaration.entity == first.declaration.entity &&
+              function->group.identity == first.group.identity &&
+              in.names.spelling(function->name) == "route",
+              "keep the ordinary C name, entity and canonical signature");
+      }
+      check(!first.group.asm_label && macro.group.asm_label == macro.written_asm_label &&
+            plain.group.asm_label == macro.group.asm_label && matching.group.asm_label == macro.group.asm_label &&
+            !plain.written_asm_label && macro.written_asm_label && matching.written_asm_label,
+            "keep the effective first label and the written sites separately");
+      if (macro.written_asm_label && matching.written_asm_label) {
+        const auto& label = *macro.written_asm_label;
+        const auto& direct_label = *matching.written_asm_label;
+        const auto& region = input.region;
+        check(in.names.spelling(label.spelling) == "route_native" && label.width == 5 &&
+              region.tokens[label.at.offset].kind == lex::Tk::kw_asm &&
+              region.locs[label.at.offset].expansion != 0 &&
+              region.site(label.at.offset).offset == source.find("REDIRECT(route") &&
+              direct_label.spelling == label.spelling && direct_label.width == 4 &&
+              region.locs[direct_label.at.offset].offset == source.find("__asm(") &&
+              macro.gnu_nothrow_tokens.size() == 1,
+              "retain the joined label, continuation token, macro spelling and trailing attribute");
+      }
+      if (consumer.definition) {
+        const auto call = returned_expression(in, *consumer.definition);
+        check(in.ast.is<ast::Call>(call) && in.ast.get<ast::Call>(call).function == first.declaration.entity,
+              "refer to the ordinary entity in the checked C call");
+      } else {
+        check(false, "retain the labelled call's consumer definition");
+      }
+    }
+    const auto reject_group = [&](std::string_view text, c23::FunctionDeclarationProblem reason,
+                                  std::string_view primary, std::string_view prior = {}) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto rejected = analyze(input.region);
+      check(input.diags.empty() && !rejected, text);
+      if (rejected) return;
+      const auto& error = rejected.error();
+      const auto* problem = std::get_if<c23::FunctionDeclarationError>(&error.failure);
+      check(problem && problem->problem == reason && input.region.site(error.at.offset).offset == text.rfind(primary) &&
+            error.previous.has_value() == !prior.empty() &&
+            (!error.previous || input.region.site(error.previous->offset).offset == text.find(prior)), text);
+    };
+    using enum c23::FunctionDeclarationProblem;
+    reject_group("extern int route(int) __asm__(\"first\"); extern int route(int) __asm__(\"other\");",
+                 conflicting_asm_label, "__asm__", "__asm__");
+    reject_group("extern int route(int); int consume(int n) { return route(n); } "
+                 "extern int route(int) __asm__(\"late\");",
+                 asm_label_after_use, "__asm__", "route(n)");
+    reject_group("int route(int n) { return n; } extern int route(int) __asm__(\"late\");",
+                 asm_label_after_use, "__asm__", "route(int n)");
+    reject_group("static int route(int); extern int route(int) __asm__(\"private_route\");",
+                 unsupported_asm_label_scope, "__asm__");
+    const auto reject_syntax = [&](std::string_view text, c23::TranslationUnitProblem reason) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto rejected = analyze(input.region);
+      const auto* problem = rejected ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejected.error().failure);
+      check(input.diags.empty() && problem && *problem == reason, text);
+    };
+    using enum c23::TranslationUnitProblem;
+    reject_syntax("extern int route(int) __asm__(\"\");", invalid_gnu_asm_label_string);
+    reject_syntax("extern int route(int) __asm__(\"native\"_label);", invalid_gnu_asm_label);
+    reject_syntax("extern int route(int) __asm__(\"prefix\" R\"(native)\");", invalid_gnu_asm_label);
+    reject_syntax("extern int route(int) __attribute__((__nothrow__)) __asm__(\"native_route\");",
+                  unsupported_gnu_asm_label_position);
+  }
+}
+
 // #3657 and #3805. GNU Common Function Attributes, pure and const.
 // Adapt 5fcbe0cd6 and 7b4e6d9c1. The trailing GNU syntax is separate
 // from the N3096 §6.7.12 standard attribute syntax.
@@ -11639,6 +11744,7 @@ int main() {
   integer_typedef_casts();
   block_scalar_typedefs();
   grouped_object_declarators();
+  gnu_asm_labels();
   gnu_pure_prototypes();
   gnu_const_prototypes();
   gnu_warn_unused_result_prototypes();

@@ -635,6 +635,10 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     const auto* declaration = std::get_if<c23::FunctionDeclarationError>(&problem.failure);
     if (declaration && declaration->problem == c23::FunctionDeclarationProblem::conflicting_gnu_purity)
       error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier GNU function attribute is here");
+    else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::conflicting_asm_label)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier C function asm label is here");
+    else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::asm_label_after_use)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier C function use or definition is here");
     else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::unsupported_enum_prototype_after_use)
       error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier C function use is here");
     else
@@ -813,6 +817,14 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       out.declared.emplace_back(declaration.entity, at);
       out.unit.entities.push_back({.id = declaration.entity, .name = std::string(spelling), .type = declaration.type,
                                    .is_function = true, .lang = ast::LangLinkage::c, .linkage = declaration.linkage, .at = at});
+    }
+    if (function.written_asm_label && function.written_asm_label == function.group.asm_label) {
+      // A compatible redeclaration can supply the first label before use.
+      const auto& label = *function.written_asm_label;
+      auto& symbol = out.unit.entities[position->second];
+      symbol.asm_label = in.names.spelling(label.spelling);
+      symbol.asm_label_at = ast::Loc{id, label.at.offset - item->begin};
+      out.unit.has_raw_linkage_names = true;
     }
     if (function.enum_prototype_group) {
       // Preserve every written type and publish the final composite
