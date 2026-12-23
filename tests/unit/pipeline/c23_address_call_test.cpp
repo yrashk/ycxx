@@ -158,6 +158,18 @@ void automatic_record_limits() {
            "extra");
   reject("struct Job; int f(void) { struct Job before; return 0; } struct Job { int id; };", "before");
   reject("union Job; int f(void) { struct Job wrong; return 0; }", "Job wrong");
+  // Valid C forms deferred beyond #4465. The unsupported operation
+  // must be the one diagnosed, even after the local has been bound.
+  const std::string local = "struct Job { int id; }; int accept(struct Job *); int f(void) { struct Job item";
+  for (std::string_view suffix : {"; return accept(&item); }", "; item.id = 3; return 0; }",
+                                  " = {3}; return 0; }", "[2]; return 0; }"}) {
+    const auto text = local + std::string(suffix);
+    const auto start = local.size() + (suffix.starts_with(';') ? 2u : 0u);
+    source(session, file, text);
+    const auto& bad = session.get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset >= start &&
+          bad.messages.front().offset < text.find(';', start) && !session.get<pl::Tu>({tu}).object, text);
+  }
   const std::string duplicate = "struct Job { int id; }; int f(void) { struct Job one; struct Job one; return 0; }";
   reject(duplicate, "one;");
   const auto& front = session.get<pl::TuFront>(tu);
