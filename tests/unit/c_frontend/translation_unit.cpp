@@ -3370,9 +3370,7 @@ void grouped_prototype_names(const ast::Target& target, ast::Compatibility mode)
         "the prototype suffix distinguishes grouped functions from objects and preserves nested callbacks");
 }
 
-// #3657 and #3805. GNU Common Function Attributes, pure and const.
-// Adapt 5fcbe0cd6 and 7b4e6d9c1. The trailing GNU syntax is separate
-// from the N3096 §6.7.12 standard attribute syntax.
+// GNU Asm Labels and N3096 §§6.2.2, 6.4.5, 6.7.6.3 (#3784).
 void gnu_asm_labels() {
   constexpr auto path = "/c23-unit/gnu-asm-label.c";
   constexpr ast::ItemId item{1};
@@ -3477,6 +3475,9 @@ void gnu_asm_labels() {
   }
 }
 
+// #3657 and #3805. GNU Common Function Attributes, pure and const.
+// Adapt 5fcbe0cd6 and 7b4e6d9c1. The trailing GNU syntax is separate
+// from the N3096 §6.7.12 standard attribute syntax.
 void gnu_pure_prototypes() {
   using enum c23::TranslationUnitProblem;
   constexpr auto path = "/c23-unit/gnu-pure.c";
