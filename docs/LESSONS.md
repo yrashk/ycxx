@@ -5431,3 +5431,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the joined name and source site to the shared symbol, including when a
   compatible later prototype first supplies it. Test the reference in an
   object and after a resident label edit. [#3784](https://github.com/yrashk/ycxx/issues/3784)
+
+- **Route C extern pointers through ordinary object declarations.** A single
+  written star already derives the pointer for supported declarators. The
+  semicolon selects a declaration-only object with the canonical pointee
+  identity and qualifications. Verify that completing an opaque pointee
+  preserves the external name and emits no symbol or relocation, and that
+  an incompatible redeclaration still points to the prior header.
+  [#3799](https://github.com/yrashk/ycxx/issues/3799)
