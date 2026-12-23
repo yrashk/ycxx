@@ -875,28 +875,27 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // a synonym, supply record elements (N3096 §§6.7.2.1/3, 6.7.8/3).
         allows_array = !inline_record && !complete.union_;
       }
-      const auto declarator = pos;
-      // N3096 §6.7.6.1. Share the pointer prefix with ordinary declarators
-      // so qualifiers on the pointer and the pointee remain independent.
-      // A pointer typedef already supplies the complete field or element
-      // type, even for a function or incomplete pointee (N3096 §6.7.8).
-      if (!ast::is_pointer(in, member_type) &&
-          !pointer_declarator(in, member_type, tokens, pos, RowPointers::reject, 1))
-        return failure(declarator, unsupported_member_declarator);
-      if (!placement) placement = types.fixed_scalar_placement(member_type);
-      // N3096 §6.7.2.1/1, N3220 §6.7.3.2/1. Direct declarators share
-      // specifiers. Each suffix changes only its own type and placement.
+      // N3096 §§6.7.2.1/1, 6.7.6.1/1–2. Each declarator starts
+      // from the shared, qualified base. Derive its own pointer before
+      // computing placement, including for a scalar following a pointer.
       const auto builtin = ast::builtin_of(in, member_type);
       const bool ordinary_list = !is_union && !parent && builtin &&
                                  (kind(type_site) != identifier || ast::is_integral(*builtin));
       for (bool after_comma = false; ; after_comma = true) {
+        auto field_type = member_type;
+        const auto declarator = pos;
+        // A pointer typedef already supplies the complete field type.
+        if (!ast::is_pointer(in, field_type) &&
+            !pointer_declarator(in, field_type, tokens, pos, RowPointers::reject, 1))
+          return failure(declarator, unsupported_member_declarator);
         if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
         if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
         const auto token = pos++;
         const auto name = name_at(token);
-        if (!placement) return failure(token, unsupported_record_member);
-        auto field_type = member_type;
-        auto field = *placement;
+        const auto layout = placement ? placement : types.fixed_scalar_placement(field_type);
+        if (!layout) return failure(token, unsupported_record_member);
+        auto field = *layout;
+        const bool pointer_array = kind(pos) == l_square && ast::is_pointer(in, field_type);
         if (kind(pos) == colon) {
           if (after_comma) return failure(pos, unsupported_member_declarator);
           const auto colon_at = pos++;
@@ -928,7 +927,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
               target.architecture == ast::Architecture::x86_64)
             field_type = ast::builtin(in, ast::Builtin::unsigned_int, ast::cv_of(field_type));
         } else if (kind(pos) == l_square) {
-          if (!allows_array) return failure(pos, unsupported_member_declarator);
+          if (!allows_array || (after_comma && pointer_array)) return failure(pos, unsupported_member_declarator);
           // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
           // members. Evaluate the bound as a file-scope ICE before layout.
           const auto array = fixed_array(field_type, pos, ArraySite::member, false, 0, &field);
@@ -937,7 +936,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
         }
         const bool more = kind(pos) == comma;
-        if (kind(pos) != semi && !(more && ordinary_list)) return failure(pos, unsupported_member_declarator);
+        if (kind(pos) != semi && !(more && ordinary_list && !pointer_array))
+          return failure(pos, unsupported_member_declarator);
         const auto [prior, fresh] = names.emplace(name, u32(members.size()));
         if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
         members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width},
