@@ -5,3 +5,7 @@ ycxxc_unit_test(c23_int_expression int_expression.cpp ycxxc_c_frontend)
 ycxxc_unit_test(c23_direct_int_call direct_int_call.cpp ycxxc_c_frontend)
 ycxxc_unit_test(c23_int_return_body int_return_body.cpp ycxxc_c_frontend)
 ycxxc_unit_test(c23_translation_unit translation_unit.cpp ycxxc_c_frontend)
+ycxxc_unit_test(c23_gnu_printf_format gnu_printf_format.cpp ycxxc_c_frontend)
+target_compile_definitions(unit_c23_gnu_printf_format PRIVATE
+  YCXX_C23_PRINTF_FORMAT_FIXTURES="${PROJECT_SOURCE_DIR}/tests/own/c23/declarations/gnu-printf-format"
+  YCXX_C23_SCANF_FORMAT_FIXTURES="${PROJECT_SOURCE_DIR}/tests/own/c23/declarations/gnu-scanf-format")

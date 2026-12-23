@@ -35,6 +35,34 @@ gcc = "GCC 16.2 for the behavior recorded here."
 clang = "Upstream Clang 23.1 for the behavior recorded here."
 
 [[divergence]]
+id = "c23-gnu-printf-format-prototype"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "GNU format in GCC Common Attributes and Clang Attribute Reference (#3813, #3867)"
+probe = "Under strict C23, compare direct trailing printf declarations with a valid variadic ordinal or zero and an admitted va_list. Probe format index zero, a signed char pointee, and a nonzero index on a nonvariadic declaration. Use -Wformat separately to observe peer call diagnostics."
+spec = "Validate the ordinary char pointer parameter index and the first variadic argument. Accept zero for the supported trailing va_list form on a nonvariadic declaration on SysV AMD64 and AArch64 Linux. Retain the typed fact and its sites in the prototype trace."
+gcc = "Supports the common declaration subset. Out-of-subset warning parity remains pending."
+clang = "Supports the common declaration subset. Other accepted parameter types and nonvariadic positive indices remain pending."
+gcc_observed = "GCC 16.2.0 accepts both glibc forms, warns for zero or out-of-range string selection, and rejects a signed char pointer or a positive index on a nonvariadic function. It also accepts zero without va_list."
+clang_observed = "Clang 23.1.6 accepts both glibc forms, rejects zero or out-of-range string selection, and accepts a signed char pointer or a positive index on a nonvariadic function. The latter emits -Wgcc-compat. It also accepts zero without va_list."
+limits = "Other selectors, extended index expressions, broader zero forms, definition placement and call-site format diagnostics are pending. The attribute does not affect C function types or optimization."
+evidence = ["tests/own/c23/declarations/gnu-printf-format", "tests/unit/c_frontend/gnu_printf_format.cpp", "tests/unit/pipeline/c23_gnu_printf_format_test.cpp"]
+
+[[divergence]]
+id = "c23-gnu-scanf-format-prototype"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "GNU format in GCC Common Attributes and Clang Attribute Reference; formatted input declarations in N3096/N3220 §7.23.6 (#3819, #3867)"
+probe = "In C23, examine the scanf and __scanf__ selectors on variadic direct prototypes and glibc's vfscanf, vscanf and vsscanf shapes. Compare a past-end format index, a pointer to const int and an incorrect first variadic index."
+spec = "Use the common typed format declaration fact. Validate the adjusted pointer to ordinary char and the first variadic index, or accept zero on a nonvariadic prototype with a trailing va_list on SysV AMD64 and AArch64 Linux. Retain the written selector and ordinal sites."
+gcc = "Admit the shared scanf declaration subset. A past-end format index is diagnosed as an error. GCC warning parity and broader ordinal-zero forms are pending."
+clang = "Admit the shared scanf declaration subset. Broader ordinal-zero forms and nonzero indices on nonvariadic declarations are pending."
+gcc_observed = "GCC 16.2.0 accepts both scanf spellings and rejects a pointer to const int and a wrong first variadic index. It warns for a past-end format index and rejects that case under -Werror=attributes. It accepts gnu_scanf and the studied zero forms without a trailing va_list."
+clang_observed = "Clang 23.1.6 accepts both scanf spellings and rejects a pointer to const int, a wrong first variadic index and a past-end format index. It accepts gnu_scanf and the studied zero forms without a trailing va_list. It accepts the studied positive index on a nonvariadic declaration with a GCC-compatibility warning."
+limits = "GNU trailing direct prototypes only. Redirected scanf declarations with an asm label await #3784. Additional archetypes and call-site format warnings are pending. The declaration leaves C function types and lowering unchanged."
+evidence = ["tests/own/c23/declarations/gnu-scanf-format", "tests/unit/c_frontend/gnu_printf_format.cpp", "tests/unit/pipeline/c23_gnu_printf_format_test.cpp"]
+
+[[divergence]]
 id = "c23-repeated-structure-nested-tag"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }

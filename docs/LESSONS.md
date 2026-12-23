@@ -5411,3 +5411,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with its own qualifiers and target placement. Check the middle
   scalar's type and offset as well as both pointer types against
   separate declarations. [#3844](https://github.com/yrashk/ycxx/issues/3844)
+
+- **Check GNU C format ordinals against the adjusted prototype.** The
+  format string selects a fixed ordinary `char` pointer. The third operand
+  selects the first variadic argument or represents a format-only
+  `va_list` declaration when zero. Retain each written operand's site in
+  the prototype trace without making the annotation part of the function
+  type. [#3813](https://github.com/yrashk/ycxx/issues/3813)
+
+- **Use the written `va_list` fact for a GNU format-only prototype.** The
+  SysV AMD64 formal adjusts to a pointer and the AArch64 Linux formal
+  retains its record type. In both cases the written alias identifies a
+  supported variadic cursor. Replay the unmodified library header after
+  the plain prototype passes and verify the attribute sites separately.
+  [#3867](https://github.com/yrashk/ycxx/issues/3867)

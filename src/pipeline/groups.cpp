@@ -787,16 +787,20 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     const auto id = item_id(*item);
     const auto spelling = in.names.spelling(function.name);
     if (!function.gnu_const_tokens.empty() || !function.gnu_pure_tokens.empty() ||
-        !function.gnu_warn_unused_result_tokens.empty() || !function.gnu_noreturn_tokens.empty()) {
+        !function.gnu_warn_unused_result_tokens.empty() || !function.gnu_noreturn_tokens.empty() ||
+        !function.gnu_formats.empty()) {
       // Include neighboring suffix attributes in their written order.
-      auto tokens = function.gnu_const_tokens;
-      tokens.append_range(function.gnu_pure_tokens);
-      tokens.append_range(function.gnu_warn_unused_result_tokens);
-      tokens.append_range(function.gnu_nothrow_tokens);
-      tokens.append_range(function.gnu_noreturn_tokens);
-      tokens.append_range(function.gnu_nonnull_tokens);
-      std::ranges::sort(tokens);
-      for (const auto token : tokens) out.prototype_attributes.push_back({function.name, token});
+      auto& sites = out.prototype_attributes;
+      const auto first = sites.size();
+      for (const auto* tokens : {&function.gnu_const_tokens, &function.gnu_pure_tokens,
+                                 &function.gnu_warn_unused_result_tokens, &function.gnu_nothrow_tokens,
+                                 &function.gnu_noreturn_tokens, &function.gnu_nonnull_tokens})
+        for (const auto token : *tokens) sites.push_back({function.name, token});
+      for (const auto& format : function.gnu_formats)
+        sites.push_back({function.name, format.attribute_token,
+            PrototypeAttributeSite::Format{format.selector_token, format.string_index_token,
+                format.first_to_check_token, format.string_index, format.first_to_check}});
+      std::ranges::sort(std::span(sites).subspan(first), {}, &PrototypeAttributeSite::token);
     }
     // Multiple declarators can share one result specifier.
     if (const auto& alias = function.return_record_typedef;
