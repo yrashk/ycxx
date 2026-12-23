@@ -1220,8 +1220,20 @@ void callback_member_calls() {
         }) != 1) return false;
     const auto term = body.terminator(ir::BlockId{0});
     const auto returned = body.operands_of(term);
-    return body.node(term).op == ir::Op::ret && returned.size() == 2 &&
-           returned[0] == results[0] && returned[1] == results[1];
+    if (body.node(term).op != ir::Op::ret || returned.size() != 2 || returned[1] != results[1]) return false;
+    // The scalar result flows directly to ret. Ending parameter lifetimes
+    // and releasing automatic storage can advance the call's state token.
+    auto state = returned[0];
+    for (std::size_t depth = 0; state != results[0]; ++depth) {
+      if (depth >= nodes.size() || body.value(state).param) return false;
+      const auto cleanup = ir::NodeId(body.value(state).def);
+      const auto op = body.node(cleanup).op;
+      if (op != ir::Op::obj__end && op != ir::Op::dealloc) return false;
+      const auto operands = body.operands_of(cleanup);
+      if (operands.size() != 2 || body.value(operands[0]).type != ir::Ty::state()) return false;
+      state = operands[0];
+    }
+    return true;
   };
 
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
