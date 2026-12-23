@@ -225,6 +225,111 @@ void automatic_record_addresses() {
   }
 }
 
+// #4483. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.2 and 6.5.16.1.
+// A dot target designates the slot itself, without an aggregate read.
+void automatic_record_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string root = "#include \"job.h\"\nint run(void) { struct Job root; "
+                           "root.prev = &root; root.id = 3; return observe(&root); }\n";
+  const std::string original = "struct Job { int id; struct Job *prev; };\n";
+  const std::string moved = "struct Job { struct Job *prev; int id; };\n";
+  const std::string renamed = "struct Job { int id; struct Job *next; };\n";
+  const std::string wrong = "struct Other; struct Job { int id; struct Other *prev; };\n";
+  const std::string locked = "struct Job { const int id; struct Job *prev; };\n";
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 1 || !in.types.is<ast::TClass>(locals.front().type) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto record = locals.front().type;
+    const auto slot = [&](ast::NodeId id) {
+      if (!tree.is<ast::LocalRef>(id)) return false;
+      const auto local = tree.get<ast::LocalRef>(id);
+      return local.local == 0 && local.info.type == record && local.info.category == ast::ValueCategory::lvalue;
+    };
+    const auto& front = session.get<pl::TuFront>(tu);
+    unsigned count = 0;
+    for (auto stmt : tree.children(tree.get<ast::Compound>(fn.body.tree).stmts)) {
+      if (!tree.is<ast::ExprStmt>(stmt.id)) continue;
+      const auto expr = tree.get<ast::ExprStmt>(stmt.id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto assign = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (assign.op != ast::AssignOp::assign || !tree.is<ast::Member>(assign.lhs.id)) return false;
+      const auto field = tree.get<ast::Member>(assign.lhs.id);
+      const auto type = count ? ast::builtin(in, ast::Builtin::int_) : ast::pointer_to(in, record);
+      const auto name = count ? "id" : "prev";
+      if (field.arrow || !slot(field.object.id) || field.field != (text == moved ? count : 1u - count) ||
+          field.info.type != type || field.info.category != ast::ValueCategory::lvalue ||
+          assign.info.type != type || assign.info.category != ast::ValueCategory::prvalue ||
+          assign.computation != type || !std::ranges::any_of(front.declared, [&](const auto& decl) {
+            return decl.first == field.member && session.byte_offset(tu, decl.second) == text.find(name);
+          })) return false;
+      if (!count) {
+        if (!tree.is<ast::Unary>(assign.rhs.id)) return false;
+        const auto address = tree.get<ast::Unary>(assign.rhs.id);
+        if (address.op != ast::UnaryOp::address_of || address.info.type != type || !slot(address.operand.id))
+          return false;
+      }
+      ++count;
+    }
+    const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+    return count == 2 && lowered.body && ir::verify(*lowered.body) &&
+           std::ranges::count(lowered.body->nodes, ir::Op::store, &ir::Node::op) == 2 &&
+           std::ranges::count(lowered.body->nodes, ir::Op::load, &ir::Node::op) == 0;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto open = [&](pl::Session& s) { s.set_source(tu, "/jobs/run.c", root, "run.o", {}, config); };
+      pl::Session warm;
+      open(warm);
+      for (const auto* text : {&original, &moved, &renamed, &wrong, &locked, &original}) {
+        pl::Session cold;
+        open(cold);
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id("/jobs/job.h"), *text + "int observe(struct Job *);\n");
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &original || text == &moved) {
+            check(!front.has_errors() && native.object && inspect(*s, *text),
+                  "dot stores use the current member ordinals and address the original automatic object");
+          } else {
+            const auto marker = text == &renamed ? "prev" : text == &wrong ? "&root" : "id =";
+            check(front.has_errors() && front.messages.size() == 1 &&
+                  front.messages.front().offset == root.find(marker) && !native.object,
+                  "an invalidated field or link diagnoses the affected token and clears output");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "dot stores agree with cold output across edits and restoration");
+      }
+    }
+  }
+  // Deferred expressions. Never execute a read of an indeterminate link.
+  pl::Session session;
+  const auto prefix = original + "int f(void) { struct Job item; ";
+  for (auto statement : {"item.prev = &item + 1;", "item.prev = item.prev;", "item.prev->id = 1;",
+                         "item = item;", "item.id = 3; return item.id;"}) {
+    const auto text = prefix + statement + " return 0; }";
+    source(session, "job.c", text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset >= prefix.size() &&
+          front.messages.front().offset < prefix.size() + std::string_view(statement).size() &&
+          !session.get<pl::Tu>({tu}).object, text);
+  }
+}
+
 void automatic_record_limits() {
   constexpr auto file = "/c23-jobs/budget.c";
   const std::string types = "struct Block { long words[65536]; }; struct Pad { char bytes[524287]; }; "
@@ -249,10 +354,9 @@ void automatic_record_limits() {
   // Valid C forms deferred beyond #4465. The unsupported operation
   // must be the one diagnosed, even after the local has been bound.
   const std::string local = "struct Job { int id; }; int f(void) { struct Job item";
-  for (std::string_view suffix : {"; item.id = 3; return 0; }",
-                                  " = {3}; return 0; }", "[2]; return 0; }"}) {
+  for (std::string_view suffix : {" = {3}; return 0; }", "[2]; return 0; }"}) {
     const auto text = local + std::string(suffix);
-    const auto start = local.size() + (suffix.starts_with(';') ? 2u : 0u);
+    const auto start = local.size();
     source(session, file, text);
     const auto& bad = session.get<pl::TuFront>(tu);
     check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset >= start &&
@@ -3470,6 +3574,7 @@ int main(int argc, char** argv) {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     automatic_record_storage();
     automatic_record_addresses();
+    automatic_record_stores();
     automatic_record_limits();
     record_pointer_locals();
     named_record_pointer_formals();

@@ -2658,8 +2658,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonzero_callback_null_cast: return "C callback null cast currently requires a zero integer literal";
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
       case unsupported_member_assignment_base:
-        return "C member assignment currently requires a named pointer parameter to a complete tagged struct";
-      case expected_assignment_member: return "expected a member name after C '->'";
+        return "C member assignment requires a complete tagged struct via a pointer parameter or automatic object";
+      case expected_assignment_member: return "expected a C member name after '.' or '->'";
       case unknown_assignment_member: return "no such C struct member in assignment";
       case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
       case unsupported_assignment_member_type:
