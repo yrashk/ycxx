@@ -233,15 +233,28 @@ struct RecordLayoutProbe {
   }
 };
 
+// The Linux C++ controls also publish a target va_list record. Select
+// the unique record with bit-fields independently of publication order.
+const pl::ClassShape* only_bit_field_record(const pl::Shapes& shapes) {
+  const pl::ClassShape* result = nullptr;
+  for (const auto& shape : shapes.classes) {
+    if (shape.bit_widths.empty()) continue;
+    if (result) return nullptr;
+    result = &shape;
+  }
+  return result;
+}
+
 struct RecordBitFieldProbe {
   using Key = pl::TuId;
   using Value = std::vector<std::array<std::uint64_t, 3>>;
   static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
     const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
     const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
-    if (shapes.classes.size() != 1) co_return Value{};
+    const auto* record = only_bit_field_record(shapes);
+    if (!record) co_return Value{};
     const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
-    const auto& shape = shapes.classes.front();
+    const auto& shape = *record;
     const auto type = pl::universe().world_for(*source.config.target)->ins.intern_type(ast::TClass{shape.entity});
     pl::QueryLayout layout(cx, shapes, index, *source.config.target, source.config.compatibility);
     Value result;
@@ -3236,8 +3249,7 @@ void bit_field_source(pl::Session& session, std::string text, const ast::Target&
 }
 
 const pl::ClassShape* bit_field_shape(pl::Session& session, pl::TuId unit) {
-  const auto& shapes = session.get<pl::UnitShapes>(unit).classes;
-  return shapes.size() == 1 ? &shapes.front() : nullptr;
+  return c23_tentative_object_test::only_bit_field_record(session.get<pl::UnitShapes>(unit));
 }
 
 void named_int_bit_fields(const ast::Target& target, ast::Compatibility mode) {
@@ -3290,7 +3302,7 @@ void named_int_bit_fields(const ast::Target& target, ast::Compatibility mode) {
         "a resident header width edit recomputes geometry with the same tag and empty native object");
 
   warm.db().set<pp::FileContent>(pp::path_id(header), std::string("#define FLAG_WIDTH 0\n"));
-  check(!bit_field_shape(warm, tu) && !warm.get<pl::Tu>({tu}).object, "a zero-width header edit discards the named field shape");
+  check(warm.get<pl::UnitShapes>(tu).classes.empty() && !warm.get<pl::Tu>({tu}).object, "a zero-width header edit discards the named field shape");
   warm.db().set<pp::FileContent>(pp::path_id(header), initial);
   const auto* restored = bit_field_shape(warm, tu);
   check(restored && restored->entity == entity && warm.get<RecordLayoutProbe>(tu) == first_layout &&
@@ -3327,7 +3339,7 @@ void named_int_bit_fields(const ast::Target& target, ast::Compatibility mode) {
     check(invalid.has_errors() && invalid.messages.size() == 1 && invalid.messages.front().source &&
           invalid.messages.front().source->first.line == 2 && invalid.messages.front().notes.size() == 1 &&
           invalid.messages.front().notes.front().source && invalid.messages.front().notes.front().source->first.line == 1 &&
-          !bit_field_shape(warm, tu) && !warm.get<pl::Tu>({tu}).object,
+          warm.get<pl::UnitShapes>(tu).classes.empty() && !warm.get<pl::Tu>({tu}).object,
           "same tag and geometry still conflict when the corresponding bit-field type or width differs");
   }
 }
@@ -3378,7 +3390,8 @@ void bit_field_profile_edits(const ast::Target& target) {
   const auto* control = bit_field_shape(warm, cpp);
   const auto cpp_id = control ? control->entity : ast::EntityId::none;
   check(control && matches(warm, cpp, false), "the C++ control has a signed plain int bit-field");
-  std::optional<Ids> original;
+  Ids original{};
+  bool first_profile = true;
   for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc,
                           ast::Compatibility::clang, ast::Compatibility::spec}) {
     const bool plain_unsigned = mode == ast::Compatibility::spec && target.architecture == ast::Architecture::x86_64;
@@ -3397,9 +3410,13 @@ void bit_field_profile_edits(const ast::Target& target) {
     warm.db().reset_stats();
     check(inspect(warm, plain_unsigned) == current && warm.db().stats().executed == 0,
           "an unchanged bit-field request reuses the current profile");
-    if (!original) original = current;
-    else if (mode == ast::Compatibility::spec)
-      check(original == current, "returning to spec restores the initial record and member identities");
+    if (!current) return; // The cold comparison above already reported the missing result.
+    if (first_profile) {
+      original = *current;
+      first_profile = false;
+    } else if (mode == ast::Compatibility::spec) {
+      check(original == *current, "returning to spec restores the initial record and member identities");
+    }
   }
 }
 
@@ -3411,7 +3428,7 @@ void named_int_bit_field_constraints() {
     const auto& invalid = session.get<pl::TuFront>(tu);
     check(invalid.has_errors() && invalid.messages.size() == 1 && invalid.messages.front().text == message &&
           invalid.messages.front().source && invalid.messages.front().source->first.column == spelling.find(marker) + 1 &&
-          !bit_field_shape(session, tu) && !session.get<pl::Tu>({tu}).object, spelling);
+          session.get<pl::UnitShapes>(tu).classes.empty() && !session.get<pl::Tu>({tu}).object, spelling);
   };
   constexpr auto invalid = "named C bit-field width must be positive and not exceed its declared type width";
   constexpr auto deferred = "C bit-field width currently requires one ordinary integer literal";
