@@ -793,7 +793,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||
                              target.triple == ast::aarch64_darwin.triple;
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
-                                     std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent)
+                                     std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
+                                     const auto& function_type)
       -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
@@ -849,7 +850,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           child_scope = record_key(name_at(after), false, is_union, owner);
         }
         type_site = pos;
-        if (auto child = parse(pos, pos, children, child_scope); !child) return std::unexpected(child.error());
+        if (auto child = parse(pos, pos, children, child_scope, function_type); !child) return std::unexpected(child.error());
         inline_record = static_cast<u32>(children.size() - 1);
         while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
           specs.add(kind(pos), pos);
@@ -957,8 +958,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (restrict_qualifier(kind(pos)) && ast::is_function(in, member_type))
           return failure(pos, restricted_function_pointer);
         if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
-        if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
-        const auto token = pos++;
+        // The name inside (*name) belongs to the record. The prototype
+        // has its own parameter scope (N3096 §§6.2.1, 6.2.3, 6.7.2.1).
+        u32 token = pos;
+        if (const auto group = grouped_function_pointer(tokens, pos)) {
+          if (!group->name || is_union || after_comma || placement || (!builtin && !ast::is_pointer(in, member_type)))
+            return failure(pos, unsupported_member_declarator);
+          token = *group->name;
+          const auto bound = function_type(pos, field_type, token, group, unsupported_member_declarator);
+          if (!bound) return std::unexpected(bound.error());
+          if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
+          field_type = *bound;
+        } else {
+          if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+          ++pos;
+        }
         const auto name = name_at(token);
         const auto layout = placement ? placement : types.fixed_scalar_placement(field_type);
         if (!layout) return failure(token, unsupported_record_member);
@@ -1187,7 +1201,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
-  const auto parse_prototype = [&](ast::QualType return_type, ast::NameId owner_name, bool allow_grouped_callback = false)
+  const auto parse_prototype = [&](u32& cursor, ast::QualType return_type, ast::NameId owner_name,
+                                   bool allow_grouped_callback = false)
       -> std::expected<DirectPrototype, TranslationUnitError> {
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
     // hide outer names. Their adjusted types are available to sizeof.
@@ -1261,7 +1276,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       return element;
     };
-    auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(pos), pos,
+    auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
                                             LookupPrototypeTypedef{prototype_typedef}, ResolveParameterRows{resolve_rows},
                                             LookupPrototypeStruct{prototype_struct}, allow_grouped_callback,
                                             NominalTypedefSite{nominal_typedef_site}, prototype_va_list);
@@ -1289,8 +1304,30 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (parameter.array) result.prototype_arrays.emplace_back(owner_name, *parameter.array);
       if (parameter.record_typedef) result.record_parameter_typedefs.push_back(*parameter.record_typedef);
     }
-    pos = prototype->next_token;
+    cursor = prototype->next_token;
     return std::move(*prototype);
+  };
+
+  // N3096 §§6.7.6.1, 6.7.6.3, 6.7.8. A member and a typedef share
+  // the adjusted prototype. Only a grouped star qualifies the pointer.
+  const auto bind_function_type = [&](u32& cursor, ast::QualType ret, u32 name,
+                                      const std::optional<GroupedFunctionPointer>& group,
+                                      TranslationUnitProblem unsupported)
+      -> std::expected<ast::QualType, TranslationUnitError> {
+    if (group && group->restricted) return failure(*group->restricted, restricted_function_pointer);
+    cursor = group ? group->prototype_open : name + 1;
+    const auto prototype = parse_prototype(cursor, ret, name_at(name));
+    if (!prototype) return std::unexpected(prototype.error());
+    if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(cursor))
+      return failure(name, unsupported);
+    // A pointer typedef can supply the entire parameter without
+    // passing through the written-star checks above.
+    for (const auto& parameter : prototype->parameters)
+      if (record_pointer(in, parameter.object_type) &&
+          named_record_kind(ast::pointee_of(in, parameter.object_type)) != kw_struct)
+        return failure(name, unsupported);
+    if (group) return ast::pointer_to(in, prototype->function_type, group->qualifiers);
+    return prototype->function_type;
   };
 
   const auto is_gnu_attribute = [&](u32 token) {
@@ -1344,7 +1381,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto alias = typedefs.find(name); alias != typedefs.end())
       return failure(name_token, ordinary_name_conflict, alias->second.at);
 
-    auto prototype = parse_prototype(return_type, name, true);
+    auto prototype = parse_prototype(pos, return_type, name, true);
     if (!prototype) return std::unexpected(prototype.error());
     std::vector<GnuFormat> formats;
     std::optional<FunctionAsmLabel> asm_label;
@@ -1645,7 +1682,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     const bool tagless = type_keyword != pos && record_keyed && kind(type_keyword + 1) == l_brace;
     if (tagless || (tagged && kind(type_keyword + 2) == l_brace)) {
-      if (const auto record = record_definition(pos, type_keyword, result.records, std::nullopt); !record)
+      if (const auto record = record_definition(pos, type_keyword, result.records, std::nullopt, bind_function_type);
+          !record)
         return std::unexpected(record.error());
       continue;
     }
@@ -1953,21 +1991,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const bool direct = kind(pos) == identifier && kind(pos + 1) == l_paren &&
                             !record_alias && !enum_alias && !record_pointer(in, declared);
         if (direct || (group && group->name)) {
-          if (group && group->restricted) return failure(*group->restricted, restricted_function_pointer);
           const auto name = direct ? pos : *group->name;
-          pos = direct ? pos + 1 : group->prototype_open;
-          const auto prototype = parse_prototype(declared, name_at(name));
-          if (!prototype) return std::unexpected(prototype.error());
-          if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(pos))
-            return failure(name, unsupported);
-          // A pointer typedef can supply the entire parameter without
-          // passing through the written-star checks above.
-          for (const auto& parameter : prototype->parameters)
-            if (record_pointer(in, parameter.object_type) &&
-                named_record_kind(ast::pointee_of(in, parameter.object_type)) != kw_struct)
-              return failure(name, unsupported);
-          declared = prototype->function_type;
-          if (group) declared = ast::pointer_to(in, declared, group->qualifiers);
+          const auto bound = bind_function_type(pos, declared, name, group, unsupported);
+          if (!bound) return std::unexpected(bound.error());
+          declared = *bound;
           --pos;  // file_name leaves pos on the last token of the declarator.
           return name;
         }
