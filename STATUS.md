@@ -105,11 +105,13 @@ What is true of the code today. Work in progress and its owners are tracked in
   field can receive a visible function with the same adjusted C
   signature (#4027). An `int` function can return a call through a
   nonvolatile callback field with a fixed `int` signature and simple
-  `int` arguments (#4029). At the start of an `int` function the compiler
-  can reserve uninitialized local storage for a tagged structure or a
-  pointer to one (#3877, #4465). Automatic structure objects have a
-  combined 1 MiB limit per function. Initialization and use of those
-  locals and bit-field stores remain pending.
+  `int` arguments (#4029). In the outer block of an `int` function,
+  uninitialized tagged structures and pointers to them can share a
+  declaration, including after statements (#3877, #4465, #4491).
+  Automatic structure objects have a combined 1 MiB limit per function.
+  Direct calls can take their addresses and scalar fields can be
+  assigned through `.` (#4480, #4483). Aggregate initialization and
+  bit-field stores remain pending.
 - Direct C prototypes retain the GNU `nothrow` suffix as a declaration
   attribute. It does not affect C type compatibility or unwind behavior
   (#3546, #3550).
