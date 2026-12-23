@@ -7696,6 +7696,206 @@ void file_scope_word_mode_typedefs() {
          unsupported_gnu_typedef_mode_target);
 }
 
+// #3803, GNU Alternate Keywords and N3096 §6.9/1.
+void gnu_external_declaration_prefix() {
+  constexpr ast::ItemId item{1};
+  constexpr auto path = "/c23-unit/gnu-external-extension.c";
+  // Independently authored declaration controls.
+  constexpr std::string_view records_marked = R"c23(__extension__ typedef struct {
+    long long east;
+    long long north;
+} sensor_delta;
+
+__extension__ __extension__ struct packet_stamp {
+    long long sequence;
+    long long tick;
+};
+
+#define FILE_PREFIX __extension__
+FILE_PREFIX extern long long import_sample(const char *label);
+int after_records(void) { return 37; }
+)c23";
+  constexpr std::string_view records_unmarked = R"c23(typedef struct {
+    long long east;
+    long long north;
+} sensor_delta;
+
+struct packet_stamp {
+    long long sequence;
+    long long tick;
+};
+
+
+extern long long import_sample(const char *label);
+int after_records(void) { return 37; }
+)c23";
+  constexpr std::string_view cursor_marked = R"c23(#define FILE_PREFIX __extension__
+FILE_PREFIX typedef int sample_count;
+__extension__ static_assert(1);
+extern int consume_count(sample_count value);
+int after_cursor(void) { return 41; }
+)c23";
+  constexpr std::string_view cursor_unmarked = R"c23(
+typedef int sample_count;
+static_assert(1);
+extern int consume_count(sample_count value);
+int after_cursor(void) { return 41; }
+)c23";
+  constexpr std::string_view assertion_marked = R"c23(__extension__ static_assert(0, "declared assertion remains active");
+)c23";
+  constexpr std::string_view assertion_unmarked = R"c23(static_assert(0, "declared assertion remains active");
+)c23";
+  constexpr std::string_view follower_marked = R"c23(__extension__ 87;
+)c23";
+  constexpr std::string_view follower_unmarked = R"c23(87;
+)c23";
+  constexpr std::string_view misplaced_type = R"c23(int __extension__ telemetry;
+)c23";
+  constexpr std::string_view misplaced_typedef = R"c23(typedef __extension__ int sample_alias;
+)c23";
+  constexpr std::string_view misplaced_macro = R"c23(#define FILE_PREFIX __extension__
+typedef FILE_PREFIX int sample_alias;
+)c23";
+  constexpr std::string_view truncated_single = R"c23(extern int earlier_probe(void);
+__extension__
+)c23";
+  constexpr std::string_view truncated_repeat = R"c23(#define FILE_PREFIX __extension__
+extern int earlier_probe(void);
+__extension__ FILE_PREFIX
+)c23";
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      ast::Interners in;
+      HeaderHost host;
+      pp::Config config;
+      config.standard = lex::SourceStandard::c23;
+      config.compatibility = mode;
+      config.target = target;
+      pp::Session session(host, config);
+      std::pmr::monotonic_buffer_resource arena;
+      const auto analyze = [&](const pp::Region& region) {
+        return c23::analyze_translation_unit(in, *target, mode, ast::seed(path), item, region, &arena);
+      };
+      const auto input = pp::preprocess(session, records_marked, path);
+      const auto control = pp::preprocess(session, records_unmarked, path);
+      const auto marked = analyze(input.region);
+      const auto plain = analyze(control.region);
+      const bool record_shapes = marked && plain && marked->records.size() == 2 && plain->records.size() == 2;
+      check(input.diags.empty() && control.diags.empty() && record_shapes,
+            "parse direct and repeated leading markers on both record shapes");
+      if (record_shapes) {
+        const auto integer = ast::builtin(in, ast::Builtin::long_long);
+        for (const auto index : {0u, 1u}) {
+          const auto& record = marked->records[index];
+          const auto& original = plain->records[index];
+          const auto layout_of = [&](const auto& entry) {
+            const sema::Types types(in, *target);
+            std::vector<ast::Placed> fields;
+            for (const auto& field : entry.members) {
+              const auto placed = types.fixed_scalar_placement(field.type);
+              if (placed) fields.push_back(*placed);
+            }
+            const auto id = in.types.get<ast::TClass>(entry.type).entity;
+            return ast::record_layout({}, fields, entry.union_, true, std::to_underlying(id));
+          };
+          const auto layout = layout_of(record);
+          const auto control_layout = layout_of(original);
+          check(record.type == original.type && !layout.overflow && !control_layout.overflow &&
+                layout.size == 16 && layout.align == 8 && layout.offsets == std::vector<std::uint64_t>{0, 8} &&
+                layout.size == control_layout.size && layout.align == control_layout.align &&
+                layout.offsets == control_layout.offsets && record.members.size() == 2 &&
+                std::ranges::equal(record.members, original.members, [&](const auto& a, const auto& b) {
+                  return a.name == b.name && in.canonical(a.type) == integer &&
+                         in.canonical(a.type) == in.canonical(b.type) &&
+                         input.region.site(a.name_token).offset == records_marked.find(in.names.spelling(a.name));
+                }), "preserve canonical field types, order, layout and the actual member tokens");
+        }
+        check(marked->records[0].alias != ast::EntityId::none &&
+              input.region.site(marked->records[0].alias_token).offset == records_marked.find("sensor_delta") &&
+              marked->records[1].declaration_token &&
+              input.region.site(*marked->records[1].declaration_token).offset == records_marked.find("packet_stamp"),
+              "preserve the alias and nominal tag anchors");
+      }
+
+      const bool function_shapes = marked && plain && marked->functions.size() == 2 && plain->functions.size() == 2;
+      check(function_shapes, "parse a macro-prefixed prototype and keep the following definition");
+      if (function_shapes) {
+        const auto& prototype = marked->functions.front();
+        const auto& later = marked->functions.back();
+        check(prototype.declaration.type == plain->functions.front().declaration.type &&
+              prototype.declaration.linkage == ast::Linkage::external && !prototype.definition &&
+              input.region.tokens[prototype.begin].kind == lex::Tk::kw___extension__ &&
+              input.region.locs[prototype.begin].offset == records_marked.rfind("__extension__") &&
+              input.region.site(prototype.begin).offset == records_marked.rfind("FILE_PREFIX") &&
+              input.region.tokens[prototype.end - 1].kind == lex::Tk::semi &&
+              input.region.site(prototype.group.first.at.offset).offset == records_marked.find("import_sample") &&
+              later.begin == prototype.end && in.names.spelling(later.name) == "after_records" && later.definition,
+              "retain the marker spelling and expansion, declarator location and complete written function extent");
+      }
+
+      const auto cursor_input = pp::preprocess(session, cursor_marked, path);
+      const auto plain_cursor_input = pp::preprocess(session, cursor_unmarked, path);
+      const auto cursor = analyze(cursor_input.region);
+      const auto plain_cursor = analyze(plain_cursor_input.region);
+      const bool cursor_shapes = cursor && plain_cursor && cursor->static_assertions.size() == 1 &&
+                                 cursor->functions.size() == 2 && plain_cursor->functions.size() == 2;
+      check(cursor_input.diags.empty() && plain_cursor_input.diags.empty() && cursor_shapes,
+            "start the marked typedef and static-assertion grammars at their underlying tokens");
+      if (cursor_shapes) {
+        const auto token = cursor->static_assertions.front().first;
+        check(cursor_input.region.site(token).offset == cursor_marked.find("static_assert") &&
+              cursor->functions.front().declaration.type == plain_cursor->functions.front().declaration.type &&
+              cursor->functions.back().definition &&
+              in.names.spelling(cursor->functions.back().name) == "after_cursor",
+              "preserve assertion location, typedef use and the following definition");
+      }
+
+      // typeof remains deferred. The prefix must not intercept its diagnostic.
+      constexpr std::string_view deferred = "typedef typeof(int) sample_count;";
+      constexpr std::string_view prefixed = "__extension__ typedef typeof(int) sample_count;";
+      const auto direct_input = pp::preprocess(session, deferred, path);
+      const auto prefixed_input = pp::preprocess(session, prefixed, path);
+      const auto direct_error = analyze(direct_input.region);
+      const auto prefixed_error = analyze(prefixed_input.region);
+      check(!direct_error && !prefixed_error &&
+            c23::describe(direct_error.error().failure) == c23::describe(prefixed_error.error().failure) &&
+            direct_input.region.site(direct_error.error().at.offset).offset == deferred.find("typeof") &&
+            prefixed_input.region.site(prefixed_error.error().at.offset).offset == prefixed.find("typeof"),
+            "the prefixed typedef reaches the same unsupported type specifier");
+
+      const auto reject = [&](std::string_view source, std::string_view diagnostic, std::size_t spelling,
+                              std::size_t invocation) {
+        const auto bad_input = pp::preprocess(session, source, path);
+        const auto result = analyze(bad_input.region);
+        check(bad_input.diags.empty() && !result, source);
+        if (result) return;
+        const auto& error = result.error();
+        check(error.at.item == item && error.at.offset < bad_input.region.locs.size(), "retain a valid C diagnostic token");
+        if (error.at.offset >= bad_input.region.locs.size()) return;
+        check(c23::describe(error.failure).contains(diagnostic) &&
+              bad_input.region.locs[error.at.offset].offset == spelling &&
+              bad_input.region.site(error.at.offset).offset == invocation && !error.previous,
+              "diagnose the written token and preserve its macro expansion site");
+      };
+      const auto reject_direct = [&](std::string_view source, std::string_view diagnostic, std::string_view token) {
+        const auto where = source.rfind(token);
+        reject(source, diagnostic, where, where);
+      };
+      for (const auto source : {assertion_marked, assertion_unmarked})
+        reject_direct(source, "static assertion failed", "0");
+      for (const auto source : {follower_marked, follower_unmarked})
+        reject_direct(source, "expected a supported C type specifier", "87");
+      reject_direct(misplaced_type, "expected a C function name", "__extension__");
+      reject_direct(misplaced_typedef, "expected a supported C type specifier", "__extension__");
+      reject(misplaced_macro, "expected a supported C type specifier", misplaced_macro.find("__extension__"),
+             misplaced_macro.rfind("FILE_PREFIX"));
+      constexpr std::string_view truncated = "expected a C external declaration after '__extension__'";
+      reject_direct(truncated_single, truncated, "__extension__");
+      reject(truncated_repeat, truncated, truncated_repeat.find("__extension__"), truncated_repeat.rfind("FILE_PREFIX"));
+    }
+  }
+}
+
 // #3615. N3096 §§6.2.1, 6.2.3, 6.7/3, 6.7.8/3 and 7.16/4.
 // Adapt f259df84f to the common standalone typedef publication path.
 void file_scope_va_list_aliases() {
@@ -11453,6 +11653,7 @@ int main() {
   computed_automatic_array_bounds();
   automatic_array_aliases();
   file_scope_word_mode_typedefs();
+  gnu_external_declaration_prefix();
   file_scope_va_list_aliases();
   file_scope_function_type_typedefs();
   file_scope_function_pointer_members();

@@ -1533,6 +1533,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // (N3096 §6.9/1, N3220 §6.9.1/1).
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
   while (kind(pos) != eof) {
+    // GNU Alternate Keywords, N3096 §6.9/1. The source item starts
+    // at the first marker. Dispatch and relative offsets (including
+    // static_assert) start at the underlying external declaration.
+    const u32 written_begin = pos;
+    while (kind(pos) == kw___extension__) ++pos;
+    if (kind(pos) == eof) return failure(pos - 1, missing_declaration_after_gnu_extension);
     const u32 begin = pos;
     const auto type_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;
     if (const auto prior = conflicting_tag(type_keyword))
@@ -2013,7 +2019,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       if (is_function) {
         if (array_alias) return failure(pos, unsupported_declarator);
-        const auto function = analyze_function(object_type, storage, *site, declarator == first ? begin : declarator,
+        const auto function = analyze_function(object_type, storage, *site, declarator == first ? written_begin : declarator,
                                                declarator == first, inline_sites, always_inline, return_struct_tag,
                                                return_record_typedef);
         if (!function) return std::unexpected(function.error());
@@ -2219,6 +2225,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_assertion_message: return "C static assertion message needs an ordinary string literal";
       case empty_translation_unit: return "C translation unit requires an external declaration";
       case missing_type_specifier: return "expected a supported C type specifier";
+      case missing_declaration_after_gnu_extension: return "expected a C external declaration after '__extension__'";
       case repeated_storage_class: return "repeated C storage-class specifier";
       case unsupported_declaration_specifier: return "unsupported C declaration specifier";
       case unsupported_declarator: return "unsupported C declarator";

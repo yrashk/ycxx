@@ -486,6 +486,77 @@ void edit_word_mode_typedef(const ast::Target& target, ast::Compatibility mode) 
         symbol_free(resident, aliases_only), "repair restores the normalized type and symbol-free object");
 }
 
+// #3803. A marker belongs to the file-scope declaration, including through a macro.
+void edit_external_prefix(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto initial = "typedef int Sample;\n";
+  constexpr auto marked = "#define PREFIX __extension__\nPREFIX __extension__ typedef int Sample;\n";
+  constexpr std::string_view misplaced = "#define PREFIX __extension__\ntypedef PREFIX int Sample;\n";
+  const auto open = [&](pl::Session& session, std::string contents) {
+    source(session, consumer, "/c23-alias/prefix.c", "#include \"number.h\"\nSample read(Sample);\n", target, mode);
+    header(session, std::move(contents));
+  };
+  const auto fingerprint = [](pl::Session& session) -> std::optional<ast::Fp128> {
+    const auto& unit = session.get<pl::TuUnit>(consumer);
+    if (unit.front_failed || unit.entities.size() != 1 || unit.entities.front().name != "read" ||
+        !symbol_free(session, consumer)) return std::nullopt;
+    auto& in = session.interners();
+    return in.types.fp(in.canonical(unit.entities.front().type));
+  };
+  pl::Session warm;
+  open(warm, initial);
+  const auto original = fingerprint(warm);
+  header(warm, marked);
+  check(original && fingerprint(warm) == original, "repeat and macro prefixes preserve the symbol-free C prototype");
+
+  const auto rejected = [&](pl::Session& session) {
+    const auto& front = session.get<pl::TuFront>(consumer);
+    if (!front.has_errors() || front.messages.size() != 1 ||
+        !front.messages.front().where.ends_with("number.h:2:9") ||
+        !front.messages.front().text.contains("expected a supported C type specifier") ||
+        session.get<pl::Tu>({consumer}).object) return false;
+    const auto& region = session.get<pp::Pp>(pp::FileId{consumer.n});
+    for (std::size_t i = 0; i < region.tokens.size(); ++i) {
+      const auto spelling = region.locs[i];
+      if (!spelling.expansion || region.files[spelling.file] != header_path) continue;
+      const auto use = region.site(i);
+      if (spelling.offset == misplaced.find("__extension__") && region.files[use.file] == header_path &&
+          use.offset == misplaced.rfind("PREFIX")) return true;
+    }
+    return false;
+  };
+  header(warm, std::string(misplaced));
+  pl::Session invalid;
+  open(invalid, std::string(misplaced));
+  check(rejected(warm) && rejected(invalid), "retain the misplaced marker's spelling and diagnostic at its invocation");
+  header(warm, marked);
+  pl::Session fresh;
+  open(fresh, marked);
+  check(original && fingerprint(warm) == original && fingerprint(fresh) == original,
+        "restoring the macro prefix restores the cold prototype without stale diagnostics");
+
+  constexpr std::string_view definition =
+      "#define PREFIX __extension__\n"
+      "PREFIX __extension__ int sample_value(void) { return 37; }\n";
+  pl::Session program;
+  source(program, consumer, "/c23-alias/prefixed-definition.c", std::string(definition), target, mode);
+  const auto& unit = program.get<pl::TuUnit>(consumer);
+  check(!unit.front_failed && unit.functions.size() == 1, "publish one prefixed function definition");
+  if (!unit.front_failed && unit.functions.size() == 1) {
+    const auto& fn = unit.functions.front();
+    const auto width = program.interners().ast.width(fn.body.tree);
+    const auto at = [&](ast::u32 token) { return program.byte_offset(consumer, {fn.item, token}); };
+    check(at(0) == definition.rfind("PREFIX") && at(1) == definition.rfind("__extension__") &&
+          at(3) == definition.find("sample_value") && at(fn.body_offset) == definition.find('{') &&
+          width && at(fn.body_offset + width - 1) == definition.find('}'),
+          "the function spans both written markers, its declarator and the entire body");
+  }
+  const auto& native = program.get<pl::Tu>({consumer});
+  check(native.errors.empty() && native.object &&
+        std::ranges::count_if(native.object->symbols, [](const auto& symbol) {
+          return symbol.defined() && (symbol.name_view() == "sample_value" || symbol.name_view() == "_sample_value");
+        }) == 1, "publish the prefixed definition as a native C symbol");
+}
+
 void stock_va_list_header() {
   std::ifstream file(YCXX_C23_COMMON_INCLUDE "/stdarg.h");
   const std::string header{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -796,6 +867,7 @@ int main() {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       edit_callback_header(*target, mode);
       edit_word_mode_typedef(*target, mode);
+      edit_external_prefix(*target, mode);
       edit_va_list_alias(*target, mode);
       direct_va_list_record_signature(*target, mode);
     }

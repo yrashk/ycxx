@@ -15,6 +15,7 @@ export namespace ycxx::c23 {
 enum class TranslationUnitProblem {
   empty_translation_unit,
   missing_type_specifier,
+  missing_declaration_after_gnu_extension,
   repeated_storage_class,
   unsupported_declaration_specifier,
   unsupported_declarator,
