@@ -52,6 +52,86 @@ bool has_return_problem(const c23::IntReturnBodyError& error, Problem expected) 
   return problem && *problem == expected;
 }
 
+// #3658 and #3825. N3096 §§6.2.1/7, 6.3.1.3, 6.5.4, 6.6/3–8 and 6.7.2.2/9–14.
+// Adapt c11765d29 and 41dd72b86 to the ordinary integer expression reader.
+void file_scope_enum_casts(const ast::Target& target) {
+  using enum c23::TranslationUnitProblem;
+  constexpr auto path = "/c23-unit/enum-casts.c";
+  constexpr ast::ItemId item{1};
+  constexpr auto source =
+      "typedef unsigned int Storage; typedef const Storage Word; typedef unsigned char Byte;\n"
+      "enum { Block = 64 * 1024, Capacity = (Word)((Block * 13) / 10), Next,\n"
+      "       Narrow = (unsigned short)(Byte)257, Group = (Block) + 2,\n"
+      "       Wraps = ((unsigned int)-1 + 1u) == 0, First = (Byte)255 + 2,\n"
+      "       Flag = (bool)2, Signed = (signed char)2, Nested = (const Word volatile)(unsigned char)-1 };\n"
+      "static_assert(_Generic(Capacity, int: 1, default: 0));\n";
+  struct Rejected {
+    std::string_view source;
+    c23::TranslationUnitProblem problem;
+    std::string_view anchor;
+  };
+  constexpr std::array rejected{
+      Rejected{"enum { A = (unsigned int) };", invalid_enumerator_value, "}"},
+      Rejected{"enum { A = Self + 1 };", invalid_enumerator_value, "Self"},
+      Rejected{"enum { A = Later, Later = 2 };", invalid_enumerator_value, "Later"},
+      Rejected{"enum { A = 1 || absent };", invalid_enumerator_value, "absent"},
+      // N3096 §6.6/3 exempts the skipped call from the operator ban. The
+      // operand restrictions for integer constant expressions in /8 still apply.
+      Rejected{"int probe(void); enum { A = 0 && probe() };", invalid_enumerator_value, "probe()"},
+      // sizeof yields an integer constant here. Its unevaluated call is deferred.
+      Rejected{"int probe(void); enum { A = sizeof(probe()) };", unsupported_enumerator_value, "probe()"},
+      Rejected{"enum { A = (unsigned int *)0 };", unsupported_enumerator_value, "("},
+      // Valid wide values remain outside the int-representable subset.
+      Rejected{"enum { A = 18446744073709551615ULL };", enumerator_out_of_range, "18446744073709551615ULL"},
+      Rejected{"enum { A = (unsigned int)-1 };", enumerator_out_of_range, "("},
+      Rejected{"enum { A = (unsigned)Future, Future = 3 };", invalid_enumerator_value, "Future"},
+      Rejected{"enum { Self = (unsigned)Self };", invalid_enumerator_value, "Self"},
+      Rejected{"extern int value; enum { A = (unsigned)value };", invalid_enumerator_value, "value"},
+      Rejected{"int value(void); enum { A = (unsigned)value() };", invalid_enumerator_value, "value"},
+  };
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto result = analyze(input.region);
+    check(input.diags.empty() && result && result->enums.size() == 1 && result->static_assertions.size() == 1 &&
+          result->objects.empty() && result->functions.empty(),
+          "explicit unsigned casts preserve the ordinary C enum's declarations and named int constant types");
+    if (result && result->enums.size() == 1) {
+      constexpr std::array<std::int64_t, 10> values{65536, 85196, 85197, 1, 65538, 1, 257, 1, 2, 255};
+      const auto int_type = ast::builtin(in, ast::Builtin::int_);
+      check(std::ranges::equal(result->enums.front().sources, values, {}, &c23::FileScopeEnumeratorSource::value,
+                               [&](std::int64_t value) { return ast::int_value(in, target, int_type, value); }),
+            "evaluate the unsigned widths before the enum int range check and automatic successor");
+    }
+    constexpr std::string_view division = "enum { Error = 9 / 0 };";
+    const auto bad = pp::preprocess(session, division, path);
+    const auto failed = analyze(bad.region);
+    const auto* evaluation = failed ? nullptr : std::get_if<c23::EnumeratorEvaluationError>(&failed.error().failure);
+    check(bad.diags.empty() && evaluation && evaluation->detail == "division by zero" &&
+          bad.region.site(failed.error().at.offset).offset == division.find('9'),
+          "an evaluated division by zero diagnoses the beginning of its expression");
+    for (const auto& sample : rejected) {
+      const auto input = pp::preprocess(session, sample.source, path);
+      const auto result = analyze(input.region);
+      const auto* error = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+      const auto expression = sample.source.find('=');
+      check(input.diags.empty() && error && *error == sample.problem && result.error().at.item == item &&
+            input.region.site(result.error().at.offset).offset == sample.source.find(sample.anchor, expression),
+            sample.source);
+    }
+  }
+}
+
 // N3096 §§6.5.7, 6.6 and 6.7.11. Ineligible operands, evaluated UB and
 // a well-formed false predicate require different diagnostics.
 void file_scope_assertions() {
@@ -78,6 +158,13 @@ void file_scope_assertions() {
       "static_assert(survey_next - survey_step == 1);\n"
       "static_assert(survey_step - 12 < 0, \"enumerator arithmetic uses int\");\n"
       "static_assert(1 || spare / 0);\n";
+  constexpr std::string_view enumerator_initializers =
+      "typedef unsigned char Sample; struct Prior;\n"
+      "enum { Prior = 1 + 2, Twice = Prior * 2 };\n"
+      "enum { Mask = (1U << Twice), Negative = -3L + 2, Wrapped = 0ULL - 18446744073709551615ULL,\n"
+      "       Selected = Prior ? (7 + sizeof(Sample)) : (9 / 0), Skipped = 1 || (9 / 0),\n"
+      "       Truth = true, Letter = 'A', Next };\n"
+      "static_assert(Next == 66 && Negative == -1);\n";
   struct RejectedAssertion {
     std::string_view source;
     Kind kind;
@@ -262,6 +349,29 @@ void file_scope_assertions() {
         const auto [use, declaration] = references[i];
         check(use > declaration && enum_source.region.site(use).offset == sites[i],
               "keep the source-ordered use token even for a skipped division");
+      }
+    }
+
+    const auto initializer_input = pp::preprocess(session, enumerator_initializers, file);
+    const auto initializers = analyze(initializer_input.region);
+    check(initializer_input.diags.empty() && initializers && initializers->enums.size() == 2 &&
+          initializers->static_assertions.size() == 1 && initializers->assertion_enumerators.size() == 2,
+          "evaluate typed enum initializers using same-list values without attributing them to the following assertion");
+    if (initializers && initializers->enums.size() == 2 && initializers->assertion_enumerators.size() == 2) {
+      const auto int_type = ast::builtin(in, ast::Builtin::int_);
+      const auto& earlier = initializers->enums.front().sources;
+      check(earlier.size() == 2 && earlier[0].value == ast::int_value(in, target, int_type, 3) &&
+            earlier[1].value == ast::int_value(in, target, int_type, 6),
+            "the ordinary enumerator and the tag can share a spelling during same-list evaluation");
+      const auto& members = initializers->enums[1].sources;
+      constexpr std::array<std::int64_t, 8> values{64, -1, 1, 8, 1, 1, 65, 66};
+      check(std::ranges::equal(members, values, {}, &c23::FileScopeEnumeratorSource::value,
+                               [&](std::int64_t value) { return ast::int_value(in, target, int_type, value); }),
+            "normalize evaluated signed, unsigned, bool and size_t values to C int after checking range");
+      if (members.size() == values.size()) {
+        const auto& references = initializers->assertion_enumerators;
+        check(references[0].second == members[7].token && references[1].second == members[1].token,
+              "retain the actual assertion's independent references to earlier constants");
       }
     }
 
@@ -8631,7 +8741,6 @@ void anonymous_enum_definitions() {
   reject("enum { A, A };", "A", enumerator_name_conflict);
   reject("enum { A = 2147483647, WIDER };", "WIDER", enumerator_out_of_range);
   reject("enum { A = -1U };", "-", enumerator_out_of_range);
-  reject("enum { A = 1 + 2 };", "+", unsupported_enumerator_value);
   reject("enum { A } instance;", "instance", unsupported_enum_declarator);
   reject("enum { };", "}", expected_enumerator);
 }
@@ -10168,6 +10277,8 @@ void hosted_main_arguments() {
 
 int main() {
   file_scope_assertions();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    file_scope_enum_casts(*target);
   prototype_declarator_lists();
   internal_inline_declarations();
   gnu_always_inline_prefixes();

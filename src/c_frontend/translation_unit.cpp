@@ -318,18 +318,28 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // the whole closed subset before evaluating only selected operands
   // (§6.6). Convert once as for assignment (§6.7.10/12).
   const auto evaluate_scalar = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
-                                    IntCallContext scope)
+                                    IntCallContext scope, u32* enumerator_end = nullptr)
       -> std::expected<ast::ConstId, IntReturnBodyError> {
     // Reclaim each element's drafts immediately, even for a long table.
     std::pmr::monotonic_buffer_resource scratch;
     ast::Builder builder(in, &scratch);
     const bool pointer = destination && ast::is_pointer(in, *destination);
     if (pointer) scope.destination = destination;
-    const auto use = pointer ? ExpressionUse::integer_value : ExpressionUse::integer_constant;
+    // An enumerator ends at a top-level comma or closing brace. Let
+    // the conditional-expression parser consume nested separators.
+    if (enumerator_end) end = start + std::min(end - start, ast::max_node_index / 8);
+    const auto use = enumerator_end ? ExpressionUse::constant_prefix
+                   : pointer ? ExpressionUse::integer_value : ExpressionUse::integer_constant;
     const auto expression = analyze_int_expression(in, builder, target, region, start, end,
                                                    std::nullopt, &scope, use);
     if (!expression)
       return std::unexpected(IntReturnBodyError{expression.error().token, expression.error().problem});
+    if (enumerator_end) {
+      const auto next = start + builder.width(expression->node);
+      if (next >= end || (kind(next) != comma && kind(next) != r_brace))
+        return std::unexpected(IntReturnBodyError{next, IntExpressionProblem::unsupported_token});
+      *enumerator_end = next;
+    }
     if (pointer) return static_pointer_value(in, target, compatibility, builder, *expression, {source_item, start});
     auto value = integer_constant_value(in, target, compatibility, builder, *expression,
                                         destination.value_or(expression->type), {source_item, start});
@@ -404,6 +414,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto found = enumerator_names.find(name);
     if (found == enumerator_names.end()) return std::nullopt;
     return ast::Loc{source_item, found->second.token};
+  };
+  const auto initializer_enumerator = [&](ast::NameId name, u32) {
+    const auto found = enumerator_names.find(name);
+    return found == enumerator_names.end() ? ast::ConstId::none : found->second.value;
   };
   const auto assertion_enumerator = [&](ast::NameId name, u32 use) {
     const auto found = enumerator_names.find(name);
@@ -1480,18 +1494,27 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto name = name_at(token);
         if (const auto prior = prior_ordinary(name)) return failure(token, enumerator_name_conflict, prior);
 
-        // Only literal values and int-representable implicit successors are admitted here
-        // (N3096 §6.7.2.2/9–11,14; N3220 §6.7.3.3/10–12,15).
+        // N3096 §§6.3.1.3, 6.6, 6.7.2.2/9–14. Evaluate at the expression's
+        // own width and signedness before testing representability in int.
         ast::Bits128 value{};
         u32 value_token = token;
         if (kind(pos) == equal) {
           value_token = ++pos;
-          if (kind(pos) == minus || kind(pos) == plus) ++pos;
-          if (kind(pos) != int_lit) return failure(pos, unsupported_enumerator_value);
-          // Evaluate in the literal's promoted type before checking the int
-          // range. In particular unary minus can wrap an unsigned operand.
-          const auto constant = evaluate_scalar(std::nullopt, value_token, ++pos, file_scope);
-          if (!constant) return failure(constant.error().token, unsupported_enumerator_value);
+          auto scope = file_scope;
+          scope.lookup_enumerator = LookupIntEnumerator{initializer_enumerator};
+          auto constant = evaluate_scalar(std::nullopt, value_token, u32(tokens.size() - 1), scope, &pos);
+          if (!constant) {
+            auto& error = constant.error();
+            if (!error.detail.empty())
+              return failure(error.token, EnumeratorEvaluationError{std::move(error.detail)});
+            const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
+            const bool missing = kind(error.token) == comma || kind(error.token) == r_brace;
+            if (problem && (invalid_constant_operand(*problem) ||
+                            *problem == IntExpressionProblem::unsupported_nested_call ||
+                            (*problem == IntExpressionProblem::unsupported_token && missing)))
+              return failure(error.token, invalid_enumerator_value);
+            return failure(error.token, unsupported_enumerator_value);
+          }
           value = ast::int_bits(in, *constant);
         } else if (!pending.empty()) {
           value = ast::wide::add(pending.back().value, ast::Bits128{1, 0});
@@ -1956,6 +1979,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 
 std::string describe(const TranslationUnitFailure& failure) {
   constexpr auto excess_elements = "excess elements in C array initializer";
+  if (const auto* enumeration = std::get_if<EnumeratorEvaluationError>(&failure))
+    return "C enumerator value is not an integer constant expression: " + enumeration->detail;
   if (const auto* bound = std::get_if<MemberArrayBoundEvaluationError>(&failure))
     return "C array member bound is not an integer constant expression: " + bound->detail;
   if (const auto* initializer = std::get_if<ObjectInitializerError>(&failure)) {
@@ -2008,6 +2033,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_enum_target: return "the C anonymous enum layout is unsupported for this target";
       case expected_enumerator: return "expected a C enumerator name";
       case enumerator_name_conflict: return "a C enumerator and another ordinary declaration use the same name";
+      case invalid_enumerator_value: return "invalid C integer constant expression in enumerator";
       case unsupported_enumerator_value: return "unsupported value or separator in a C anonymous enum";
       case enumerator_out_of_range: return "this C anonymous enum currently requires values representable by int";
       case unsupported_enum_declarator: return "C anonymous enum declarations with a declarator are unsupported";

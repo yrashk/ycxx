@@ -195,6 +195,91 @@ void enumerator_edits(const ast::Target& target, ast::Compatibility mode) {
   check(empty && empty->symbols.empty(), "enumerators and static assertions introduce no object symbols");
 }
 
+// #3658 and #3825. N3096 §§6.3.1.3, 6.5.4, 6.6 and 6.7.2.2.
+void enum_cast_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto root = "/c23-assert/cast.c";
+  constexpr auto source = "#include \"limits.h\"\nstatic_assert(count == 1);\n";
+  const auto type_and_enum = [](std::string_view spelling) {
+    return std::format("typedef {} Width;\nenum {{ count = (Width)257 }};\n", spelling);
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto setup = [&](pl::Session& session) {
+    session.set_source(assertion_only, root, source, "cast.o", {}, config);
+  };
+
+  pl::Session warm;
+  setup(warm);
+  header(warm, type_and_enum("unsigned char"));
+  const auto first = warm.get<pl::Tu>({assertion_only}).object;
+  const auto trace = pl::TuFront::show(warm.get<pl::TuFront>(assertion_only));
+  check(first && first->symbols.empty() && trace.contains("declared at /c23-assert/limits.h:2:8"),
+        "trace the cast-valued enum and emit a declaration-only native object");
+
+  const auto widened = type_and_enum("unsigned short");
+  header(warm, widened);
+  pl::Session cold;
+  setup(cold);
+  header(cold, widened);
+  const auto& changed = warm.get<pl::TuFront>(assertion_only);
+  const auto& isolated = cold.get<pl::TuFront>(assertion_only);
+  check(changed.has_errors() && changed.messages.size() == 1 && isolated.messages.size() == 1 &&
+        changed.messages.front().where.ends_with("cast.c:2:15") &&
+        changed.messages.front().text == "static assertion failed" &&
+        changed.messages.front().text == isolated.messages.front().text &&
+        changed.messages.front().where == isolated.messages.front().where &&
+        !warm.get<pl::Tu>({assertion_only}).object && !cold.get<pl::Tu>({assertion_only}).object,
+        "widening the alias changes the folded value in both cold and resident compilations");
+
+  const auto repaired = "\n" + type_and_enum("unsigned char");
+  header(warm, repaired);
+  pl::Session fresh;
+  setup(fresh);
+  header(fresh, repaired);
+  check(first && warm.get<pl::Tu>({assertion_only}).object == first && fresh.get<pl::Tu>({assertion_only}).object == first &&
+        pl::TuFront::show(warm.get<pl::TuFront>(assertion_only)).contains("declared at /c23-assert/limits.h:3:8"),
+        "restoring the narrow alias restores the object and reports the moved const declaration");
+
+  const auto setup_enum = [&](pl::Session& session) {
+    session.set_source(program, "/c23-assert/colors.c", "#include \"limits.h\"\n", "colors.o", {}, config);
+  };
+  constexpr auto positive = "enum { color = +1L + 0, limit = (color < 0 ? 4 : 8) };\n";
+  constexpr auto negative = "enum { color = -1L + 0, limit = (color < 0 ? 4 : 8) };\n";
+  using Ids = std::array<ast::Fp128, 3>;
+  const auto inspect = [&](pl::Session& session, ast::Builtin compatible) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(program);
+    const auto& object = session.get<pl::Tu>({program}).object;
+    auto& in = session.interners();
+    if (front.has_errors() || front.shapes.enums.size() != 1 || front.declared.size() != 3 ||
+        front.shapes.enums.front().underlying != ast::builtin(in, compatible) || !object || !object->symbols.empty())
+      return std::nullopt;
+    Ids ids;
+    for (unsigned i = 0; i < ids.size(); ++i) ids[i] = in.entities.fp(front.declared[i].first);
+    return ids;
+  };
+  pl::Session resident, isolated_enum;
+  setup_enum(resident);
+  setup_enum(isolated_enum);
+  header(resident, positive);
+  const auto ids = inspect(resident, ast::Builtin::unsigned_int);
+  header(resident, negative);
+  header(isolated_enum, negative);
+  check(ids && inspect(resident, ast::Builtin::int_) == ids && inspect(isolated_enum, ast::Builtin::int_) == ids,
+        "a one-token edit changes enum ABI signedness but retains nominal and member identities");
+  const std::string bad_shift = "enum { color = -1, limit = 1U << 4294967296ULL, };\n";
+  header(resident, bad_shift);
+  const auto& invalid = resident.get<pl::TuFront>(program);
+  check(invalid.has_errors() && invalid.shapes.enums.empty() && invalid.messages.size() == 1 &&
+        invalid.messages.front().text.contains("4294967296") &&
+        invalid.messages.front().where.ends_with("limits.h:1:28") && !resident.get<pl::Tu>({program}).object,
+        "a wide shift count fails without truncation and withdraws the previous enum and object");
+  header(resident, positive);
+  check(ids && inspect(resident, ast::Builtin::unsigned_int) == ids,
+        "restoring the nonnegative initializer recovers the unsigned compatible type");
+}
+
 void assertion_trace_limits() {
   constexpr auto path = "/c23-assert/limits.c";
   const std::string name(1024, 'e');
@@ -564,6 +649,7 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       enumerator_edits(*target, mode);
+      enum_cast_edits(*target, mode);
       fixed_array_typedef_edits(*target, mode);
     }
     fixed_array_typedef_byte_limits(*target);

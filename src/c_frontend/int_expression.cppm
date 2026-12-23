@@ -65,6 +65,7 @@ enum class IntExpressionProblem {
   unsupported_callback_assignment_value,
   incompatible_callback_assignment_value,
   unsupported_nested_call,
+  unsupported_unevaluated_call,
   invalid_integer_constant,
   unsupported_integer_constant,
   invalid_character_constant,
