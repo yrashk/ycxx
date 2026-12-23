@@ -839,7 +839,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       std::optional<ast::Loc> record_declaration;
       ast::QualType member_type;
       bool allows_array = true;
-      u32 member_pointer_limit = 1;
       std::optional<u32> inline_record;
       if (const auto prior = conflicting_tag(pos)) return failure(pos + 1, conflicting_tag_kind, prior);
       if ((kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace) {
@@ -883,9 +882,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) == star) {
           // N3096 §§6.2.1, 6.7.2.3. Only the pointer must be complete.
           // A previously unseen tag enters file scope at this specifier.
-          // N3096 §6.7.6.1/1–2. Each star derives a separately qualified
-          // pointer. Only the innermost referent needs a tag binding.
-          member_pointer_limit = max_pointer_depth;
           const auto& pointee = bind_tag(tag_token);
           if (pointee.first == tag_token) introduced_tag = ImplicitTag{pointee.entity, tag_token};
           member_type = in.qualified(types.class_type(pointee.entity), specs.qualifiers());
@@ -901,14 +897,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!*type) return failure(start, unsupported_record_member);
         member_type = **type;
         if (types.is_class(member_type)) {
-          // §6.7.8/3. Keep the written synonym and CV in the field.
-          // Its ordinary declaration supplies the previous-site note.
-          if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
-          const auto alias = typedefs.find(name_at(type_site));
-          if (alias == typedefs.end()) return failure(type_site, unsupported_record_member);
-          record_declaration = alias->second.at;
-          if (binding && types.class_of(member_type) == binding->entity)
-            return failure(type_site, incomplete_record_member, record_declaration);
+          // N3096 §§6.7.2.1/3, 6.7.8/3. A pointer needs only the
+          // existing nominal referent. Only a by-value field needs its
+          // definition and a previous-site note on failure.
+          if (kind(pos) != star) {
+            if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+            const auto alias = typedefs.find(name_at(type_site));
+            if (alias == typedefs.end()) return failure(type_site, unsupported_record_member);
+            record_declaration = alias->second.at;
+            if (binding && types.class_of(member_type) == binding->entity)
+              return failure(type_site, incomplete_record_member, record_declaration);
+          }
         } else if (types.is_enum(member_type)) {
           // N3096 §§6.7.2.1/3, 6.7.2.2/12, 6.7.2.3/1,9. Only placement
           // uses the compatible integer. Keep the written, qualified enum
@@ -954,6 +953,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // computing placement, including for a scalar following a pointer.
       const auto builtin = ast::builtin_of(in, member_type);
       const bool scalar_base = builtin && (kind(type_site) != identifier || ast::is_integral(*builtin));
+      // N3096 §6.7.6.1. Direct tags and record typedefs share the
+      // same star parser, preserving the base and each pointer's CV.
+      const u32 member_pointer_limit = types.is_class(member_type) ? max_pointer_depth : 1;
       // N3096 §6.7.8/3. A pointer typedef supplies the same complete
       // pointer type to every direct declarator, including its qualifiers.
       const bool ordinary_list = !is_union && !parent && (scalar_base || ast::is_pointer(in, member_type));

@@ -2845,6 +2845,63 @@ void forward_struct_tags(const ast::Target& target) {
         "restoring completion recovers the original object and leaves the sibling untouched");
 }
 
+// #3798. N3096 §§6.7.2.1, 6.7.6.1 and 6.7.8. Replay 227872bcd through
+// the common layout query for each target and compatibility profile.
+void record_typedef_pointer_members(const ast::Target& target, ast::Compatibility mode) {
+  using c23_tentative_object_test::InlineRecordLayoutsProbe;
+  const auto specimen = [](std::string_view referent) {
+    return std::format("typedef struct Node Node; typedef struct Spare Spare;\n"
+                       "typedef const Node Frozen; typedef const volatile {} View;\n"
+                       "struct Rack {{ char lead; View *const *volatile slots[2]; int tail; }};\n"
+                       "struct Node {{ Frozen *previous; int marker; }};\n"
+                       "struct Spare {{ const struct Spare *previous; int marker; }};\n", referent);
+  };
+  const auto initial = specimen("Node");
+  const auto changed = specimen("Spare");
+  const InlineRecordLayoutsProbe::Value layout{{32, 8, 0, 8, 24}, {16, 8, 0, 8}, {16, 8, 0, 8}};
+  using Fingerprints = std::pair<ast::Fp128, ast::Fp128>;
+  const auto observe = [&](pl::Session& session, const std::string& text, std::size_t referent)
+      -> std::optional<Fingerprints> {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "rack.c", text, "rack.o", {}, config);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto object = session.get<pl::Tu>({tu}).object;
+    const auto& records = front.shapes.classes;
+    if (front.has_errors() || records.size() != 3 || records[0].fields.size() != 3 || records[1].fields.size() != 2) {
+      check(false, "record pointer synonyms can appear before completion or in the referent's own definition");
+      return std::nullopt;
+    }
+    auto& in = session.interners();
+    const auto node = in.intern_type(ast::TClass{records[1].entity});
+    const auto pointed = in.qualified(in.intern_type(ast::TClass{records[referent].entity}), ast::Cv::const_volatile);
+    const auto chain = ast::pointer_to(in, ast::pointer_to(in, pointed, ast::Cv::const_), ast::Cv::volatile_);
+    const auto slots = in.canonical(records.front().fields[1]);
+    const auto anchors = std::ranges::count_if(front.declared, [&](const auto& declaration) {
+      return session.byte_offset(tu, declaration.second) == text.find("slots");
+    });
+    check(in.types.is<ast::TArray>(slots) && in.types.get<ast::TArray>(slots).elem == chain &&
+          in.canonical(records[1].fields.front()) == ast::pointer_to(in, in.qualified(node, ast::Cv::const_)) &&
+          session.get<InlineRecordLayoutsProbe>(tu) == layout && object && object->symbols.empty() && anchors == 1,
+          "publish the canonical field and source anchor with pointer layout independent of referent identity");
+    return Fingerprints{in.entities.fp(records.front().entity), in.types.fp(slots)};
+  };
+
+  pl::Session warm;
+  pl::Session cold;
+  const auto first = observe(warm, initial, 1);
+  const auto rebound = observe(warm, changed, 2);
+  const auto fresh = observe(cold, changed, 2);
+  const auto edited = warm.get<pl::Tu>({tu}).object;
+  check(edited && edited == cold.get<pl::Tu>({tu}).object, "cold and resident retargets agree on native output");
+  const auto restored = observe(warm, initial, 1);
+  check(first && rebound && first->first == rebound->first && first->second != rebound->second &&
+        rebound == fresh && restored == first,
+        "retarget an equal-layout referent without changing the enclosing tag and recover its original type on restore");
+}
+
 // #3759, N3096 §§6.7.2.1, 6.7.2.3 and 6.7.6.1. Adapt 86708da4a to
 // all target/profile pairs, including recovery from an incompatible repeat.
 void named_struct_pointer_chains(const ast::Target& target, ast::Compatibility mode) {
@@ -8126,6 +8183,7 @@ int main() {
       prototype_restrict_edits(*target, mode);
       pointer_alias_lists(*target, mode);
       named_struct_pointer_chains(*target, mode);
+      record_typedef_pointer_members(*target, mode);
       function_member_edits(*target, mode);
       grouped_callback_edits(*target, mode);
       record_extent_edits(*target, mode, false);
