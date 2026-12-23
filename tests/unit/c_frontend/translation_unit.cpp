@@ -2371,7 +2371,7 @@ void grouped_object_declarators() {
       "}";
   const auto input = pp::preprocess(text, file);
   const auto unit = analyze(input.region);
-  check(input.diags.empty() && unit && unit->objects.size() == 4 && unit->array_aliases.size() == 1 &&
+  check(input.diags.empty() && unit && unit->objects.size() == 4 && unit->standalone_aliases.size() == 1 &&
         unit->functions.size() == 1 && unit->functions.front().definition, text);
   const auto integer = ast::builtin(in, ast::Builtin::int_);
   const auto pointer = ast::pointer_to(in, integer);
@@ -2380,8 +2380,8 @@ void grouped_object_declarators() {
   const auto pointers = ast::array_of(in, target, pointer, count);
   const auto view = ast::pointer_to(in, ast::with_cv(pointer, ast::Cv::const_));
   const auto locked = ast::with_cv(ast::pointer_to(in, pointer), ast::Cv::const_);
-  if (unit && unit->objects.size() == 4 && unit->array_aliases.size() == 1) {
-    const auto& alias = unit->array_aliases.front();
+  if (unit && unit->objects.size() == 4 && unit->standalone_aliases.size() == 1) {
+    const auto& alias = unit->standalone_aliases.front();
     check(in.names.spelling(alias.name) == "Pair" && in.canonical(alias.type) == pair &&
           input.region.site(alias.first_token).offset == text.find("Pair"), text);
     constexpr std::array names{"link", "root", "data", "view"};
@@ -5060,7 +5060,7 @@ void static_local_arrays() {
       const auto type = ast::array_of(in, target, element, bound);
       if (alias) {
         const auto base = ast::array_of(in, target, ast::builtin(in, kind), bound);
-        check(unit->array_aliases.size() == 1 && in.canonical(unit->array_aliases.front().type) == base,
+        check(unit->standalone_aliases.size() == 1 && in.canonical(unit->standalone_aliases.front().type) == base,
               "qualifying a static object leaves the original array alias unchanged");
       }
       const std::array sites{text.find(alias ? "a =" : "a[1+2]"), text.find(alias ? "b =" : "b[3]"),
@@ -5707,9 +5707,9 @@ void fixed_file_matrices() {
       "static const Local saved = {{1},{2}}; Grid temp = {{1},{2}}; return temp[1][0]; }";
   const auto grid_source = pp::preprocess(grids, file);
   const auto grid_unit = analyze(grid_source.region);
-  check(grid_source.diags.empty() && grid_unit && grid_unit->array_aliases.size() == 1 &&
+  check(grid_source.diags.empty() && grid_unit && grid_unit->standalone_aliases.size() == 1 &&
         grid_unit->objects.size() == 2 && grid_unit->functions.size() == 1 && grid_unit->functions[0].definition, grids);
-  if (grid_unit && grid_unit->array_aliases.size() == 1 && grid_unit->objects.size() == 2 &&
+  if (grid_unit && grid_unit->standalone_aliases.size() == 1 && grid_unit->objects.size() == 2 &&
       grid_unit->functions.size() == 1 && grid_unit->functions[0].definition) {
     const auto two = ast::int_value(in, target, target.size_type, 2);
     const auto row = ast::array_of(in, target, ast::builtin(in, B::int_), two);
@@ -5717,7 +5717,7 @@ void fixed_file_matrices() {
     const auto frozen = in.qualified(grid, ast::Cv::const_);
     const auto& a = grid_unit->objects[0];
     const auto& fixed = grid_unit->objects[1];
-    check(in.canonical(grid_unit->array_aliases[0].type) == grid && a.type == grid && a.first_bound == a.first_token &&
+    check(in.canonical(grid_unit->standalone_aliases[0].type) == grid && a.type == grid && a.first_bound == a.first_token &&
           a.initializer && a.linkage == ast::Linkage::external && fixed.type == frozen && fixed.initializer &&
           fixed.linkage == ast::Linkage::internal, grids);
     const auto& fn = *grid_unit->functions[0].definition;
@@ -5834,7 +5834,7 @@ void fixed_file_matrices() {
   const auto alias_rank = "typedef int Grid" + rank.substr(rank.find('['));
   const auto list_alias = pp::preprocess("typedef int A[2][3]; typedef int B, A[2][3];", file);
   const auto repeated = analyze(list_alias.region);
-  check(list_alias.diags.empty() && repeated && repeated->array_aliases.size() == 1 && repeated->objects.empty(),
+  check(list_alias.diags.empty() && repeated && repeated->standalone_aliases.size() == 1 && repeated->objects.empty(),
         "the equivalent matrix in a typedef list retains its original binding");
   const auto max_alias = pp::preprocess(alias_rank + ";", file);
   check(max_alias.diags.empty() && analyze(max_alias.region), alias_rank);
@@ -7221,14 +7221,14 @@ void automatic_array_aliases() {
       "}";
   const auto input = pp::preprocess(session, text, file);
   const auto tu = analyze(input.region);
-  check(input.diags.empty() && tu && tu->array_aliases.size() == 1 && tu->objects.empty() &&
+  check(input.diags.empty() && tu && tu->standalone_aliases.size() == 1 && tu->objects.empty() &&
         tu->functions.size() == 2 && tu->functions.back().definition, text);
-  if (tu && tu->array_aliases.size() == 1 && tu->functions.size() == 2 && tu->functions.back().definition) {
+  if (tu && tu->standalone_aliases.size() == 1 && tu->functions.size() == 2 && tu->functions.back().definition) {
     const auto& fn = *tu->functions.back().definition;
     const auto slots = in.seqs.elements(fn.body.locals);
     const auto integer = ast::builtin(in, ast::Builtin::int_);
     const auto element = ast::with_cv(integer, ast::Cv::const_);
-    const auto row = in.canonical(tu->array_aliases.front().type);
+    const auto row = in.canonical(tu->standalone_aliases.front().type);
     const auto table = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 4));
     check(slots.size() == 6 && slots[0].type == row && slots[1].type == row && slots[2].type == table &&
           slots[3].type == integer && slots[4].type == row && slots[5].type == row,
@@ -7266,7 +7266,7 @@ void automatic_array_aliases() {
       "{ typedef int Row[4]; Row inner; } Row after; return sizeof(Row); }";
   const auto tokens = pp::preprocess(session, local, file);
   const auto parsed = analyze(tokens.region);
-  check(tokens.diags.empty() && parsed && parsed->objects.empty() && parsed->array_aliases.size() == 1 &&
+  check(tokens.diags.empty() && parsed && parsed->objects.empty() && parsed->standalone_aliases.size() == 1 &&
         parsed->functions.size() == 1 && parsed->functions.front().definition, local);
   if (parsed && parsed->functions.size() == 1 && parsed->functions.front().definition) {
     const auto& fn = *parsed->functions.front().definition;
@@ -7309,9 +7309,9 @@ void automatic_array_aliases() {
   const auto chain = pp::preprocess(session, synonyms, file);
   const auto unit = analyze(chain.region);
   constexpr std::array names{"Row", "Pair", "Copy", "Frozen", "Grid", "Board"};
-  check(chain.diags.empty() && unit && unit->array_aliases.size() == names.size() &&
+  check(chain.diags.empty() && unit && unit->standalone_aliases.size() == names.size() &&
         unit->objects.size() == 2 && unit->functions.size() == 1 && unit->functions[0].definition, synonyms);
-  if (unit && unit->array_aliases.size() == names.size() && unit->objects.size() == 2 &&
+  if (unit && unit->standalone_aliases.size() == names.size() && unit->objects.size() == 2 &&
       unit->functions.size() == 1 && unit->functions[0].definition) {
     const auto integer = ast::builtin(in, ast::Builtin::int_);
     const auto two = ast::int_value(in, target, target.size_type, 2);
@@ -7323,7 +7323,7 @@ void automatic_array_aliases() {
     const std::array expected{pair, pair, pair, frozen, matrix, board};
     std::set<ast::EntityId> entities;
     for (unsigned i = 0; i < names.size(); ++i) {
-      const auto& alias = unit->array_aliases[i];
+      const auto& alias = unit->standalone_aliases[i];
       check(in.names.spelling(alias.name) == names[i] && entities.insert(alias.entity).second &&
             chain.region.site(alias.first_token).offset == synonyms.find(names[i]) &&
             in.types.is<ast::STypedef>(alias.type) && in.types.get<ast::STypedef>(alias.type).alias == alias.entity &&
@@ -7355,10 +7355,10 @@ void automatic_array_aliases() {
       "typedef int Pair[2]; Pair c[4][3]; return sizeof c; }";
   const auto wrapped = pp::preprocess(session, composed, file);
   const auto composition = analyze(wrapped.region);
-  check(wrapped.diags.empty() && composition && composition->array_aliases.size() == 3 &&
+  check(wrapped.diags.empty() && composition && composition->standalone_aliases.size() == 3 &&
         composition->objects.size() == 3 && composition->functions.size() == 1 &&
         composition->functions.front().definition, composed);
-  if (composition && composition->array_aliases.size() == 3 && composition->objects.size() == 3 &&
+  if (composition && composition->standalone_aliases.size() == 3 && composition->objects.size() == 3 &&
       composition->functions.size() == 1 && composition->functions.front().definition) {
     const auto array = [&](ast::QualType element, unsigned count) {
       return ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
@@ -7367,7 +7367,7 @@ void automatic_array_aliases() {
     const auto matrix = array(row, 3);
     const auto frozen = in.qualified(matrix, ast::Cv::const_);
     const auto cube = array(matrix, 4);
-    const auto& aliases = composition->array_aliases;
+    const auto& aliases = composition->standalone_aliases;
     check(in.canonical(aliases[0].type) == row && in.canonical(aliases[1].type) == matrix &&
           in.canonical(aliases[2].type) == frozen &&
           wrapped.region.site(aliases[1].first_token).offset == composed.find("Grid"), composed);
@@ -7597,7 +7597,7 @@ void pointer_array_typedefs() {
       "const Alias after = {&value}; *after[0] = 7; return read(after); }";
   const auto input = pp::preprocess(text, file);
   const auto unit = analyze(input.region);
-  check(input.diags.empty() && unit && unit->array_aliases.size() == 3 && unit->objects.size() == 2 &&
+  check(input.diags.empty() && unit && unit->standalone_aliases.size() == 3 && unit->objects.size() == 2 &&
         unit->functions.size() == 3 && unit->functions[1].definition && unit->functions[2].definition, text);
   const auto integer = ast::builtin(in, ast::Builtin::int_);
   const auto pointer = ast::pointer_to(in, integer);
@@ -7609,12 +7609,12 @@ void pointer_array_typedefs() {
   const auto slots = array(pointer, 2);
   const auto frozen = array(fixed, 2);
   const auto chain = array(ast::pointer_to(in, pointer), 1);
-  if (unit && unit->array_aliases.size() == 3 && unit->objects.size() == 2 && unit->functions.size() == 3 &&
+  if (unit && unit->standalone_aliases.size() == 3 && unit->objects.size() == 2 && unit->functions.size() == 3 &&
       unit->functions[1].definition && unit->functions[2].definition) {
     const std::array types{slots, frozen, chain};
     constexpr std::array names{"Alias", "Frozen", "Chain"};
     for (unsigned i = 0; i < types.size(); ++i) {
-      const auto& alias = unit->array_aliases[i];
+      const auto& alias = unit->standalone_aliases[i];
       check(in.canonical(alias.type) == types[i] && in.names.spelling(alias.name) == names[i] &&
             input.region.site(alias.first_token).offset == text.find(names[i]), text);
     }
@@ -7651,8 +7651,8 @@ void pointer_array_typedefs() {
       "int read(Locked p) { return *p[0]; }";
   const auto synonyms_input = pp::preprocess(synonyms, file);
   const auto named = analyze(synonyms_input.region);
-  check(synonyms_input.diags.empty() && named && named->array_aliases.size() == 2 &&
-        in.canonical(named->array_aliases[1].type) == frozen && named->functions.size() == 2 &&
+  check(synonyms_input.diags.empty() && named && named->standalone_aliases.size() == 2 &&
+        in.canonical(named->standalone_aliases[1].type) == frozen && named->functions.size() == 2 &&
         named->functions[0].declaration.type == named->functions[1].declaration.type, synonyms);
 
   constexpr std::string_view erased =
@@ -7713,7 +7713,7 @@ void record_definitions() {
                                                     item, input.region, &arena);
     std::vector<ast::Fp128> result;
     check(input.diags.empty() && unit && unit->records.size() == 2 && unit->objects.size() == 1 &&
-          unit->array_aliases.empty() && unit->functions.empty(), source);
+          unit->standalone_aliases.empty() && unit->functions.empty(), source);
     if (!unit || unit->records.size() != 2 || unit->objects.size() != 1) return result;
     const auto remember = [&](ast::EntityId entity) {
       const auto fp = in.entities.fp(entity);
@@ -8464,8 +8464,8 @@ void fixed_array_typedefs() {
       const auto input = pp::preprocess(session, source, file);
       const auto tu = analyze(input.region);
       check(input.diags.empty() && tu && tu->objects.empty() && tu->functions.empty() &&
-            tu->static_assertions.empty() && tu->array_aliases.size() == 5, source);
-      if (tu && tu->array_aliases.size() == 5) {
+            tu->static_assertions.empty() && tu->standalone_aliases.size() == 5, source);
+      if (tu && tu->standalone_aliases.size() == 5) {
         const sema::Types types(in, *target);
         const auto verify = [&](const auto& alias, std::string_view name, ast::Builtin element,
                                 ast::u32 count, ast::u64 bytes) {
@@ -8482,12 +8482,12 @@ void fixed_array_typedefs() {
           const auto layout = sema::scalar_placement(*target, types.rec(array.inner));
           check(layout && ast::array_placed(*layout, array.bound, ast::ptrdiff_max_bytes(*target)).size == bytes, name);
         };
-        verify(tu->array_aliases[0], "Check", ast::Builtin::unsigned_char, 2, 2);
-        verify(tu->array_aliases[1], "Row", ast::Builtin::unsigned_short, 3, 6);
-        verify(tu->array_aliases[2], "A", ast::Builtin::int_, 2, 8);
-        verify(tu->array_aliases[3], "Middle", ast::Builtin::int_, 3, 12);
-        verify(tu->array_aliases[4], "Last", ast::Builtin::int_, 3, 12);
-        check(tu->array_aliases[0].entity != tu->array_aliases[1].entity, "each array name owns its type synonym");
+        verify(tu->standalone_aliases[0], "Check", ast::Builtin::unsigned_char, 2, 2);
+        verify(tu->standalone_aliases[1], "Row", ast::Builtin::unsigned_short, 3, 6);
+        verify(tu->standalone_aliases[2], "A", ast::Builtin::int_, 2, 8);
+        verify(tu->standalone_aliases[3], "Middle", ast::Builtin::int_, 3, 12);
+        verify(tu->standalone_aliases[4], "Last", ast::Builtin::int_, 3, 12);
+        check(tu->standalone_aliases[0].entity != tu->standalone_aliases[1].entity, "each array name owns its type synonym");
       }
 
       constexpr std::string_view named = "typedef volatile int A[3];";
@@ -8496,8 +8496,8 @@ void fixed_array_typedefs() {
       const auto element = ast::with_cv(ast::builtin(in, ast::Builtin::int_), ast::Cv::volatile_);
       const auto three = ast::int_value(in, *target, target->size_type, 3);
       check(declaration.diags.empty() && alias_only && alias_only->objects.empty() &&
-            alias_only->array_aliases.size() == 1 && in.names.spelling(alias_only->array_aliases[0].name) == "A" &&
-            in.canonical(alias_only->array_aliases[0].type) == ast::array_of(in, *target, element, three), named);
+            alias_only->standalone_aliases.size() == 1 && in.names.spelling(alias_only->standalone_aliases[0].name) == "A" &&
+            in.canonical(alias_only->standalone_aliases[0].type) == ast::array_of(in, *target, element, three), named);
 
       const auto layout_text = std::format(
           "typedef long Row[3]; static_assert(sizeof(const Row) == {}); "
@@ -8550,7 +8550,7 @@ void fixed_array_typedefs() {
         const auto limit = pp::preprocess(session, text, file);
         const auto result = analyze(limit.region);
         if (count == last) {
-          check(limit.diags.empty() && result && result->array_aliases.size() == 1, text);
+          check(limit.diags.empty() && result && result->standalone_aliases.size() == 1, text);
         } else {
           const auto* problem = result ? nullptr : std::get_if<Problem>(&result.error().failure);
           check(limit.diags.empty() && problem && *problem == Problem::array_typedef_bound_too_large &&
@@ -8645,6 +8645,122 @@ void file_scope_fixed_enums(const ast::Target& target) {
       check(processed.diags.empty() && !failure && failure.error().at == ast::Loc{item, specimen.at} &&
             failure.error().previous == previous && c23::describe(failure.error().failure) == specimen.diagnostic,
             std::format("fixed enum failure has the correct source and previous tag: {}", specimen.source));
+    }
+  }
+}
+
+// #3834. N3096 §§6.2.1/7, 6.2.3, 6.7/3, 6.7.2.2, 6.7.2.3 and 6.7.8.
+// Adapt 7b41c9029 to the common alias declaration anchors.
+void file_scope_enum_typedefs(const ast::Target& target) {
+  using enum c23::TranslationUnitProblem;
+  constexpr auto path = "/c23-unit/enum-typedefs.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "struct Reading { int marker; };\n"
+      "typedef enum { Low = -1, High } Reading;\n"
+      "typedef Reading Reading; typedef Reading View; typedef View Reading;\n"
+      "typedef enum { Start = -1, End } Other;\n"
+      "static_assert(Low == -1 && High == 0 && Start == -1 && End == 0);\n";
+  struct Rejected {
+    std::string_view source;
+    c23::TranslationUnitProblem problem;
+    std::string_view anchor;
+    std::string_view prior;
+  };
+  constexpr std::array invalid{
+      Rejected{"typedef enum { A0, A1 } Choice; typedef enum { B0, B1 } Choice;",
+               conflicting_typedef_type, "Choice", "Choice"},
+      Rejected{"typedef enum { Low = -1, High } Choice; typedef int Choice;",
+               conflicting_typedef_type, "Choice", "Choice"},
+      Rejected{"typedef int Choice; typedef enum { Low = -1, High } Choice;",
+               conflicting_typedef_type, "Choice", "Choice"},
+      Rejected{"typedef enum { Zero, One } Choice; typedef unsigned int Choice;",
+               conflicting_typedef_type, "Choice", "Choice"},
+      Rejected{"typedef enum { A } Choice; typedef Choice Other; typedef enum { B } Other;",
+               conflicting_typedef_type, "Other", "Other"},
+      Rejected{"typedef enum { Choice } Choice;", enumerator_name_conflict, "Choice", "Choice"},
+      Rejected{"int Choice(void); typedef enum { Low } Choice;", ordinary_name_conflict, "Choice", "Choice"},
+      Rejected{"extern int Choice; typedef enum { Low } Choice;", object_name_conflict, "Choice", "Choice"},
+      Rejected{"typedef enum { A, B = sizeof(Choice) } Choice;", invalid_enumerator_value, "Choice)", ""},
+      Rejected{"typedef enum { A } *Derived;", unsupported_enum_declarator, "*", ""},
+      Rejected{"typedef enum { A } One, Two;", unsupported_enum_declarator, ",", ""},
+      Rejected{"enum { A } object;", unsupported_enum_declarator, "object", ""},
+  };
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto result = analyze(input.region);
+    check(input.diags.empty() && result && result->enums.size() == 2 && result->standalone_aliases.size() == 3 &&
+          result->records.size() == 1 && result->static_assertions.size() == 1 &&
+          result->functions.empty() && result->objects.empty(),
+          "bare anonymous enum typedefs publish aliases and maintain their enumerator names");
+    if (result && result->enums.size() == 2 && result->standalone_aliases.size() == 3) {
+      const auto& first = result->enums[0];
+      const auto& other = result->enums[1];
+      const auto& reading = result->standalone_aliases[0];
+      const auto& view = result->standalone_aliases[1];
+      const auto& alternate = result->standalone_aliases[2];
+      const auto int_type = ast::builtin(in, ast::Builtin::int_);
+      check(!first.tag_token && !other.tag_token && first.type != other.type &&
+            first.record.underlying == int_type && other.record.underlying == int_type &&
+            !in.same_type(reading.type, int_type) && in.same_type(reading.type, first.type) &&
+            in.same_type(view.type, first.type) && in.same_type(alternate.type, other.type),
+            "reuse each nominal enum across aliases, distinct from its compatible integer and other enums");
+      check(first.sources.size() == 2 && first.sources[0].value == ast::int_value(in, target, int_type, -1) &&
+            first.sources[1].value == ast::int_value(in, target, int_type, 0) &&
+            result->assertion_enumerators.size() == 4 &&
+            result->assertion_enumerators[0].second == first.sources[0].token &&
+            result->assertion_enumerators[1].second == first.sources[1].token,
+            "publishing the typedef leaves the signed enumerator values and ordinary lookup intact");
+      check(in.types.is<ast::STypedef>(reading.type) && in.types.is<ast::STypedef>(view.type) &&
+            in.types.get<ast::STypedef>(view.type).type == reading.type &&
+            input.region.site(reading.first_token).offset == source.find("Reading;", source.find("typedef enum")) &&
+            input.region.site(view.first_token).offset == source.find("View;"),
+            "retain the synonym spelling and both independent typedef declaration anchors");
+    }
+    // N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3. Keep enum arithmetic out
+    // of unevaluated bounds for explicit and array-adjusted pointers.
+    for (const auto declaration : {"int f(E *p, int a[sizeof(1 ? *p : 0)]);",
+                                   "int f(E *p[], int a[sizeof(1 ? **p : 0)]);"}) {
+      const auto suffix = std::format(" {}", declaration);
+      const auto control = "typedef int E;" + suffix;
+      const auto ordinary = pp::preprocess(session, control, path);
+      check(ordinary.diags.empty() && analyze(ordinary.region).has_value(), control);
+      const auto deferred = "typedef enum { A } E;" + suffix;
+      const auto tokens = pp::preprocess(session, deferred, path);
+      const auto parsed = analyze(tokens.region);
+      const auto* error = parsed ? nullptr : std::get_if<c23::PrototypeError>(&parsed.error().failure);
+      check(tokens.diags.empty() && error && error->problem == c23::PrototypeProblem::unsupported_array_bound &&
+            parsed.error().at.item == item && tokens.region.site(parsed.error().at.offset).offset == deferred.find("sizeof"),
+            deferred);
+    }
+    constexpr std::string_view shadow =
+        "typedef enum { A } E; int f(int *E, int a[sizeof(1 ? *E : 0)]); typedef E Again;";
+    const auto shadowed = pp::preprocess(session, shadow, path);
+    const auto recovered = analyze(shadowed.region);
+    check(shadowed.diags.empty() && recovered && recovered->standalone_aliases.size() == 2 &&
+          in.same_type(recovered->standalone_aliases.front().type, recovered->standalone_aliases.back().type),
+          "an ordinary pointer parameter hides the enum alias only until the end of the prototype");
+    for (const auto& [text, expected, anchor, first] : invalid) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto result = analyze(input.region);
+      const auto* error = result ? nullptr : std::get_if<c23::TranslationUnitProblem>(&result.error().failure);
+      check(input.diags.empty() && error && *error == expected && result.error().at.item == item &&
+            input.region.site(result.error().at.offset).offset == text.rfind(anchor), text);
+      check(error && (first.empty() ? !result.error().previous
+                                    : result.error().previous && result.error().previous->item == item &&
+                                      input.region.site(result.error().previous->offset).offset == text.find(first)),
+            "a prior ordinary declaration points to its original typedef, enum member, function or object");
     }
   }
 }
@@ -8770,7 +8886,7 @@ void fixed_matrix_parameters() {
   const auto alias_input = pp::preprocess(aliases, file);
   const auto alias_unit = analyze(alias_input.region);
   check(alias_input.diags.empty() && alias_unit && alias_unit->functions.size() == 5 &&
-        alias_unit->array_aliases.size() == 1 && alias_unit->objects.size() == 2, aliases);
+        alias_unit->standalone_aliases.size() == 1 && alias_unit->objects.size() == 2, aliases);
   if (alias_unit && alias_unit->functions.size() == 5 && alias_unit->objects.size() == 2) {
     const auto integer = ast::builtin(in, B::int_);
     const auto row = ast::array_of(in, target, integer, ast::int_value(in, target, target.size_type, 2));
@@ -9228,13 +9344,13 @@ void file_scope_tentative_int_arrays() {
         "static Row hidden; extern int hidden[] = {}; extern int rows[3];";
     const auto alias_input = pp::preprocess(session, aliases, file);
     const auto via_alias = analyze(alias_input.region);
-    check(alias_input.diags.empty() && via_alias && via_alias->array_aliases.size() == 1 &&
+    check(alias_input.diags.empty() && via_alias && via_alias->standalone_aliases.size() == 1 &&
           via_alias->objects.size() == 3, aliases);
-    if (via_alias && via_alias->array_aliases.size() == 1 && via_alias->objects.size() == 3) {
+    if (via_alias && via_alias->standalone_aliases.size() == 1 && via_alias->objects.size() == 3) {
       const auto& rows = via_alias->objects[0];
       const auto& object = via_alias->objects[1];
       const auto& hidden = via_alias->objects[2];
-      check(in.canonical(via_alias->array_aliases.front().type) == fixed && rows.entity != object.entity &&
+      check(in.canonical(via_alias->standalone_aliases.front().type) == fixed && rows.entity != object.entity &&
             rows.entity != hidden.entity && object.entity != hidden.entity, aliases);
       check(in.canonical(rows.type) == fixed && rows.linkage == ast::Linkage::external && !rows.first_tentative &&
             alias_input.region.site(rows.first_token).offset == aliases.find("rows[]") &&
@@ -9268,11 +9384,11 @@ void file_scope_tentative_int_arrays() {
         "typedef int Copy[sizeof(next) / sizeof(int)]; extern int first[3ULL];";
     const auto scoped = pp::preprocess(session, computed, file);
     const auto shapes = analyze(scoped.region);
-    check(scoped.diags.empty() && shapes && shapes->objects.size() == 2 && shapes->array_aliases.size() == 1, computed);
-    if (shapes && shapes->objects.size() == 2 && shapes->array_aliases.size() == 1) {
+    check(scoped.diags.empty() && shapes && shapes->objects.size() == 2 && shapes->standalone_aliases.size() == 1, computed);
+    if (shapes && shapes->objects.size() == 2 && shapes->standalone_aliases.size() == 1) {
       const auto& first = shapes->objects[0];
       const auto& next = shapes->objects[1];
-      check(first.type == fixed && next.type == fixed && in.canonical(shapes->array_aliases[0].type) == fixed &&
+      check(first.type == fixed && next.type == fixed && in.canonical(shapes->standalone_aliases[0].type) == fixed &&
             first.first_bound && first.first_tentative == first.first_bound &&
             scoped.region.site(first.first_token).offset == computed.find("first[]") &&
             scoped.region.site(*first.first_bound).offset == computed.find("first[1") &&
@@ -10321,6 +10437,8 @@ int main() {
                             &ast::wasm32_unknown, &ast::wasm64_unknown, &ast::wasm32_wasip1, &ast::wasm64_wasip1})
     file_scope_fixed_enums(*target);
   anonymous_enum_definitions();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    file_scope_enum_typedefs(*target);
   fixed_matrix_parameters();
   file_scope_string_arrays();
   file_array_bound_token_budget();

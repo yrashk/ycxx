@@ -93,6 +93,38 @@ struct FixedEnumLayoutProbe {
   }
 };
 
+// #3834. Both aliases share the nominal enum layout, without introducing a second shape.
+struct PublishedEnumAliasProbe {
+  using Key = pl::TuId;
+  using Value = bool;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    const auto& shapes = co_await cx.fetch<pl::UnitShapes>(tu);
+    const auto& index = co_await cx.fetch<pl::UnitShapeIndex>(tu);
+    if (front.has_errors() || shapes.enums.size() != 1 || front.declared.size() != 5) co_return false;
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    const auto& shape = shapes.enums.front();
+    const auto type = world.ins.intern_type(ast::TEnum{shape.entity});
+    for (std::size_t i = 1; i <= 2; ++i) {
+      const auto* member = world.entities.find(front.declared[i].first);
+      if (!member || member->kind != ycxx::sema::EntityKind::enumerator || member->scope != shape.entity ||
+          member->type != ast::builtin(world.ins, ast::Builtin::int_)) co_return false;
+    }
+    constexpr std::array<std::string_view, 2> names{"Reading", "View"};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      const auto* alias = world.entities.find(front.declared[3 + i].first);
+      if (!alias || alias->kind != ycxx::sema::EntityKind::type_alias || alias->lang != ast::LangLinkage::c ||
+          alias->linkage != ast::Linkage::none || world.ins.names.spelling(alias->name) != names[i] ||
+          !world.ins.same_type(alias->type, type)) co_return false;
+    }
+    pl::QueryLayout layout(cx, shapes, index, *source.config.target, source.config.compatibility);
+    const auto size = layout.type(type);
+    const auto integer = layout.type(ast::builtin(world.ins, ast::Builtin::int_));
+    co_return !world.ins.same_type(type, shape.underlying) && size.size == integer.size && size.align == integer.align;
+  }
+};
+
 // #3582. Read the entity table inside the active universe (811efcdbd).
 struct PublishedEnumProbe {
   using Key = pl::TuId;
@@ -7260,6 +7292,89 @@ void tag_type_identity(const ast::Target& target, ast::Compatibility mode) {
         "the enclosing record refers to the republished child with both distinct field types");
 }
 
+// #3834. Adapt 7b41c9029 and a3ab06c6c to resident header changes.
+// Session-local identities survive value edits. Compare fingerprints across sessions.
+void anonymous_enum_typedef_shapes(const ast::Target& target, ast::Compatibility mode) {
+  using c23_tentative_object_test::PublishedEnumAliasProbe;
+  constexpr pl::TuId unit{0};
+  const std::string initial = "typedef enum { Low, High } Reading;\ntypedef Reading View;\n";
+  const std::string edited = "\ntypedef enum { Low = -1, High } Reading;\ntypedef Reading View;\n";
+  constexpr auto header = "/c23-enum/reading.h";
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(unit, "/c23-enum/reader.c", "#include \"reading.h\"\n", "reader.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  struct Snapshot {
+    ast::EntityId nominal;
+    ast::EntityId alias;
+    ast::EntityId synonym;
+    ast::QualType compatible;
+    std::uint32_t alias_offset;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto observe = [&](pl::Session& session, const std::string& text) -> std::optional<Snapshot> {
+    edit(session, text);
+    const auto& front = session.get<pl::TuFront>(unit);
+    const auto& native = session.get<pl::Tu>({unit});
+    if (front.has_errors() || front.shapes.enums.size() != 1 || front.declared.size() != 5 ||
+        !native.object || !native.object->symbols.empty() || !session.get<PublishedEnumAliasProbe>(unit)) {
+      check(false, "an anonymous enum and its two aliases publish one shape and a symbol-free object");
+      return std::nullopt;
+    }
+    const auto& shape = front.shapes.enums.front();
+    const auto alias_at = session.byte_offset(unit, front.declared[3].second);
+    check(shape.entity == front.declared.front().first &&
+          session.byte_offset(unit, front.declared.front().second) == text.find("enum") &&
+          session.byte_offset(unit, front.declared[1].second) == text.find("Low") &&
+          session.byte_offset(unit, front.declared[2].second) == text.find("High") &&
+          alias_at == text.find("Reading;") && session.byte_offset(unit, front.declared[4].second) == text.find("View;"),
+          "the enum specifier, typedef and synonym retain separate source anchors");
+    return Snapshot{shape.entity, front.declared[3].first, front.declared[4].first, shape.underlying, alias_at};
+  };
+
+  pl::Session warm;
+  setup(warm);
+  const auto before = observe(warm, initial);
+  const auto original_object = warm.get<pl::Tu>({unit}).object;
+  const auto after = observe(warm, edited);
+  pl::Session cold;
+  setup(cold);
+  const auto isolated = observe(cold, edited);
+  const auto& warm_types = warm.interners();
+  const auto& cold_types = cold.interners();
+  check(after && isolated && warm_types.entities.fp(after->nominal) == cold_types.entities.fp(isolated->nominal) &&
+        warm_types.entities.fp(after->alias) == cold_types.entities.fp(isolated->alias) &&
+        warm_types.entities.fp(after->synonym) == cold_types.entities.fp(isolated->synonym) &&
+        warm_types.types.fp(after->compatible) == cold_types.types.fp(isolated->compatible) &&
+        after->alias_offset == isolated->alias_offset,
+        "resident and fresh sessions agree on the edited enum and alias fingerprints and source location");
+  check(before && after && before->nominal == after->nominal &&
+        before->alias == after->alias && before->synonym == after->synonym &&
+        before->compatible == ast::builtin(warm.interners(), ast::Builtin::unsigned_int) &&
+        after->compatible == ast::builtin(warm.interners(), ast::Builtin::int_) && before->alias_offset != after->alias_offset,
+        "value and source edits recompute the enum's compatible type without changing its aliases or nominal identity");
+
+  edit(warm, edited + "typedef int Reading;\n");
+  const auto& failed = warm.get<pl::TuFront>(unit);
+  check(failed.has_errors() && failed.shapes.enums.empty() && failed.messages.size() == 1 &&
+        failed.messages.front().text == "conflicting types for C typedef" && failed.messages.front().source &&
+        failed.messages.front().source->file == header && failed.messages.front().source->first.line == 4 &&
+        failed.messages.front().source->first.column == 13 && failed.messages.front().notes.size() == 1 &&
+        failed.messages.front().notes.front().source && failed.messages.front().notes.front().source->first.line == 2 &&
+        failed.messages.front().notes.front().source->file == header &&
+        failed.messages.front().notes.front().source->first.column == edited.find("Reading;") - edited.find('\n') &&
+        !warm.get<pl::Tu>({unit}).object, "a redeclaration as the compatible integer reports both typedef sites");
+  const auto repaired = observe(warm, initial);
+  check(before && repaired == before && original_object && warm.get<pl::Tu>({unit}).object == original_object,
+        "repair restores the original anonymous enum aliases, source sites and native output");
+}
+
 // N3096 §§6.2.1/7, 6.7.2.2 and 6.7.2.3 (#3582). The nominal enum
 // and enumerators survive edits to the compatible type in their header.
 void anonymous_enum_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -7587,8 +7702,10 @@ int main() {
   array_conditional_profiles();
   source_order_of_definitions();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
-    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       anonymous_enum_edits(*target, mode);
+      anonymous_enum_typedef_shapes(*target, mode);
+    }
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin,
                             &ast::wasm32_unknown, &ast::wasm64_unknown, &ast::wasm32_wasip1, &ast::wasm64_wasip1})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {

@@ -742,11 +742,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return ast::EntityId::none;
     }
     const bool array = ast::is_array(in, type);
-    const auto entity = array || types.is_class(type) || record_pointer(in, type) ? bind_alias(name, type)
+    const bool enumeration = types.is_enum(type);
+    const bool published = array || enumeration || types.is_class(type) || record_pointer(in, type);
+    const auto entity = published ? bind_alias(name, type)
         : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
     const auto alias = in.intern_type(ast::STypedef{type, entity});
     typedefs.emplace(name, TypedefBinding{alias, {source_item, token}});
-    if (array) result.array_aliases.push_back({name, alias, entity, token});
+    if (array || enumeration) result.standalone_aliases.push_back({name, alias, entity, token});
     return entity;
   };
   const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||
@@ -1001,11 +1003,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   u32 pos = 0;
 
   // Prototype bounds are analyzed before the signature is validated.
-  // Do not expose a function or record through repeated indirection
+  // Do not expose a function, record or enum through repeated indirection
   // (including an adjusted array parameter) to scalar expressions.
   const auto unsupported_leaf = [&](ast::QualType type) {
     while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
-    return ast::is_function(in, type) || types.is_class(type);
+    return ast::is_function(in, type) || types.is_class(type) || types.is_enum(type);
   };
   const auto named_record_kind = [&](ast::QualType type) -> std::optional<lex::Tk> {
     if (!types.is_class(type)) return std::nullopt;
@@ -1427,13 +1429,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
   while (kind(pos) != eof) {
     const u32 begin = pos;
-    const auto record_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;
-    if (const auto prior = conflicting_tag(record_keyword))
-      return failure(record_keyword + 1, conflicting_tag_kind, prior);
-    const auto key = kind(record_keyword);
+    const auto type_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;
+    if (const auto prior = conflicting_tag(type_keyword))
+      return failure(type_keyword + 1, conflicting_tag_kind, prior);
+    const auto key = kind(type_keyword);
     const bool record_keyed = key == kw_struct || key == kw_union;
-    const bool tagged = record_keyed && kind(record_keyword + 1) == identifier;
-    if (record_keyword == pos && tagged && kind(pos + 2) == semi) {
+    const bool tagged = record_keyed && kind(type_keyword + 1) == identifier;
+    if (type_keyword == pos && tagged && kind(pos + 2) == semi) {
       const auto& tag = bind_tag(pos + 1);
       if (tag.first == pos + 1)
         result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, tag.first, 0,
@@ -1441,9 +1443,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       pos += 3;
       continue;
     }
-    const bool tagless = record_keyword != pos && record_keyed && kind(record_keyword + 1) == l_brace;
-    if (tagless || (tagged && kind(record_keyword + 2) == l_brace)) {
-      if (const auto record = record_definition(pos, record_keyword, result.records, std::nullopt); !record)
+    const bool tagless = type_keyword != pos && record_keyed && kind(type_keyword + 1) == l_brace;
+    if (tagless || (tagged && kind(type_keyword + 2) == l_brace)) {
+      if (const auto record = record_definition(pos, type_keyword, result.records, std::nullopt); !record)
         return std::unexpected(record.error());
       continue;
     }
@@ -1481,10 +1483,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                               .sources = {}, .tag_token = tag_token});
       continue;
     }
-    if (kind(pos) == kw_enum && kind(pos + 1) == l_brace) {
-      if (!native_layout) return failure(pos, unsupported_enum_target);
-      const u32 enum_token = pos;
-      pos += 2;
+    if (key == kw_enum && kind(type_keyword + 1) == l_brace) {
+      const bool has_alias = type_keyword != pos;
+      const u32 enum_token = type_keyword;
+      if (!native_layout) return failure(enum_token, unsupported_enum_target);
+      pos = enum_token + 2;
       std::vector<PendingEnumerator> pending;
       const auto int_type = types.builtin(ast::Builtin::int_);
       const auto int_width = ast::width_of(target, ast::Builtin::int_);
@@ -1529,6 +1532,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) == r_brace) break;
       }
       ++pos;
+      std::optional<u32> alias_token;
+      if (has_alias) {
+        if (kind(pos) != identifier) return failure(pos, unsupported_enum_declarator);
+        alias_token = pos++;
+      }
       if (kind(pos) != semi) return failure(pos, unsupported_enum_declarator);
       ++pos;
 
@@ -1553,6 +1561,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         enumeration.record.enumerators.push_back(
             {member.name, member_entity, ast::int_value(in, target, compatible, member.value)});
         enumeration.sources.push_back({member.token, enumerator_names.at(member.name).value});
+      }
+      // N3096 §§6.2.1/7, 6.7.2.3/9, 6.7.8/3. Only the completed
+      // declarator introduces a synonym for this fresh nominal type.
+      if (alias_token) {
+        const auto bound = declare_alias(*alias_token, enumeration.type, true);
+        if (!bound) return std::unexpected(bound.error());
       }
       result.enums.push_back(std::move(enumeration));
       continue;
@@ -1651,6 +1665,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // element qualifiers and bound. Further derivations are separate.
     const bool array_alias = ast::is_array(in, **type);
     const bool record_alias = types.is_class(**type);
+    const bool enum_alias = types.is_enum(**type);
+    if (enum_alias && !is_typedef) return failure(pos, unsupported_enum_declarator);
     const auto record_kind = named_record_kind(**type);
     // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
     // separately from the nominal result or pointee type.
@@ -1733,7 +1749,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             return failure(start, unsupported_typedef_declarator);
         }
         const bool pointer_alias = record_pointer(in, alias_type);
-        if ((record_alias || pointer_alias) && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
+        if ((record_alias || pointer_alias || enum_alias) && kind(pos) != identifier)
+          return failure(pos, unsupported_typedef_declarator);
         const auto site = file_name(alias_type, expected_typedef_name);
         if (!site) return std::unexpected(site.error());
         if (array_alias && alias_type != **type &&
@@ -1741,7 +1758,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(*site, unsupported_typedef_declarator);
         const u32 name_token = *site;
         ++pos;
-        if (pointer_alias && !declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
+        if ((pointer_alias || enum_alias) && !declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
         if (tag_specifier && kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
         if (kind(pos) == l_square) {
           // Naming a volatile integer array does not access an object.
@@ -2036,7 +2053,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_enumerator_value: return "invalid C integer constant expression in enumerator";
       case unsupported_enumerator_value: return "unsupported value or separator in a C anonymous enum";
       case enumerator_out_of_range: return "this C anonymous enum currently requires values representable by int";
-      case unsupported_enum_declarator: return "C anonymous enum declarations with a declarator are unsupported";
+      case unsupported_enum_declarator: return "C anonymous enum declarators currently require a single bare typedef name";
       case incompatible_union_definition: return "incompatible definition of C union tag";
       case incompatible_struct_definition: return "incompatible definition of C structure tag";
       case unsupported_record_use: return "unsupported use of a C record type";
