@@ -3759,6 +3759,95 @@ void gnu_const_prototypes() {
   }
 }
 
+// #3757. GNU Common Function Attributes, malloc. Adapt b8415c571
+// alongside the ordinary C type compatibility rules in N3096 §§6.2.7, 6.7.6.3.
+void gnu_malloc_prototypes() {
+  using enum c23::TranslationUnitProblem;
+  constexpr auto path = "/c23-unit/gnu-malloc.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "#define ALLOC_TRAITS __attribute__((__nothrow__, __malloc__(), __nonnull__(1)))\n"
+      "extern char *clone_buffer(const char *text) ALLOC_TRAITS;\n"
+      "extern char *clone_buffer(const char *);\n"
+      "extern char *clone_buffer(const char *) __attribute__((malloc));\n";
+  const auto& target = ast::x86_64_linux;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 3,
+          "read both zero-argument malloc spellings on compatible pointer-result prototypes");
+    if (parsed && parsed->functions.size() == 3) {
+      const auto& macro = parsed->functions[0];
+      const auto& plain = parsed->functions[1];
+      const auto& written = parsed->functions[2];
+      const auto macro_attrs = in.seqs.elements(macro.declaration.attributes);
+      const auto written_attrs = in.seqs.elements(written.declaration.attributes);
+      check(macro.declaration.type == plain.declaration.type && macro.declaration.type == written.declaration.type &&
+            macro.declaration.entity == plain.declaration.entity && macro.declaration.entity == written.declaration.entity &&
+            macro.group.first.at == written.group.first.at && !macro.definition && !plain.definition && !written.definition &&
+            plain.gnu_malloc_tokens.empty() && in.seqs.size(plain.declaration.attributes) == 0,
+            "malloc is a written declaration fact with no change to the compatible C type or entity");
+      check(macro_attrs.size() == 3 && macro.gnu_nothrow_tokens.size() == 1 && macro.gnu_nonnull_tokens.size() == 1 &&
+            macro.gnu_malloc_tokens.size() == 1 && written_attrs.size() == 1 && written.gnu_malloc_tokens.size() == 1,
+            "retain neighboring attributes and only the written malloc occurrences");
+      if (macro_attrs.size() == 3 && macro.gnu_malloc_tokens.size() == 1 &&
+          written_attrs.size() == 1 && written.gnu_malloc_tokens.size() == 1) {
+        const auto verify = [&](ast::NodeId node, ast::u32 token, std::string_view spelling, ast::u32 width,
+                                std::size_t spelling_offset, std::size_t site_offset) {
+          const auto attr = in.ast.get<ast::Attribute>(node);
+          check(in.names.spelling(attr.scope) == "gnu" && in.names.spelling(attr.name) == spelling &&
+                in.ast.children(attr.args).empty() && in.ast.width(node) == width &&
+                input.region.spelling(input.region.tokens[token]) == spelling &&
+                input.region.locs[token].offset == spelling_offset && input.region.site(token).offset == site_offset &&
+                (input.region.locs[token].expansion != 0) == (spelling_offset != site_offset),
+                "retain GNU spelling, full attribute span, and the physical macro or direct site");
+        };
+        verify(macro_attrs[1], macro.gnu_malloc_tokens.front(), "__malloc__", 3,
+               source.find("__malloc__"), source.rfind("ALLOC_TRAITS"));
+        verify(written_attrs.front(), written.gnu_malloc_tokens.front(), "malloc", 1,
+               source.rfind("malloc"), source.rfind("malloc"));
+      }
+    }
+    constexpr std::string_view siblings =
+        "extern void *allocate(int) __attribute__((malloc, warn_unused_result)), *lookup(int); "
+        "extern void *allocate(int);";
+    const auto list = pp::preprocess(session, siblings, path);
+    const auto pair = analyze(list.region);
+    check(list.diags.empty() && pair && pair->functions.size() == 3 &&
+          pair->functions[0].gnu_malloc_tokens.size() == 1 &&
+          pair->functions[0].gnu_warn_unused_result_tokens.size() == 1 &&
+          pair->functions[1].gnu_malloc_tokens.empty() && pair->functions[2].gnu_malloc_tokens.empty() &&
+          in.seqs.size(pair->functions[1].declaration.attributes) == 0 &&
+          pair->functions[0].group.identity == pair->functions[2].group.identity,
+          "a void pointer result supports malloc without leaking it to a sibling or later declaration");
+    const auto reject = [&](std::string_view text, c23::TranslationUnitProblem reason, std::size_t at) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto rejected = analyze(input.region);
+      const auto* problem = rejected ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejected.error().failure);
+      check(input.diags.empty() && problem && *problem == reason && rejected.error().at.item == item &&
+            input.region.site(rejected.error().at.offset).offset == at && !rejected.error().previous, text);
+    };
+    constexpr std::string_view deallocator =
+        "extern void release(void *); extern void *obtain(unsigned long) __attribute__((malloc(release, 1)));";
+    reject(deallocator, unsupported_gnu_malloc_arguments, deallocator.rfind("release"));
+    constexpr std::string_view scalar = "extern int count(void) __attribute__((malloc));";
+    reject(scalar, unsupported_gnu_malloc_result, scalar.find("malloc"));
+    constexpr std::string_view void_result = "extern void notify(void) __attribute__((__malloc__()));";
+    reject(void_result, unsupported_gnu_malloc_result, void_result.find("__malloc__"));
+  }
+}
+
 // #3812. GNU Common Function Attributes and N3096 §§6.2.7 and 6.7.6.3.
 void gnu_warn_unused_result_prototypes() {
   using enum c23::TranslationUnitProblem;
@@ -11870,6 +11959,7 @@ int main() {
   file_scope_extern_pointer_objects();
   gnu_asm_labels();
   gnu_pure_prototypes();
+  gnu_malloc_prototypes();
   gnu_const_prototypes();
   gnu_warn_unused_result_prototypes();
   gnu_noreturn_prototypes();

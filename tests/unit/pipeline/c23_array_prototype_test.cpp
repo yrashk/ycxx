@@ -301,6 +301,60 @@ void gnu_const_prototype_trace() {
   }
 }
 
+// #3757. Preserve both macro sites from b8415c571 through edits and recovery.
+void gnu_malloc_prototype_trace(const ast::Target& target) {
+  constexpr auto file = "/c23-gnu-malloc/consumer.c";
+  constexpr auto header = "/c23-gnu-malloc/declarations.h";
+  constexpr std::string_view root = "#include \"declarations.h\"\nextern char *clone_buffer(const char *);\n";
+  constexpr std::string_view contracts =
+      "#define CONTRACT __attribute__((__nothrow__, __malloc__, __nonnull__(1)))\n"
+      "extern char *clone_buffer(const char *text) CONTRACT;\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    const auto prepare = [&](pl::Session& session, const std::string& text) {
+      session.set_source(c, file, std::string(root), "consumer.o", {}, config);
+      session.db().set<pp::FileContent>(pp::path_id(header), text);
+    };
+    const auto detail = [&](pl::Session& session) { return trace_value(session, c); };
+    pl::Session warm;
+    prepare(warm, std::string(contracts));
+    const auto first = detail(warm);
+    const auto prototype = signature(warm, c, "clone_buffer");
+    const auto object = warm.get<pl::Tu>({c}).object;
+    check(prototype && object && object->symbols.empty() &&
+          first.contains("__nothrow__ at /c23-gnu-malloc/declarations.h:2:45 (spelled at /c23-gnu-malloc/declarations.h:1:33)") &&
+          first.contains("__malloc__ at /c23-gnu-malloc/declarations.h:2:45 (spelled at /c23-gnu-malloc/declarations.h:1:46)") &&
+          first.contains("__nonnull__ at /c23-gnu-malloc/declarations.h:2:45 (spelled at /c23-gnu-malloc/declarations.h:1:58)"),
+          "trace both locations for each written neighboring attribute, with no declaration-only native symbols");
+
+    const auto plain = std::string(contracts).replace(contracts.find("__malloc__, "), sizeof("__malloc__, ") - 1, "");
+    warm.db().set<pp::FileContent>(pp::path_id(header), plain);
+    check(!detail(warm).contains("GNU attribute __malloc__") && signature(warm, c, "clone_buffer") == prototype &&
+          warm.get<pl::Tu>({c}).object == object, "removing the attribute preserves the signature and native object");
+    auto invalid = std::string(contracts);
+    invalid.insert(invalid.find("__malloc__") + std::string_view("__malloc__").size(), "(2)");
+    warm.db().set<pp::FileContent>(pp::path_id(header), invalid);
+    const auto& bad = warm.get<pl::TuFront>(c);
+    check(bad.has_errors() && bad.messages.size() == 1 &&
+          bad.messages.front().where.ends_with("declarations.h:2:45") && !warm.get<pl::Tu>({c}).object,
+          "a nonempty malloc argument diagnoses the macro invocation and removes stale output");
+    const auto moved = "\n" + std::string(contracts);
+    warm.db().set<pp::FileContent>(pp::path_id(header), moved);
+    pl::Session cold;
+    prepare(cold, moved);
+    const auto updated = detail(warm);
+    check(updated.contains("__malloc__ at /c23-gnu-malloc/declarations.h:3:45 (spelled at /c23-gnu-malloc/declarations.h:2:46)") &&
+          detail(cold) == updated && warm.get<pl::Tu>({c}).object == object && cold.get<pl::Tu>({c}).object == object,
+          "cold and resident traces place the restored macro attribute at the updated source lines");
+    warm.db().set<pp::FileContent>(pp::path_id(header), std::string(contracts));
+    check(detail(warm) == first && signature(warm, c, "clone_buffer") == prototype &&
+          warm.get<pl::Tu>({c}).object == object, "repair restores both sites and the original symbol-free object");
+  }
+}
+
 // #3812. Preserve the two macro sites from cc6d91a1a through edits and recovery.
 void gnu_warn_unused_result_prototype_trace(const ast::Target& target) {
   constexpr auto file = "/c23-gnu-unused-result/consumer.c";
@@ -954,6 +1008,7 @@ int main() {
   prototype_lists();
   gnu_const_prototype_trace();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    gnu_malloc_prototype_trace(*target);
     gnu_warn_unused_result_prototype_trace(*target);
     gnu_noreturn_prototype_trace(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})

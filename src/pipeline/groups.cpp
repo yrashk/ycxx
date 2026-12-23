@@ -792,13 +792,13 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     const auto spelling = in.names.spelling(function.name);
     if (!function.gnu_const_tokens.empty() || !function.gnu_pure_tokens.empty() ||
         !function.gnu_warn_unused_result_tokens.empty() || !function.gnu_noreturn_tokens.empty() ||
-        !function.gnu_formats.empty()) {
+        !function.gnu_malloc_tokens.empty() || !function.gnu_formats.empty()) {
       // Include neighboring suffix attributes in their written order.
       auto& sites = out.prototype_attributes;
       const auto first = sites.size();
       for (const auto* tokens : {&function.gnu_const_tokens, &function.gnu_pure_tokens,
                                  &function.gnu_warn_unused_result_tokens, &function.gnu_nothrow_tokens,
-                                 &function.gnu_noreturn_tokens, &function.gnu_nonnull_tokens})
+                                 &function.gnu_noreturn_tokens, &function.gnu_nonnull_tokens, &function.gnu_malloc_tokens})
         for (const auto token : *tokens) sites.push_back({function.name, token});
       for (const auto& format : function.gnu_formats)
         sites.push_back({function.name, format.attribute_token,

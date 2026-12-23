@@ -28,6 +28,8 @@ enum class TranslationUnitProblem {
   invalid_gnu_asm_label_string,
   unsupported_gnu_asm_label_position,
   gnu_nothrow_arguments,
+  unsupported_gnu_malloc_arguments,
+  unsupported_gnu_malloc_result,
   gnu_noreturn_arguments,
   gnu_warn_unused_result_arguments,
   unsupported_gnu_warn_unused_result_void_return,
@@ -214,6 +216,7 @@ struct FileScopeFunction {
   std::vector<ast::u32> gnu_pure_tokens{};
   std::vector<ast::u32> gnu_warn_unused_result_tokens{};
   std::vector<ast::u32> gnu_noreturn_tokens{};
+  std::vector<ast::u32> gnu_malloc_tokens{};
   std::vector<GnuFormat> gnu_formats{};
   std::optional<FunctionAsmLabel> written_asm_label{};
   bool enum_prototype_group = false;

@@ -1411,7 +1411,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       asm_label = FunctionAsmLabel{in.names.intern(spelling), {source_item, label_begin}, pos - label_begin};
     }
     const u32 attribute_begin = pos;
-    std::vector<u32> nothrow_tokens, noreturn_tokens;
+    std::vector<u32> nothrow_tokens, noreturn_tokens, malloc_tokens;
     std::vector<u32> nonnull_tokens;
     std::vector<u32> const_tokens, pure_tokens, warn_unused_result_tokens;
     std::optional<GnuPurityAttribute> gnu_purity;
@@ -1498,6 +1498,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
           if (!gnu_purity) gnu_purity = GnuPurityAttribute{purity, {source_item, attribute}};
           (gnu_const ? const_tokens : pure_tokens).push_back(attribute);
+        } else if (spelling == "malloc" || spelling == "__malloc__") {
+          // GNU Common Attributes, malloc. Retain the written contract
+          // without inferring aliasing facts or altering the function type.
+          if (!no_attribute_arguments()) return failure(pos, unsupported_gnu_malloc_arguments);
+          if (!ast::is_pointer(in, return_type)) return failure(attribute, unsupported_gnu_malloc_result);
+          malloc_tokens.push_back(attribute);
         } else if (gnu_format) {
           const auto format = read_gnu_format(attribute, pos, *prototype);
           if (!format) return std::unexpected(format.error());
@@ -1660,7 +1666,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                 always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag,
                                 return_record_typedef, std::move(prototype->parameters),
                                 std::move(const_tokens), std::move(pure_tokens), std::move(warn_unused_result_tokens),
-                                std::move(noreturn_tokens), std::move(formats), asm_label});
+                                std::move(noreturn_tokens), std::move(malloc_tokens), std::move(formats), asm_label});
     return {};
   };
 
@@ -2444,6 +2450,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_gnu_asm_label_string: return "C function asm label requires an ordinary nonempty string without NUL";
       case unsupported_gnu_asm_label_position:
         return "C function prototype accepts one asm label before its trailing attributes";
+      case unsupported_gnu_malloc_arguments: return "GNU malloc with deallocator arguments is not supported on C prototypes";
+      case unsupported_gnu_malloc_result: return "GNU malloc on a nonpointer C prototype is not supported";
       case gnu_nothrow_arguments: return "the GNU nothrow attribute takes no arguments";
       case gnu_noreturn_arguments: return "the GNU noreturn attribute takes no arguments";
       case gnu_warn_unused_result_arguments:

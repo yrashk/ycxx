@@ -5590,6 +5590,20 @@ limits = "Shared declaration retention and source traces. Call-site warning beha
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp"]
 
 [[divergence]]
+id = "c23-gnu-malloc-pointer-prototype"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU malloc in the GCC Common Function Attributes manual (#3757)"
+probe = "Under -std=c23 -pedantic-errors, compile trailing malloc and __malloc__ attributes with and without empty parentheses on direct pointer-result prototypes. Compare an int result and malloc(release, 1)."
+spec = "Retain the written zero-argument GNU attribute on an admitted direct pointer-result prototype. Diagnose deallocator arguments and nonpointer results as unsupported."
+gcc = "Support the common pointer-result prototype subset. Ignoring the attribute with a warning on a nonpointer result and accepting the deallocator form remain pending."
+clang = "Support the common pointer-result prototype subset. Ignored-attribute warnings on a nonpointer result or the deallocator form remain pending."
+gcc_observed = "GCC 16.2.0 accepts the zero-argument pointer-result controls without diagnostics. It ignores malloc on the int-result control and warns with -Wattributes. It accepts malloc(release, 1) without diagnostics."
+clang_observed = "Clang 23.1.6 accepts the zero-argument pointer-result controls without diagnostics. It ignores malloc on the int-result control and separately ignores malloc(release, 1), warning with -Wignored-attributes in both cases."
+limits = "GNU trailing syntax on direct prototypes only. Definition annotations, deallocator and argument-index contracts, and optimizer aliasing semantics are deferred."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp"]
+
+[[divergence]]
 id = "c23-direct-function-asm-labels"
 status = "partial"
 mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
