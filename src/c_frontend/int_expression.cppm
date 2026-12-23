@@ -48,6 +48,12 @@ enum class IntExpressionProblem {
   unsupported_literal_type,
   unresolved_identifier,
   unsupported_identifier_operand,
+  unsupported_callback_member_base,
+  unknown_callback_member,
+  unsupported_callback_member_type,
+  unsupported_callback_null_cast,
+  nonzero_callback_null_cast,
+  incompatible_callback_pointer_types,
   unsupported_member_assignment_base,
   expected_assignment_member,
   unknown_assignment_member,
@@ -136,6 +142,9 @@ struct IntExpression {
   // The written integer literal, nullptr or checked (void *) null cast.
   // Preserve through grouping, never through arithmetic or a store.
   std::optional<ast::u32> constant_token = std::nullopt;
+
+  // Kept through parentheses for a note on a mismatched callback cast.
+  std::optional<ast::u32> member_declaration = std::nullopt;
 
   bool direct_call() const {
     return ast::kind_of(node) == ast::Nodes::index_of<ast::Call>() ||

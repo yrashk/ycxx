@@ -2205,6 +2205,14 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
     switch (*problem) {
       using enum IntExpressionProblem;
+      case unsupported_callback_member_base:
+        return "C callback access requires a named parameter pointing to a visible complete struct";
+      case unknown_callback_member: return "no such C struct member";
+      case unsupported_callback_member_type: return "C callback access requires a nonvolatile function pointer member";
+      case unsupported_callback_null_cast:
+        return "C typed callback null needs a visible unqualified function pointer typedef";
+      case nonzero_callback_null_cast: return "C callback null cast currently requires a zero integer literal";
+      case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
       case unsupported_member_assignment_base:
         return "C member assignment currently requires a named pointer parameter to a complete tagged struct";
       case expected_assignment_member: return "expected a member name after C '->'";
