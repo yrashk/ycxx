@@ -19,6 +19,8 @@ enum class IntReturnBodyProblem {
   unsupported_local_declarator,
   duplicate_local_name,
   unknown_local_struct_tag,
+  incomplete_local_struct,
+  local_struct_storage_limit,
   missing_local_initializer,
   unsupported_local_initializer,
   expected_array_designator_index,
@@ -80,6 +82,15 @@ enum class IntReturnBodyProblem {
   missing_assignment_value,
   unsupported_compound_assignment_operand,
 };
+
+// Snapshot the tag at the declaration. A later definition cannot
+// complete an earlier local object (N3096 §§6.7, 6.7.2.3).
+struct LocalStructBinding {
+  ast::QualType type;
+  ast::u64 size;
+  ast::u64 align;  // Zero for an incomplete tag.
+};
+using LookupLocalStruct = std::function_ref<std::optional<LocalStructBinding>(ast::u32)>;
 
 struct IntReturnBodyError {
   ast::u32 token;
@@ -163,6 +174,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupStructMember> lookup_member = std::nullopt,
     std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt,
     std::optional<ast::QualType> va_list_parameter = std::nullopt,
-    std::optional<LookupPrototypeStruct> lookup_struct = std::nullopt);
+    std::optional<LookupLocalStruct> lookup_struct = std::nullopt);
 
 }  // namespace ycxx::c23
