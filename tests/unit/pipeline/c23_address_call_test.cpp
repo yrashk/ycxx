@@ -205,7 +205,9 @@ void null_pointer_member_stores() {
 
   enum class NullSource { zero, keyword, cast };
   const auto inspect = [&](pl::Session& session, std::string_view records, std::uint32_t ordinal,
-                           NullSource form = NullSource::zero) {
+                           NullSource form = NullSource::zero, std::string_view spare_source = {}) {
+    const bool spare = !spare_source.empty();
+    const auto text = spare ? spare_source : std::string_view(program);
     const auto& unit = session.get<pl::TuUnit>(tu);
     if (unit.front_failed || unit.functions.size() != 1) return false;
     const auto& fn = unit.functions.front();
@@ -246,7 +248,8 @@ void null_pointer_member_stores() {
     if (!tree.is<ast::Literal>(operand.id)) return false;
     const auto character = in.canonical(ast::pointee_of(in, pointer));
     const auto zero = tree.get<ast::Literal>(operand.id);
-    if (ast::builtin_of(in, character) != ast::Builtin::char_ || ast::cv_of(character) != ast::Cv::const_) return false;
+    if (ast::builtin_of(in, character) != ast::Builtin::char_ || ast::cv_of(character) != (spare ? ast::Cv::none : ast::Cv::const_))
+      return false;
     const auto zero_type = ast::builtin_of(in, zero.info.type);
     if (form == NullSource::keyword) {
       if (zero_type != ast::Builtin::nullptr_t || !in.values.is<ast::VNullptr>(zero.value)) return false;
@@ -269,13 +272,14 @@ void null_pointer_member_stores() {
     };
     const auto assignment_at = statements[1].at + operation.at + discard.operand.at;
     const auto base_at = assignment_at + assign.lhs.at + member.object.at + base.operand.at;
-    const auto written = program.find("box->memo");
+    const auto written = text.find(spare ? "box->spare" : "box->memo");
     const auto field_use = static_cast<std::uint32_t>(written + 5);
-    const auto macro_use = program.find("DROP_POINTER", field_use);
+    const auto rhs = spare ? (form == NullSource::keyword ? "nullptr" : "0") : "DROP_POINTER";
+    const auto rhs_use = text.find(rhs, field_use);
     if (at(base_at) != written || at(base_at + 2) != field_use ||
-        at(base_at + 3) != program.find('=', field_use) ||
-        at(assignment_at + assign.rhs.at + null.operand.at) != macro_use ||
-        at(assignment_at + assign.rhs.at + operand.at) != macro_use)
+        at(base_at + 3) != text.find('=', field_use) ||
+        at(assignment_at + assign.rhs.at + null.operand.at) != rhs_use ||
+        at(assignment_at + assign.rhs.at + operand.at) != rhs_use)
       return false;
     if (form == NullSource::cast) {
       const auto& region = session.get<pp::Pp>(pp::FileId{tu.n});
@@ -287,7 +291,7 @@ void null_pointer_member_stores() {
         const auto spelling = region.locs[i];
         if (spelling.expansion == 0 || region.files[spelling.file] != header) continue;
         const auto expansion = region.site(i);
-        if (region.files[expansion.file] != file || expansion.offset != macro_use) continue;
+        if (region.files[expansion.file] != file || expansion.offset != rhs_use) continue;
         saw_cast |= spelling.offset == cast_spelling;
         saw_zero |= spelling.offset == zero_spelling;
       }
@@ -298,7 +302,7 @@ void null_pointer_member_stores() {
       return declaration.first;
     });
     const auto definition = session.get<pl::DefinitionAt>({tu, pp::path_id(file), field_use});
-    const auto field_byte = records.find("memo;");
+    const auto field_byte = records.find(spare ? "spare;" : "memo;");
     if (declared == front.declared.end() || session.byte_offset(tu, declared->second) != field_byte ||
         !definition || definition->path != header || definition->offset != field_byte) return false;
 
@@ -358,12 +362,27 @@ void null_pointer_member_stores() {
                      "spare = nullptr");
       install(warm, direct);
       const auto spare = warm.get<pl::Tu>({tu}).object;
+      pl::Session direct_cold;
+      records(direct_cold, layout);
+      install(direct_cold, direct);
+      check(original && spare && spare != original && spare == direct_cold.get<pl::Tu>({tu}).object,
+            "the direct typedef store changes the field offset and matches its cold object");
+      check(inspect(warm, layout, 2, NullSource::keyword, direct) &&
+            inspect(direct_cold, layout, 2, NullSource::keyword, direct),
+            "the typedef receiver stores nullptr in the mutable char pointer");
       auto raw = direct;
       raw.replace(raw.find("Entry *const"), std::string_view("Entry *const").size(), "struct Entry *const");
       raw.replace(raw.find("nullptr"), 7, "0");
       install(warm, raw);
-      check(original && spare && spare != original && spare == warm.get<pl::Tu>({tu}).object,
-            "direct typedef and tag parameters store nullptr and zero identically in the mutable char pointer");
+      pl::Session raw_cold;
+      records(raw_cold, layout);
+      install(raw_cold, raw);
+      const auto tagged = warm.get<pl::Tu>({tu}).object;
+      check(original && tagged && tagged != original && tagged == raw_cold.get<pl::Tu>({tu}).object,
+            "the tag store changes the field offset and matches its cold object");
+      check(inspect(warm, layout, 2, NullSource::zero, raw) &&
+            inspect(raw_cold, layout, 2, NullSource::zero, raw),
+            "the tag receiver converts zero to the same null store in the mutable char pointer");
       install(warm, program);
       check(original && warm.get<pl::Tu>({tu}).object == original && inspect(warm, layout, 1),
             "reinstating the preformed pointer alias recovers the qualified field before the header edit");
