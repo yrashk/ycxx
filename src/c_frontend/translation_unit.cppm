@@ -24,6 +24,7 @@ enum class TranslationUnitProblem {
   invalid_gnu_function_attribute,
   unsupported_gnu_function_attribute,
   gnu_nothrow_arguments,
+  gnu_noreturn_arguments,
   gnu_warn_unused_result_arguments,
   unsupported_gnu_warn_unused_result_void_return,
   gnu_pure_arguments,
@@ -175,6 +176,7 @@ struct FileScopeFunction {
   std::vector<ast::u32> gnu_const_tokens{};
   std::vector<ast::u32> gnu_pure_tokens{};
   std::vector<ast::u32> gnu_warn_unused_result_tokens{};
+  std::vector<ast::u32> gnu_noreturn_tokens{};
   std::span<const ast::u32> inline_tokens() const {
     if (!inline_sites) return {};
     return *inline_sites;

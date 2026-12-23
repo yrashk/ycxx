@@ -1170,7 +1170,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     auto prototype = parse_prototype(return_type, name, true);
     if (!prototype) return std::unexpected(prototype.error());
     const u32 attribute_begin = pos;
-    std::vector<u32> nothrow_tokens;
+    std::vector<u32> nothrow_tokens, noreturn_tokens;
     std::vector<u32> nonnull_tokens;
     std::vector<u32> const_tokens, pure_tokens, warn_unused_result_tokens;
     std::optional<GnuPurityAttribute> gnu_purity;
@@ -1200,6 +1200,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (spelling == "nothrow" || spelling == "__nothrow__") {
           nothrow_tokens.push_back(attribute);
           if (!no_attribute_arguments()) return failure(pos, gnu_nothrow_arguments);
+        } else if (spelling == "noreturn" || spelling == "__noreturn__") {
+          // Keep GNU spelling and location without inferring a control-flow
+          // contract or applying C23 [[noreturn]] rules (N3096 §6.7.12.6).
+          if (!no_attribute_arguments()) return failure(pos, gnu_noreturn_arguments);
+          noreturn_tokens.push_back(attribute);
         } else if (spelling == "nonnull" || spelling == "__nonnull__") {
           if (kind(pos) != l_paren) return failure(attribute, unsupported_gnu_nonnull_arguments);
           ++pos;
@@ -1387,7 +1392,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                 std::move(nothrow_tokens), std::move(nonnull_tokens),
                                 always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag,
                                 return_record_typedef, std::move(prototype->parameters),
-                                std::move(const_tokens), std::move(pure_tokens), std::move(warn_unused_result_tokens)});
+                                std::move(const_tokens), std::move(pure_tokens), std::move(warn_unused_result_tokens),
+                                std::move(noreturn_tokens)});
     return {};
   };
 
@@ -2019,6 +2025,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_gnu_function_attribute: return "malformed GNU attribute list on a C function";
       case unsupported_gnu_function_attribute: return "unsupported GNU attribute on a C function";
       case gnu_nothrow_arguments: return "the GNU nothrow attribute takes no arguments";
+      case gnu_noreturn_arguments: return "the GNU noreturn attribute takes no arguments";
       case gnu_warn_unused_result_arguments:
         return "the GNU warn_unused_result attribute currently takes no arguments";
       case unsupported_gnu_warn_unused_result_void_return:
