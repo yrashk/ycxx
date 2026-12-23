@@ -218,6 +218,11 @@ extern "C++" int N::conflict(int) { return 0; }
 extern "C" {
   typedef int (*Callback)(int);
   struct Methods {
+    typedef int Signature(int);
+    using Alternate = int(int);
+    static Signature entry;
+    Signature *via_typedef;
+    Alternate *via_alias;
     int (*close)(int);
     CxxFunction *native;
     static int bridge(int);
@@ -225,6 +230,22 @@ extern "C" {
   };
   extern "C++" { struct LocalMethods { int (*close)(int); }; }
 }
+// [dcl.link]/5 example 3. A C function typedef used to declare a
+// member function and the same typedef in a pointer field differ in spec.
+struct Outside {
+  CFunction member;
+  static CFunction entry;
+  CFunction *field;
+};
+using Bound = int (Outside::*)(int);
+static_assert(__is_same(Methods::Signature, CFunction));
+static_assert(__is_same(Methods::Alternate, CFunction));
+static_assert(__is_same(decltype(Methods::via_typedef), Callback));
+static_assert(__is_same(decltype(Methods::via_alias), Callback));
+static_assert(__is_same(decltype(&Methods::entry), CxxFunction*));
+static_assert(__is_same(decltype(&Outside::member), Bound));
+static_assert(__is_same(decltype(&Outside::entry), CxxFunction*));
+static_assert(__is_same(decltype(Outside::field), Callback));
 using Slot = Callback Methods::*;
 using Installer = int (*)(Callback);
 using NativeInstaller = int (*)(CxxFunction*);
