@@ -284,19 +284,45 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
       return member_introduction->sema.type;
     return std::nullopt;
   }
+  // [basic.lookup.elab], [basic.lookup.general]. Collapse the tag and
+  // its same-scope synonym before comparing nominated namespaces.
+  const auto consider = [&](ast::DeclSema candidate) {
+    if (elaborated && !aliases) {
+      prefer_class_tag(candidate, name);
+      if (has_found && found.entity != candidate.entity &&
+          types().canonical(found.type) != types().canonical(candidate.type)) {
+        if (type_at) diag(*type_at, Diag::ambiguous_name, name);
+        return false;
+      }
+    }
+    take(candidate);
+    return true;
+  };
+  bool skipped_non_type = false;
   if (!has_found)
     for (DeclId d : q_->visible_decls(name, directives())) {
       ast::DeclSema s = q_->decl_sema(d);
       if (s.entity == EntityId::none || is_special(s)) continue;
-      if (is_type(s.kind) || !elaborated) take(s);
-      if (!elaborated && !is_type(s.kind)) break;
+      if (elaborated && !is_type(s.kind)) {
+        skipped_non_type = true;
+        continue;
+      }
+      if (!consider(s)) return std::nullopt;
+      if (!is_type(s.kind)) break;
     }
+  // A non-type in an inner namespace must not hide an outer type.
+  // Include typedefs on the parser's diagnostic retry as well.
+  if (!has_found && skipped_non_type)
+    for (const auto& d : q_->qualifier_decls(name, std::nullopt, directives(), /*type_only=*/true))
+      if (d.entity != EntityId::none && is_type(d.kind) && !is_special(d) && !consider(d))
+        return std::nullopt;
   if (member_introduction && member_introduction->name == name &&
       (!has_found || elaborated || w_->entities.rec(found.entity).scope !=
                                        w_->entities.rec(member_introduction->sema.entity).scope))
     take(member_introduction->sema);
   if (!has_found && !elaborated && aliases) return builtin_type_name(name);
   if (!has_found || !is_type(found.kind)) return std::nullopt;
+  if (elaborated && !aliases && found.kind == ast::DeclKind::type_alias) prefer_class_tag(found, name);
   if (found.kind == ast::DeclKind::type_alias && !aliases) return std::nullopt;
   // A class template's name needs its arguments outside the template ([temp.names]).
   if (found.flags & decl_flag::template_) return std::nullopt;
