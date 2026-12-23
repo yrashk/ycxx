@@ -896,6 +896,7 @@ tests = [
   "pointer-tables/composite.run.c",
   "pointer-tables/tentative.run.c",
   "record-forwarding/slots.run.c",
+  "record-links/distinct.reject.c",
   "record-results/complete-forward-alias.accept.c",
   "record-results/distinct-anonymous.reject.c",
   "record-results/same-layout-distinct-tags.reject.c",
@@ -910,6 +911,8 @@ tests = [
   "typed-objects/extern-only.accept.c",
   "typed-objects/plain-signed.reject.c",
   "typed-objects/plain-unsigned.reject.c",
+  "void-record-forwarding/distinct.reject.c",
+  "void-record-forwarding/relay.run.c",
   "writable-arrays/composite.accept.c",
   "writable-arrays/excess.reject.c",
   "writable-arrays/mixed.run.c",
@@ -1176,6 +1179,7 @@ tests = [
   "record-forwarding/pass-null.run.c",
   "record-forwarding/second.run.c",
   "record-forwarding/slots.run.c",
+  "record-links/links.run.c",
   "row-param/mixed.run.c",
   "row-param/qualified.run.c",
   "row-param/stride.run.c",
@@ -1211,6 +1215,7 @@ tests = [
   "unary-address/discarded-qualifier.reject.c",
   "unary-address/grouped-objects.run.c",
   "unary-address/qualified-objects.run.c",
+  "void-record-forwarding/relay.run.c",
   "wide-forwarding/chain.run.c",
 ]
 
@@ -1303,6 +1308,7 @@ tests = [
   "pointer-stores/replaced-local.run.c",
   "pointer-stores/runtime-zero.reject.c",
   "pointer-stores/stddef-null.run.c",
+  "record-links/links.run.c",
   "record-null/comparisons.run.c",
   "record-null/nonzero.reject.c",
   "record-null/opaque.run.c",
@@ -1873,6 +1879,9 @@ tests = [
   "void-conditional/nested.run.c",
   "void-conditional/selected.run.c",
   "void-pointer-casts/once.run.c",
+  "void-record-forwarding/discard.reject.c",
+  "void-record-forwarding/distinct.reject.c",
+  "void-record-forwarding/relay.run.c",
   "wide-forwarding/chain.run.c",
   "wide-forwarding/discard.reject.c",
   "wide-forwarding/wrong-pointer.reject.c",
@@ -1903,6 +1912,9 @@ tests = [
   "member-lvalues/stores.run.c",
   "member-lvalues/unknown-field.reject.c",
   "member-null-cast/clear.run.c",
+  "record-links/incomplete.reject.c",
+  "record-links/links.run.c",
+  "record-links/readonly.reject.c",
   "structures/evaluator.c",
   "structures/list.c",
 ]
@@ -2689,6 +2701,8 @@ tests = [
   "pointer-tables/target.reject.c",
   "pointer-typedefs/modify-pointee.reject.c",
   "pointer-typedefs/modify-pointer.reject.c",
+  "record-links/links.run.c",
+  "record-links/readonly.reject.c",
   "row-alias/element.reject.c",
   "row-alias/pointer.reject.c",
   "row-composition/write.reject.c",
@@ -2783,6 +2797,9 @@ tests = [
   "record-forwarding/discard.reject.c",
   "record-forwarding/incompatible-record.reject.c",
   "record-forwarding/slots.run.c",
+  "record-links/discard.reject.c",
+  "record-links/distinct.reject.c",
+  "record-links/links.run.c",
   "static-decay/incompatible.reject.c",
   "static-decay/literal.reject.c",
   "static-decay/loss.reject.c",
@@ -2801,6 +2818,9 @@ tests = [
   "void-pointer-casts/implicit.reject.c",
   "void-pointer-casts/qualified.reject.c",
   "void-pointer-casts/zero.reject.c",
+  "void-record-forwarding/discard.reject.c",
+  "void-record-forwarding/distinct.reject.c",
+  "void-record-forwarding/relay.run.c",
   "wide-forwarding/discard.reject.c",
   "wide-forwarding/wrong-pointer.reject.c",
   "writable-arrays/local-access.run.c",
@@ -4600,6 +4620,7 @@ tests = [
   "unnamed-params/scope.run.c",
   "unnamed-params/slots.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
+  "void-record-forwarding/relay.run.c",
 ]
 
 [[clauses]]
@@ -5568,6 +5589,7 @@ tests = [
   "live-end/pointer.run.c",
   "live-end/switch.run.c",
   "loop-jumps/null-body.run.c",
+  "record-links/links.run.c",
   "void-conditional/casts.run.c",
   "void-conditional/mixed.reject.c",
   "void-conditional/nested.run.c",
@@ -5844,6 +5866,7 @@ tests = [
   "void-pointer-casts/implicit.reject.c",
   "void-pointer-casts/qualified.reject.c",
   "void-pointer-casts/zero.reject.c",
+  "void-record-forwarding/relay.run.c",
   "wide-forwarding/chain.run.c",
 ]
 
@@ -5914,6 +5937,7 @@ tests = [
   "unnamed-params/scope.run.c",
   "unnamed-params/slots.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
+  "void-record-forwarding/relay.run.c",
 ]
 
 [[clauses]]
