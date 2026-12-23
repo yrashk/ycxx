@@ -2,8 +2,5 @@
 struct Other;
 struct Link { struct Other *next; };
 void clear(struct Link *p) {
-    p->next->prev = nullptr;
+    p->next->prev = nullptr; //! error:12
 }
-//! error[ycxx]@5:14
-//! error[gcc]@5:12
-//! error[clang]@5:12
