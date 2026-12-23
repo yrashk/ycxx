@@ -316,10 +316,15 @@ void automatic_record_stores() {
       }
     }
   }
-  // Deferred expressions. Never execute a read of an indeterminate link.
   pl::Session session;
   const auto prefix = original + "int f(void) { struct Job item; ";
-  for (auto statement : {"item.prev = &item + 1;", "item.prev = item.prev;", "item.prev->id = 1;",
+  // #4497. Read only after assigning the link, then observe the copied address.
+  source(session, "job.c", prefix + "struct Job copy; item.prev = &item; copy.prev = item.prev; "
+                                    "return copy.prev == &item; }");
+  check(object_bytes(session).has_value(), "a dot-selected link can supply another record's pointer field");
+
+  // Deferred expressions. Never execute a read of an indeterminate link.
+  for (auto statement : {"item.prev = &item + 1;", "item.prev->id = 1;",
                          "item = item;", "item.id = 3; return item.id;"}) {
     const auto text = prefix + statement + " return 0; }";
     source(session, "job.c", text);
