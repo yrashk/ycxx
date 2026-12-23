@@ -890,6 +890,8 @@ tests = [
   "typed-objects/extern-only.accept.c",
   "typed-objects/plain-signed.reject.c",
   "typed-objects/plain-unsigned.reject.c",
+  "void-record-forwarding/distinct.reject.c",
+  "void-record-forwarding/relay.run.c",
   "writable-arrays/composite.accept.c",
   "writable-arrays/excess.reject.c",
   "writable-arrays/mixed.run.c",
@@ -1191,6 +1193,7 @@ tests = [
   "unary-address/discarded-qualifier.reject.c",
   "unary-address/grouped-objects.run.c",
   "unary-address/qualified-objects.run.c",
+  "void-record-forwarding/relay.run.c",
   "wide-forwarding/chain.run.c",
 ]
 
@@ -1853,6 +1856,9 @@ tests = [
   "void-conditional/nested.run.c",
   "void-conditional/selected.run.c",
   "void-pointer-casts/once.run.c",
+  "void-record-forwarding/discard.reject.c",
+  "void-record-forwarding/distinct.reject.c",
+  "void-record-forwarding/relay.run.c",
   "wide-forwarding/chain.run.c",
   "wide-forwarding/discard.reject.c",
   "wide-forwarding/wrong-pointer.reject.c",
@@ -2781,6 +2787,9 @@ tests = [
   "void-pointer-casts/implicit.reject.c",
   "void-pointer-casts/qualified.reject.c",
   "void-pointer-casts/zero.reject.c",
+  "void-record-forwarding/discard.reject.c",
+  "void-record-forwarding/distinct.reject.c",
+  "void-record-forwarding/relay.run.c",
   "wide-forwarding/discard.reject.c",
   "wide-forwarding/wrong-pointer.reject.c",
   "writable-arrays/local-access.run.c",
@@ -4518,6 +4527,7 @@ tests = [
   "unnamed-params/scope.run.c",
   "unnamed-params/slots.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
+  "void-record-forwarding/relay.run.c",
 ]
 
 [[clauses]]
@@ -5759,6 +5769,7 @@ tests = [
   "void-pointer-casts/implicit.reject.c",
   "void-pointer-casts/qualified.reject.c",
   "void-pointer-casts/zero.reject.c",
+  "void-record-forwarding/relay.run.c",
   "wide-forwarding/chain.run.c",
 ]
 
@@ -5829,6 +5840,7 @@ tests = [
   "unnamed-params/scope.run.c",
   "unnamed-params/slots.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
+  "void-record-forwarding/relay.run.c",
 ]
 
 [[clauses]]

@@ -12142,6 +12142,73 @@ int main() {
         direct_relay->back().definition && direct_relay->back().declaration.type == direct_relay->front().declaration.type,
         "the same direct tagged pointer passes through the first slot without a complete definition");
 
+  // #4461. N3096 §§6.3.2.3 and 6.5.16.1. Qualify the existing
+  // nominal pointee only after reading the unqualified pointer.
+  {
+    constexpr std::string_view text =
+        "struct S; int take(const struct S *); int f(struct S *slot) { return take(slot); }";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/qualified-forward.c");
+    const auto unit = analyze(input.region, owner);
+    check(input.diags.empty() && unit && unit->size() == 2 && unit->back().definition, text);
+    if (unit && unit->size() == 2 && unit->back().definition) {
+      const auto call = in.ast.get<ast::Call>(returned_expression(in, *unit->back().definition));
+      const auto args = in.ast.children(call.args);
+      check(args.size() == 1 && call.function == unit->front().declaration.entity, text);
+      if (args.size() == 1) {
+        const auto qualify = in.ast.get<ast::ImplicitConversion>(args[0].id);
+        check(qualify.conversion == ast::ConversionKind::qualification && qualify.operand.at == 0 &&
+              in.ast.is<ast::ImplicitConversion>(qualify.operand.id), text);
+        if (in.ast.is<ast::ImplicitConversion>(qualify.operand.id)) {
+          const auto read = in.ast.get<ast::ImplicitConversion>(qualify.operand.id);
+          const auto record = ast::pointee_of(in, read.info.type);
+          const auto qualified = ast::pointer_to(in, ast::with_cv(record, ast::Cv::const_));
+          check(read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+                in.ast.get<ast::LocalRef>(read.operand.id).local == 0 && ast::cv_of(record) == ast::Cv::none &&
+                in.types.is<ast::TClass>(record) && qualify.info.type == qualified &&
+                qualify.info.category == ast::ValueCategory::prvalue && in.ast.width(args[0].id) == 1,
+                "qualification adds const to the same opaque record at the argument");
+        }
+      }
+    }
+  }
+
+  // #4461. N3096 §§6.3.2.1, 6.5.2.2, 6.8.6.4 and 6.9.1.
+  for (const bool pair : {false, true}) {
+    const std::string_view text = pair ?
+        "struct Job { int id; }; void attach(const struct Job *, struct Job *); "
+        "void relay(struct Job *first, const struct Job *const second) { attach(second, first); return; }" :
+        "struct Job; void attach(struct Job *); void relay(struct Job *first) { attach(first); }";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/void-relay.c");
+    const auto unit = analyze(input.region, owner);
+    check(input.diags.empty() && unit && unit->size() == 2 && unit->back().definition, text);
+    if (!unit || unit->size() != 2 || !unit->back().definition) continue;
+    const auto& fn = *unit->back().definition;
+    const auto body = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+    const auto count = pair ? 2u : 1u;
+    check(body.size() == count && in.ast.is<ast::ExprStmt>(body[0].id) &&
+          (!pair || (in.ast.is<ast::Return>(body[1].id) &&
+                     in.ast.get<ast::Return>(body[1].id).value.id == ast::NodeId::none)), text);
+    if (body.size() != count || !in.ast.is<ast::ExprStmt>(body[0].id)) continue;
+    const auto expr = in.ast.get<ast::ExprStmt>(body[0].id).expr;
+    check(in.ast.is<ast::Call>(expr.id), "a discarded void call needs no result conversion");
+    if (!in.ast.is<ast::Call>(expr.id)) continue;
+    const auto call = in.ast.get<ast::Call>(expr.id);
+    const auto args = in.ast.children(call.args);
+    check(call.function == unit->front().declaration.entity && ast::is_void(in, call.info.type) && args.size() == count,
+          "the void call retains its declaration and arity");
+    for (unsigned i = 0; i < args.size(); ++i) {
+      const auto slot = count - 1 - i;
+      const auto cv = slot == 1 ? ast::Cv::const_ : ast::Cv::none;
+      const auto read = in.ast.get<ast::ImplicitConversion>(args[i].id);
+      const auto ref = in.ast.get<ast::LocalRef>(read.operand.id);
+      check(read.conversion == ast::ConversionKind::lvalue_to_rvalue && ref.local == slot &&
+            ast::cv_of(ref.info.type) == cv && read.info.type == ast::without_cv(ref.info.type) &&
+            ast::cv_of(ast::pointee_of(in, read.info.type)) == cv &&
+            input.region.site(fn.begin + body[0].at + expr.at + args[i].at).offset == text.rfind(slot ? "second" : "first"),
+            "read the written parameter in argument order, preserving pointee qualifiers");
+    }
+  }
+
   // #3554, N3096 §§6.7.3 and 6.7.6.3. Adapt d53ed53ad for the C session.
   const auto restricted_input = pp::preprocess(pointer_session,
       "#define RESTRICT __restrict__\n"
@@ -12754,6 +12821,11 @@ int main() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) &&
           result.error().at.item == item && input.region.site(result.error().at.offset).offset == text.rfind(site), text);
   };
+  reject_forward("struct A; struct B; void take(struct A *, struct B *); "
+                 "void relay(struct A *slot) { take(slot, slot); }",
+                 "slot", c23::DirectIntCallProblem::incompatible_address_argument);
+  reject_forward("struct A; void take(struct A *); void relay(const struct A *slot) { take(slot); }",
+                 "slot", c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   reject_forward("typedef struct A Input; struct B; int take(struct B *); "
                  "int relay(Input *slot) { return take(slot); }",
                  "slot", c23::DirectIntCallProblem::incompatible_address_argument);
@@ -12770,8 +12842,6 @@ int main() {
                  "struct S *", c23::IntReturnBodyProblem::unsupported_pointer_parameter);
   reject_forward("struct S; int take(struct S *); int f(const struct S *slot) { return take(slot); }",
                  "slot", c23::DirectIntCallProblem::discarded_pointer_qualifiers);
-  reject_forward("struct S; int take(const struct S *); int f(struct S *slot) { return take(slot); }",
-                 "slot", c23::DirectIntCallProblem::unsupported_argument);
   reject_forward("struct S; int take(void *); int f(struct S *slot) { return take(slot); }",
                  "slot", c23::DirectIntCallProblem::unsupported_argument);
   for (const auto expression : {"slot == (7U)", "7U != slot"})
