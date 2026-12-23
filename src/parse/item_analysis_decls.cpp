@@ -4436,7 +4436,10 @@ auto ItemAnalysis::member_declaration() -> void {
       return bad();
     }
     do {
+      const auto saved_linkage = ps_.linkage();
+      ps_.set_linkage(enclosing_linkage().value_or(saved_linkage));
       parse::Declarator d = ps_.declarator(spec.type, false, true);
+      ps_.set_linkage(saved_linkage);
       if (!d.ok || !d.named || d.qualified) return bad();
       if (spec.attributes.has_any_init_priority() || d.attributes.has_any_init_priority()) {
         s_.diag(d.name_at, Diag::attributes_not_allowed);
@@ -4463,6 +4466,9 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
   const bool shared_overlap = layout_attribute(p_->region(), it_->begin, ps_.index(),
                                                LayoutAttributes::leading_affecting_layout, applied, "no_unique_address");
   if (!inst_) p_->unnamed_bit_fields_.erase(k_);
+  // [dcl.link]/5: callback fields and nested function declarators inherit
+  // the enclosing linkage specification even though member names do not.
+  const auto linkage = enclosing_linkage().value_or(ps_.linkage());
   do {
     const bool conversion = ps_.conversion_id_ahead();
     if (spec.explicit_at) {
@@ -4509,8 +4515,13 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       const auto saved_object =
           std::exchange(ps_.member_object_class, spec.is_static ? std::nullopt : std::optional(ast::without_cv(c.type)));
       const bool saved_static = std::exchange(ps_.static_member_declarator, spec.is_static);
+      const auto saved_linkage = ps_.linkage();
+      ps_.set_linkage(linkage);
       auto result = ps_.declarator(spec.type, /*abstract=*/false, /*typedef_=*/false, conversion, exception,
                                    /*defer_ref_check=*/true, /*reject_parameter_defaults=*/false, array_bounds);
+      ps_.set_linkage(saved_linkage);
+      if (result.ok && result.function && linkage == LangLinkage::c)
+        result.type = types.member_function_linkage(result.type);
       ps_.static_member_declarator = saved_static;
       ps_.member_object_class = saved_object;
       return result;
