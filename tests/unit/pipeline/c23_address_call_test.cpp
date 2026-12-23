@@ -902,6 +902,32 @@ void integer_member_reads() {
     }
     return true;
   };
+  // N3096 §6.5.3.4. The operand is unevaluated but still requires semantic
+  // analysis. Member updates in this context are valid C, currently deferred.
+  {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    pl::Session session;
+    for (const std::string_view operand : {"p->key", "(p->key)++", "(p->key) += 1"}) {
+      const auto source = initial + "int size(struct Row *p) { return sizeof(" + std::string(operand) + "); }";
+      session.set_source(tu, file, source, "compare.o", {}, config);
+      const auto& front = session.get<pl::TuFront>(tu);
+      const auto& native = session.get<pl::Tu>({tu});
+      check(operand == "p->key" ? !front.has_errors() && native.object : front.has_errors() && !native.object,
+            "sizeof accepts a field designator and refuses deferred member updates");
+    }
+    const std::string call = unstable + "int consume(int); int pass(struct Row *p) { return consume(p->key); }";
+    session.set_source(tu, file, call, "compare.o", {}, config);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
+          front.messages.front().text ==
+              "C scalar member read requires a nonvolatile int, unsigned int or unsigned long field without a bit width" &&
+          front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+          front.messages.front().notes.front().source->first.line == 1 &&
+          front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
+          !session.get<pl::Tu>({tu}).object,
+          "a direct argument preserves the volatile member diagnostic and declaration note");
+  }
   for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       pp::Config config;

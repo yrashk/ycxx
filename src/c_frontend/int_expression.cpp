@@ -668,6 +668,8 @@ private:
             case E::invalid_pointer_conditional:
             case E::invalid_pointer_order:
             case E::invalid_pointer_equality_operand:
+            case E::unsupported_scalar_member_base:
+            case E::unsupported_scalar_member_type:
             case E::unsupported_comparison_member_base:
             case E::unsupported_comparison_member_type:
             case E::unsupported_callback_member_base:
@@ -1107,7 +1109,10 @@ private:
   Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
     using enum IntExpressionProblem;
     const auto type = object.type;
-    if (!modifiable_scalar(in_, object) ||
+    // A member designator survives inside sizeof. Keep updates
+    // deferred there as well as in evaluated expressions.
+    if (ast::kind_of(object.node) == ast::Nodes::index_of<ast::Member>() ||
+        !modifiable_scalar(in_, object) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
     if (!unevaluated) ++effects_;
@@ -1680,7 +1685,8 @@ private:
                                value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool callback_store = field_store && callback_pointer(type);
       const bool link_store = field_store && record_pointer(in_, type);
-      if ((!callback_store && !link_store && !modifiable_scalar(in_, *value)) ||
+      if ((member && !field_store) ||
+          (!callback_store && !link_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
       if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);
