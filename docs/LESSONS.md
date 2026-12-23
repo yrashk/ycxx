@@ -5384,3 +5384,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   used results, and promotion through `-Werror=unused-result`. GNU and standard
   attributes require separate warning rules even when their shared declaration
   representation is suitable for both. (#3812)
+
+- **Qualify a field through the designated object.** A const pointer
+  can modify a mutable object, while a pointer to a const structure
+  cannot. Reuse the C++ field type calculation and member ordinal for
+  C arrow access. Preserve the declaration token for diagnostics.
+  Test an insertion before the target field and restore the original
+  layout in the same resident session. (#3916, #4020)

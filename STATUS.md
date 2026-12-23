@@ -85,7 +85,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   written pointer. Function types ignore this qualifier (#3554).
   Pointer typedefs, including callbacks, work as direct fields or as
   elements of fixed arrays (#3601).
-  Record objects and member expressions remain outside this subset.
+  A named pointer parameter can update a field in a completed tagged
+  structure through `->`. Supported stores include integer literals
+  to `int`, `unsigned int` and `unsigned long` fields and null pointer
+  constants to `char *` or `const char *` fields (#3916, #4020, #4022).
+  Record objects, general member reads and bit-field stores remain pending.
 - Direct C prototypes retain the GNU `nothrow` suffix as a declaration
   attribute. It does not affect C type compatibility or unwind behavior
   (#3546, #3550).

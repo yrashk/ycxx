@@ -3319,7 +3319,7 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
     ConstId value = ins().intern_value(ast::VDepField{c, f.entity, types().canonical(f.type), *parameter});
     return node(ast::Literal{info, value}, begin, end, info);
   }
-  return node(ast::Member{info, f.entity, index, arrow ? 1u : 0u, ref ? 1u : 0u, at(object, begin)}, begin, end, info);
+  return node(field_access_node(info, f, index, arrow, ref, at(object, begin)), begin, end, info);
 }
 
 auto Sema::conversion_member(Ex object, bool arrow, QualType target, u32 end, u32 op_at, u32 name_at) -> Ex {

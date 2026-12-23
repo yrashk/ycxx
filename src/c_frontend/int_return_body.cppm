@@ -84,6 +84,7 @@ struct IntReturnBodyError {
   ast::u32 token;
   std::variant<IntReturnBodyProblem, IntExpressionProblem, DirectIntCallProblem> problem;
   std::string detail{};
+  std::optional<ast::u32> prior_token = std::nullopt;
 };
 
 // Charge two dense handle sequences and any target bytes not already
@@ -157,6 +158,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use = std::nullopt,
     std::optional<LookupTypedef> lookup_typedef = std::nullopt, bool hosted_main = false,
     std::optional<LookupIntObject> lookup_object = std::nullopt,
-    std::optional<StaticLocalContext> statics = std::nullopt);
+    std::optional<StaticLocalContext> statics = std::nullopt,
+    std::optional<LookupStructMember> lookup_member = std::nullopt);
 
 }  // namespace ycxx::c23

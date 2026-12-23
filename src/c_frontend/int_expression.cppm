@@ -6,6 +6,7 @@ import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
 import ycxx.lex;
 import ycxx.pp;
+import ycxx.sema;
 import ycxx.sema.closed_predicate;
 
 export namespace ycxx::c23 {
@@ -47,6 +48,14 @@ enum class IntExpressionProblem {
   unsupported_literal_type,
   unresolved_identifier,
   unsupported_identifier_operand,
+  unsupported_member_assignment_base,
+  expected_assignment_member,
+  unknown_assignment_member,
+  unmodifiable_assignment_member,
+  unsupported_assignment_member_type,
+  expected_member_assignment_operator,
+  unsupported_member_assignment_value,
+  unsupported_integer_member_assignment_value,
   unsupported_nested_call,
   invalid_integer_constant,
   unsupported_integer_constant,
@@ -114,6 +123,7 @@ struct IntExpressionError {
   // Distinguish a nested update or assignment from one applied to the
   // entire statement designator.
   std::optional<ast::u32> update_begin = std::nullopt;
+  std::optional<ast::u32> prior_token = std::nullopt;
 };
 
 struct IntExpression {
@@ -147,6 +157,13 @@ using NoteFunctionUse = std::function_ref<void(ast::NameId, ast::u32, ast::Linka
 // Report at a region-relative token. Promotion and suppression belong to the driver.
 using ReportWarning = std::function_ref<void(ast::u32, lex::Warning, std::string_view)>;
 
+struct StructMember {
+  sema::FieldRec field;
+  ast::u32 ordinal, declaration_token;
+};
+using LookupStructMember = std::function_ref<std::expected<StructMember, IntExpressionProblem>(
+    ast::QualType, ast::NameId)>;
+
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.
   std::optional<LookupReturnFunction> lookup = std::nullopt;
@@ -160,6 +177,7 @@ struct IntCallContext {
   std::optional<ast::QualType> destination = std::nullopt;
   ast::Compatibility compatibility = ast::Compatibility::spec;
   std::optional<ReportWarning> warn = std::nullopt;
+  std::optional<LookupStructMember> lookup_member = std::nullopt;
 };
 
 // A direct pointer to a nominal record may be passed without access to

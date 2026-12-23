@@ -948,6 +948,21 @@ struct FieldRec {
   u8 wide_bit_width = 0;
 };
 
+// [expr.ref] and C23 N3096 §6.5.2.3/4. Qualification flows from
+// the object, not the pointer used to reach it. Only C++ has reference
+// and mutable members.
+inline QualType field_access_type(Types& types, const FieldRec& field, QualType object) {
+  if (types.is_reference(field.type)) return types.referee(field.type);
+  Cv cv = Types::cv(object);
+  if (field.mutable_) cv = Types::is_volatile(object) ? Cv::volatile_ : Cv::none;
+  return types.add_cv(field.type, cv);
+}
+
+inline ast::Member field_access_node(ast::ExprInfo info, const FieldRec& field, u32 index,
+                                     bool arrow, bool reference, ast::Child object) {
+  return {info, field.entity, index, arrow ? 1u : 0u, reference ? 1u : 0u, object};
+}
+
 // An unnamed bit-field ([class.bit]/2). It is not a member, so aggregate initialization, defaulted
 // comparison and copies pass it by ([dcl.init.aggr]/2, [class.compare.default]); only the layout
 // sees it, before the field `before` (`fields.size()` after the last).
