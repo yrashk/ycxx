@@ -59,7 +59,7 @@ gcc = "Admit the shared scanf declaration subset. A past-end format index is dia
 clang = "Admit the shared scanf declaration subset. Broader ordinal-zero forms and nonzero indices on nonvariadic declarations are pending."
 gcc_observed = "GCC 16.2.0 accepts both scanf spellings and rejects a pointer to const int and a wrong first variadic index. It warns for a past-end format index and rejects that case under -Werror=attributes. It accepts gnu_scanf and the studied zero forms without a trailing va_list."
 clang_observed = "Clang 23.1.6 accepts both scanf spellings and rejects a pointer to const int, a wrong first variadic index and a past-end format index. It accepts gnu_scanf and the studied zero forms without a trailing va_list. It accepts the studied positive index on a nonvariadic declaration with a GCC-compatibility warning."
-limits = "GNU trailing direct prototypes only. Redirected scanf declarations with an asm label await #3784. Additional archetypes and call-site format warnings are pending. The declaration leaves C function types and lowering unchanged."
+limits = "GNU trailing direct prototypes only. An external prototype can carry a GNU asm label before the format attribute (#3784). Additional archetypes and call-site format warnings are pending. The declaration leaves C function types and lowering unchanged."
 evidence = ["tests/own/c23/declarations/gnu-scanf-format", "tests/unit/c_frontend/gnu_printf_format.cpp", "tests/unit/pipeline/c23_gnu_printf_format_test.cpp"]
 
 [[divergence]]
@@ -5598,4 +5598,4 @@ probe = "Compile direct external C prototypes with adjacent ordinary label liter
 spec = "Accept the common prototype form and preserve the chosen native symbol. Diagnose competing labels, labels introduced after use or definition, and labels after attributes."
 gcc = "The common form is supported. GCC 16.2 warns and keeps the first differing label and permits a first label after use. These extensions are pending."
 clang = "The common form is supported. Clang 23.1 rejects differing labels and first labels after use, and accepts a label after a trailing attribute. The latter placement is pending."
-evidence = ["tests/unit/c_frontend/translation_unit.cpp"]
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_address_call_test.cpp", "tests/own/c23/declarations/gnu-asm-label"]
