@@ -36,6 +36,13 @@ public:
   }
 };
 
+bool advances_prototype(const c23::FunctionDeclarationGroup& before, c23::FunctionDeclarationGroup after,
+                        ast::Loc first, ast::Loc second) {
+  if (before.first.at != first || before.visible.at != first || after.visible.at != second) return false;
+  after.visible.at = first;
+  return before == after;
+}
+
 auto function_declarations(c23::FileScopeDeclarations&& declarations) {
   return std::move(declarations.functions);
 }
@@ -7490,7 +7497,11 @@ void function_pointer_typedefs() {
     const auto fn = in.types.get<ast::TFunction>(in.canonical(callback.declaration.type));
     const auto args = in.seqs.elements(fn.params);
     const auto written = in.seqs.elements(callback.declaration.params);
-    check(callback.group == unit->functions[1].group &&
+    const ast::Loc first{item, callback.begin + 1};
+    const ast::Loc second{item, unit->functions[1].begin + 1};
+    check(input.region.site(first.offset).offset == text.find("inspect") &&
+          input.region.site(second.offset).offset == text.rfind("inspect") &&
+          advances_prototype(callback.group, unit->functions[1].group, first, second) &&
           in.types.get<ast::TFunction>(in.canonical(unit->functions[2].declaration.type)).ret ==
               ast::builtin(in, ast::Builtin::unsigned_long),
           "callback declarations coalesce and a prototype parameter leaves the outer Size typedef visible");
@@ -10706,8 +10717,8 @@ int main() {
             "Clang retains top-level result CV and diagnoses the second written prototype");
     } else {
       check(redeclared && redeclared->size() == 2 &&
-            (*redeclared)[0].group.first.at == first_cv && (*redeclared)[0].group == (*redeclared)[1].group,
-            "spec and GCC form one declaration group with the first prototype's site");
+            advances_prototype((*redeclared)[0].group, (*redeclared)[1].group, first_cv, second_cv),
+            "spec and GCC retain the first prototype and advance the visible site to the second name");
     }
   }
   constexpr std::string_view source =
