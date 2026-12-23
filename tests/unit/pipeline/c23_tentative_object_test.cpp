@@ -177,6 +177,34 @@ struct PublishedEnumProbe {
   }
 };
 
+struct PublishedPreviousMemberProbe {
+  struct Publication {
+    ast::EntityId entity;
+    ast::QualType type;
+    ast::Loc at;
+    bool operator==(const Publication&) const = default;
+  };
+  using Key = pl::TuId;
+  using Value = std::optional<Publication>;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.has_errors()) co_return std::nullopt;
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    auto& in = world.ins;
+    for (const auto& [id, at] : front.declared) {
+      const auto* member = world.entities.find(id);
+      if (!member || member->kind != ycxx::sema::EntityKind::data_member ||
+          in.names.spelling(member->name) != "previous")
+        continue;
+      const auto* scope = world.entities.find(member->scope);
+      if (scope && scope->kind == ycxx::sema::EntityKind::class_ && in.names.spelling(scope->name) == "Node")
+        co_return Publication{id, in.canonical(member->type), at};
+    }
+    co_return std::nullopt;
+  }
+};
+
 // Read the declared tag or canonical alias through the active target's layout queries.
 struct RecordLayoutProbe {
   using Key = pl::TuId;
@@ -2802,6 +2830,90 @@ void forward_struct_tags(const ast::Target& target) {
   check(outer && inspect(warm, completed) == outer && warm.get<pl::Tu>({tu}).object == object &&
         other && incomplete(sibling) == other && warm.db().runs<pl::TuSema>(sibling) == runs,
         "restoring completion recovers the original object and leaves the sibling untouched");
+}
+
+// #3759, N3096 §§6.7.2.1, 6.7.2.3 and 6.7.6.1. Adapt 86708da4a to
+// all target/profile pairs, including recovery from an incompatible repeat.
+void named_struct_pointer_chains(const ast::Target& target, ast::Compatibility mode) {
+  using c23_tentative_object_test::InlineRecordLayoutsProbe;
+  using c23_tentative_object_test::PublishedPreviousMemberProbe;
+  const auto install = [&](pl::Session& session, std::string text) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "chain.c", std::move(text), "chain.o", {}, config);
+  };
+  const std::string records =
+      "struct Node { struct Node *const *volatile previous; int marker; };\n"
+      "struct Wrapper { char prefix; struct Node value; const struct Entry *volatile **const slots[2];"
+      " struct Entry *next; unsigned char tail; };\n";
+  const auto initial = "struct Entry;\n" + records;
+  pl::Session warm;
+  install(warm, initial);
+  const auto& first = warm.get<pl::TuFront>(tu);
+  if (first.has_errors() || first.shapes.classes.size() != 2 || first.declared.size() != 10) {
+    check(false, "a qualified self pointer chain and a prior incomplete tag produce both enclosing record shapes");
+    return;
+  }
+  const auto entry = first.declared.front().first;
+  const auto node = first.shapes.classes.front().entity;
+  const auto wrapper = first.shapes.classes.back().entity;
+  const auto original_member = warm.get<PublishedPreviousMemberProbe>(tu);
+  if (!original_member) {
+    check(false, "the self pointer field has its own declaration anchor");
+    return;
+  }
+  const auto before = warm.get<InlineRecordLayoutsProbe>(tu);
+  check(before == InlineRecordLayoutsProbe::Value{{16, 8, 0, 8}, {56, 8, 0, 8, 24, 40, 48}} &&
+        warm.byte_offset(tu, original_member->at) == initial.find("previous"),
+        "all pointer levels use one pointer's ABI size and the field anchor names the declarator");
+
+  auto& in = warm.interners();
+  const auto node_type = in.intern_type(ast::TClass{node});
+  const auto entry_type = in.intern_type(ast::TClass{entry});
+  const auto self = ast::pointer_to(in, ast::pointer_to(in, node_type, ast::Cv::const_), ast::Cv::volatile_);
+  const auto base = ast::pointer_to(in, in.qualified(entry_type, ast::Cv::const_), ast::Cv::volatile_);
+  const auto chain = ast::pointer_to(in, ast::pointer_to(in, base), ast::Cv::const_);
+  const auto wrapper_fields = first.shapes.classes.back().fields;
+  check(original_member->type == self && first.shapes.classes.front().fields.size() == 2 &&
+        first.shapes.classes.front().fields[0] == self &&
+        wrapper_fields.size() == 5 && wrapper_fields[1] == node_type && in.types.is<ast::TArray>(wrapper_fields[2]) &&
+        in.types.get<ast::TArray>(wrapper_fields[2]).elem == chain &&
+        ast::int_bits(in, in.types.get<ast::TArray>(wrapper_fields[2]).bound).lo == 2 &&
+        wrapper_fields[3] == ast::pointer_to(in, entry_type),
+        "self, incomplete tag, and one-star fields use the same nominal types with per-level qualifications");
+
+  std::string edited = "struct Entry { long long key; char end; };\n" + records;
+  edited.insert(edited.find(" previous"), " *");
+  install(warm, edited);
+  pl::Session cold;
+  install(cold, edited);
+  const auto& updated = warm.get<pl::TuFront>(tu);
+  const auto member = warm.get<PublishedPreviousMemberProbe>(tu);
+  const auto edited_type = ast::pointer_to(in, self);
+  const auto after = warm.get<InlineRecordLayoutsProbe>(tu);
+  const auto& native = warm.get<pl::Tu>({tu});
+  check(!updated.has_errors() && updated.shapes.classes.size() == 3 &&
+        updated.shapes.classes[0].entity == entry && updated.shapes.classes[1].entity == node &&
+        updated.shapes.classes[2].entity == wrapper && updated.shapes.classes[2].fields == wrapper_fields,
+        "completing a referent and adding a star preserve the three nominal record identities");
+  check(member && member->entity != original_member->entity && member->type == edited_type &&
+        updated.shapes.classes.size() == 3 && updated.shapes.classes[1].fields.size() == 2 &&
+        in.canonical(updated.shapes.classes[1].fields[0]) == edited_type &&
+        warm.byte_offset(tu, member->at) == edited.find("previous"),
+        "the edited member has a distinct typed identity and the written field anchor moves to the new offset");
+  check(after == InlineRecordLayoutsProbe::Value{{16, 8, 0, 8}, {16, 8, 0, 8}, {56, 8, 0, 8, 24, 40, 48}} &&
+        cold.get<InlineRecordLayoutsProbe>(tu) == after && native.errors.empty() && native.object &&
+        native.object->symbols.empty() && cold.get<pl::Tu>({tu}).object == native.object,
+        "a cold build agrees with resident layout and symbol-free native output after the edit");
+  install(warm, initial + "struct Node { struct Node **previous; int marker; };\n");
+  check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object &&
+        !warm.get<PublishedPreviousMemberProbe>(tu), "a conflicting repeat cannot publish stale chain facts");
+  install(warm, initial);
+  check(warm.get<PublishedPreviousMemberProbe>(tu) == original_member &&
+        warm.get<InlineRecordLayoutsProbe>(tu) == before && warm.get<pl::Tu>({tu}).object,
+        "repair restores the qualified member identity, source site, layout and object");
 }
 
 // N3096 §§6.2.1, 6.7.2.1, 6.7.2.3, 6.7.6.1–2 (#3538, #3542).
@@ -7828,6 +7940,7 @@ int main() {
       named_int_bit_fields(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
+      named_struct_pointer_chains(*target, mode);
       function_member_edits(*target, mode);
       grouped_callback_edits(*target, mode);
       record_extent_edits(*target, mode, false);

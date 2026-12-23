@@ -8586,7 +8586,31 @@ void record_definitions() {
   reject("struct Box { int x; }; struct Box { struct Box self; };",
          "Box {", incompatible_struct_definition, true);
   reject("struct Box { struct Inner { int x; } value; };", "struct Inner", unsupported_record_member);
-  reject("struct Item { int x; }; struct Box { struct Item **value; };", "**", unsupported_member_declarator);
+  // #3759, N3096 §§6.7.2.1, 6.7.6.1. Exercise the inclusive implementation
+  // limit as well as the formerly deferred double pointer.
+  for (unsigned depth : {2u, 128u}) {
+    const auto text = "struct Item { int x; }; struct Box { struct Item " + std::string(depth, '*') + "value; };";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    if (!input.diags.empty() || !unit || unit->records.size() != 2 || unit->records.back().members.size() != 1) {
+      check(false, text);
+      continue;
+    }
+    auto expected = unit->records.front().type;
+    for (unsigned i = 0; i < depth; ++i) expected = ast::pointer_to(in, expected);
+    const auto& member = unit->records.back().members.front();
+    check(member.type == expected && input.region.site(member.name_token).offset == text.find("value"), text);
+  }
+  reject("struct Box { struct Box *const *value; }; struct Box { struct Box **const value; };",
+         "Box {", incompatible_struct_definition, true);
+  const std::string excessive(129, '*');
+  reject("struct Box { struct Box " + excessive + "value; };", excessive, unsupported_member_declarator);
+  reject("struct Item { int x; }; struct Box { struct Item *(*value); };", "(", unsupported_member_declarator);
+  reject("struct Box { int **value; };", "**", unsupported_member_declarator);
   reject("struct Item { struct Item *links[0]; };", "0", invalid_object_array_bound);
   reject("struct Box { struct Item *value; struct Item copy; };",
          "struct Item copy", incomplete_record_member, true, "Item *value");
