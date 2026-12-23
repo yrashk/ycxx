@@ -9346,7 +9346,58 @@ void record_definitions() {
          "Element self", incomplete_record_member, true, "Element;");
   reject("typedef struct Tag Item; typedef Item Copy; struct Box { Copy value; }; struct Tag { int n; };",
          "Copy value", incomplete_record_member, true, "Copy;");
-  reject("typedef struct { int n; } Item; struct Box { Item *value; };", "*value", unsupported_member_declarator);
+  // #3798. Adapt 227872bcd to the complete declaration path. N3096
+  // §§6.7.2.1, 6.7.3, 6.7.6.1 and 6.7.8. Only direct tags can introduce tags.
+  for (const auto declaration : {"typedef struct { int n; } Item;", "typedef union Cell Item;",
+                                 "typedef union { int n; } Item;", "typedef struct Cell Item;"}) {
+    const auto text = std::string(declaration) + " struct Box { Item *value; };";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    if (!input.diags.empty() || !unit || unit->records.size() < 2 || unit->records.back().members.size() != 1) {
+      check(false, text);
+      continue;
+    }
+    const auto& field = unit->records.back().members.front();
+    check(in.types.is<ast::TPointer>(field.type) &&
+          in.types.is<ast::STypedef>(in.types.get<ast::TPointer>(field.type).pointee) &&
+          in.canonical(field.type) == ast::pointer_to(in, unit->records.front().type) &&
+          input.region.site(field.name_token).offset == text.find("value"), text);
+  }
+  {
+    constexpr std::string_view text =
+        "typedef struct Event Event; typedef const Event Frozen; "
+        "struct Journal { char mark; Frozen volatile *const *volatile entries[2]; int tail; }; "
+        "struct Journal { char mark; const volatile struct Event *const *volatile entries[2]; int tail; };";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    const auto inspect = [&] {
+      if (!unit || unit->records.empty() || unit->records.back().members.size() != 3) return false;
+      const auto& entries = unit->records.back().members[1];
+      if (!in.types.is<ast::TArray>(entries.type)) return false;
+      const auto array = in.types.get<ast::TArray>(entries.type);
+      if (!in.types.is<ast::TPointer>(array.elem)) return false;
+      const auto inner = in.types.get<ast::TPointer>(array.elem).pointee;
+      if (!in.types.is<ast::TPointer>(inner)) return false;
+      const auto written = in.types.get<ast::TPointer>(inner).pointee;
+      const auto record = in.qualified(unit->records.front().type, ast::Cv::const_volatile);
+      const auto chain = ast::pointer_to(in, ast::pointer_to(in, record, ast::Cv::const_), ast::Cv::volatile_);
+      return in.types.is<ast::STypedef>(written) && in.canonical(array.elem) == chain &&
+             ast::int_bits(in, array.bound).lo == 2 && input.region.site(entries.name_token).offset == text.find("entries");
+    };
+    check(input.diags.empty() && inspect(), "a compatible raw tag repeat keeps the first written alias and CV layers");
+  }
+  reject("typedef struct Event Frozen; struct Slots { int n; Frozen *items[]; };", "[", unsupported_flexible_member);
+  reject("typedef struct Event *Handle; struct Slots { Handle *item; };", "*item", unsupported_member_declarator);
+  reject("typedef struct A { int n; } A; typedef struct B { int n; } B; "
+         "struct Slots { A *item; }; struct Slots { B *item; };", "Slots", incompatible_struct_definition, true);
   // #3868 and #4420. N3096 §§6.2.5, 6.6, 6.7.2.1, 6.7.2.3 and
   // 6.7.6.2. Retain the first spelling of equivalent tag and alias fields.
   {

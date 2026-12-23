@@ -5447,3 +5447,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   peer behavior, and optimizer assumptions require a separate implementation.
   See the [GCC Common Function Attributes manual](https://gcc.gnu.org/onlinedocs/gcc/Common-Function-Attributes.html#index-malloc-function-attribute).
   (#3757)
+
+- **Derive C member pointers from the written record alias.** Lookup supplies
+  the existing nominal referent even before completion. Use the same star
+  parser and placement as a direct tag, without introducing a tag. Check the
+  written alias and each qualifier independently from the canonical type and
+  target layout. [#3798](https://github.com/yrashk/ycxx/issues/3798)
