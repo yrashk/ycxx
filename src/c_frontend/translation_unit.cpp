@@ -742,12 +742,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return ast::EntityId::none;
     }
     const bool array = ast::is_array(in, type);
-    const auto entity = array || types.is_class(type) || record_pointer(in, type) ? bind_alias(name, type)
+    const bool enumeration = types.is_enum(type);
+    const bool published = array || enumeration || types.is_class(type) || record_pointer(in, type);
+    const auto entity = published ? bind_alias(name, type)
         : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
     const auto alias = in.intern_type(ast::STypedef{type, entity});
     typedefs.emplace(name, TypedefBinding{alias, {source_item, token}});
-    if (array) result.array_aliases.push_back({name, alias, entity, token});
+    if (array || enumeration) result.standalone_aliases.push_back({name, alias, entity, token});
     return entity;
+  };
+  // Only completed, nonfixed tagless enums have a selected integer
+  // in this translation unit. Representation is not nominal identity.
+  std::unordered_map<ast::EntityId, ast::QualType> enum_integers;
+  const auto enum_integer = [&](ast::QualType type) -> std::optional<ast::QualType> {
+    if (!types.is_enum(type)) return std::nullopt;
+    const auto found = enum_integers.find(types.enum_of(type));
+    if (found == enum_integers.end()) return std::nullopt;
+    return found->second;
   };
   const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||
                              target.triple == ast::aarch64_darwin.triple;
@@ -853,6 +864,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           record_declaration = alias->second.at;
           if (binding && types.class_of(member_type) == binding->entity)
             return failure(type_site, incomplete_record_member, record_declaration);
+        } else if (types.is_enum(member_type)) {
+          // N3096 §§6.7.2.1/3, 6.7.2.2/12, 6.7.2.3/1,9. Only placement
+          // uses the compatible integer. Keep the written, qualified enum
+          // for field identity and same-scope definition checks.
+          if (is_union || kind(pos) != identifier || kind(pos + 1) != semi)
+            return failure(start, unsupported_record_member);
+          const auto integer = enum_integer(member_type);
+          if (!integer) return failure(start, unsupported_record_member);
+          placement = types.fixed_scalar_placement(*integer);
+          if (!placement) return failure(start, unsupported_record_member);
         } else if (!ast::builtin_of(in, member_type) && !ast::is_pointer(in, member_type)) {
           return failure(start, unsupported_record_member);
         }
@@ -873,66 +894,77 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // a synonym, supply record elements (N3096 §§6.7.2.1/3, 6.7.8/3).
         allows_array = !inline_record && !complete.union_;
       }
-      const auto declarator = pos;
-      // N3096 §6.7.6.1. Share the pointer prefix with ordinary declarators
-      // so qualifiers on the pointer and the pointee remain independent.
-      // A pointer typedef already supplies the complete field or element
-      // type, even for a function or incomplete pointee (N3096 §6.7.8).
-      if (!ast::is_pointer(in, member_type) &&
-          !pointer_declarator(in, member_type, tokens, pos, RowPointers::reject, 1))
-        return failure(declarator, unsupported_member_declarator);
-      if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
-      if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
-      const auto token = pos++;
-      const auto name = name_at(token);
-      if (!placement) placement = types.fixed_scalar_placement(member_type);
-      if (!placement) return failure(token, unsupported_record_member);
-      if (kind(pos) == colon) {
-        const auto colon_at = pos++;
-        if (is_union) return failure(colon_at, unsupported_union_bit_field);
-        if (!native_layout) return failure(colon_at, unsupported_bit_field_target);
-        const auto builtin = ast::builtin_of(in, member_type);
-        if (kind(type_site) == identifier || !in.types.is<ast::TBuiltin>(member_type) ||
-            (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int))
-          return failure(colon_at, unsupported_bit_field_type);
+      // N3096 §§6.7.2.1/1, 6.7.6.1/1–2. Each declarator starts
+      // from the shared, qualified base. Derive its own pointer before
+      // computing placement, including for a scalar following a pointer.
+      const auto builtin = ast::builtin_of(in, member_type);
+      const bool ordinary_list = !is_union && !parent && builtin &&
+                                 (kind(type_site) != identifier || ast::is_integral(*builtin));
+      for (bool after_comma = false; ; after_comma = true) {
+        auto field_type = member_type;
+        const auto declarator = pos;
+        // A pointer typedef already supplies the complete field type.
+        if (!ast::is_pointer(in, field_type) &&
+            !pointer_declarator(in, field_type, tokens, pos, RowPointers::reject, 1))
+          return failure(declarator, unsupported_member_declarator);
+        if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
+        if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+        const auto token = pos++;
+        const auto name = name_at(token);
+        const auto layout = placement ? placement : types.fixed_scalar_placement(field_type);
+        if (!layout) return failure(token, unsupported_record_member);
+        auto field = *layout;
+        const bool pointer_array = kind(pos) == l_square && ast::is_pointer(in, field_type);
+        if (kind(pos) == colon) {
+          if (after_comma) return failure(pos, unsupported_member_declarator);
+          const auto colon_at = pos++;
+          if (is_union) return failure(colon_at, unsupported_union_bit_field);
+          if (!native_layout) return failure(colon_at, unsupported_bit_field_target);
+          if (kind(type_site) == identifier || !in.types.is<ast::TBuiltin>(field_type) ||
+              (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int))
+            return failure(colon_at, unsupported_bit_field_type);
 
-        // N3096 §6.7.2.1/4–5. A named field has a positive width no
-        // greater than its base width. Only literal widths are admitted.
-        if (kind(pos) != int_lit) return failure(pos, unsupported_bit_field_width);
-        const auto& literal = region.literal(tokens[pos]);
-        if (literal.bad || literal.overflow) return failure(pos, invalid_bit_field_width);
-        if (literal.ud_suffix != lex::no_name ||
-            sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10).empty())
-          return failure(pos, unsupported_bit_field_width);
-        if (!literal.value || literal.value > ast::width_of(target, *builtin))
-          return failure(pos, invalid_bit_field_width);
+          // N3096 §6.7.2.1/4–5. A named field has a positive width no
+          // greater than its base width. Only literal widths are admitted.
+          if (kind(pos) != int_lit) return failure(pos, unsupported_bit_field_width);
+          const auto& literal = region.literal(tokens[pos]);
+          if (literal.bad || literal.overflow) return failure(pos, invalid_bit_field_width);
+          if (literal.ud_suffix != lex::no_name ||
+              sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10).empty())
+            return failure(pos, unsupported_bit_field_width);
+          if (!literal.value || literal.value > ast::width_of(target, *builtin))
+            return failure(pos, invalid_bit_field_width);
+          ++pos;
+          if (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace)
+            return failure(pos, unsupported_bit_field_width);
+          field.bit_width = ast::u8(literal.value);
+
+          // N3096 §6.7.2/7. Only plain int follows the implementation
+          // choice. AMD64 psABI Bit-Field Ranges specifies unsigned.
+          // The pinned peers and AArch64 use signed plain int.
+          if (*builtin == ast::Builtin::int_ && !explicit_signed && compatibility == ast::Compatibility::spec &&
+              target.architecture == ast::Architecture::x86_64)
+            field_type = ast::builtin(in, ast::Builtin::unsigned_int, ast::cv_of(field_type));
+        } else if (kind(pos) == l_square) {
+          if (!allows_array || (after_comma && pointer_array)) return failure(pos, unsupported_member_declarator);
+          // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
+          // members. Evaluate the bound as a file-scope ICE before layout.
+          const auto array = fixed_array(field_type, pos, ArraySite::member, false, 0, &field);
+          if (!array) return std::unexpected(array.error());
+          field_type = *array;
+          if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+        }
+        const bool more = kind(pos) == comma;
+        if (kind(pos) != semi && !(more && ordinary_list && !pointer_array))
+          return failure(pos, unsupported_member_declarator);
+        const auto [prior, fresh] = names.emplace(name, u32(members.size()));
+        if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
+        members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width},
+                           token, introduced_tag, inline_record});
+        placements.push_back(field);
         ++pos;
-        if (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace)
-          return failure(pos, unsupported_bit_field_width);
-        placement->bit_width = ast::u8(literal.value);
-
-        // N3096 §6.7.2/7. Only plain int follows the implementation
-        // choice. AMD64 psABI Bit-Field Ranges specifies unsigned.
-        // The pinned peers and AArch64 use signed plain int.
-        if (*builtin == ast::Builtin::int_ && !explicit_signed && compatibility == ast::Compatibility::spec &&
-            target.architecture == ast::Architecture::x86_64)
-          member_type = ast::builtin(in, ast::Builtin::unsigned_int, ast::cv_of(member_type));
-      } else if (kind(pos) == l_square) {
-        if (!allows_array) return failure(pos, unsupported_member_declarator);
-        // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
-        // members. Evaluate the bound as a file-scope ICE before layout.
-        const auto array = fixed_array(member_type, pos, ArraySite::member, false, 0, &*placement);
-        if (!array) return std::unexpected(array.error());
-        member_type = *array;
-        if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+        if (!more) break;
       }
-      if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
-      const auto [prior, fresh] = names.emplace(name, u32(members.size()));
-      if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
-      members.push_back({{.name = name, .type = member_type, .bit_width = placement->bit_width},
-                         token, introduced_tag, inline_record});
-      placements.push_back(*placement);
-      ++pos;
     }
     if (members.empty()) return failure(pos, unsupported_record_member);
     ++pos;
@@ -1001,11 +1033,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   u32 pos = 0;
 
   // Prototype bounds are analyzed before the signature is validated.
-  // Do not expose a function or record through repeated indirection
+  // Do not expose a function, record or enum through repeated indirection
   // (including an adjusted array parameter) to scalar expressions.
   const auto unsupported_leaf = [&](ast::QualType type) {
     while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
-    return ast::is_function(in, type) || types.is_class(type);
+    return ast::is_function(in, type) || types.is_class(type) || types.is_enum(type);
   };
   const auto named_record_kind = [&](ast::QualType type) -> std::optional<lex::Tk> {
     if (!types.is_class(type)) return std::nullopt;
@@ -1427,13 +1459,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
   while (kind(pos) != eof) {
     const u32 begin = pos;
-    const auto record_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;
-    if (const auto prior = conflicting_tag(record_keyword))
-      return failure(record_keyword + 1, conflicting_tag_kind, prior);
-    const auto key = kind(record_keyword);
+    const auto type_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;
+    if (const auto prior = conflicting_tag(type_keyword))
+      return failure(type_keyword + 1, conflicting_tag_kind, prior);
+    const auto key = kind(type_keyword);
     const bool record_keyed = key == kw_struct || key == kw_union;
-    const bool tagged = record_keyed && kind(record_keyword + 1) == identifier;
-    if (record_keyword == pos && tagged && kind(pos + 2) == semi) {
+    const bool tagged = record_keyed && kind(type_keyword + 1) == identifier;
+    if (type_keyword == pos && tagged && kind(pos + 2) == semi) {
       const auto& tag = bind_tag(pos + 1);
       if (tag.first == pos + 1)
         result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, tag.first, 0,
@@ -1441,9 +1473,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       pos += 3;
       continue;
     }
-    const bool tagless = record_keyword != pos && record_keyed && kind(record_keyword + 1) == l_brace;
-    if (tagless || (tagged && kind(record_keyword + 2) == l_brace)) {
-      if (const auto record = record_definition(pos, record_keyword, result.records, std::nullopt); !record)
+    const bool tagless = type_keyword != pos && record_keyed && kind(type_keyword + 1) == l_brace;
+    if (tagless || (tagged && kind(type_keyword + 2) == l_brace)) {
+      if (const auto record = record_definition(pos, type_keyword, result.records, std::nullopt); !record)
         return std::unexpected(record.error());
       continue;
     }
@@ -1481,10 +1513,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                               .sources = {}, .tag_token = tag_token});
       continue;
     }
-    if (kind(pos) == kw_enum && kind(pos + 1) == l_brace) {
-      if (!native_layout) return failure(pos, unsupported_enum_target);
-      const u32 enum_token = pos;
-      pos += 2;
+    if (key == kw_enum && kind(type_keyword + 1) == l_brace) {
+      const bool has_alias = type_keyword != pos;
+      const u32 enum_token = type_keyword;
+      if (!native_layout) return failure(enum_token, unsupported_enum_target);
+      pos = enum_token + 2;
       std::vector<PendingEnumerator> pending;
       const auto int_type = types.builtin(ast::Builtin::int_);
       const auto int_width = ast::width_of(target, ast::Builtin::int_);
@@ -1529,6 +1562,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) == r_brace) break;
       }
       ++pos;
+      std::optional<u32> alias_token;
+      if (has_alias) {
+        if (kind(pos) != identifier) return failure(pos, unsupported_enum_declarator);
+        alias_token = pos++;
+      }
       if (kind(pos) != semi) return failure(pos, unsupported_enum_declarator);
       ++pos;
 
@@ -1554,6 +1592,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             {member.name, member_entity, ast::int_value(in, target, compatible, member.value)});
         enumeration.sources.push_back({member.token, enumerator_names.at(member.name).value});
       }
+      // N3096 §§6.2.1/7, 6.7.2.3/9, 6.7.8/3. Only the completed
+      // declarator introduces a synonym for this fresh nominal type.
+      if (alias_token) {
+        const auto bound = declare_alias(*alias_token, enumeration.type, true);
+        if (!bound) return std::unexpected(bound.error());
+      }
+      enum_integers.emplace(entity, compatible);
       result.enums.push_back(std::move(enumeration));
       continue;
     }
@@ -1651,6 +1696,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // element qualifiers and bound. Further derivations are separate.
     const bool array_alias = ast::is_array(in, **type);
     const bool record_alias = types.is_class(**type);
+    const bool enum_alias = types.is_enum(**type);
+    if (enum_alias && !is_typedef) return failure(pos, unsupported_enum_declarator);
     const auto record_kind = named_record_kind(**type);
     // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
     // separately from the nominal result or pointee type.
@@ -1733,7 +1780,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             return failure(start, unsupported_typedef_declarator);
         }
         const bool pointer_alias = record_pointer(in, alias_type);
-        if ((record_alias || pointer_alias) && kind(pos) != identifier) return failure(pos, unsupported_typedef_declarator);
+        if ((record_alias || pointer_alias || enum_alias) && kind(pos) != identifier)
+          return failure(pos, unsupported_typedef_declarator);
         const auto site = file_name(alias_type, expected_typedef_name);
         if (!site) return std::unexpected(site.error());
         if (array_alias && alias_type != **type &&
@@ -1741,7 +1789,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(*site, unsupported_typedef_declarator);
         const u32 name_token = *site;
         ++pos;
-        if (pointer_alias && !declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
+        if ((pointer_alias || enum_alias) && !declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
         if (tag_specifier && kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
         if (kind(pos) == l_square) {
           // Naming a volatile integer array does not access an object.
@@ -2036,7 +2084,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_enumerator_value: return "invalid C integer constant expression in enumerator";
       case unsupported_enumerator_value: return "unsupported value or separator in a C anonymous enum";
       case enumerator_out_of_range: return "this C anonymous enum currently requires values representable by int";
-      case unsupported_enum_declarator: return "C anonymous enum declarations with a declarator are unsupported";
+      case unsupported_enum_declarator: return "C anonymous enum declarators currently require a single bare typedef name";
       case incompatible_union_definition: return "incompatible definition of C union tag";
       case incompatible_struct_definition: return "incompatible definition of C structure tag";
       case unsupported_record_use: return "unsupported use of a C record type";
