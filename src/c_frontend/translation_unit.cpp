@@ -943,8 +943,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // from the shared, qualified base. Derive its own pointer before
       // computing placement, including for a scalar following a pointer.
       const auto builtin = ast::builtin_of(in, member_type);
-      const bool ordinary_list = !is_union && !parent && builtin &&
-                                 (kind(type_site) != identifier || ast::is_integral(*builtin));
+      const bool scalar_base = builtin && (kind(type_site) != identifier || ast::is_integral(*builtin));
+      // N3096 §6.7.8/3. A pointer typedef supplies the same complete
+      // pointer type to every direct declarator, including its qualifiers.
+      const bool ordinary_list = !is_union && !parent && (scalar_base || ast::is_pointer(in, member_type));
       for (bool after_comma = false; ; after_comma = true) {
         auto field_type = member_type;
         const auto declarator = pos;

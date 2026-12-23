@@ -606,6 +606,7 @@ tests = [
   "opaque-alias/spaces.accept.c",
   "pointer-alias-fields/duplicate.reject.c",
   "pointer-alias-fields/spaces.accept.c",
+  "pointer-alias-lists/duplicate.reject.c",
   "enum-typedef-fields/duplicate-member.reject.c",
   "pointer-member-list/duplicate-after-comma.reject.c",
   "pointer-member-list/duplicate-after-earlier-member.reject.c",
@@ -2644,6 +2645,7 @@ title = "General"
 scope = "leaf"
 owner = 3421
 tests = [
+  "pointer-alias-lists/locked.reject.c",
   "alias-objects/element.reject.c",
   "alias-objects/qualified.reject.c",
   "array-address/write.reject.c",
@@ -3488,6 +3490,8 @@ tests = [
   "pointer-fields/self.accept.c",
   "enum-typedef-fields/signed-unsigned-fields.accept.c",
   "enum-typedef-fields/status.accept.c",
+  "pointer-alias-lists/install.run.c",
+  "pointer-alias-lists/objects.accept.c",
   "pointer-member-list/four-pointers.accept.c",
   "pointer-member-list/split.accept.c",
   "record-arrays/completed.accept.c",

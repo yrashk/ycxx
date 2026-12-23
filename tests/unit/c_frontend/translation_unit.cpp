@@ -9366,6 +9366,16 @@ void multiple_member_declarators() {
                        "Octet *limit; Octet *mark; };",
                        {"base", "cursor", "limit", "mark"}, {bytes, bytes, bytes, bytes}, {0, 8, 16, 24}, 32, 8),
             "four pointer declarators have independent names and slots");
+      // #4458. The star is part of the common type, not a per-field declarator.
+      const auto action = ast::pointer_to(in, ast::function_type(in, integer, std::array{integer},
+                                                                {.linkage = ast::LangLinkage::c}));
+      check(equivalent("typedef int *Pointer; struct R { Pointer first, second; };",
+                       "typedef int *Pointer; struct R { Pointer first; Pointer second; };",
+                       {"first", "second"}, {pointer, pointer}, {0, 8}, 16, 8) &&
+            equivalent("typedef int (*Action)(int); struct R { Action start, stop; };",
+                       "typedef int (*Action)(int); struct R { Action start; Action stop; };",
+                       {"start", "stop"}, {action, action}, {0, 8}, 16, 8),
+            "preformed object and function pointer typedefs apply to every declarator");
       const auto reject = [&](std::string_view text, std::string_view marker, bool duplicate = false) {
         const auto input = pp::preprocess(session, text, file);
         const auto result = analyze(input.region);
@@ -9386,8 +9396,8 @@ void multiple_member_declarators() {
       reject("struct R { int *slots[2], a; };", ",");
       reject("struct R { int a, **p; };", "**");
       reject("struct R { int a, (*p)[2]; };", "(");
-      reject("typedef int *Pointer; struct R { Pointer first, second; };", ",");
-      reject("typedef int (*Action)(int); struct R { Action start, stop; };", ",");
+      reject("typedef int *Pointer; struct R { Pointer first, *second; };", "*second");
+      reject("typedef int (*Action)(int); struct R { Action start, stop[2]; };", "[");
       reject("struct R { struct R *next, *prev; };", ",");
       reject("union R { int *p, *q; };", ",");
       reject("struct R { int a,b:2; };", ":");
