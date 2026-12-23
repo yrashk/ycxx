@@ -846,10 +846,11 @@ private:
         // paths. An ordinary enumerator denotes an int, not an object.
         if (calls_ && calls_->lookup_enumerator) {
           const auto value = (*calls_->lookup_enumerator)(name, pos_);
-          if (value != ast::ConstId::none) {
+          if (!value) return failure(value.error());
+          if (*value != ast::ConstId::none) {
             ++pos_;
             const auto type = ast::builtin(in_, ast::Builtin::int_);
-            return IntExpression{builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, value}, 1), type};
+            return IntExpression{builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, *value}, 1), type};
           }
         }
         // Only an unevaluated sizeof operand can use an object's type.

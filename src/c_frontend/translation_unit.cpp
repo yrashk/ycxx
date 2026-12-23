@@ -24,11 +24,6 @@ struct PendingEnumerator {
   ast::Bits128 value;
 };
 
-struct EnumeratorBinding {
-  ast::u32 token;
-  ast::ConstId value;
-};
-
 struct TypedefBinding {
   ast::QualType type;
   ast::Loc at;
@@ -409,26 +404,27 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto* object = find_object(name)) return ast::Loc{source_item, object->first_token};
     return std::nullopt;
   };
-  std::unordered_map<ast::NameId, EnumeratorBinding> enumerator_names;
+  std::unordered_map<ast::NameId, FileScopeEnumeratorSource> enumerator_names;
   const auto lookup_enumerator = [&](ast::NameId name) -> std::optional<ast::Loc> {
     const auto found = enumerator_names.find(name);
     if (found == enumerator_names.end()) return std::nullopt;
     return ast::Loc{source_item, found->second.token};
   };
-  const auto initializer_enumerator = [&](ast::NameId name, u32) {
-    const auto found = enumerator_names.find(name);
-    return found == enumerator_names.end() ? ast::ConstId::none : found->second.value;
-  };
-  const auto track_enumerator = [&](auto& references) {
-    return [&](ast::NameId name, u32 use) {
+  const auto enumerator_lookup = [&](std::vector<std::pair<u32, u32>>* references) {
+    return [&, references](ast::NameId name, u32 use) -> std::expected<ast::ConstId, IntExpressionProblem> {
       const auto found = enumerator_names.find(name);
       if (found == enumerator_names.end()) return ast::ConstId::none;
-      references.emplace_back(use, found->second.token);
+      // A fixed enumerator is never an int operand by construction.
+      // Its conversions require the nominal expression path (#3840).
+      if (types.is_enum(found->second.type))
+        return std::unexpected(IntExpressionProblem::unsupported_fixed_enumerator_use);
+      if (references) references->emplace_back(use, found->second.token);
       return found->second.value;
     };
   };
-  const auto assertion_enumerator = track_enumerator(result.assertion_enumerators);
-  const auto member_enumerator = track_enumerator(result.member_bound_enumerators);
+  const auto initializer_enumerator = enumerator_lookup(nullptr);
+  const auto assertion_enumerator = enumerator_lookup(&result.assertion_enumerators);
+  const auto member_enumerator = enumerator_lookup(&result.member_bound_enumerators);
   const auto prior_ordinary = [&](ast::NameId name) -> std::optional<ast::Loc> {
     if (const auto existing = lookup_enumerator(name)) return existing;
     if (const auto alias = typedefs.find(name); alias != typedefs.end()) return alias->second.at;
@@ -692,7 +688,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::EntityId entity;
     u32 first;
     lex::Tk key;
-    std::optional<ast::QualType> fixed_base{};  // Present only for a fixed enum.
+    std::optional<std::size_t> fixed_enum{};  // Index in result.enums, stable across insertions.
   };
   std::unordered_map<ast::NameId, FileTag> file_tags;
   // N3096 §§6.2.3/1, 6.7.2.3/1–6. One namespace for all tag kinds.
@@ -1493,6 +1489,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return std::unexpected(record.error());
       continue;
     }
+    FileScopeEnum* fixed = nullptr;
     if (kind(pos) == kw_enum && kind(pos + 1) == identifier && kind(pos + 2) == colon) {
       const auto tag_token = pos + 1;
       const auto tag = name_at(tag_token);
@@ -1506,44 +1503,60 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!*written) return failure(base, unsupported_fixed_enum_base);
       const auto builtin = ast::builtin_of(in, **written);
       if (!builtin || !ast::is_integral(*builtin)) return failure(base, invalid_fixed_enum_base);
-      if (kind(pos) != semi) return failure(pos, unsupported_fixed_enum_declarator);
-      ++pos;
+      if (kind(pos) != semi && kind(pos) != l_brace) return failure(pos, unsupported_fixed_enum_declarator);
 
-      // N3096 §§6.7.2.2/5–7,15, 6.7.2.3/6. The unqualified base
-      // completes the layout without supplying an enumerator list.
-      // Only the tag and TU identify the type across layout edits.
+      // N3096 §§6.7.2.2/5–7,15, 6.7.2.3/6. The first fixed declaration
+      // completes the layout. A later definition fills the same enum.
       const auto underlying = types.builtin(*builtin);
       if (const auto earlier = file_tags.find(tag); earlier != file_tags.end()) {
-        if (earlier->second.fixed_base != underlying)
+        fixed = &result.enums[*earlier->second.fixed_enum];
+        if (fixed->record.underlying != underlying)
           return failure(tag_token, incompatible_fixed_enum_base, ast::Loc{source_item, earlier->second.first});
+      } else {
+        const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.enum_tag"), owner), in.names.fp(tag));
+        const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = tag,
+            .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
+        file_tags.emplace(tag, FileTag{entity, tag_token, kw_enum, result.enums.size()});
+        result.enums.push_back({.type = types.enum_type(entity), .enum_token = begin,
+                                .record = {.fixed = true, .underlying = underlying, .promotion = {}, .enumerators = {}},
+                                .sources = {}, .tag_token = tag_token});
+        fixed = &result.enums.back();
+      }
+      if (kind(pos) == semi) {
+        ++pos;
         continue;
       }
-      const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.enum_tag"), owner), in.names.fp(tag));
-      const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = tag,
-          .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
-      file_tags.emplace(tag, FileTag{entity, tag_token, kw_enum, underlying});
-      result.enums.push_back({.type = types.enum_type(entity), .enum_token = begin,
-                              .record = {.fixed = true, .underlying = underlying, .promotion = {}, .enumerators = {}},
-                              .sources = {}, .tag_token = tag_token});
-      continue;
+      if (fixed->definition_token)
+        return failure(tag_token, duplicate_fixed_enum_definition, ast::Loc{source_item, *fixed->definition_token});
+      fixed->definition_token = tag_token;
+      ++pos;
     }
-    if (key == kw_enum && kind(type_keyword + 1) == l_brace) {
-      const bool has_alias = type_keyword != pos;
+    if (fixed || (key == kw_enum && kind(type_keyword + 1) == l_brace)) {
+      const bool has_alias = !fixed && type_keyword != pos;
       const u32 enum_token = type_keyword;
       if (!native_layout) return failure(enum_token, unsupported_enum_target);
-      pos = enum_token + 2;
+      if (!fixed) pos = enum_token + 2;
       std::vector<PendingEnumerator> pending;
       const auto int_type = types.builtin(ast::Builtin::int_);
-      const auto int_width = ast::width_of(target, ast::Builtin::int_);
+      const auto constant_type = fixed ? fixed->type : int_type;
+      const auto representation = fixed ? *fixed->record.underlying : int_type;
+      const auto base = *ast::builtin_of(in, representation);
+      const auto width = ast::width_of(target, base);
+      const auto signed_base = ast::is_signed(target, base);
+      // width_of counts one value bit for bool. Form the maximum in
+      // the shared wide representation without shifting by a host width.
+      const auto maximum = ast::wrap(ast::wide::bit_not({}), width - (signed_base ? 1u : 0u), false);
       for (;;) {
         if (kind(pos) != identifier) return failure(pos, expected_enumerator);
         const u32 token = pos++;
         const auto name = name_at(token);
         if (const auto prior = prior_ordinary(name)) return failure(token, enumerator_name_conflict, prior);
 
-        // N3096 §§6.3.1.3, 6.6, 6.7.2.2/9–14. Evaluate at the expression's
-        // own width and signedness before testing representability in int.
+        // N3096 §§6.3.1.3, 6.6, 6.7.2.2/3,9–15. Evaluate at the expression's
+        // own width and signedness before testing representability in
+        // the fixed base or, for ordinary enums in this subset, int.
         ast::Bits128 value{};
+        auto initializer = ast::ConstId::none;
         u32 value_token = token;
         if (kind(pos) == equal) {
           value_token = ++pos;
@@ -1555,6 +1568,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             if (!error.detail.empty())
               return failure(error.token, EnumeratorEvaluationError{std::move(error.detail)});
             const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
+            if (problem && *problem == IntExpressionProblem::unsupported_fixed_enumerator_use)
+              return failure(error.token, unsupported_fixed_enumerator_use);
             const bool missing = kind(error.token) == comma || kind(error.token) == r_brace;
             if (problem && (invalid_constant_operand(*problem) ||
                             *problem == IntExpressionProblem::unsupported_nested_call ||
@@ -1562,14 +1577,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
               return failure(error.token, invalid_enumerator_value);
             return failure(error.token, unsupported_enumerator_value);
           }
-          value = ast::int_bits(in, *constant);
+          initializer = *constant;
+          value = ast::int_bits(in, initializer);
         } else if (!pending.empty()) {
+          if (fixed && pending.back().value == maximum)
+            return failure(token, fixed_enumerator_successor_overflow, ast::Loc{source_item, pending.back().token});
           value = ast::wide::add(pending.back().value, ast::Bits128{1, 0});
         }
-        if (ast::wrap(value, int_width, true) != value) return failure(value_token, enumerator_out_of_range);
+        if (ast::wrap(value, width, signed_base) != value)
+          return failure(value_token, fixed ? fixed_enumerator_out_of_range : enumerator_out_of_range);
         if (kind(pos) != comma && kind(pos) != r_brace) return failure(pos, unsupported_enumerator_value);
         // Its ordinary scope begins after this defining enumerator (both drafts §6.2.1/7).
-        enumerator_names.emplace(name, EnumeratorBinding{token, ast::int_value(in, target, int_type, value)});
+        enumerator_names.emplace(name, FileScopeEnumeratorSource{
+            token, ast::int_value(in, target, representation, value), constant_type, initializer});
         pending.push_back({name, token, value});
         if (kind(pos) == r_brace) break;
         ++pos;
@@ -1581,30 +1601,37 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) != identifier) return failure(pos, unsupported_enum_declarator);
         alias_token = pos++;
       }
-      if (kind(pos) != semi) return failure(pos, unsupported_enum_declarator);
+      if (kind(pos) != semi)
+        return failure(pos, fixed ? unsupported_fixed_enum_declarator : unsupported_enum_declarator);
       ++pos;
 
-      // An unnamed enumeration has its own type. The first enumerator identifies
-      // this occurrence within the TU without incorporating its value or type.
-      const auto scope = ast::mix(ast::seed("ycxx.c23.anonymous_enum"), owner);
-      const auto identity = ast::mix(scope, in.names.fp(pending.front().name));
-      const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = in.names.intern(""),
-          .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
-      const auto compatible = std::ranges::any_of(pending, [](const PendingEnumerator& member) {
-        return ast::is_negative(member.value);
-      }) ? int_type : ast::builtin(in, ast::Builtin::unsigned_int);
-      FileScopeEnum enumeration{
-          .type = types.enum_type(entity), .enum_token = enum_token,
-          .record = {.defined = true, .underlying = compatible, .promotion = compatible, .enumerators = {}},
-          .sources = {}};
+      if (!fixed) {
+        // An unnamed enumeration has its own type. The first enumerator
+        // identifies this occurrence without incorporating its value.
+        const auto scope = ast::mix(ast::seed("ycxx.c23.anonymous_enum"), owner);
+        const auto identity = ast::mix(scope, in.names.fp(pending.front().name));
+        const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = in.names.intern(""),
+            .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
+        const auto compatible = std::ranges::any_of(pending, [](const PendingEnumerator& member) {
+          return ast::is_negative(member.value);
+        }) ? int_type : ast::builtin(in, ast::Builtin::unsigned_int);
+        result.enums.push_back({.type = types.enum_type(entity), .enum_token = enum_token,
+                                .record = {.underlying = compatible, .promotion = compatible, .enumerators = {}},
+                                .sources = {}});
+        enum_integers.emplace(entity, compatible);
+      }
+      auto& enumeration = fixed ? *fixed : result.enums.back();
+      const auto entity = types.enum_of(enumeration.type);
+      const auto compatible = *enumeration.record.underlying;
+      enumeration.record.defined = true;
       enumeration.record.enumerators.reserve(pending.size());
       enumeration.sources.reserve(pending.size());
       for (const auto& member : pending) {
         const auto member_entity = register_entity({.kind = sema::EntityKind::enumerator, .name = member.name,
-            .type = int_type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
+            .type = constant_type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
         enumeration.record.enumerators.push_back(
             {member.name, member_entity, ast::int_value(in, target, compatible, member.value)});
-        enumeration.sources.push_back({member.token, enumerator_names.at(member.name).value});
+        enumeration.sources.push_back(enumerator_names.at(member.name));
       }
       // N3096 §§6.2.1/7, 6.7.2.3/9, 6.7.8/3. Only the completed
       // declarator introduces a synonym for this fresh nominal type.
@@ -1612,8 +1639,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto bound = declare_alias(*alias_token, enumeration.type, true);
         if (!bound) return std::unexpected(bound.error());
       }
-      enum_integers.emplace(entity, compatible);
-      result.enums.push_back(std::move(enumeration));
       continue;
     }
     if (kind(pos) == kw_static_assert) {
@@ -2096,12 +2121,16 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_fixed_enum_base: return "unsupported C fixed enum underlying type specifier";
       case invalid_fixed_enum_base: return "C fixed enum underlying type must be an integer type other than an enum or _BitInt";
       case incompatible_fixed_enum_base: return "incompatible underlying type in a C fixed enum redeclaration";
+      case duplicate_fixed_enum_definition: return "redefinition of C fixed enum tag";
+      case fixed_enumerator_out_of_range: return "C enumerator value is not representable in the fixed underlying type";
+      case fixed_enumerator_successor_overflow: return "implicit C enumerator exceeds the fixed underlying type";
+      case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
       case unsupported_fixed_enum_declarator: return "only standalone C fixed enum declarations are supported";
-      case unsupported_enum_target: return "the C anonymous enum layout is unsupported for this target";
+      case unsupported_enum_target: return "the C enum definition is unsupported for this target";
       case expected_enumerator: return "expected a C enumerator name";
       case enumerator_name_conflict: return "a C enumerator and another ordinary declaration use the same name";
       case invalid_enumerator_value: return "invalid C integer constant expression in enumerator";
-      case unsupported_enumerator_value: return "unsupported value or separator in a C anonymous enum";
+      case unsupported_enumerator_value: return "unsupported value or separator in a C enum";
       case enumerator_out_of_range: return "this C anonymous enum currently requires values representable by int";
       case unsupported_enum_declarator: return "C anonymous enum declarators currently require a single bare typedef name";
       case incompatible_union_definition: return "incompatible definition of C union tag";

@@ -662,20 +662,43 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   // Fields and layout belong to this revision, not the nominal entity.
   auto alias = analyzed->standalone_aliases.begin();
   auto record = analyzed->records.begin();
+  // The first declaration owns the shape, even if a fixed enum body
+  // follows intervening declarations. Merge those bodies in token order
+  // so a later definition cannot move enumerators ahead of other items.
+  std::vector<std::pair<std::uint32_t, const c23::FileScopeEnum*>> definitions;
+  for (const auto& entry : analyzed->enums)
+    if (entry.definition_token) definitions.emplace_back(*entry.definition_token, &entry);
+  std::ranges::sort(definitions, {}, [](const auto& body) { return body.first; });
+  auto next_body = definitions.begin();
+  const auto publish_members = [&](const c23::FileScopeEnum& entry) {
+    for (std::size_t index = 0; index < entry.sources.size(); ++index) {
+      const auto& site = entry.sources[index];
+      if (!declare_at(entry.record.enumerators[index].entity, site.token)) return false;
+      if (entry.definition_token)
+        out.fixed_enumerators.push_back({*entry.tag_token, *entry.definition_token, site.token, site.type,
+                                         site.value, site.initializer});
+    }
+    return true;
+  };
+  const auto publish_bodies_before = [&](std::uint32_t end) {
+    while (next_body != definitions.end() && next_body->first < end) {
+      if (!publish_members(*next_body->second)) return false;
+      ++next_body;
+    }
+    return true;
+  };
   auto enumeration = analyzed->enums.begin();
   const auto publish_enums_before = [&](std::uint32_t end) {
     while (enumeration != analyzed->enums.end() && enumeration->enum_token < end) {
+      if (!publish_bodies_before(enumeration->enum_token)) return false;
       const auto entity = in.types.get<ast::TEnum>(enumeration->type).entity;
       if (!declare_at(entity, enumeration->tag_token.value_or(enumeration->enum_token))) return false;
-      for (std::size_t index = 0; index < enumeration->sources.size(); ++index) {
-        const auto& member = enumeration->record.enumerators[index];
-        if (!declare_at(member.entity, enumeration->sources[index].token)) return false;
-      }
+      if (!enumeration->definition_token && !publish_members(*enumeration)) return false;
       out.shapes.enums.push_back({entity, *enumeration->record.underlying});
       out.enum_definition_tokens.push_back(enumeration->enum_token);
       ++enumeration;
     }
-    return true;
+    return publish_bodies_before(end);
   };
   const auto publish_aliases_before = [&](std::uint32_t end) {
     while (alias != analyzed->standalone_aliases.end() && alias->first_token < end) {
