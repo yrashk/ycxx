@@ -9355,7 +9355,24 @@ void record_definitions() {
   reject("struct R { void *x[n]; };", "n]", unsupported_member_array_bound);
   reject("struct R { void *x[1152921504606846976ULL]; };", "1152", object_array_bound_too_large);
   reject("struct R { int (*x)[2]; };", "(*", unsupported_member_declarator);
-  reject("struct R { int (*x)(void); };", "(*", unsupported_member_declarator);
+  // #4476. The grouped star declares a pointer, not a function member.
+  {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, "struct R { int (*x)(void); };", file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 1 && unit->records[0].members.size() == 1,
+          "accept a grouped function pointer as the only field");
+    if (unit && !unit->records.empty() && !unit->records[0].members.empty()) {
+      const auto field = unit->records[0].members[0].type;
+      check(ast::is_pointer(in, field) && ast::is_function(in, ast::pointee_of(in, field)),
+            "preserve the prototype as the referent of the member pointer");
+    }
+  }
+  reject("struct R { int (*x[2])(void); };", "(*", unsupported_member_declarator);
+  reject("struct R { int (*)(void); };", "(*", unsupported_member_declarator);
   reject("struct Key { const int *x; }; struct Key { int *x; };", "Key", incompatible_struct_definition, true);
   reject("struct Key { int *const x; }; struct Key { int *x; };", "Key", incompatible_struct_definition, true);
   reject("typedef struct { int x[0]; } Pair;", "0", invalid_object_array_bound);
