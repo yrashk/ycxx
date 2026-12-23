@@ -2664,7 +2664,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
       case unsupported_comparison_member_base: return "C member comparison requires a visible complete struct";
       case unsupported_comparison_member_type:
-        return "unsupported C member comparison (expected a nonvolatile record link or arrow-selected callback)";
+        return "unsupported C member comparison (expected a nonvolatile integer, record link or arrow-selected callback)";
       case unsupported_callback_member_base:
         return "C callback access requires a named parameter pointing to a visible complete struct";
       case unknown_callback_member: return "no such C struct member";
@@ -2674,6 +2674,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonzero_callback_null_cast: return "C callback null cast currently requires a zero integer literal";
       case incompatible_record_pointer_types: return "C equality compares pointers to incompatible record types";
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
+      case unsupported_scalar_member_base: return "C scalar member read requires a visible complete struct";
+      case unsupported_scalar_member_type:
+        return "C scalar member read requires a nonvolatile int, unsigned int or unsigned long field without a bit width";
       case unsupported_link_initializer_base: return "C link initializer requires a visible complete struct";
       case unsupported_link_initializer_type: return "C link initializer requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
