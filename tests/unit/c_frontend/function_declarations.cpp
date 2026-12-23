@@ -70,6 +70,45 @@ void return_qualifiers(ast::Interners& in, ast::Fp128 owner, ast::QualType int_t
   }
 }
 
+void callback_results(ast::Interners& in, ast::Fp128 owner) {
+  const ast::FunctionSpec c_linkage{.linkage = ast::LangLinkage::c};
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto long_type = ast::builtin(in, ast::Builtin::long_);
+  const auto callback = ast::pointer_to(in, ast::function_type(in, int_type, {}, c_linkage));
+  const auto different = ast::pointer_to(in, ast::function_type(in, long_type, {}, c_linkage));
+  const auto alias = in.intern_type(ast::STypedef{callback, in.entities.add<ast::EntityId>(ast::seed("Handler"))});
+  const auto named_result = ast::function_type(in, alias, std::array{callback}, c_linkage);
+  const auto canonical_result = ast::function_type(in, callback, std::array{callback}, c_linkage);
+
+  FileScopeFunctions functions(in, owner);
+  const auto select = in.names.intern("select_handler");
+  const PrototypeSite first_site{named_result, at(31, 6)};
+  const auto first = functions.declare({select, first_site});
+  const auto second = functions.declare({select, {canonical_result, at(32, 5)}, ast::Storage::extern_});
+  check(first && second && advances_prototype(*first, *second, at(32, 5)) && first->first == first_site &&
+        first->linkage == ast::Linkage::external && !first->definition,
+        "a callback typedef result and the equivalent canonical type share one declaration group");
+  const auto incompatible = ast::function_type(in, different, std::array{callback}, c_linkage);
+  expect_problem(functions, {select, {incompatible, at(33, 5)}},
+                 FunctionDeclarationProblem::incompatible_type, first_site);
+  check(second && functions.lookup(select) == *second, "a different callback result leaves the first declaration intact");
+
+  const auto within_result = ast::pointer_to(in, ast::function_type(in, callback, {}, c_linkage));
+  const auto within_formal = ast::pointer_to(in, ast::function_type(in, int_type, std::array{callback}, c_linkage));
+  const auto cxx_callback = ast::pointer_to(in, ast::function_type(in, int_type, {}));
+  const auto extra_pointer = ast::pointer_to(in, callback);
+  const auto outside = in.names.intern("unsupported_callback_result");
+  for (const auto result : {within_result, within_formal, cxx_callback, extra_pointer}) {
+    const auto type = ast::function_type(in, result, {}, c_linkage);
+    expect_problem(functions, {outside, {type, at(34, 5)}}, FunctionDeclarationProblem::unsupported_type, std::nullopt);
+  }
+  const auto definition = ast::function_type(in, callback, {}, c_linkage);
+  expect_problem(functions, {outside, {definition, at(35, 5)}, ast::Storage::none, true},
+                 FunctionDeclarationProblem::unsupported_type, std::nullopt);
+  check(!functions.lookup(outside) && !c23::supported_scalar_prototype(in, definition),
+        "callback results are confined to the outer declaration-only check");
+}
+
 }  // namespace
 
 int main() {
@@ -82,6 +121,7 @@ int main() {
   const auto different = ast::function_type(in, int_type, std::array{int_type}, {.linkage = ast::LangLinkage::c});
   FileScopeFunctions functions(in, owner);
   return_qualifiers(in, owner, int_type);
+  callback_results(in, owner);
 
   // The direct parser maps both `(void)` and `()` to an empty parameter list (N3096 §6.7.6.3/9,13).
   const auto name = in.names.intern("answer");

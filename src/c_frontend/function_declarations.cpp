@@ -40,10 +40,22 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     return direct_declaration && in.types.is<ast::TEnum>(component) && lookup_enum_integer &&
            (*lookup_enum_integer)(component).has_value();
   };
+  // N3096 §§6.7.6.1, 6.7.6.3. A direct declaration may accept or
+  // return a pointer to a first-order C prototype. Check its canonical
+  // signature once per TU, independently of enum representation.
+  const auto direct_callback = [&](ast::QualType component) {
+    if (!direct_declaration || !ast::is_pointer(in, component)) return false;
+    const auto pointee = in.canonical(ast::pointee_of(in, component));
+    if (checked_callbacks && checked_callbacks->contains(pointee)) return true;
+    if (!supported_prototype(in, pointee, PrototypeUse::callback)) return false;
+    if (checked_callbacks) checked_callbacks->insert(pointee);
+    return true;
+  };
   const bool record_result = direct_declaration && in.types.is<ast::TClass>(in.canonical(fn.ret));
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
       fn.noexcept_ != ast::bool_value(in, false) ||
-      (!record_result && !direct_enum(fn.ret) && !supported_type(in, fn.ret, true, direct_declaration)))
+      (!record_result && !direct_enum(fn.ret) && !supported_type(in, fn.ret, true, direct_declaration) &&
+       !direct_callback(fn.ret)))
     return false;
   // A callback typedef can also take an opaque record pointer. It
   // cannot itself accept another callback or return a record pointer.
@@ -55,19 +67,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     if (parameter == va_list_parameter) return direct_declaration && !fn.variadic;
     if (supported_type(in, parameter, false, record_parameters)) return true;
     if (direct_enum(parameter)) return true;
-    // A declaration may take a direct pointer to an otherwise supported C
-    // prototype (N3096 §§6.7.6.1, 6.7.6.3). Body parameters and signatures
-    // nested more deeply remain outside this slice.
-    const auto canonical_parameter = in.canonical(parameter);
-    if (!direct_declaration || !in.types.is<ast::TPointer>(canonical_parameter)) return false;
-    // A callback typedef can recur in many parameters and prototypes.
-    // Its canonical signature needs this structural check once per TU.
-    // Callback checks never depend on the current enum representation.
-    const auto pointee = in.canonical(in.types.get<ast::TPointer>(canonical_parameter).pointee);
-    if (checked_callbacks && checked_callbacks->contains(pointee)) return true;
-    if (!supported_prototype(in, pointee, PrototypeUse::callback)) return false;
-    if (checked_callbacks) checked_callbacks->insert(pointee);
-    return true;
+    return direct_callback(parameter);
   });
 }
 
