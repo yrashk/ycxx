@@ -727,6 +727,218 @@ void integer_member_store_sequences() {
   }
 }
 
+// #4025. N3096 §§6.8.2–4. Adapt 7d343a33b to the shared statement and
+// scalar assignment representation. Both paths continue after the guarded store.
+void guarded_member_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-guarded-store/store.c";
+  constexpr auto header = "/c23-guarded-store/layout.h";
+  const std::string layout =
+      "typedef struct Journal {\n"
+      "  int rank;\n"
+      "  unsigned long serial;\n"
+      "  const char *memo;\n"
+      "  unsigned int flags;\n"
+      "} Journal;\n"
+      "typedef Journal *JournalRef;\n";
+  auto moved = layout;
+  constexpr std::string_view fields = "  unsigned long serial;\n  const char *memo;\n";
+  moved.replace(moved.find(fields), fields.size(), "  const char *memo;\n  unsigned long serial;\n");
+  auto locked = moved;
+  locked.insert(locked.find("unsigned long serial"), "const ");
+  constexpr auto include = "#include \"layout.h\"\n";
+  const std::string program = std::string(include) +
+      "int revise(JournalRef const box, int mode, int stop) {\n"
+      "  if (box == 0) return 11;\n"
+      "  if (mode & 1) box->serial = (0x100000003UL);\n"
+      "  if (mode >= 2) { box->memo = nullptr; }\n"
+      "  if (stop != 0) return 29;\n"
+      "  box->rank = -7;\n"
+      "  if (mode != 0) box->flags = 0x80000005U;\n"
+      "  return 47;\n}\n";
+
+  const auto inspect = [&](pl::Session& session, std::string_view records, std::uint32_t serial, std::uint32_t memo) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto statements = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (statements.size() != 7 || !tree.is<ast::Return>(statements.back().id)) return false;
+    const auto at = [&](ast::u32 offset) { return session.byte_offset(tu, {fn.item, fn.body_offset + offset}); };
+    const auto branch = [&](ast::Child statement, std::string_view condition) -> ast::Child {
+      if (!tree.is<ast::If>(statement.id)) return {ast::NodeId::none, 0};
+      const auto node = tree.get<ast::If>(statement.id);
+      const auto written = program.find(condition);
+      if (node.init.id != ast::NodeId::none || node.else_.id != ast::NodeId::none ||
+          at(statement.at) != written - 4 || at(statement.at + node.condition.at) != written)
+        return {ast::NodeId::none, 0};
+      return {node.then_.id, statement.at + node.then_.at};
+    };
+    const auto returns = [&](ast::Child child) {
+      return child.id != ast::NodeId::none && tree.is<ast::Return>(child.id);
+    };
+    if (!returns(branch(statements[0], "box == 0")) || !returns(branch(statements[3], "stop != 0"))) return false;
+    const auto braced = branch(statements[2], "mode >= 2");
+    if (braced.id == ast::NodeId::none || !tree.is<ast::Compound>(braced.id)) return false;
+    const auto open = program.find('{', program.find("mode >= 2"));
+    const auto children = tree.children(tree.get<ast::Compound>(braced.id).stmts);
+    if (children.size() != 1 || at(braced.at) != open ||
+        at(braced.at + tree.width(braced.id) - 1) != program.find('}', open)) return false;
+    const auto memo_type = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_, ast::Cv::const_));
+    const auto serial_type = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto rank_type = ast::builtin(in, ast::Builtin::int_);
+    const auto flags_type = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto assignment = [&](ast::Child statement, std::string_view field, std::string_view operand,
+                                std::uint32_t ordinal, ast::QualType type) {
+      if (statement.id == ast::NodeId::none || !tree.is<ast::ExprStmt>(statement.id)) return false;
+      const auto expression = tree.get<ast::ExprStmt>(statement.id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expression.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expression.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id)) return false;
+      const auto assign = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (assign.op != ast::AssignOp::assign || !tree.is<ast::Member>(assign.lhs.id)) return false;
+      const auto member = tree.get<ast::Member>(assign.lhs.id);
+      const auto start = program.find(std::format("box->{}", field));
+      const auto written_rhs = program.find(operand, start);
+      const auto field_use = static_cast<ast::u32>(start + std::string_view("box->").size());
+      const auto offset = statement.at + expression.at + discard.operand.at;
+      if (assign.info.category != ast::ValueCategory::prvalue || in.canonical(assign.info.type) != type ||
+          in.canonical(assign.computation) != type || !member.arrow || member.field != ordinal ||
+          member.info.category != ast::ValueCategory::lvalue || in.canonical(member.info.type) != type ||
+          at(statement.at) != start || at(offset + assign.lhs.at + 3) != program.find('=', start) ||
+          at(offset + assign.lhs.at + 2) != field_use || at(offset + assign.rhs.at) != written_rhs ||
+          at(statement.at + tree.width(statement.id) - 1) != program.find(';', written_rhs)) return false;
+      const auto definition = session.get<pl::DefinitionAt>({tu, pp::path_id(file), field_use});
+      return definition && definition->path == header && definition->offset == records.find(std::format("{};", field));
+    };
+    if (!assignment(branch(statements[1], "mode & 1"), "serial", "(0x100000003UL)", serial, serial_type) ||
+        !assignment({children[0].id, braced.at + children[0].at}, "memo", "nullptr", memo, memo_type) ||
+        !assignment(statements[4], "rank", "-7", 0, rank_type) ||
+        !assignment(branch(statements[5], "mode != 0"), "flags", "0x80000005U", 3, flags_type)) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    struct Store { std::uint32_t ordinal; ast::QualType type; };
+    const auto writes = [&](ir::BlockId block, std::optional<Store> expected) {
+      unsigned count = 0;
+      for (const auto node : body.nodes_of(block)) {
+        if (body.node(node).op != ir::Op::ptr_member) continue;
+        const auto steps = body.imms_of(node);
+        if (!expected || steps.size() != 3 || steps[1] != 1 || steps[2] != ir::encode({ir::Step::field, expected->ordinal}))
+          return false;
+        const auto address = body.results_of(node).front();
+        for (const auto user : body.nodes_of(block)) {
+          const auto operands = body.operands_of(user);
+          if (operands.size() < 2 || operands[1] != address) continue;
+          if (body.node(user).op != ir::Op::store || operands.size() != 3 ||
+              body.value(operands[2]).type != ir::Ty::of(expected->type)) return false;
+          ++count;
+        }
+      }
+      return count == (expected ? 1u : 0u);
+    };
+    ir::BlockId active{0};
+    const auto advance = [&](std::optional<Store> selected_store, std::optional<Store> prior = std::nullopt) {
+      if (!writes(active, prior)) return false;
+      const auto head = body.terminator(active);
+      const auto edges = body.succs_of(head);
+      if (body.node(head).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target) return false;
+      const auto selected = edges[0].target;
+      active = edges[1].target;
+      if (!writes(selected, selected_store)) return false;
+      const auto tail = body.terminator(selected);
+      if (!selected_store) return body.node(tail).op == ir::Op::ret;
+      const auto continuation = body.succs_of(tail);
+      return body.node(tail).op == ir::Op::br && continuation.size() == 1 && continuation[0].target == active;
+    };
+    return advance(std::nullopt) && advance(Store{serial, serial_type}) && advance(Store{memo, memo_type}) &&
+        advance(std::nullopt) && advance(Store{3, flags_type}, Store{0, rank_type}) && writes(active, std::nullopt) &&
+        body.node(body.terminator(active)).op == ir::Op::ret;
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "guarded.o", {}, config);
+      };
+      const auto definitions = [&](pl::Session& session, const std::string& records) {
+        session.db().set<pp::FileContent>(pp::path_id(header), records);
+      };
+      const auto object = [&](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+      pl::Session warm;
+      definitions(warm, layout);
+      install(warm, program);
+      const auto first = object(warm);
+      check(first && inspect(warm, layout, 1, 2),
+            "guarded member statements preserve written if/compound sites, typed stores and the false-edge continuation");
+      definitions(warm, moved);
+      pl::Session cold;
+      definitions(cold, moved);
+      install(cold, program);
+      const auto changed = object(warm);
+      check(first && changed && changed != first && changed == object(cold) &&
+            inspect(warm, moved, 2, 1) && inspect(cold, moved, 2, 1),
+            "moving guarded fields changes the target object, field ordinals and definition sites identically cold and resident");
+
+      definitions(warm, locked);
+      const auto& front = warm.get<pl::TuFront>(tu);
+      const bool immutable = front.has_errors() && front.messages.size() == 1 && !object(warm) &&
+          front.messages.front().text == "C assignment requires a modifiable struct member" &&
+          front.messages.front().offset == program.find("serial =");
+      check(immutable, "qualifying a guarded field diagnoses that assignment and prevents object emission");
+      if (immutable) {
+        const auto& notes = front.messages.front().notes;
+        const auto declared = locked.find("serial;");
+        const auto line = std::ranges::count(std::string_view(locked).substr(0, declared), '\n') + 1;
+        check(notes.size() == 1 && notes.front().source && notes.front().source->file == header &&
+              notes.front().source->first.line == line && notes.front().source->first.column == declared - locked.rfind('\n', declared),
+              "the guarded assignment retains the earlier declaration note after a header edit");
+      }
+
+      definitions(warm, layout);
+      const auto reject = [&](std::string_view statements, std::string_view marker, std::string_view message) {
+        const auto text = std::string(include) + std::format("int revise(JournalRef box, int mode) {{ {} return 0; }}\n", statements);
+        install(warm, text);
+        const auto& rejected = warm.get<pl::TuFront>(tu);
+        check(rejected.has_errors() && rejected.messages.size() == 1 && !object(warm) &&
+              rejected.messages.front().offset == text.find(marker) && rejected.messages.front().text == message, statements);
+      };
+      // These forms use existing statement composition. No special grammar for a guarded store.
+      for (const auto statements : {"if (box != nullptr) box->memo = ((void *)0);",
+                                    "if (mode) { box->serial = 7UL; box->rank = 3; }",
+                                    "if (mode) box->serial = 7UL; else box->rank = 3;",
+                                    "if (mode) box->serial = 7UL; while (mode) mode = 0;"}) {
+        const auto text = std::string(include) + std::format(
+            "int revise(JournalRef box, int mode) {{ {} return 0; }}\n", statements);
+        install(warm, text);
+        check(object(warm).has_value(), statements);
+      }
+      reject("if (mode) { box->rank = 1; box->memo = 2; }", "2;",
+             "C pointer member assignment currently requires a null pointer constant");
+      reject("if (mode) box->serial = 7UL; else box->rank = mode;", "mode;",
+             "C integer member assignment currently requires an integer literal");
+      reject("if (missing) box->serial = 7UL;", "missing", "invalid or unsupported C expression");
+      reject("if (mode) box->missing = 7UL;", "missing", "no such C struct member in assignment");
+      reject("if (mode) box->serial += 7UL;", "+=", "C member assignment currently requires '='");
+      install(warm, program);
+      pl::Session repaired;
+      definitions(repaired, layout);
+      install(repaired, program);
+      check(first && object(warm) == first && object(repaired) == first &&
+            inspect(warm, layout, 1, 2) && inspect(repaired, layout, 1, 2),
+            "repair restores the guarded statements and exact original target object");
+    }
+  }
+}
+
 // #3886 and #4023. Adapt 32b15dcdb with const-aware inspection from 48c242bb8.
 void callback_member_null_comparisons() {
   namespace ast = ycxx::ast;
@@ -2141,6 +2353,7 @@ int main(int argc, char** argv) {
     callback_member_null_comparisons();
     null_pointer_member_stores();
     integer_member_store_sequences();
+    guarded_member_stores();
     resident_null();
     resident_null_header();
     address_cancellation();
