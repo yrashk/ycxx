@@ -429,6 +429,20 @@ limits = "Nondefining direct C prototypes with completed file-scope nonfixed tag
 evidence = ["tests/own/c23/enum-prototype-formals/integer-bridge.reject.c", "tests/own/c23/enum-prototype-formals/multi-slot-merge.accept.c", "tests/own/c23/enum-prototype-formals/signed-reverse.accept.c", "tests/own/c23/enum-prototype-formals/unsigned-forward.accept.c", "https://github.com/yrashk/ycxx/issues/3852"]
 
 [[divergence]]
+id = "c23-direct-enum-result-composite"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "pending" }
+reference = "Both drafts §6.2.5/25. N3096 §§6.2.7/1–4, 6.7/4, 6.7.2.2/12, 6.7.6.3/4,14. N3220 §§6.2.7/1–5, 6.7.1/5, 6.7.3.3/13, 6.7.7.4/4,14. #3870"
+probe = "Redeclare a direct C prototype returning a tagless enum or its compatible integer in either order. Use an unevaluated generic selection on the result to distinguish composite types. Test all six permutations of two distinct enum results and their common signed integer."
+spec = "Compare all prior adjusted signatures and keep the enum at each compatible mixed component, including the result. This is the bounded YCXX choice pending reconciliation with the published text."
+gcc = "Keep the enum result in both orders and reject every compatibility bridge between distinct enum results."
+clang = "YCXX uses the same rule as specification mode. Matching the measured peer category and acceptance remains pending."
+gcc_observed = "Pinned GCC 16.2.0 on x86-64 Linux accepts the signed and unsigned compatible result pairs in both orders, retains the enum category and diagnoses all six signed bridges."
+clang_observed = "Pinned Clang 23.1.6 accepts those compatible pairs, selects the integer category, and accepts four signed bridges. It rejects the two permutations starting with the distinct enums. The measured behavior agrees on x86-64 Linux, AArch64 Linux and arm64 Darwin."
+limits = "Previously completed nonfixed tagless enum typedefs or synonyms as unqualified results of unused direct C prototypes. Calls, definitions, qualified result types, nested prototypes and cross-TU reconciliation are separate."
+evidence = ["tests/own/c23/enum-prototype-results/integer-bridge.reject.c", "tests/own/c23/enum-prototype-results/signed-integer-first.accept.c", "https://github.com/yrashk/ycxx/issues/3870"]
+
+[[divergence]]
 id = "c23-repeated-struct-enum-member-type"
 status = "partial"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }

@@ -807,6 +807,9 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       std::ranges::sort(std::span(sites).subspan(first), {}, &PrototypeAttributeSite::token);
     }
     // Multiple declarators can share one result specifier.
+    if (const auto& alias = function.return_enum_typedef;
+        alias && (out.enum_result_typedefs.empty() || out.enum_result_typedefs.back().use != alias->use_token))
+      out.enum_result_typedefs.push_back({alias->use_token, alias->declaration_token});
     if (const auto& alias = function.return_record_typedef;
         alias && in.types.is<ast::TClass>(in.canonical(function.written_return_type)) &&
         (out.record_result_typedefs.empty() || out.record_result_typedefs.back().use != alias->use_token))

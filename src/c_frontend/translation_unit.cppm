@@ -112,6 +112,7 @@ enum class TranslationUnitProblem {
   unsupported_enumerator_value,
   enumerator_out_of_range,
   unsupported_enum_declarator,
+  unsupported_qualified_enum_result,
   incompatible_struct_definition,
   incompatible_union_definition,
   expected_typedef_name,
@@ -219,6 +220,7 @@ struct FileScopeFunction {
   std::vector<ast::u32> gnu_malloc_tokens{};
   std::vector<GnuFormat> gnu_formats{};
   std::optional<FunctionAsmLabel> written_asm_label{};
+  std::optional<PrototypeTypedefUse> return_enum_typedef{};
   bool enum_prototype_group = false;
   std::span<const ast::u32> inline_tokens() const {
     if (!inline_sites) return {};

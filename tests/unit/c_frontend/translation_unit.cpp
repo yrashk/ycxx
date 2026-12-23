@@ -10357,6 +10357,69 @@ void file_scope_enum_typedefs(const ast::Target& target) {
         "typedef enum { jammed = -2, ready = 1 } Status;\n"
         "typedef Status View;\n"
         "typedef enum { queued, running = 4 } Mode;\n";
+    // #3870. N3096 §§6.2.7/1–4, 6.7.2.2/12 and 6.7.6.3/14.
+    // Each declaration refines a different component of the signature.
+    const auto grouped = aliases +
+        "int poll(unsigned int);\nView poll(unsigned int);\nint poll(Mode);\nStatus poll(Mode);\n";
+    const auto prototypes = pp::preprocess(session, grouped, path);
+    const auto merged = analyze(prototypes.region);
+    const auto inspect_results = [&] {
+      if (!prototypes.diags.empty() || !merged || merged->functions.size() != 4 ||
+          merged->enums.size() != 2 || merged->standalone_aliases.size() != 3) return false;
+      const auto& functions = merged->functions;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto positive = ast::builtin(in, ast::Builtin::unsigned_int);
+      const auto status = merged->enums[0].type;
+      const auto mode_type = merged->enums[1].type;
+      for (unsigned i = 0; i < functions.size(); ++i) {
+        const auto& fn = functions[i];
+        const auto& group = fn.group;
+        const auto written = in.types.get<ast::TFunction>(in.canonical(fn.declaration.type));
+        const auto visible = in.types.get<ast::TFunction>(in.canonical(group.visible.type));
+        const auto parameters = in.seqs.elements(visible.params);
+        if (fn.definition || fn.declaration.entity != functions.front().declaration.entity ||
+            group.identity != functions.front().group.identity || group.first.at != functions.front().group.first.at ||
+            written.linkage != ast::LangLinkage::c || visible.linkage != ast::LangLinkage::c ||
+            visible.ret != (i == 0 ? integer : status) || parameters.size() != 1 ||
+            parameters[0] != (i < 2 ? positive : mode_type) ||
+            written.ret != (i % 2 ? status : integer)) return false;
+        if (i == 0) {
+          if (group.first_enum_component) return false;
+        } else if (!group.first_enum_component || group.first_enum_component->at != functions[1].group.visible.at)
+          return false;
+        if (i % 2 == 0) {
+          if (fn.return_enum_typedef || fn.written_return_type != integer) return false;
+        } else {
+          const auto& alias = merged->standalone_aliases[i == 1 ? 1 : 0];
+          if (fn.written_return_type != alias.type || !fn.return_enum_typedef ||
+              fn.return_enum_typedef->declaration_token != alias.first_token ||
+              prototypes.region.site(fn.return_enum_typedef->use_token).offset !=
+                  grouped.find(i == 1 ? "View poll" : "Status poll")) return false;
+        }
+      }
+      return true;
+    };
+    check(inspect_results(), "preserve written enum result sites, C identity and the composite at each declaration");
+    const auto qualified = aliases + "typedef const View Frozen; Frozen poll(void);";
+    const auto frozen = pp::preprocess(session, qualified, path);
+    const auto rejected = analyze(frozen.region);
+    const auto* why = rejected ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejected.error().failure);
+    check(frozen.diags.empty() && why && *why == unsupported_qualified_enum_result &&
+          frozen.region.site(rejected.error().at.offset).offset == qualified.rfind("Frozen") &&
+          rejected.error().previous &&
+          frozen.region.site(rejected.error().previous->offset).offset == qualified.find("Frozen"),
+          "reject a hidden result qualifier at its written use before normalizing return types");
+    // Valid C outside the declaration-only subset. A compatible integer
+    // declaration on either side cannot silently enable the deferred ABI.
+    for (const auto code : {"Status read(void); int read(void); int caller(void) { return read(); }",
+                            "int read(void); int caller(void) { return read(); } Status read(void);",
+                            "Status read(void); int read(void) { return 0; }",
+                            "int read(void) { return 0; } View read(void);",
+                            "Status read(void) { return 0; }",
+                            "typedef View (*Callback)(void);"}) {
+      const auto tokens = pp::preprocess(session, aliases + code, path);
+      check(tokens.diags.empty() && !analyze(tokens.region), code);
+    }
     const auto panel = aliases +
         "struct Panel { char head; const volatile View state; Mode mode; char tail; };\n"
         "struct Panel { char head; volatile const Status state; Mode mode; char tail; };\n"

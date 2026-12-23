@@ -137,6 +137,7 @@ struct SemaResult {
   std::vector<SourceDeclarationReference> function_member_typedefs;
   std::vector<SourceDeclarationReference> record_parameter_typedefs;
   std::vector<SourceDeclarationReference> record_result_typedefs;
+  std::vector<SourceDeclarationReference> enum_result_typedefs;
   std::vector<SourceDeclarationReference> enum_parameter_typedefs;
   std::vector<EnumPrototypeTypeSite> enum_prototype_types;
   std::vector<FixedEnumeratorSite> fixed_enumerators;
@@ -4318,6 +4319,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   };
   for (const auto& reference : sema.function_member_typedefs) place_typedef(reference, "function member");
   for (const auto& reference : sema.record_parameter_typedefs) place_typedef(reference, "prototype record");
+  for (const auto& reference : sema.enum_result_typedefs) place_typedef(reference, "prototype result enum");
   for (const auto& reference : sema.record_result_typedefs) place_typedef(reference, "prototype result record");
   for (const auto& reference : sema.enum_parameter_typedefs) place_typedef(reference, "prototype enum");
   if (!full && !sema.enum_prototype_types.empty()) {

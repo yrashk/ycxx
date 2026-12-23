@@ -1383,7 +1383,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                     const std::shared_ptr<const std::vector<u32>>& inline_sites,
                                     const std::optional<AlwaysInlinePrefix>& always_inline,
                                     const std::optional<PrototypeStructTagUse>& return_struct_tag,
-                                    const std::optional<PrototypeTypedefUse>& return_record_typedef)
+                                    const std::optional<PrototypeTypedefUse>& return_record_typedef,
+                                    const std::optional<PrototypeTypedefUse>& return_enum_typedef)
       -> std::expected<void, TranslationUnitError> {
     const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
     const auto name = name_at(name_token);
@@ -1601,7 +1602,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (function.variadic) flags |= sema::decl_flag::variadic;
     // Keep scalar-first World identities unchanged when an enum refines
     // the visible prototype. Enum-first groups are declaration-only.
-    const auto entity = bind && group->first_enum_formal != group->first
+    const auto entity = bind && group->first_enum_component != group->first
         ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
     auto attributes = in.intern_seq(std::span<const ast::NodeId>{});
     if (!attribute_nodes.empty())
@@ -1619,7 +1620,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (callee == name) return &declaration;
       const auto prior = functions.lookup(callee);
       if (!prior) return nullptr;
-      const auto site = prior->first_enum_formal.value_or(prior->first);
+      const auto site = prior->first_enum_component.value_or(prior->first);
       const auto after = std::ranges::upper_bound(result.functions, site.at.offset, {}, &FileScopeFunction::begin);
       return &std::prev(after)->declaration;
     };
@@ -1673,7 +1674,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                 always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag,
                                 return_record_typedef, std::move(prototype->parameters),
                                 std::move(const_tokens), std::move(pure_tokens), std::move(warn_unused_result_tokens),
-                                std::move(noreturn_tokens), std::move(malloc_tokens), std::move(formats), asm_label});
+                                std::move(noreturn_tokens), std::move(malloc_tokens), std::move(formats), asm_label,
+                                return_enum_typedef});
     return {};
   };
 
@@ -1975,7 +1977,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (function_alias && !is_typedef) return failure(pos, unsupported_declarator);
     if (function_alias && specifiers.qualifiers() != ast::Cv::none)
       return failure(begin, unsupported_typedef_declarator);
-    if (enum_alias && !is_typedef) return failure(pos, unsupported_enum_declarator);
+    std::optional<PrototypeTypedefUse> return_enum_typedef;
+    if (enum_alias && !is_typedef) {
+      if (!alias_specifier || !enum_integer(**type)) return failure(pos, unsupported_enum_declarator);
+      const auto& alias = typedefs.at(name_at(*alias_specifier));
+      return_enum_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
+    }
     const auto record_kind = named_record_kind(**type);
     // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
     // separately from the nominal result or pointee type.
@@ -2130,9 +2137,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Only an ordinary typedef can spell a by-value record result.
       // Pointer forms still require one unqualified star and a named
       // structure. Check each declarator independently (N3096 §6.7.6).
-      const bool value_result = return_record_typedef &&
-          ((kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos));
-      if (record_alias && !value_result) {
+      const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
+      if (return_enum_typedef) {
+        if (!direct) return failure(pos, unsupported_enum_declarator);
+        // N3096 §6.7.6.3/4. Check even inherited qualifiers before
+        // prototype normalization can erase them.
+        if (ast::cv_of(in.canonical(object_type)) != ast::Cv::none)
+          return failure(return_enum_typedef->use_token, unsupported_qualified_enum_result,
+                         ast::Loc{source_item, return_enum_typedef->declaration_token});
+      }
+      if (record_alias && !(return_record_typedef && direct)) {
         if (return_record_typedef && (record_kind != kw_struct || kind(pos) != star))
           return failure(declarator == first ? begin : pos, unsupported_record_use);
         if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
@@ -2165,7 +2179,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (array_alias) return failure(pos, unsupported_declarator);
         const auto function = analyze_function(object_type, storage, *site, declarator == first ? written_begin : declarator,
                                                declarator == first, inline_sites, always_inline, return_struct_tag,
-                                               return_record_typedef);
+                                               return_record_typedef, return_enum_typedef);
         if (!function) return std::unexpected(function.error());
         if (kind(pos - 1) == comma) continue;
         break;
@@ -2317,7 +2331,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // the visible type and location saved at each earlier declaration.
   if (!enum_integers.empty())
     for (auto& function : result.functions)
-      function.enum_prototype_group = functions.lookup(function.name)->first_enum_formal.has_value();
+      function.enum_prototype_group = functions.lookup(function.name)->first_enum_component.has_value();
   // An internal function used in a call or stored by address needs a definition in this translation unit.
   // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
   for (const auto& [name, token] : internal_function_uses) {
@@ -2420,6 +2434,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_enumerator_value: return "invalid C integer constant expression in enumerator";
       case unsupported_enumerator_value: return "unsupported value or separator in a C enum";
       case enumerator_out_of_range: return "this C anonymous enum currently requires values representable by int";
+      case unsupported_qualified_enum_result: return "C enum result qualifiers are unsupported in prototypes";
       case unsupported_enum_declarator: return "C anonymous enum declarators currently require a single bare typedef name";
       case incompatible_union_definition: return "incompatible definition of C union tag";
       case incompatible_struct_definition: return "incompatible definition of C structure tag";
@@ -2527,9 +2542,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case asm_label_after_use: return "first C function asm label must precede its first use or definition";
       case duplicate_definition: return "redefinition of C function";
       case unsupported_enum_prototype_definition:
-        return "C functions declared with an enum parameter are currently supported only in prototypes";
+        return "C functions with an enum parameter or result are currently supported only in prototypes";
       case unsupported_enum_prototype_after_use:
-        return "C enum parameter prototypes are currently unsupported after a use of the function";
+        return "C prototypes with an enum parameter or result are currently unsupported after a use of the function";
       case conflicting_gnu_purity: return "combining GNU const and pure on the same C function is unsupported";
     }
   }

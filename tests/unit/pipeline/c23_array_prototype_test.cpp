@@ -464,15 +464,22 @@ void gnu_noreturn_prototype_trace(const ast::Target& target) {
 }
 
 // #3852. N3096 §§6.2.7, 6.7/4, 6.7.2.2/12 and 6.7.6.3/14.
-// Adapt cbc26cb15 to the registered prototype and declaration reference tests.
-void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility mode) {
+// #3870. Adapt cbc26cb15 and 6778098ad to the registered prototype and
+// declaration reference tests, varying the component at the source site.
+void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility mode, bool result) {
   constexpr pl::TuId tu{0};
   const std::string file = "/c23-enum-prototype/consumer.c";
   const std::string header = "/c23-enum-prototype/api.h";
   const std::string original_header = "typedef enum { clear, active } State;\ntypedef State Reading;\n";
   const std::string changed_header = "typedef enum { clear = -1, active } State;\ntypedef State Reading;\n";
-  const std::string scalar = "#include \"api.h\"\nint inspect(unsigned int);\n";
-  const std::string mixed = scalar + "int inspect(const Reading argument);\n";
+  const std::string scalar_decl = result ? "unsigned int inspect(void);\n" : "int inspect(unsigned int);\n";
+  const std::string enum_decl = result ? "Reading inspect(void);\n" : "int inspect(const Reading argument);\n";
+  const std::string other_decl = result ? "Other inspect(void);\n" : "int inspect(Other);\n";
+  const std::string include = "#include \"api.h\"\n";
+  const auto scalar = include + scalar_decl;
+  const auto mixed = scalar + enum_decl;
+  const auto scalar_col = scalar_decl.find("inspect") + 1;
+  const auto enum_col = enum_decl.find("inspect") + 1;
   pp::Config config;
   config.standard = ycxx::lex::SourceStandard::c23;
   config.target = &target;
@@ -502,16 +509,19 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
     auto& in = resident.interners();
     const auto type = in.canonical(fn.type);
     if (!in.types.is<ast::TFunction>(type)) return false;
-    const auto params = in.seqs.elements(in.types.get<ast::TFunction>(type).params);
+    const auto fn_type = in.types.get<ast::TFunction>(type);
+    const auto params = in.seqs.elements(fn_type.params);
+    if (result)
+      return params.empty() && in.types.is<ast::TEnum>(fn_type.ret) && ast::cv_of(fn_type.ret) == ast::Cv::none;
     return params.size() == 1 && in.types.is<ast::TEnum>(params.front()) &&
            ast::cv_of(params.front()) == ast::Cv::none;
   };
   check(before && after && before->id == after->id && before->type != after->type && nominal(*after) &&
         reference && reference->path == header && reference->offset == original_header.find("Reading") &&
-        trace.contains("C enum prototype inspect at /c23-enum-prototype/consumer.c:2:5") &&
-        trace.contains("C enum prototype inspect at /c23-enum-prototype/consumer.c:3:5") &&
-        trace.contains("C prototype enum typedef Reading at /c23-enum-prototype/consumer.c:3:19"
-                       " declared at /c23-enum-prototype/api.h:2:15") &&
+        trace.contains(std::format("C enum prototype inspect at {}:2:{}", file, scalar_col)) &&
+        trace.contains(std::format("C enum prototype inspect at {}:3:{}", file, enum_col)) &&
+        trace.contains(std::format("C prototype {} typedef Reading at {}:3:{} declared at {}:2:15",
+                                   result ? "result enum" : "enum", file, enum_decl.find("Reading") + 1, header)) &&
         trace.contains("compatible with unsigned int") && object && object->symbols.empty() &&
         resident.get<pl::Tu>({tu}).object == object,
         "an enum refines the visible signature and adds a typedef reference without replacing the scalar entity");
@@ -519,10 +529,10 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
   update_header(changed_header);
   const auto& failed = resident.get<pl::TuFront>(tu);
   check(failed.has_errors() && failed.messages.size() == 1 && failed.messages.front().source &&
-        failed.messages.front().source->first.line == 3 && failed.messages.front().source->first.column == 5 &&
+        failed.messages.front().source->first.line == 3 && failed.messages.front().source->first.column == enum_col &&
         failed.messages.front().notes.size() == 1 &&
         failed.messages.front().notes.front().source && failed.messages.front().notes.front().source->first.line == 2 &&
-        failed.messages.front().notes.front().source->first.column == 5 && !resident.get<pl::Tu>({tu}).object,
+        failed.messages.front().notes.front().source->first.column == scalar_col && !resident.get<pl::Tu>({tu}).object,
         "changing the compatible integer diagnoses the later prototype and cites the earlier declaration");
 
   update_header(original_header);
@@ -538,22 +548,22 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
 
   // The integer is compatible with either enum but does not make them
   // compatible with one another. A note must identify an actual conflict.
-  update_source("#include \"api.h\"\nint inspect(Reading);\nint inspect(unsigned int);\n");
+  update_source(include + enum_decl + scalar_decl);
   const auto reversed = function();
   check(reversed && after && nominal(*reversed) && reversed->type == after->type &&
         resident.get<pl::Tu>({tu}).object == object,
         "the composite retains the enum in either declaration order");
   update_header(original_header + "typedef enum { idle, busy } Other;\n");
   for (const bool scalar_first : {false, true}) {
-    const std::string declarations = scalar_first ? "int inspect(unsigned int);\nint inspect(Reading);\n"
-                                                  : "int inspect(Reading);\nint inspect(unsigned int);\n";
-    update_source("#include \"api.h\"\n" + declarations + "int inspect(Other);\n");
+    const auto declarations = scalar_first ? scalar_decl + enum_decl : enum_decl + scalar_decl;
+    update_source(include + declarations + other_decl);
     const auto& bad = resident.get<pl::TuFront>(tu);
     check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().source &&
-          bad.messages.front().source->first.line == 4 && bad.messages.front().source->first.column == 5 &&
+          bad.messages.front().source->first.line == 4 &&
+          bad.messages.front().source->first.column == other_decl.find("inspect") + 1 &&
           bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
           bad.messages.front().notes.front().source->first.line == (scalar_first ? 3u : 2u) &&
-          bad.messages.front().notes.front().source->first.column == 5 && !resident.get<pl::Tu>({tu}).object,
+          bad.messages.front().notes.front().source->first.column == enum_col && !resident.get<pl::Tu>({tu}).object,
           "the enum declaration is the incompatible predecessor, even with an intervening integer");
   }
 }
@@ -1152,7 +1162,8 @@ int main() {
         "the array definition adds its own bracket site while preserving the header prototype and cold image");
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
-      enum_prototype_source_facts(*target, mode);
+      enum_prototype_source_facts(*target, mode, false);
+      enum_prototype_source_facts(*target, mode, true);
       record_typedef_references(*target, mode);
       record_prototype_result_header(*target, mode);
       enum_member_bound_edits(*target, mode);
