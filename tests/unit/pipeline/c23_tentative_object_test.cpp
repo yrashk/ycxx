@@ -5246,6 +5246,86 @@ void static_record_edits(const ast::Target& target, ast::Compatibility mode) {
   }
 }
 
+// #4510. N3096 §§6.7.2.1, 6.7.6.2 and 6.7.10. The self pointer
+// terminates the aggregate walk. Changing the extent moves both later fields.
+void static_array_field_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const std::string prefix = "#include \"box.h\"\nstruct Box box = { ";
+  const auto root = prefix + ".cells = {}, .marker = 23 };\n";
+  const auto install = [&](pl::Session& session, unsigned count, const std::string& text) {
+    session.set_source(tu, "/init/box.c", text, "box.o", {}, config);
+    const auto header = std::format(
+        "struct Cell {{ int key; struct Cell *next; }};\n"
+        "struct Box {{ unsigned slots[2]; struct Cell cells[{}]; int *refs[2]; int marker; }};\n", count);
+    session.db().set<pp::FileContent>(pp::path_id("/init/box.h"), header);
+  };
+  const auto inspect = [&](pl::Session& session, unsigned count) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    const auto marker = 24 + 16 * count;
+    const Probe::Value layout{{16, 8, 0, 8}, {marker + 8, 8, 0, 8, marker - 16, marker}};
+    if (unit.front_failed || unit.variables.size() != 1 || !object || object->symbols.size() != 1 ||
+        session.get<Probe>(tu) != layout) return false;
+    auto& in = session.interners();
+    const auto& shapes = session.get<pl::UnitShapes>(tu).classes;
+    const auto cell = in.intern_type(ast::TClass{shapes.front().entity});
+    const auto box = in.intern_type(ast::TClass{shapes.back().entity});
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto positive = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto null = in.intern_value(ast::VNullptr{});
+    const auto aggregate = [&](ast::QualType type, const std::vector<ast::ConstId>& elements) {
+      return in.intern_value(ast::VAggregate{type, in.intern_seq(std::span<const ast::ConstId>(elements))});
+    };
+    const auto repeat = [&](ast::QualType type, ast::ConstId zero, unsigned n) {
+      const auto array = ast::array_of(in, target, type, ast::int_value(in, target, target.size_type, n));
+      return aggregate(array, std::vector<ast::ConstId>(n, zero));
+    };
+    const auto zero_cell = aggregate(cell, {ast::int_value(in, target, integer, 0), null});
+    const auto expected = aggregate(box, {repeat(positive, ast::int_value(in, target, positive, 0), 2),
+                                          repeat(cell, zero_cell, count), repeat(ast::pointer_to(in, integer), null, 2),
+                                          ast::int_value(in, target, integer, 23)});
+    const auto& symbol = object->symbols.front();
+    if (unit.variables.front().init != expected || !symbol.section || *symbol.section >= object->sections.size() ||
+        symbol.offset != 0) return false;
+    const auto& data = object->sections[*symbol.section];
+    std::vector<std::uint8_t> bytes(marker + 8);
+    bytes[marker] = 23;
+    return data.bytes == bytes && data.relocs.empty();
+  };
+  pl::Session warm;
+  for (unsigned count : {2u, 3u, 2u}) {
+    pl::Session cold;
+    install(warm, count, root);
+    install(cold, count, root);
+    check(inspect(warm, count) && inspect(cold, count) &&
+          warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "the current element stride, trailing fields and bytes match cold after edits and recovery");
+    install(cold, count, prefix + ".marker = 23 };\n");
+    check(inspect(warm, count) && inspect(cold, count) &&
+          warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "empty and omitted fields yield the same nested typed zeros and current object layout");
+    if (count != 3) continue;
+    // At 2^23 cells the image and one slot per element fit within
+    // 256 MiB. Counting the two fields per element exceeds the budget.
+    for (const unsigned extent : {count, 1u << 23, (1u << 24) + 1}) {
+      const bool oversized = extent != count;
+      const auto text = oversized ? root : prefix + ".slots = { 1 }, .marker = 23 };\n";
+      install(warm, extent, text);
+      const auto& front = warm.get<pl::TuFront>(tu);
+      check(front.has_errors() && !front.messages.empty() &&
+            front.messages.front().offset == (oversized ? text.find('{') : text.rfind('{')) &&
+            front.messages.front().text == (oversized
+                ? "C struct initializer exceeds the remaining translation-unit storage budget"
+                : "unsupported C file-scope initializer") &&
+            !warm.get<pl::Tu>({tu}).object, "refuse an excessive image or deferred nonempty field at its brace");
+    }
+  }
+}
+
 // N3096 §§6.2.4, 6.7.6.1 and 6.7.10p11 (#4264). An empty
 // initializer and an omitted block-static initializer both produce null.
 void static_pointer_initializers(const ast::Target& target, ast::Compatibility mode) {
@@ -8425,6 +8505,7 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
       static_record_edits(*target, mode);
+      static_array_field_edits(*target, mode);
       static_pointer_initializers(*target, mode);
       parameter_bound_edits(*target, mode);
       nested_pointer_edits(*target, mode);

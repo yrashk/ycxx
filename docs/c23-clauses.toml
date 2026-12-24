@@ -738,6 +738,7 @@ tests = [
   "switch-entry/shadow.run.c",
   "switch-entry/while.run.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
+  "zero-fields/batches.run.c",
 ]
 
 [[clauses]]
@@ -3765,6 +3766,7 @@ tests = [
   "value-members/tagless.accept.c",
   "value-members/union.accept.c",
   "variably-modified/vm-record-member.reject.c",
+  "zero-fields/batches.run.c",
 ]
 
 [[clauses]]
@@ -4711,6 +4713,7 @@ tests = [
   "variably-modified/file-scope-vm-pointer.reject.c",
   "variably-modified/static-vla-object.reject.c",
   "variably-modified/typedef-bound-evaluation.run.c",
+  "zero-fields/batches.run.c",
 ]
 
 [[clauses]]
@@ -5851,6 +5854,8 @@ tests = [
   "writable-arrays/missing.reject.c",
   "writable-arrays/mixed.run.c",
   "writable-arrays/separator.reject.c",
+  "zero-fields/batches.run.c",
+  "zero-fields/excess.reject.c",
 ]
 
 [[clauses]]
@@ -6376,6 +6381,7 @@ tests = [
   "unnamed-params/slots.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "void-record-forwarding/relay.run.c",
+  "zero-fields/batches.run.c",
 ]
 
 [[clauses]]
