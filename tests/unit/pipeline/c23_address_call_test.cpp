@@ -653,6 +653,58 @@ void record_pointer_locals() {
   source(resident, file, record_alias + "int inspect(void) { Payload *cursor = nullptr; return cursor == 0; }");
   check(object_bytes(resident).has_value(), "null initialization permits reading an automatic typedef pointer");
 
+  // #4011 with #4508. Each initialized declarator binds before the
+  // following initializer, and both use the same written synonym.
+  const std::string local_types = "typedef struct Entry { int units; } Entry;\n"
+                                  "typedef Entry View;\n"
+                                  "struct Other { int units; };\n";
+  const auto grouped_init = local_types + "int inspect(struct Entry *input) {\n"
+      "    const View *first = input, *later = first;\n"
+      "    return later == first;\n}\n";
+  const auto initialized_aliases = [&] {
+    const auto& unit = resident.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = resident.interners();
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 3 || !ast::is_pointer(in, in.canonical(slots[0].type))) return false;
+    const auto record = in.canonical(ast::pointee_of(in, in.canonical(slots[0].type)));
+    const auto view = ast::pointer_to(in, in.qualified(record, ast::Cv::const_));
+    for (ast::u32 i = 1; i <= 2; ++i) {
+      const auto& slot = slots[i];
+      if (in.canonical(slot.type) != view || (slot.flags & ast::local_flag::indeterminate) ||
+          !in.ast.is<ast::LocalVar>(slot.decl)) return false;
+      const auto decl = in.ast.get<ast::LocalVar>(slot.decl);
+      if (decl.local != i || !in.ast.is<ast::ImplicitConversion>(decl.init.id)) return false;
+      const auto init = in.ast.get<ast::ImplicitConversion>(decl.init.id);
+      if (in.canonical(init.info.type) != view) return false;
+      if (i == 1 && init.conversion != ast::ConversionKind::qualification) return false;
+      if (i == 2 && (init.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+                     !in.ast.is<ast::LocalRef>(init.operand.id) ||
+                     in.ast.get<ast::LocalRef>(init.operand.id).local != 1)) return false;
+    }
+    for (auto offset : {0u, 3u}) {
+      const auto def = resident.get<pl::DefinitionAt>(
+          {tu, pp::path_id(file), static_cast<ast::u32>(grouped_init.rfind("View") + offset)});
+      if (!def || def->path != file || def->offset != grouped_init.find("View;")) return false;
+    }
+    return true;
+  };
+  source(resident, file, grouped_init);
+  const auto grouped_bytes = object_bytes(resident);
+  check(grouped_bytes && initialized_aliases(),
+        "grouped initialization adds const, reads the first binding and resolves the written typedef");
+  for (const auto& invalid : {
+           local_types + "int inspect(struct Other *input) { View *first = input, *later = nullptr; return 0; }",
+           local_types + "int inspect(const struct Entry *input) { View *first = nullptr, *later = input; return 0; }"}) {
+    source(resident, file, invalid);
+    const auto& front = resident.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == invalid.rfind("input") &&
+          !resident.get<pl::Tu>({tu}).object, invalid);
+  }
+  source(resident, file, grouped_init);
+  check(grouped_bytes && object_bytes(resident) == grouped_bytes && initialized_aliases(),
+        "repair restores grouped declarations, exact typedef navigation and the original object");
+
   const auto reject_alias = [&](std::string_view body, std::string_view site) {
     const auto text = record_alias + "int consume(Payload *);\n" + std::string(body);
     source(resident, file, text);
