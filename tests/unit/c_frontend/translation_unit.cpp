@@ -9780,7 +9780,7 @@ void record_definitions() {
   // These valid declarations are outside the definition-only subset.
   reject("typedef struct { int x; } Pair; Pair object;", "Pair", unsupported_record_use);
   reject("typedef struct { int x; } Pair; Pair *object;", "Pair", unsupported_record_use);
-  reject("typedef struct { int x; } Pair; Pair *make(void);", "Pair", unsupported_record_use);
+  reject("typedef struct { int x; } Pair; Pair *(make)(void);", "Pair", unsupported_record_use);
   for (const std::string_view text : {"typedef union { int x; } Pair; int read(Pair *value);",
                                       "typedef union Tag Pair; int read(Pair *value);"}) {
     pp::Session session(host, config);
