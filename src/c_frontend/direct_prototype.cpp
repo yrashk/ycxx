@@ -258,7 +258,6 @@ private:
     // typedef spelling. Structs require a pointer and enums a direct
     // by-value declarator in a nondefining prototype.
     std::optional<PrototypeTypedefUse> record_typedef, enum_typedef;
-    u32 record_pointer_limit = 1;
     const bool enumeration = in_.types.is<ast::TEnum>(in_.canonical(type));
     if (!struct_tag && (enumeration || in_.types.is<ast::TClass>(in_.canonical(type)))) {
       if (!alias_site || !nominal_typedef_site_) return failure(PrototypeProblem::unsupported_parameter_type, begin);
@@ -266,19 +265,21 @@ private:
       if (!declaration) return failure(PrototypeProblem::unsupported_parameter_type, begin);
       if (context_ == PrototypeContext::callback)
         return failure(PrototypeProblem::unsupported_callback_signature, *alias_site);
-      const PrototypeTypedefUse use{*alias_site, declaration->declaration_token};
+      const PrototypeTypedefUse use{*alias_site, *declaration};
       if (enumeration) {
         if (context_ != PrototypeContext::direct_declaration)
           return failure(PrototypeProblem::unsupported_parameter_type, *alias_site);
         if (kind() == Tk::star || kind() == Tk::l_paren)
-          return failure(PrototypeProblem::unsupported_parameter_declarator, token(), declaration->declaration_token);
+          return failure(PrototypeProblem::unsupported_parameter_declarator, token(), *declaration);
         enum_typedef = use;
       } else {
         record_typedef = use;
-        record_pointer_limit = declaration->pointer_limit;
       }
     }
+    // N3096 §§6.7.6.1, 6.7.8/3. A visible tag and its typedef
+    // support the same derivations. Keep callback signatures bounded.
     const auto record = struct_tag ? struct_tag : record_typedef;
+    const u32 record_pointer_limit = context_ == PrototypeContext::direct_declaration ? 2 : 1;
     if (record && kind() != Tk::star)
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
     // N3096 §§6.7.6.1–3, 6.7.7. In (*p)[n] and (*)[n], bind

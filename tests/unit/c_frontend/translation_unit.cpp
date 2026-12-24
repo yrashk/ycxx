@@ -3241,9 +3241,91 @@ void record_typedef_parameters(const ast::Target& target) {
     constexpr std::string_view hidden_definition =
         "typedef struct H Alias; int f(int Alias, Alias *value) { return 0; }";
     reject(hidden_definition, unsupported_parameter_type, hidden_definition.rfind("Alias"));
-    constexpr std::string_view extra_star = "typedef struct H Alias; int f(Alias **);";
+    // #4531. N3096 §§6.2.7, 6.7.2.3, 6.7.6.1, 6.7.6.3 and 6.9.1.
+    // Complete the forward between declarations. Adjustment removes only
+    // the outer pointer's qualifiers, even when the leaf spelling changes.
+    constexpr std::string_view links =
+        "struct Node;\n"
+        "typedef struct Node Link;\n"
+        "int route(const struct Node *const *volatile cursor, int code);\n"
+        "struct Node { int key; };\n"
+        "int route(Link const *const *const link, int code) { return code; }\n"
+        "int direct(struct Node **slot) { return 1; }\n";
+    const auto link_tokens = pp::preprocess(session, links, path);
+    const auto linked = analyze(link_tokens.region);
+    const auto inspect_links = [&] {
+      if (!link_tokens.diags.empty() || !linked || linked->records.empty() || linked->functions.size() != 3 ||
+          linked->record_parameter_typedefs.size() != 1) return false;
+      const auto& proto = linked->functions[0];
+      const auto& route = linked->functions[1];
+      const auto& direct = linked->functions[2];
+      if (proto.definition || !route.definition || !direct.definition || proto.written_parameters.size() != 2 ||
+          route.written_parameters.size() != 2 || direct.written_parameters.size() != 1) return false;
+      const auto record = linked->records.front().type;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto inner = ast::pointer_to(in, in.qualified(record, ast::Cv::const_), ast::Cv::const_);
+      const auto outer = ast::pointer_to(in, inner);
+      const auto plain = ast::pointer_to(in, ast::pointer_to(in, record));
+      const auto signature = ast::function_type(in, integer, std::array{outer, integer}, {.linkage = ast::LangLinkage::c});
+      if (proto.declaration.type != signature || route.declaration.type != signature ||
+          proto.group.identity != route.group.identity || proto.declaration.entity != route.declaration.entity ||
+          direct.declaration.type != ast::function_type(in, integer, std::array{plain}, {.linkage = ast::LangLinkage::c}))
+        return false;
+      const auto& tagged = proto.written_parameters[0];
+      const auto& alias = route.written_parameters[0];
+      const auto& slot = direct.written_parameters[0];
+      const auto& use = linked->record_parameter_typedefs.front();
+      const auto at = [&](ast::u32 token) { return link_tokens.region.site(token).offset; };
+      if (!tagged.struct_tag || !slot.struct_tag || !alias.record_typedef ||
+          at(tagged.struct_tag->declaration_token) != links.find("Node;") ||
+          tagged.struct_tag->declaration_token != slot.struct_tag->declaration_token ||
+          at(tagged.struct_tag->use_token) != links.find("Node *const") ||
+          at(slot.struct_tag->use_token) != links.find("Node **") ||
+          alias.record_typedef->use_token != use.use_token || alias.record_typedef->declaration_token != use.declaration_token ||
+          at(use.use_token) != links.find("Link const") || at(use.declaration_token) != links.find("Link;") ||
+          at(alias.begin) != links.find("Link const") || at(alias.end) != links.find(", int code) {") ||
+          tagged.object_type != ast::with_cv(outer, ast::Cv::volatile_) || slot.object_type != plain ||
+          in.canonical(alias.object_type) != ast::with_cv(outer, ast::Cv::const_)) return false;
+      const auto alias_inner = in.types.get<ast::TPointer>(alias.object_type).pointee;
+      const auto leaf = in.types.get<ast::TPointer>(alias_inner).pointee;
+      if (!in.types.is<ast::STypedef>(leaf) || ast::cv_of(alias_inner) != ast::Cv::const_ ||
+          in.canonical(leaf) != in.qualified(record, ast::Cv::const_)) return false;
+      const auto locals = in.seqs.elements(route.definition->body.locals);
+      const auto raw = in.seqs.elements(direct.definition->body.locals);
+      return locals.size() == 2 && in.names.spelling(locals[0].name) == "link" &&
+             in.canonical(locals[0].type) == ast::with_cv(outer, ast::Cv::const_) && locals[1].type == integer &&
+             raw.size() == 1 && raw[0].type == plain && in.names.spelling(raw[0].name) == "slot";
+    };
+    check(inspect_links(), "keep both written pointer levels and nominal incoming objects across tag completion");
+    for (auto later : {"Link const **", "Link *const *", "struct Other const *const *"}) {
+      const auto code = std::format("struct Node; typedef struct Node Link; struct Other; "
+                                    "int visit(const struct Node *const *); int visit({}slot) {{ return 1; }}", later);
+      const auto words = pp::preprocess(session, code, path);
+      const auto bad = analyze(words.region);
+      const auto* mismatch = bad ? nullptr : std::get_if<c23::FunctionDeclarationError>(&bad.error().failure);
+      check(words.diags.empty() && mismatch && mismatch->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+            bad.error().previous && words.region.site(bad.error().previous->offset).offset == code.find("visit") &&
+            words.region.site(bad.error().at.offset).offset == code.rfind("visit"), code);
+    }
+    constexpr std::string_view preformed =
+        "typedef struct S T; typedef T *Ref; int f(Ref *v); int f(struct S **);";
+    const auto ref_tokens = pp::preprocess(session, preformed, path);
+    const auto ref_unit = analyze(ref_tokens.region);
+    check(ref_tokens.diags.empty() && ref_unit && ref_unit->functions.size() == 2 &&
+          ref_unit->functions[0].declaration.type == ref_unit->functions[1].declaration.type &&
+          ref_unit->functions[0].group.identity == ref_unit->functions[1].group.identity,
+          "a pointer typedef plus one written star matches a direct double pointer to the named tag");
+    constexpr std::string_view double_array = "typedef struct H Alias; int f(Alias **values[]);";
+    reject(double_array, unsupported_parameter_declarator, double_array.find('['), double_array.find("Alias"));
+    for (const auto code : {"typedef struct H Alias; typedef int (*Visit)(Alias **);",
+                            "struct H; typedef int (*Visit)(struct H **);",
+                            "struct H; int apply(int (*cb)(struct H **));"}) {
+      const auto words = pp::preprocess(session, code, path);
+      check(words.diags.empty() && !analyze(words.region), code);
+    }
+    constexpr std::string_view extra_star = "typedef struct H Alias; int f(Alias ***);";
     reject(extra_star, unsupported_parameter_declarator, extra_star.rfind('*'), extra_star.find("Alias"));
-    constexpr std::string_view extra_star_definition = "typedef struct H Alias; int f(Alias **value) { return 0; }";
+    constexpr std::string_view extra_star_definition = "typedef struct H Alias; int f(Alias ***value) { return 0; }";
     reject(extra_star_definition, unsupported_parameter_declarator, extra_star_definition.rfind('*'),
            extra_star_definition.find("Alias"));
     constexpr std::string_view by_value_definition =
@@ -3467,15 +3549,34 @@ void tagless_record_typedef_pointer_parameters(const ast::Target& target) {
             one.region.site(failed.error().at.offset).offset == nonzero.rfind('1'), nonzero);
     }
     reject("typedef struct { int n; } T; typedef T *Ref; int f(Ref v[]);", unsupported_parameter_type, "Ref v");
-    reject("typedef struct S T; typedef T *Ref; int f(Ref *v);", unsupported_parameter_type, "Ref *");
-    constexpr std::string_view double_definition = "typedef struct { int n; } T; int f(T **v) { return 0; }";
-    reject(double_definition, unsupported_parameter_type, "T **", double_definition.find("T;"));
+    // #4531. A tagless record has the same parameter adjustment and
+    // incoming pointer object as a tagged record at this depth.
+    constexpr std::string_view double_definition =
+        "typedef struct { int n; } T; typedef T Alias; int f(T **); int f(Alias **const v) { return 0; }";
+    const auto double_tokens = pp::preprocess(session, double_definition, path);
+    const auto pair = analyze(double_tokens.region);
+    const auto binds_pair = [&] {
+      if (!double_tokens.diags.empty() || !pair || pair->records.size() != 2 || pair->functions.size() != 2 ||
+          !pair->functions.back().definition || pair->record_parameter_typedefs.size() != 2) return false;
+      const auto& fn = pair->functions.back();
+      const auto slot = ast::pointer_to(in, ast::pointer_to(in, pair->records.front().type));
+      const auto signature = ast::function_type(in, ast::builtin(in, ast::Builtin::int_),
+                                               std::array{slot}, {.linkage = ast::LangLinkage::c});
+      const auto locals = in.seqs.elements(fn.definition->body.locals);
+      const auto& use = pair->record_parameter_typedefs.back();
+      return fn.declaration.type == signature && fn.group.identity == pair->functions.front().group.identity &&
+             locals.size() == 1 && in.names.spelling(locals.front().name) == "v" &&
+             in.canonical(locals.front().type) == ast::with_cv(slot, ast::Cv::const_) &&
+             use.declaration_token == pair->records.back().alias_token &&
+             double_tokens.region.site(use.use_token).offset == double_definition.rfind("Alias");
+    };
+    check(binds_pair(), "a tagless double-pointer definition retains the written alias and outer object qualifier");
     constexpr std::string_view deeper = "typedef struct { int n; } T; int f(T ***value);";
     reject(deeper, unsupported_parameter_declarator, "*value", deeper.find("T;"));
     constexpr std::string_view array = "typedef struct { int n; } T; int f(T *array[2]);";
     reject(array, unsupported_parameter_declarator, "[", array.find("T;"));
     // #3917. N3096 §§6.2.7, 6.7.6.3 and 6.9.1. Adapt 62c3ca72a
-    // to the current alias anchors. The two-star definition above stays deferred.
+    // to the current alias anchors.
     constexpr std::string_view definition =
         "typedef struct { int row; } Cell;\n"
         "typedef Cell CellView;\n"
@@ -15046,7 +15147,7 @@ int main() {
   reject.operator()<c23::PrototypeError>("struct Known; int f(struct Known value);", "value", 7, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
   });
-  reject.operator()<c23::PrototypeError>("struct Known; int f(struct Known **value);", "*", 7, [](auto error) {
+  reject.operator()<c23::PrototypeError>("struct Known; int f(struct Known ***value);", "*", 7, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
   });
   for (const auto& [text, token] : std::array{

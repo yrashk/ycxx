@@ -68,8 +68,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     if (supported_type(in, parameter, false, record_parameters)) return true;
     // N3096 §§6.7.6.1, 6.7.6.3. The written declarator checks the
     // referent. A pointer to its pointer needs no record layout.
-    if (direct_declaration && ast::is_pointer(in, parameter) &&
-        record_pointer(in, ast::pointee_of(in, parameter))) return true;
+    if (record_parameters && use != PrototypeUse::callback && record_double_pointer(in, parameter)) return true;
     if (direct_enum(parameter)) return true;
     return direct_callback(parameter);
   });
