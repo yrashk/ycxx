@@ -1694,6 +1694,41 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return {};
   };
 
+  // N3096 §6.7.10. The enclosing object already pays for the
+  // complete target image. Bound the dense slots before allocating
+  // them, including the fields visited for every record element.
+  const auto zero_array_member = [&](ast::QualType type, u32 at, u32 declaration)
+      -> std::expected<ast::ConstId, TranslationUnitError> {
+    const auto array = types.rec(type);
+    const auto element = in.canonical(array.inner);
+    if (!charge_static_array(in, target, remaining_table_bytes, type, 0))
+      return failure(at, static_record_budget_exceeded);
+    std::vector<ast::ConstId> elements;
+    if (admitted_scalar_object(in, element))
+      return complete_static_array(in, target, type, elements);
+    if (named_record_kind(element) != kw_struct)
+      return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+    const auto found = completed.find(types.class_of(element));
+    if (found == completed.end())
+      return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+    const auto& fields = result.records[found->second.index].members;
+    if (!ast::array_size_fits(fields.size(), array.bound, remaining_table_bytes) ||
+        !charge_dense_initializer(remaining_table_bytes, fields.size() * array.bound, 0))
+      return failure(at, static_record_budget_exceeded);
+    std::vector<ast::ConstId> values;
+    values.reserve(fields.size());
+    for (const auto& field : fields) {
+      const auto leaf = in.canonical(field.type);
+      if (field.bit_width || (!admitted_scalar_object(in, leaf) &&
+          !(record_pointer(in, leaf) && !sema::Types::is_volatile(leaf))))
+        return failure(at, unsupported_object_initializer, ast::Loc{source_item, field.name_token});
+      values.push_back(static_scalar_zero(in, target, leaf));
+    }
+    const auto zero = sema::Values(in, types).aggregate(ast::without_cv(element), values);
+    elements.assign(array.bound, zero);
+    return complete_static_array(in, target, type, elements);
+  };
+
   // N3096 §§6.6, 6.7.10. A designator changes the current member.
   // Check even overridden clauses, then publish one shared aggregate
   // constant in declaration order. No runtime evaluation is reordered.
@@ -1712,6 +1747,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     values.reserve(members.size());
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
+      if (types.is_array(field)) {
+        const auto zero = zero_array_member(field, next, member.name_token);
+        if (!zero) return std::unexpected(zero.error());
+        values.push_back(*zero);
+        continue;
+      }
       if (member.bit_width || !admitted_scalar_object(in, field))
         return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
       values.push_back(static_scalar_zero(in, target, field));
@@ -1731,9 +1772,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto range = scalar_initializer_range(tokens, next);
       if (!range) return failure(range.error(), unsupported_object_initializer);
       if (range->next == next) return failure(next, unsupported_object_initializer);
-      const auto value = file_scalar(in.canonical(members[cursor].type), *range, false);
-      if (!value) return std::unexpected(value.error());
-      values[cursor++] = *value;
+      const auto field = in.canonical(members[cursor].type);
+      if (types.is_array(field)) {
+        // Only an empty clause is admitted, so even a repeated
+        // designator retains the already constructed typed zero.
+        if (!range->empty_braces()) return failure(next, unsupported_object_initializer);
+      } else {
+        const auto value = file_scalar(field, *range, false);
+        if (!value) return std::unexpected(value.error());
+        values[cursor] = *value;
+      }
+      ++cursor;
       next = range->next;
       if (kind(next) == r_brace) break;
       if (kind(next) != comma) return failure(next, unsupported_object_initializer);
