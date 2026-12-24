@@ -5175,6 +5175,69 @@ void static_local_storage() {
   }
 }
 
+// #4516. N3096 §§6.2.2, 6.2.7, 6.7.2.3 and 6.9.2.
+void extern_record_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto header = "/extern/entry.h";
+  const std::string prefix = "#include \"entry.h\"\n";
+  const std::string first = "struct Entry;\nextern struct Entry active;\n";
+  const auto complete = first + "struct Entry { int key; };\n";
+  const auto wrong = "struct Other;\nextern struct Other active;\nstruct Entry { int key; };\n";
+  const auto defined = prefix + "struct Entry active = { 7 };\nextern struct Entry active;\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto install = [&](pl::Session& session, const std::string& contents, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), contents);
+    session.set_source(tu, "/extern/entry.c", text, "entry.o", {}, config);
+  };
+  pl::Session warm;
+  install(warm, first, prefix);
+  const auto& opaque = warm.get<pl::TuSema>(tu);
+  const auto entity = std::ranges::find(opaque.unit.entities, std::string_view("active"), &pl::Entity::name);
+  if (opaque.has_errors() || entity == opaque.unit.entities.end()) {
+    check(false, "an incomplete tag suffices for an external declaration");
+    return;
+  }
+  const auto id = entity->id;
+  const auto type = entity->type;
+  const auto fingerprint = warm.interners().types.fp(type);
+  const auto empty = warm.get<pl::Tu>({tu}).object;
+  check(entity->lang == ast::LangLinkage::c && entity->linkage == ast::Linkage::external &&
+        warm.interners().types.is<ast::TClass>(type) && opaque.unit.variables.empty() && empty &&
+        empty->symbols.empty() &&
+        std::ranges::all_of(empty->sections, [](const auto& section) { return section.relocs.empty(); }),
+        "an extern structure declaration needs neither storage nor a reference");
+  const auto inspect = [&](pl::Session& session) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& obj = session.get<pl::Tu>({tu}).object;
+    return !unit.front_failed && unit.variables.size() == 1 && unit.variables.front().entity == id &&
+           session.interners().types.fp(unit.variables.front().type) == fingerprint &&
+           unit.variables.front().init != ast::ConstId::none &&
+           obj && obj->symbols.size() == 1 && obj->symbols.front().defined() &&
+           obj->symbols.front().name_view() == (target.object_format == ast::ObjectFormat::elf ? "active" : "_active");
+  };
+  install(warm, complete, defined);
+  pl::Session cold;
+  install(cold, complete, defined);
+  check(inspect(warm) && inspect(cold) && warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+        "completion supplies exactly one definition of the original entity");
+  install(warm, wrong, defined);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset == defined.find("active") &&
+        bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+        bad.messages.front().notes.front().source->file == header &&
+        bad.messages.front().notes.front().source->first.line == 2 &&
+        bad.messages.front().notes.front().source->first.column == 21 && !warm.get<pl::Tu>({tu}).object,
+        "a nominal mismatch cites the earlier header object and withdraws storage");
+  install(warm, complete, defined);
+  check(inspect(warm) && warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+        "repair restores the same native object");
+  install(warm, first, prefix);
+  check(warm.get<pl::TuUnit>(tu).variables.empty() && warm.get<pl::Tu>({tu}).object == empty,
+        "removing completion and definition restores the declaration-only image");
+}
+
 // #4500. N3096 §§6.6, 6.7.10 and 6.9.2. A designator resets the
 // cursor. An override changes just that field, not the preceding clauses.
 void static_record_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -8508,6 +8571,7 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_short);
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
+      extern_record_edits(*target, mode);
       static_record_edits(*target, mode);
       static_array_field_edits(*target, mode);
       static_pointer_initializers(*target, mode);

@@ -2057,6 +2057,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // can introduce a tag. Prototype results use the same visible tag
     // lookup as parameters, independent of ordinary names and layout.
     const bool tag_specifier = kind(pos) == kw_struct || kind(pos) == kw_union;
+    // N3096 §§6.2.2/4, 6.7, 6.9.2. A bare extern declaration
+    // needs no layout. Its eventual initializer requires a complete
+    // type at the definition, even when that definition says extern.
+    const auto record_object_name = [&](u32 token, bool single_tagged) {
+      return kind(token) == identifier && (kind(token + 1) == equal ||
+             (single_tagged && storage == ast::Storage::extern_ && kind(token + 1) == semi));
+    };
     std::optional<PrototypeStructTagUse> return_struct_tag;
     if (tag_specifier) {
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
@@ -2076,10 +2083,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0, tag.key == kw_union});
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
-        if (kind(pos) != star && !(kind(pos) == identifier && kind(pos + 1) == equal))
+        if (kind(pos) != star && !record_object_name(pos, true))
           return failure(pos, unsupported_record_return_type);
         const auto tag = prototype_struct(token);
-        if (!tag) return failure(token, unknown_return_struct_tag);
+        if (!tag) return failure(token, kind(pos) == star ? unknown_return_struct_tag : unsupported_record_use);
         *type = in.qualified(tag->type, specifiers.qualifiers());
         return_struct_tag = PrototypeStructTagUse{token, tag->declaration_token};
       }
@@ -2279,9 +2286,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(return_enum_typedef->use_token, unsupported_qualified_enum_result,
                          ast::Loc{source_item, return_enum_typedef->declaration_token});
       }
-      const bool initialized_record = record_alias && record_kind == kw_struct &&
-                                      kind(pos) == identifier && kind(pos + 1) == equal;
-      if (record_alias && !initialized_record && !(return_record_typedef && direct)) {
+      const bool record_object = record_alias && record_kind == kw_struct &&
+                                 record_object_name(pos, tag_specifier && declarator == first);
+      if (record_alias && !record_object && !(return_record_typedef && direct)) {
         if (return_record_typedef && (record_kind != kw_struct || kind(pos) != star))
           return failure(declarator == first ? begin : pos, unsupported_record_use);
         if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
@@ -2297,7 +2304,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const bool extern_pointer = declarator == first && storage == ast::Storage::extern_ && kind(pos + 1) == semi &&
           kind(declarator) == star && *site == declarator + 1 &&
           (record_alias || ast::builtin_of(in, base_type).has_value());
-      if (record_alias && !initialized_record && !is_function && !extern_pointer) return failure(*site, unsupported_record_use);
+      if (record_alias && !record_object && !is_function && !extern_pointer) return failure(*site, unsupported_record_use);
       if (always_inline && !is_function)
         return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
@@ -2408,7 +2415,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(name_token, incompatible_object_type, ast::Loc{source_item, previous});
       }
       const auto canonical = in.canonical(object_type);
-      if (!array && !extern_pointer && !initialized_record && !admitted_scalar_object(in, canonical))
+      if (!array && !extern_pointer && !record_object && !admitted_scalar_object(in, canonical))
         return failure(pos, unsupported_declarator);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
       if (prior && prior->linkage != linkage)
@@ -2432,7 +2439,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(name_token, duplicate_initialized_object,
                          ast::Loc{source_item, declared.initializer->definition_token});
         const u32 initializer = ++pos;
-        if (initialized_record) {
+        if (record_object) {
           const auto value = record_initializer(canonical, pos);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
