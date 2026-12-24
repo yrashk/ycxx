@@ -687,7 +687,9 @@ void nested_record_initializers() {
   const std::string tail = "struct Meta { int a; int b; };\n"
       "struct Expr { enum Op op; union Value value; struct Meta meta; };\n";
   const auto first = "enum Op { literal = 1 }; union Value { int number; int other; };\n" + tail;
-  const auto wide = "enum Op { literal = -3 }; union Value { int number; unsigned long other; };\n" + tail;
+  auto padded = tail;
+  padded.replace(padded.find("int b;"), 6, "unsigned long b;");
+  const auto wide = "enum Op { literal = -3 }; union Value { int number; unsigned long other; };\n" + padded;
   const auto missing = "enum Op { retired = 1 }; union Value { int number; int other; };\n" + tail;
   const auto inspect = [](pl::Session& s, const auto& target, bool larger) {
     const auto& front = s.get<pl::TuFront>(tu);
@@ -741,7 +743,8 @@ void nested_record_initializers() {
         const auto pair = tree.children(nested.elems);
         if (meta == payload || !in.types.is<ast::TClass>(meta) || pair.size() != 2 || pair[0].at != 1 ||
             !tree.is<ast::Literal>(pair[0].id) || !tree.is<ast::ValueInit>(pair[1].id) ||
-            tree.get<ast::ValueInit>(pair[1].id).info.type != integer) return false;
+            tree.get<ast::ValueInit>(pair[1].id).info.type !=
+                (larger ? ast::builtin(in, ast::Builtin::unsigned_long) : integer)) return false;
       } else if (!tree.is<ast::ValueInit>(fields[2].id) ||
                  tree.get<ast::ValueInit>(fields[2].id).info.type != meta) return false;
     }
@@ -749,12 +752,27 @@ void nested_record_initializers() {
     const auto& generated = s.get<pl::FunctionIr>(key);
     const auto& lowered = s.get<pl::Lower>(key);
     if (!generated.body || !ir::verify(*generated.body) || !lowered.body) return false;
+    // In the wide layout z has an explicitly empty union and an omitted
+    // Meta with four bytes of internal padding. Scalar stores alone cannot
+    // initialize the padding required by N3096 §6.7.10.
+    if (larger) {
+      const auto& graph = *generated.body;
+      unsigned records = 0;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(n).op != ir::Op::alloc) continue;
+        const auto args = graph.imms_of(n);
+        if (args.size() < 3 || args[0] != std::to_underlying(locals[2].type) ||
+            args[1] != std::to_underlying(ir::Storage::automatic)) continue;
+        if (++records == 3 && (args[2] & 0xffu) != std::to_underlying(ir::Init::zero)) return false;
+      }
+      if (records != 3 || in.names.spelling(locals[2].name) != "z") return false;
+    }
     const auto& body = lowered.body->f;
     unsigned slots = 0;
     for (ast::u32 n = 0; n < body.nodes.size(); ++n) {
       if (body.nodes[n].op != l2::Op::alloca) continue;
       const auto imms = body.imms_of(ir::NodeId(n));
-      if (imms.size() < 2 || imms[0] != (larger ? 24u : 16u) || imms[1] != (larger ? 8u : 4u)) return false;
+      if (imms.size() < 2 || imms[0] != (larger ? 32u : 16u) || imms[1] != (larger ? 8u : 4u)) return false;
       ++slots;
     }
     return slots == 3;
@@ -795,6 +813,22 @@ void nested_record_initializers() {
     }
   }
   pl::Session s;
+  // 64 parent slots plus 64 * 63 normalized children, including all
+  // implicitly initialized fields. One more omitted parent field exceeds
+  // the per-initializer budget even though the object fits on the stack.
+  std::string rows = "struct Row {";
+  for (unsigned i = 0; i < 63; ++i) rows += std::format("int f{};", i);
+  rows += "}; struct Sheet {";
+  std::string init = "}; int f(void) { struct Sheet sheet = {";
+  for (unsigned i = 0; i < 64; ++i) {
+    rows += std::format("struct Row row{};", i);
+    init += i ? ",{1}" : "{1}";
+  }
+  init += "}; return 0; }";
+  source(s, file, rows + init);
+  check(!s.get<pl::TuFront>(tu).has_errors(), "4096 normalized slots fit across nested lists");
+  source(s, file, rows + "int extra;" + init);
+  check(s.get<pl::TuFront>(tu).has_errors(), "nested lists share the enclosing initializer budget");
   const auto excess = first + "int f(void) { struct Expr x = {literal, {5, 99}}; return 0; }";
   source(s, file, excess);
   const auto& front = s.get<pl::TuFront>(tu);
