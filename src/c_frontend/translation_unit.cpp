@@ -2797,7 +2797,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
-        return "C callback call currently requires an int result and fixed int or void pointer parameters";
+        return "C callback call currently requires an int result and fixed int, void pointer or record pointer parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
@@ -2902,9 +2902,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
       case unsupported_comparison_member_base: return "C member comparison requires a visible complete struct";
       case unsupported_comparison_member_type:
-        return "unsupported C member comparison (expected a nonvolatile integer, record link or arrow-selected callback)";
+        return "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";
       case unsupported_callback_member_base:
-        return "C callback access requires a named parameter pointing to a visible complete struct";
+        return "C callback access requires a visible complete structure object or a pointer to one";
       case unknown_callback_member: return "no such C struct member";
       case unsupported_callback_member_type: return "C callback access requires a nonvolatile function pointer member";
       case unsupported_callback_null_cast:

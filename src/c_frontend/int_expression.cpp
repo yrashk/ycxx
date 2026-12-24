@@ -252,17 +252,6 @@ public:
       if (const auto name = direct_name(NameUse::truth); name && name->after == end_)
         comparison_site_ = record_operand_site_ = name->token;
     }
-    // #4029. Keep the first indirect call to a whole int return.
-    // postfix resolves the same readable member used by a null guard.
-    if (use == ExpressionUse::returned_value && calls_ && calls_->destination == ast::builtin(in_, ast::Builtin::int_) &&
-        end_ - pos_ >= 4 && kind() == Tk::identifier && region_.tokens[pos_ + 1].kind == Tk::arrow &&
-        region_.tokens[pos_ + 2].kind == Tk::identifier && region_.tokens[pos_ + 3].kind == Tk::l_paren) {
-      record_operand_site_ = pos_;
-      const auto field = postfix(depth);
-      record_operand_site_.reset();
-      if (!field) return field;
-      return call(depth, {pos_ - 1, pos_}, &*field);
-    }
     if (use == ExpressionUse::integer_call) {
       const auto name = direct_name();
       if (!name)
@@ -607,23 +596,43 @@ private:
 
   // N3096 §6.5.2.2/8, N3220 §6.5.3.3/8. The function designator
   // and arguments need not be evaluated in source order. With an
-  // indirect callee admit only int literals and nonvolatile int slots.
+  // indirect callee admit only operands without observable effects.
   bool context_pointer(ast::QualType type) const {
     return ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type)) &&
            admitted_call_pointer(in_, type);
   }
 
-  bool callback_argument() const {
-    if (kind() == Tk::int_lit) return true;
-    if (kind() != Tk::identifier || !calls_->find_slot) return false;
-    const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
-    const auto slot = (*calls_->find_slot)(name);
-    if (!slot || *slot >= calls_->locals.size()) return false;
-    const auto& local = calls_->locals[*slot];
-    return local.entity == ast::EntityId::none &&
-           !(local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate)) &&
-           !sema::Types::is_volatile(local.type) &&
-           ast::without_cv(local.type) == ast::builtin(in_, ast::Builtin::int_);
+  // Return the first token after a supported argument. Parsing and
+  // parameter conversion still go through the ordinary call path.
+  std::optional<u32> callback_argument(ast::QualType param) const {
+    const auto& tokens = region_.tokens;
+    if (record_pointer(in_, param)) {
+      if (kind() == Tk::amp && end_ - pos_ >= 2 && tokens[pos_ + 1].kind == Tk::identifier) return pos_ + 2;
+      if (kind() == Tk::identifier || kind() == Tk::int_lit) return pos_ + 1;
+      return std::nullopt;
+    }
+    const auto integer = ast::builtin(in_, ast::Builtin::int_);
+    if (param != integer) return std::nullopt;
+    const auto ordinary = [&](u32 at, bool array) {
+      if (!array && tokens[at].kind == Tk::int_lit) return true;
+      if (tokens[at].kind != Tk::identifier || !calls_->find_slot) return false;
+      const auto name = in_.names.intern(region_.name(tokens[at]));
+      const auto slot = (*calls_->find_slot)(name);
+      if (!slot || *slot >= calls_->locals.size()) return false;
+      const auto& local = calls_->locals[*slot];
+      if (local.entity != ast::EntityId::none ||
+          (local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate))) return false;
+      auto type = local.type;
+      if (array) {
+        if (!ast::is_array(in_, type)) return false;
+        type = sema::Types(in_, target_).rec(type).inner;
+      }
+      return !sema::Types::is_volatile(type) && ast::without_cv(type) == integer;
+    };
+    if (ordinary(pos_, false)) return pos_ + 1;
+    if (end_ - pos_ >= 4 && tokens[pos_ + 1].kind == Tk::l_square && tokens[pos_ + 3].kind == Tk::r_square &&
+        ordinary(pos_, true) && ordinary(pos_ + 2, false)) return pos_ + 4;
+    return std::nullopt;
   }
 
   enum class SlotAddress { none, local, field };
@@ -658,7 +667,7 @@ private:
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (member && (fn.ret != int_type || !std::ranges::all_of(params, [&](auto p) {
-          return p == int_type || context_pointer(p);
+          return p == int_type || context_pointer(p) || record_pointer(in_, p);
         }))) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (member)
@@ -687,9 +696,10 @@ private:
             region_.tokens[at + 2].kind == Tk::identifier &&
             (region_.tokens[at + 3].kind == Tk::comma || region_.tokens[at + 3].kind == Tk::r_paren);
         if (member && !context) {
-          if (param != int_type || !callback_argument()) return fail(at, unsupported_argument);
-          if (at + 1 < end_ && region_.tokens[at + 1].kind != Tk::comma && region_.tokens[at + 1].kind != Tk::r_paren)
-            return fail(at + 1, unsupported_argument);
+          const auto after = callback_argument(param);
+          if (!after) return fail(at, unsupported_argument);
+          if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
+            return fail(*after, unsupported_argument);
         }
         // A null constant converts to any declared pointer type without
         // accessing its pointee (both drafts §6.3.2.3/3). Passing an address
@@ -768,7 +778,7 @@ private:
             default: return fail(error.token, unsupported_argument);
           }
         }
-        if (member && !context && ast::without_cv(arg->type) != int_type) return fail(at, unsupported_argument);
+        if (member && param == int_type && ast::without_cv(arg->type) != int_type) return fail(at, unsupported_argument);
         depth = std::max(depth, arg_depth);
         const auto argument = pointer_value(*arg);
         // N3096 §6.5.2.2/2,6. Convert as for assignment to each declared
@@ -813,7 +823,6 @@ private:
     }
     if (args.size() != params.size()) return fail(pos_, wrong_argument_count);
     ++pos_;
-    if (member && pos_ != end_) return fail(pos_, unexpected_token_after_call);
     depth = std::max(depth, designator.token - begin);
     if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
     if (discarded_void && !void_operand(begin)) {
@@ -1238,8 +1247,7 @@ private:
     if (!calls_ || !calls_->lookup_member) return failure_at(base, bad_base);
     if (arrow) {
       if (!record_pointer(in_, receiver.type)) return failure_at(base, bad_base);
-    } else if (use == FieldUse::callback ||
-               receiver.category != ast::ValueCategory::lvalue ||
+    } else if (receiver.category != ast::ValueCategory::lvalue ||
                !in_.types.is<ast::TClass>(in_.canonical(receiver.type))) {
       return failure_at(base, bad_base);
     }
@@ -1286,10 +1294,10 @@ private:
       if (!readable_integer || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
-      // Negation and indirect calls share the arrow reader. Only a
+      // Negation and indirect calls share member lookup. Only a
       // callback can precede an argument list.
       const bool link = kind() != Tk::l_paren && record_pointer(in_, type);
-      if (sema::Types::is_volatile(type) || (!link && !(arrow && callback_pointer(type))))
+      if (sema::Types::is_volatile(type) || (!link && !callback_pointer(type)))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_callback_member_type);
     } else if (use == FieldUse::link || use == FieldUse::initializer) {
       // An intermediate field can be const. Only the final destination
@@ -1377,6 +1385,13 @@ private:
       };
       const auto next = tokens[1].kind;
       if (kind() == Tk::identifier && (next == Tk::arrow || next == Tk::period)) {
+        // N3096 §§6.5.2.2–3. The call is a postfix expression. Read
+        // the selected pointer once, including on each loop iteration.
+        if (tokens.size() >= 4 && tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::l_paren) {
+          const auto field = field_path(depth, FieldUse::callback);
+          if (!field) return field;
+          return call(depth, {pos_ - 1, pos_}, &*field);
+        }
         if (compound(1)) return field_path(depth, FieldUse::store);
         if (!updating(1)) {
           const auto use = comparison_site_ == begin ? FieldUse::comparison
@@ -2107,7 +2122,20 @@ private:
       if (precedence < minimum_precedence) break;
       const u32 right_at = ++pos_;
       u32 right_depth = 0;
-      auto right = expression(right_depth, precedence + 1);
+      // N3096 §§6.3.2.1/4, 6.5.9. A visible function name on
+      // the right decays before the usual callback compatibility check.
+      auto right = [&]() -> Expression {
+        if (op->precedence == BinaryPrecedence::equality && callback_pointer(left->type) &&
+            left->member_declaration && kind() == Tk::identifier && predicate_name(precedence + 1) == pos_) {
+          const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
+          if (const auto decl = visible_function(name)) {
+            const auto at = pos_++;
+            const auto type = ast::pointer_to(in_, in_.canonical((*decl)->type));
+            return IntExpression{decay_function(name, **decl, at, at), type};
+          }
+        }
+        return expression(right_depth, precedence + 1);
+      }();
       if (!right) return right;
       depth = 1 + std::max(depth, right_depth);
       if (depth > max_depth)
