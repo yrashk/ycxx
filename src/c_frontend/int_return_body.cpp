@@ -314,14 +314,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   // A declaration may relocate locals. Borrow the current span only for
   // the duration of one expression.
-  // Body enumerators are available in int returns and their control
-  // expressions (#4019), and independently at fixed int formals (#4007).
-  const auto call_context = [&](bool result_or_condition = false) {
+  // Integer initializers (#4013), returns and conditions (#4019)
+  // share ordinary lookup. Fixed int formals admit enumerators
+  // independently (#4007).
+  const auto call_context = [&](bool body_enumerators = false) {
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
-                          !result_or_condition || ast::without_cv(function.ret) != ast::builtin(in, ast::Builtin::int_),
+                          !body_enumerators || ast::without_cv(function.ret) != ast::builtin(in, ast::Builtin::int_),
                           va_list_parameter};
   };
   const auto expression_error = [](IntExpressionError error) {
@@ -458,7 +459,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       return resolve(operand);
     };
-    auto calls = call_context();
+    // N3096 §§6.2.1/7, 6.3.1.3, 6.7.10/12. Resolve a visible
+    // enumerator at its own type before the assignment conversion.
+    auto calls = call_context(admitted_integer_object(in, type));
     calls.destination = type;
     const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
                                               ResolveIntLocal{read}, &calls);

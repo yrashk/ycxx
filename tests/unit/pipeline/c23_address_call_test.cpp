@@ -4410,6 +4410,105 @@ void narrow_abi() {
   }
 }
 
+// #4013. N3096 §§6.2.1, 6.3.1.3 and 6.7.10. Retain the independent
+// 5359889de declaration-list checks and distinguish the two Bias uses.
+void unsigned_int_declarations_in_int_bodies() {
+  namespace ast = ycxx::ast;
+  constexpr std::string_view text =
+      "typedef unsigned int Word;\n"
+      "enum { Bias = 5 };\n"
+      "int probe(int input) {\n"
+      "  int prior = input;\n"
+      "  Word raw = prior, before = raw + Bias, Bias = 17U, after = Bias ^ before;\n"
+      "  return prior;\n"
+      "}\n";
+  pl::Session session;
+  constexpr auto file = "/c23-uint-init/int-body.c";
+  source(session, file, std::string(text));
+  const auto& unit = session.get<pl::TuUnit>(tu);
+  const auto entity = std::ranges::find(unit.entities, std::string_view("probe"), &pl::Entity::name);
+  if (entity == unit.entities.end()) {
+    check(false, "define an int function with an unsigned-int declaration list");
+    return;
+  }
+  auto& in = session.interners();
+  const auto& tree = in.ast;
+  const auto fn = std::ranges::find(unit.functions, entity->id, &pl::FunctionDef::entity);
+  if (fn == unit.functions.end() || !tree.is<ast::Compound>(fn->body.tree)) {
+    check(false, "retain the int body in shared semantic form");
+    return;
+  }
+  const auto stmts = tree.children(tree.get<ast::Compound>(fn->body.tree).stmts);
+  if (stmts.size() != 3 || !tree.is<ast::DeclStmt>(stmts[1].id) || !tree.is<ast::Return>(stmts[2].id)) {
+    check(false, "retain the unsigned-int declaration statement before the ordinary int return");
+    return;
+  }
+  const auto decls = tree.children(tree.get<ast::DeclStmt>(stmts[1].id).decls);
+  const auto locals = in.seqs.elements(fn->body.locals);
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto uint_type = ast::builtin(in, ast::Builtin::unsigned_int);
+  constexpr std::array<std::string_view, 4> names{"raw", "before", "Bias", "after"};
+  constexpr std::array<std::string_view, 4> operands{"prior,", "raw +", "17U", "Bias ^"};
+  if (decls.size() != names.size() || locals.size() != names.size() + 2 ||
+      !std::ranges::all_of(decls, [&](auto declaration) { return tree.is<ast::LocalVar>(declaration.id); })) {
+    check(false, "create a distinct slot for each written declarator");
+    return;
+  }
+  std::array<ast::NodeId, 4> initializers;
+  for (std::size_t i = 0; i < decls.size(); ++i) {
+    const auto var = tree.get<ast::LocalVar>(decls[i].id);
+    initializers[i] = var.init.id;
+    const auto at = session.byte_offset(tu, {fn->item, fn->body_offset + stmts[1].at + decls[i].at + var.init.at});
+    check(var.local == i + 2 && locals[i + 2].decl == decls[i].id &&
+          !(locals[i + 2].flags & ast::local_flag::indeterminate) && in.canonical(locals[i + 2].type) == uint_type &&
+          in.names.spelling(locals[i + 2].name) == names[i] && at == text.find(operands[i]),
+          "keep declaration order, canonical unsigned type and each written initializer location");
+  }
+  const auto reads = [&](ast::NodeId node, ast::QualType type, std::uint32_t slot) {
+    if (!tree.is<ast::ImplicitConversion>(node)) return false;
+    const auto converted = tree.get<ast::ImplicitConversion>(node);
+    return converted.conversion == ast::ConversionKind::lvalue_to_rvalue && in.canonical(converted.info.type) == type &&
+        tree.is<ast::LocalRef>(converted.operand.id) && tree.get<ast::LocalRef>(converted.operand.id).local == slot;
+  };
+  if (tree.is<ast::ImplicitConversion>(initializers[0])) {
+    const auto cast = tree.get<ast::ImplicitConversion>(initializers[0]);
+    check(cast.conversion == ast::ConversionKind::integral && in.canonical(cast.info.type) == uint_type &&
+          reads(cast.operand.id, int_type, 1), "read the signed local before converting its value to unsigned int");
+  } else {
+    check(false, "record the signed-to-unsigned initializer conversion");
+  }
+  if (tree.is<ast::Binary>(initializers[1]) && tree.is<ast::Binary>(initializers[3])) {
+    const auto before = tree.get<ast::Binary>(initializers[1]);
+    const auto after = tree.get<ast::Binary>(initializers[3]);
+    const auto enum_operand = [&] {
+      if (!tree.is<ast::ImplicitConversion>(before.rhs.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(before.rhs.id);
+      if (cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != uint_type ||
+          !tree.is<ast::Literal>(cast.operand.id)) return false;
+      const auto value = tree.get<ast::Literal>(cast.operand.id);
+      return in.canonical(value.info.type) == int_type &&
+          value.value == ast::int_value(in, ast::x86_64_linux, int_type, 5);
+    };
+    check(before.op == ast::BinaryOp::add && in.canonical(before.info.type) == uint_type &&
+          reads(before.lhs.id, uint_type, 2) && enum_operand(),
+          "convert the file enumerator to unsigned before adding it to the earlier local");
+    check(after.op == ast::BinaryOp::bit_xor && in.canonical(after.info.type) == uint_type &&
+          reads(after.lhs.id, uint_type, 4) && reads(after.rhs.id, uint_type, 3),
+          "the later initializer reads the local that hides the enumerator and the earlier declarator");
+  } else {
+    check(false, "retain both unsigned computations in the typed declaration list");
+  }
+  const auto resolves = [&](std::size_t offset) {
+    return session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(offset)});
+  };
+  const auto enumerator = resolves(text.find("Bias,"));
+  const auto shadowed = resolves(text.find("Bias ^"));
+  check(enumerator && enumerator->path == file && enumerator->offset == text.find("Bias = 5") &&
+        (!shadowed || shadowed->offset != enumerator->offset),
+        "only the use before the local declarator names the file-scope enumerator");
+  check(object_bytes(session).has_value(), "emit the int body with unsigned-int initializers");
+}
+
 // N3096 §§6.2.5, 6.3.1.1–2 and [basic.fundamental], [conv.prom],
 // [conv.bool]. Check full-width truth conversion and plain char promotion
 // through actual object storage in the two source languages.
@@ -4890,6 +4989,7 @@ int main(int argc, char** argv) {
     conditional_void_calls();
     conditional_byte_load();
     integer_casts();
+    unsigned_int_declarations_in_int_bodies();
     narrow_locals();
     resident_wide_forwarding();
     narrow_abi();
