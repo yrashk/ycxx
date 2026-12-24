@@ -2032,10 +2032,10 @@ private:
       }
       if (kind() == Tk::comma || kind() == Tk::eof) return failure(expected_expression);
       depth = 0;
-      // N3096 §§6.5.16.1, 6.7.2.2. An integer or enum field takes
-      // an arithmetic operand, including a visible int enumerator.
-      const bool integer_field = field_store && !ast::is_pointer(in_, type);
-      const auto outer_enumerator = std::exchange(allow_enumerator_, allow_enumerator_ || integer_field);
+      // N3096 §§6.5.16, 6.7.2.2. Lookup on the right depends on
+      // the destination type, regardless of how the lvalue was formed.
+      const bool integer_store = enum_store || admitted_integer_value(in_, type);
+      const auto outer_enumerator = std::exchange(allow_enumerator_, allow_enumerator_ || integer_store);
       value = expression(depth);
       allow_enumerator_ = outer_enumerator;
       if (!value && member && ast::is_pointer(in_, type) &&
