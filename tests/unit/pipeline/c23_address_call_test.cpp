@@ -1663,7 +1663,8 @@ void integer_member_reads() {
     const auto& front = session.get<pl::TuFront>(tu);
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
           front.messages.front().text ==
-              "C scalar member read requires a nonvolatile short, unsigned short, int, unsigned int or unsigned long field without a bit width" &&
+              "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short or unsigned short "
+              "field without a bit width" &&
           front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
           front.messages.front().notes.front().source->first.line == 1 &&
           front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
@@ -1690,7 +1691,8 @@ void integer_member_reads() {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
                   front.messages.front().offset == root.find("key") &&
                   (layout == &missing || front.messages.front().text ==
-                      "C scalar member read requires a nonvolatile short, unsigned short, int, unsigned int or unsigned long field without a bit width"),
+                      "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short or unsigned short "
+                      "field without a bit width"),
                   "the first missing or volatile member is diagnosed at its use");
           } else {
             const auto use = static_cast<ast::u32>(root.rfind("key"));

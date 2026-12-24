@@ -2917,7 +2917,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_context_member_type: return "C context argument requires a nonvolatile void pointer field";
       case context_discards_qualifiers: return "C context argument discards pointed-to qualifiers";
       case unsupported_scalar_member_type:
-        return "C scalar member read requires a nonvolatile short, unsigned short, int, unsigned int or unsigned long "
+        return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short or unsigned short "
                "field without a bit width";
       case unsupported_link_initializer_base: return "C link initializer requires a visible complete struct";
       case unsupported_link_initializer_type: return "C link initializer requires a nonvolatile record pointer member";
