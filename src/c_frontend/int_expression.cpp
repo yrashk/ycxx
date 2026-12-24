@@ -1026,7 +1026,8 @@ private:
         // is an int value. Resolve it even in a skipped operand. Body
         // bindings take precedence, including ones we cannot read.
         const auto enumerator = [&]() -> std::optional<Expression> {
-          if (!allow_enumerator_ || !calls_->lookup_enumerator || (calls_->hidden && (*calls_->hidden)(name)))
+          if (!allow_enumerator_ || !calls_ || !calls_->lookup_enumerator ||
+              (calls_->hidden && (*calls_->hidden)(name)))
             return std::nullopt;
           const auto value = (*calls_->lookup_enumerator)(name, pos_);
           if (!value) return failure(value.error());
