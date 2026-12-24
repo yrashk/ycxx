@@ -5309,9 +5309,12 @@ void static_array_field_edits(const ast::Target& target, ast::Compatibility mode
           warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
           "empty and omitted fields yield the same nested typed zeros and current object layout");
     if (count != 3) continue;
-    for (bool oversized : {false, true}) {
+    // At 2^23 cells the image and one slot per element fit within
+    // 256 MiB. Counting the two fields per element exceeds the budget.
+    for (const unsigned extent : {count, 1u << 23, (1u << 24) + 1}) {
+      const bool oversized = extent != count;
       const auto text = oversized ? root : prefix + ".slots = { 1 }, .marker = 23 };\n";
-      install(warm, oversized ? (1u << 24) + 1 : count, text);
+      install(warm, extent, text);
       const auto& front = warm.get<pl::TuFront>(tu);
       check(front.has_errors() && !front.messages.empty() &&
             front.messages.front().offset == (oversized ? text.find('{') : text.rfind('{')) &&
