@@ -4164,6 +4164,8 @@ title = "General"
 scope = "leaf"
 owner = 3420
 tests = [
+  "callback-results/exchange.accept.c",
+  "callback-results/result.reject.c",
   "file-declarators/mixed.run.c",
   "file-declarators/repeat.accept.c",
   "first-native/cxx-reference-declarator.reject.c",
@@ -4208,6 +4210,9 @@ tests = [
   "alias-results/const.reject.c",
   "alias-results/qualified.accept.c",
   "alias-results/volatile.reject.c",
+  "callback-results/argument.reject.c",
+  "callback-results/empty.accept.c",
+  "callback-results/exchange.accept.c",
   "callback-typedefs/const.reject.c",
   "callback-typedefs/qualified.accept.c",
   "callback-typedefs/signatures.accept.c",
@@ -4734,6 +4739,11 @@ tests = [
   "callback-member-store/incompatible.reject.c",
   "callback-member-store/install.run.c",
   "callback-negation/guards.run.c",
+  "callback-results/adjusted.accept.c",
+  "callback-results/argument.reject.c",
+  "callback-results/empty.accept.c",
+  "callback-results/exchange.accept.c",
+  "callback-results/result.reject.c",
   "callback-typedefs/adjusted.accept.c",
   "callback-typedefs/arity.reject.c",
   "callback-typedefs/element.reject.c",
@@ -5015,6 +5025,7 @@ tests = [
   "alias-objects/qualified.reject.c",
   "alias-objects/separate.run.c",
   "alias-objects/string.run.c",
+  "callback-results/exchange.accept.c",
   "declarations/extern-pointers/builtin.accept.c",
   "declarations/extern-pointers/channels.accept.c",
   "declarations/extern-pointers/completion.accept.c",

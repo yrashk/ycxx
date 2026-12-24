@@ -851,6 +851,108 @@ void edit_direct_function_typedef_header() {
     }
 }
 
+void edit_callback_result_header(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto path = "/c23-alias/callback-result.c";
+  constexpr auto root = "#include \"number.h\"\nextern Alias (select)(Handle *, Handler);\n";
+  constexpr auto opaque = "typedef struct Slot Handle;\n"
+                          "typedef int (*Handler)(Handle *);\n"
+                          "typedef Handler Alias;\n"
+                          "extern Handler select(Handle *, Handler);\n";
+  constexpr auto complete = "typedef struct Slot { int index; } Handle;\n"
+                            "typedef int (*Handler)(Handle *);\n"
+                            "typedef Handler Alias;\n"
+                            "extern Handler select(Handle *, Handler);\n";
+  constexpr auto conflicting = "\ntypedef struct Slot { int index; } Handle;\n"
+                               "typedef int (*Handler)(Handle *);\n"
+                               "typedef long (*Alias)(Handle *);\n"
+                               "extern Handler select(Handle *, Handler);\n";
+  const auto signature = [](pl::Session& session) -> std::optional<std::pair<ast::Fp128, ast::Fp128>> {
+    const auto& unit = session.get<pl::TuUnit>(consumer);
+    if (unit.front_failed || unit.entities.size() != 1) return std::nullopt;
+    const auto& entity = unit.entities.front();
+    const auto& in = session.interners();
+    const auto type = in.canonical(entity.type);
+    if (entity.name != "select" || !entity.is_function || entity.lang != ast::LangLinkage::c ||
+        entity.linkage != ast::Linkage::external || !in.types.is<ast::TFunction>(type))
+      return std::nullopt;
+    const auto function = in.types.get<ast::TFunction>(type);
+    const auto params = in.seqs.elements(function.params);
+    if (params.size() != 2 || !ast::is_pointer(in, params[0]) ||
+        !in.types.is<ast::TClass>(ast::pointee_of(in, params[0])) ||
+        !ast::is_pointer(in, function.ret) || !in.same_type(function.ret, params[1]))
+      return std::nullopt;
+    const auto result = ast::pointee_of(in, function.ret);
+    if (!in.types.is<ast::TFunction>(result)) return std::nullopt;
+    const auto callback = in.types.get<ast::TFunction>(result);
+    const auto callback_params = in.seqs.elements(callback.params);
+    if (callback.linkage != ast::LangLinkage::c || ast::builtin_of(in, callback.ret) != ast::Builtin::int_ ||
+        callback_params.size() != 1 || !in.same_type(callback_params[0], params[0]))
+      return std::nullopt;
+    return std::pair{in.entities.fp(entity.id), in.types.fp(type)};
+  };
+  pl::Session resident;
+  source(resident, consumer, path, root, target, mode);
+  header(resident, opaque);
+  const auto original_type = signature(resident);
+  const auto original_object = resident.get<pl::Tu>({consumer}).object;
+  check(original_type && original_object && original_object->symbols.empty() &&
+        std::ranges::all_of(original_object->sections, [](const auto& section) { return section.relocs.empty(); }),
+        "reconcile the grouped and ungrouped callback result prototypes without native symbols or relocations");
+
+  pl::Session cold;
+  source(cold, consumer, path, root, target, mode);
+  header(cold, complete);
+  header(resident, complete);
+  check(original_type && signature(resident) == original_type && signature(cold) == original_type &&
+        resident.get<pl::Tu>({consumer}).object == original_object && cold.get<pl::Tu>({consumer}).object == original_object,
+        "completing the callback's opaque record preserves the function group, signature and cold object");
+
+  // N3096 §6.7.6.3/4,14. Qualify the returned pointer, leaving
+  // its pointee and the parameter unchanged.
+  for (const bool first : {false, true}) {
+    const auto declarations = std::string{"typedef struct Slot Handle;\n"
+                                          "typedef int (*Handler)(Handle *);\n"} +
+        (first ? "typedef Handler Alias;\nextern const Handler select(Handle *, Handler);\n"
+               : "typedef const Handler Alias;\nextern Handler select(Handle *, Handler);\n");
+    pl::Session fresh;
+    source(fresh, consumer, path, root, target, mode);
+    for (auto* session : {&resident, &fresh}) {
+      header(*session, declarations);
+      if (mode == ast::Compatibility::clang) {
+        const auto& invalid = session->get<pl::TuFront>(consumer);
+        check(invalid.has_errors() && invalid.messages.size() == 1 &&
+              invalid.messages.front().where.ends_with("callback-result.c:2:15") &&
+              invalid.messages.front().notes.size() == 1 && !session->get<pl::Tu>({consumer}).object,
+              "Clang distinguishes top-level callback pointer result qualification in both orders");
+      } else {
+        check(original_type && signature(*session) == original_type &&
+              session->get<pl::Tu>({consumer}).object == original_object,
+              "spec and GCC drop top-level callback pointer qualification in both orders");
+      }
+    }
+  }
+
+  header(resident, conflicting);
+  const auto& bad = resident.get<pl::TuFront>(consumer);
+  if (bad.has_errors() && bad.messages.size() == 1) {
+    const auto& message = bad.messages.front();
+    check(message.text == "incompatible declarations of C function" && message.source &&
+          message.source->file.ends_with("callback-result.c") &&
+          message.source->first.line == 2 && message.source->first.column == 15 &&
+          message.notes.size() == 1 && message.notes.front().source &&
+          message.notes.front().source->file.ends_with("number.h") &&
+          message.notes.front().source->first.line == 5 && message.notes.front().source->first.column == 16 &&
+          !resident.get<pl::Tu>({consumer}).object,
+          "a callback result conflict reports the grouped identifier and the moved header declaration");
+  } else {
+    check(false, "changing the callback alias result produces one C declaration conflict");
+  }
+
+  header(resident, opaque);
+  check(original_type && signature(resident) == original_type && resident.get<pl::Tu>({consumer}).object == original_object,
+        "restoring the opaque callback alias recovers the declaration group and native output");
+}
+
 }  // namespace
 
 int main() {
@@ -866,6 +968,7 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       edit_callback_header(*target, mode);
+      edit_callback_result_header(*target, mode);
       edit_word_mode_typedef(*target, mode);
       edit_external_prefix(*target, mode);
       edit_va_list_alias(*target, mode);

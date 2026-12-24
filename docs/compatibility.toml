@@ -5496,14 +5496,14 @@ id = "c23-direct-scalar-return-cv"
 status = "partial"
 mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
 reference = "WG14 N3096 §6.7.6.3/4,14, N3220 §6.7.7.4/4,14, #3420"
-probe = "Declare const int probe(void) and int probe(void) in both orders under -std=c23 -pedantic-errors."
+probe = "Redeclare a function returning int or a callback pointer typedef with and without const on the result in both orders under -std=c23 -pedantic-errors (#3808)."
 spec = "Drop top-level result qualifiers when constructing the C function type. Both declarations are compatible."
 gcc = "Drop top-level result qualifiers."
 clang = "Retain top-level result qualifiers and reject the incompatible redeclaration."
 gcc_observed = "GCC 16.2.0 accepts both orders."
 clang_observed = "Clang 23.1.6 diagnoses conflicting types in both orders."
-limits = "Direct prototype and declaration reconciliation APIs only. Driver entry to C semantic analysis remains guarded."
-evidence = ["tests/unit/c_frontend/direct_prototype.cpp", "tests/unit/c_frontend/function_declarations.cpp"]
+limits = "Direct prototypes, including previously declared callback pointer aliases. Nested return declarators remain pending."
+evidence = ["tests/unit/c_frontend/direct_prototype.cpp", "tests/unit/c_frontend/function_declarations.cpp", "tests/unit/pipeline/c23_typedef_chain_test.cpp"]
 
 [[divergence]]
 id = "c23-bool-plus-pointer-assignment"
