@@ -786,7 +786,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (standalone) result.standalone_aliases.push_back({name, alias, entity, token});
     return entity;
   };
-  // Only completed, nonfixed tagless enums have a selected integer
+  // Only completed, nonfixed enums have a selected integer
   // in this translation unit. Representation is not nominal identity.
   std::unordered_map<ast::EntityId, ast::QualType> enum_integers;
   const auto enum_integer = [&](ast::QualType type) -> std::optional<ast::QualType> {
