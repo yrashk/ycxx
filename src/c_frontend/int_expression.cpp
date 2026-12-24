@@ -716,6 +716,7 @@ private:
             case E::invalid_pointer_equality_operand:
             case E::unsupported_context_member_type:
             case E::context_discards_qualifiers:
+            case E::incomplete_subscript_element:
             case E::unsupported_scalar_member_base:
             case E::unsupported_scalar_member_type:
             case E::unsupported_comparison_member_base:
@@ -977,7 +978,8 @@ private:
               // A simple reassignment may advance an initialized local.
               const bool target = !(local.flags & sema::local_flag::parameter) && discarded_root_ == pos_ &&
                                   pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
-              if ((!target && record_operand_site_ != pos_) || !readable_record_pointer(local))
+              const bool indexed = pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_square;
+              if ((!target && !indexed && record_operand_site_ != pos_) || !readable_record_pointer(local))
                 return failure(unsupported_identifier_operand);
               ++pos_;
               return int_local_designator(builder_, type, *slot);
@@ -1222,7 +1224,7 @@ private:
     if (use == FieldUse::store && !sema::assignment_operator(kind())) return failure(expected_member_assignment_operator);
     const auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
-    const auto member = (*calls_->lookup_member)(record, name);
+    const auto member = calls_->lookup_member->find(record, name);
     if (!member) {
       if (member.error() != unknown_assignment_member) return failure_at(base, bad_base);
       return failure_at(member_at, use == FieldUse::store || use == FieldUse::link ? unknown_assignment_member : unknown_callback_member);
@@ -1379,10 +1381,25 @@ private:
       if (is_nullptr(*left) || is_nullptr(*right) || lp == ast::is_pointer(in_, right->type) ||
           ast::is_void(in_, ast::pointee_of(in_, lp ? left->type : right->type)))
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+      // N3096 §§6.5.2.1, 6.5.6. Even &p[i] needs a complete
+      // referent for the stride. A later definition cannot supply it.
+      const auto pointer = lp ? left->type : right->type;
+      const bool record = record_pointer(in_, pointer);
+      if (record && (!calls_ || !calls_->lookup_member ||
+                     !calls_->lookup_member->complete(ast::pointee_of(in_, pointer))))
+        return failure_at(bracket, IntExpressionProblem::incomplete_subscript_element);
       // E1[E2] is *((E1)+(E2)) in either operand order. The C++ subscript
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
       const auto address = pointer_binary(*left, *right, ast::BinaryOp::add, begin, right_at);
       left = dereference(address, begin, 0);
+      if (record) {
+        // Keep the qualified lvalue for . and &. Never request a
+        // whole-record value from the scalar expression reader.
+        if (kind() == Tk::period) return field_member(*left, begin, depth, FieldUse::scalar);
+        if (begin && record_operand_site_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::amp)
+          return left;
+        return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+      }
     }
     return left;
   }
