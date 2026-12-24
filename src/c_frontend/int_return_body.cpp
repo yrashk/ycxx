@@ -883,7 +883,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.3, 6.7.2.3, 6.7.6.1. A tag uses its own namespace.
     // Resolve the base here, then let the normal declarator qualify the
     // pointer separately and bind the automatic slot, even for an opaque tag.
-    std::optional<LocalStructBinding> tagged;
+    LocalStructBinding record_binding{};
+    const LocalStructBinding* tagged = nullptr;
     // N3096 §6.7.8. Once an ordinary name resolves to a structure
     // synonym, both spellings share pointer declarators and local slots.
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
@@ -895,8 +896,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           (!returns_record_pointer && function.ret != ast::builtin(in, ast::Builtin::int_)))
         return failure(unsupported_local_declarator, pos);
       if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
-      if (lookup_struct) tagged = (*lookup_struct)(begin + pos, alias);
-      if (!tagged) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
+      const auto found = lookup_struct ? (*lookup_struct)(begin + pos, alias) : std::nullopt;
+      if (!found) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
+      record_binding = *found;
+      tagged = &record_binding;
       ++pos;
       while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
         specs.add(kind(pos), pos);
