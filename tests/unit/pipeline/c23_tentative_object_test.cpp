@@ -5103,6 +5103,77 @@ void static_local_storage() {
   }
 }
 
+// #4500. N3096 §§6.6, 6.7.10 and 6.9.2. A designator resets the
+// cursor. An override changes just that field, not the preceding clauses.
+void static_record_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const std::string prefix = "#include \"row.h\"\nstruct Row row = { ";
+  const auto root = prefix + ".serial = 0x100000002UL, .key = 5, 9, .key = 7, };\n";
+  const auto install = [&](pl::Session& s, const std::string& source, bool moved) {
+    s.set_source(tu, "/init/row.c", source, "row.o", {}, config);
+    const std::string header = moved
+        ? "struct Row { int *link; int key; unsigned flags; unsigned long serial; int spare; };\n"
+        : "struct Row { int key; unsigned flags; unsigned long serial; int *link; int spare; };\n";
+    s.db().set<pp::FileContent>(pp::path_id("/init/row.h"), header);
+  };
+  const auto inspect = [&](pl::Session& s, bool moved) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& object = s.get<pl::Tu>({tu}).object;
+    const Probe::Value layout = moved ? Probe::Value{32, 8, 0, 8, 12, 16, 24} : Probe::Value{32, 8, 0, 4, 8, 16, 24};
+    if (unit.front_failed || unit.variables.size() != 1 || !object || object->symbols.size() != 1 ||
+        s.get<Probe>(tu) != layout) return false;
+    auto& in = s.interners();
+    const auto& var = unit.variables.front();
+    if (var.init == ast::ConstId::none || !in.values.is<ast::VAggregate>(var.init)) return false;
+    const auto value = in.values.get<ast::VAggregate>(var.init);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto flags = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto serial = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto index = moved ? 1u : 0u;
+    const auto null = moved ? 0u : 3u;
+    if (value.type != var.type || in.seqs.size(value.elems) != 5 ||
+        s.get<pl::UnitShapes>(tu).classes.back().fields[null] != ast::pointer_to(in, integer) ||
+        in.seqs.at(value.elems, null) != in.intern_value(ast::VNullptr{}) ||
+        in.seqs.at(value.elems, index) != ast::int_value(in, target, integer, 7) ||
+        in.seqs.at(value.elems, index + 1) != ast::int_value(in, target, flags, 9) ||
+        in.seqs.at(value.elems, index + 2) != ast::int_value(in, target, serial, 0x100000002ULL) ||
+        in.seqs.at(value.elems, 4) != ast::int_value(in, target, integer, 0)) return false;
+    const auto& symbol = object->symbols.front();
+    if (!symbol.section || *symbol.section >= object->sections.size() || symbol.offset != 0) return false;
+    const auto& data = object->sections[*symbol.section];
+    std::vector<std::uint8_t> bytes(32);
+    const auto base = moved ? 8u : 0u;
+    bytes[base] = 7;
+    bytes[base + 4] = 9;
+    bytes[base + 8] = 2;
+    bytes[base + 12] = 1;
+    return data.bytes == bytes && data.relocs.empty();
+  };
+  pl::Session warm;
+  for (bool moved : {false, true, false}) {
+    pl::Session cold;
+    for (auto* s : {&warm, &cold}) {
+      install(*s, root, moved);
+      check(inspect(*s, moved), "declaration-order constants and bytes follow the current member layout");
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, "cold and resident row image agree");
+    if (!moved) continue;
+    for (bool missing : {false, true}) {
+      const auto bad = prefix + (missing ? ".absent = 2 };" : ".spare = 3, 42 };");
+      install(warm, bad, moved);
+      const auto& front = warm.get<pl::TuFront>(tu);
+      check(front.has_errors() && !front.messages.empty() &&
+            front.messages.front().offset == bad.find(missing ? "absent" : "42") &&
+            (!missing || front.messages.front().text == "no such C struct member in initializer") &&
+            !warm.get<pl::Tu>({tu}).object, "invalid clause withdraws the object at the offending member or value");
+    }
+  }
+}
+
 // N3096 §§6.2.4, 6.7.6.1 and 6.7.10p11 (#4264). An empty
 // initializer and an omitted block-static initializer both produce null.
 void static_pointer_initializers(const ast::Target& target, ast::Compatibility mode) {
@@ -8280,6 +8351,7 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_short);
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
+      static_record_edits(*target, mode);
       static_pointer_initializers(*target, mode);
       parameter_bound_edits(*target, mode);
       nested_pointer_edits(*target, mode);
