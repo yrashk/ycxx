@@ -9438,8 +9438,13 @@ void record_definitions() {
          "Alias field", incomplete_record_member, true, "Alias;");
   reject("typedef struct Slot { int value; } Slot; typedef union { struct Slot field; Slot field; } U;",
          "field", duplicate_member, true);
-  reject("struct Ready { int n; }; union Named { struct Ready entry; };",
-         "struct Ready entry", unsupported_record_member);
+  // #4523. Tag lookup and completeness precede placement in a named union.
+  reject("struct Ready; union Named { struct Ready entry; };",
+         "struct Ready entry", incomplete_record_member, true, "Ready;");
+  reject("union Ready; union Named { struct Ready entry; };", "Ready", conflicting_tag_kind, true);
+  reject("union Recursive { union Recursive self; };", "union Recursive self", unsupported_record_member);
+  reject("struct Ready { int n; }; union Named { struct Ready entry; int entry; };",
+         "entry", duplicate_member, true);
   reject("typedef union Slot { int n; } Slot; typedef union { Slot field; } U;",
          "Slot field", unsupported_record_member);
   reject("typedef union { int n; } Value; typedef union { int n; } Value;", "Value", conflicting_typedef_type, true);
