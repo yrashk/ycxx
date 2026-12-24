@@ -659,7 +659,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(next, alias ? unsupported_typedef_declarator : unsupported_declarator);
       const u32 open = next++;
       if (kind(next) == r_square) {
-        if (member) return failure(open, unsupported_flexible_member);
+        if (member) return failure(open, extents.empty() ? unsupported_flexible_member : unsupported_member_array_bound);
         return failure(open, alias ? expected_array_typedef_bound : unsupported_object_array_bound);
       }
       const u32 start = next;
@@ -697,7 +697,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       extents.push_back(*bound);
       ++next;
-    } while (rows && kind(next) == l_square);
+    } while (rows && (!member || extents.size() < 2) && kind(next) == l_square);
     for (auto bound : extents | std::views::reverse) element = ast::array_of(in, target, element, bound);
     return element;
   };
@@ -1031,8 +1031,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } else if (kind(pos) == l_square) {
           if (!allows_array || (after_comma && pointer_array)) return failure(pos, unsupported_member_declarator);
           // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
-          // members. Evaluate the bound as a file-scope ICE before layout.
-          const auto array = fixed_array(field_type, pos, ArraySite::member, false, 0, &field);
+          // members. Check both bounds in source order and construct
+          // the inner row first, just as for a file-scope array.
+          const bool rows = !is_union && in.types.is<ast::TBuiltin>(in.canonical(field_type));
+          const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field);
           if (!array) return std::unexpected(array.error());
           field_type = *array;
           if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
@@ -2398,7 +2400,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
       case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
       case unsupported_flexible_member: return "flexible C array members are not yet supported";
-      case unsupported_member_array_rank: return "multidimensional C array members are not yet supported";
+      case unsupported_member_array_rank: return "unsupported C member array rank for this element type";
       case expected_member_array_close: return "expected ']' after C array member bound";
       case unsupported_member_declarator: return "expected one named C record member followed by ';'";
       case duplicate_member: return "duplicate C record member name";

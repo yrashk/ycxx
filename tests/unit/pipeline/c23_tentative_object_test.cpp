@@ -2018,11 +2018,15 @@ void record_typedef_edits(const ast::Target& target) {
 
 // N3096 §§6.6, 6.7.2.1, 6.7.6.2 (#3507, #3770). For byte arrays, the padding
 // absorbs a one-element edit. Layout equality alone cannot prove reuse safe.
-void record_extent_edits(const ast::Target& target, ast::Compatibility mode, bool bytes) {
+// #3866 adds a three-row control. The same header edits now change only
+// the inner extent, including withdrawal and restoration after a bad bound.
+void record_extent_edits(const ast::Target& target, ast::Compatibility mode, bool bytes, unsigned rows = 1) {
   using Probe = c23_tentative_object_test::RecordLayoutProbe;
   constexpr pl::TuId sibling{1};
-  const std::string definition = bytes ? "typedef struct { unsigned char words[WIDTH]; int tag; } Key;\n"
-                                       : "typedef struct { const int words[WIDTH]; char tag; } Key;\n";
+  const std::string definition = bytes
+      ? "typedef struct { unsigned char words[WIDTH]; int tag; } Key;\n"
+      : std::format("typedef struct {{ const int words{}[WIDTH]; char tag; }} Key;\n",
+                    rows == 1 ? std::string{} : std::format("[{}]", rows));
   const std::string root = "#include \"shape.h\"\n" + definition;
   const auto setup = [&](pl::Session& session) {
     pp::Config config;
@@ -2042,14 +2046,17 @@ void record_extent_edits(const ast::Target& target, ast::Compatibility mode, boo
   const auto inspect = [&](pl::Session& session, unsigned count) -> std::optional<Snapshot> {
     const auto& front = session.get<pl::TuFront>(tu);
     const auto& native = session.get<pl::Tu>({tu});
-    const Probe::Value expected = bytes ? Probe::Value{8, 4, 0, 4} : Probe::Value{4 * count + 4, 4, 0, 4 * count};
+    const auto tag_offset = bytes ? 4u : 4 * rows * count;
+    const Probe::Value expected{tag_offset + 4, 4, 0, tag_offset};
     if (front.has_errors() || front.declared.size() != 4 || !native.object || !native.errors.empty() ||
         !native.object->symbols.empty() || session.get<Probe>(tu) != expected) return std::nullopt;
     const auto& fields = session.get<pl::UnitShapes>(tu).classes.front().fields;
     auto& in = session.interners();
     const auto element = bytes ? ast::builtin(in, ast::Builtin::unsigned_char)
                                : ast::builtin(in, ast::Builtin::int_, ast::Cv::const_);
-    if (fields[0] != ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count)) ||
+    auto array = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, count));
+    if (rows != 1) array = ast::array_of(in, target, array, ast::int_value(in, target, target.size_type, rows));
+    if (fields[0] != array ||
         session.byte_offset(tu, front.declared[1].second) != root.find("words")) return std::nullopt;
     const auto id = [&](unsigned i) { return in.entities.fp(front.declared[i].first); };
     return Snapshot{id(0), id(1), id(2), id(3), in.types.fp(fields[0])};
@@ -8251,6 +8258,7 @@ int main() {
       grouped_callback_edits(*target, mode);
       record_extent_edits(*target, mode, false);
       record_extent_edits(*target, mode, true);
+      record_extent_edits(*target, mode, false, 3);
       inline_record_members(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
