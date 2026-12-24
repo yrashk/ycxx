@@ -2676,7 +2676,7 @@ void callback_member_null_comparisons() {
       for (const auto expression : {"!(state->open)[0]", "!(state->open)()"}) {
         const auto postfix = comparison_source(expression);
         install(resident, postfix);
-        rejects(postfix, "state->", "invalid or unsupported C expression");
+        rejects(postfix, "open", "C scalar member read requires a nonvolatile int", 5, 13);
       }
       const auto nonzero = comparison_source("state->open == 1");
       install(resident, nonzero);
@@ -4069,9 +4069,9 @@ void resident_asm_labels() {
       session.set_source(tu, "redirect.c", text, "redirect.o", {}, config);
       const auto& unit = session.get<pl::TuUnit>(tu);
       const auto& native = session.get<pl::Tu>({tu});
-      const auto fn = std::ranges::find(unit.entities, "exposed", &pl::Entity::name);
+      const auto fn = std::ranges::find(unit.entities, std::string_view("exposed"), &pl::Entity::name);
       if (unit.front_failed || !native.errors.empty() || !native.object || fn == unit.entities.end() ||
-          std::ranges::count(unit.entities, "exposed", &pl::Entity::name) != 1 ||
+          std::ranges::count(unit.entities, std::string_view("exposed"), &pl::Entity::name) != 1 ||
           fn->asm_label != label || fn->linkage != ast::Linkage::external) return std::nullopt;
       const auto& object = *native.object;
       unsigned references = 0;
