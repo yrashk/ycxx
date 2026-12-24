@@ -396,8 +396,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       -> std::expected<ast::ConstId, IntReturnBodyError> {
     auto absolute = begin + pos;
     const auto item = statics ? statics->source_item : ast::ItemId{};
+    // N3096 §6.8.4.2. Case labels see body enumerators before
+    // conversion to the promoted type of the controlling expression.
+    const auto calls = call_context(int_body && problem == unsupported_case_value);
     auto result = integer_prefix(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
-                                 call_context(), problem, missing_delimiter, destination);
+                                 calls, problem, missing_delimiter, destination);
     pos = absolute - begin;
     return result;
   };
@@ -1297,7 +1300,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   struct Selection {
     ast::QualType type;
     u32 entry_elements;
-    std::unordered_set<ast::ConstId> values;
+    std::unordered_map<ast::ConstId, u32> values;
     bool has_default = false;
   };
   struct Control {
@@ -1348,7 +1351,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto converted = constant_prefix(pos, unsupported_case_value, expected_case_colon, selection->type);
         if (!converted) return std::unexpected(converted.error());
         value = *converted;
-        if (!selection->values.insert(value).second) return failure(duplicate_case, at);
+        const auto [prior, inserted] = selection->values.emplace(value, begin + at);
+        if (!inserted) {
+          auto error = failure(duplicate_case, at);
+          error.error().prior_token = prior->second;
+          return error;
+        }
       } else if (std::exchange(selection->has_default, true)) {
         return failure(duplicate_default, at);
       }

@@ -184,6 +184,7 @@ using ReportWarning = std::function_ref<void(ast::u32, lex::Warning, std::string
 struct StructMember {
   sema::FieldRec field;
   ast::u32 ordinal, declaration_token;
+  std::optional<ast::QualType> enum_integer = std::nullopt;
 };
 struct LookupStructMember {
   std::function_ref<bool(ast::QualType)> complete;

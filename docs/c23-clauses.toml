@@ -1099,6 +1099,8 @@ tests = [
   "bit-precise/advertised-limit.accept.c",
   "bit-precise/promotions-and-conversions.run.c",
   "byte-range/literal-walk.run.c",
+  "expressions/enum-field-promotions/converted.reject.c",
+  "expressions/enum-field-promotions/dispatch.run.c",
   "expressions/short-field-reads/read.run.c",
   "narrow-abi/c-caller.run.c",
   "narrow-abi/c-provider.run.c",
@@ -1293,6 +1295,7 @@ tests = [
   "expressions/array-member/local.run.c",
   "expressions/array-member/whole.run.c",
   "expressions/assignment-values/const-target.reject.c",
+  "expressions/enum-field-promotions/dispatch.run.c",
   "expressions/fixed-string-arguments/embedded-units.run.c",
   "expressions/fixed-string-arguments/integer-pointer.reject.c",
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
@@ -2153,6 +2156,8 @@ tests = [
   "expressions/array-member/frozen.run.c",
   "expressions/array-member/local.run.c",
   "expressions/array-member/missing.reject.c",
+  "expressions/enum-field-promotions/dispatch.run.c",
+  "expressions/enum-field-promotions/missing.reject.c",
   "expressions/field-compound/arrow.run.c",
   "expressions/field-compound/const-receiver.reject.c",
   "expressions/field-compound/dot.run.c",
@@ -4031,6 +4036,7 @@ tests = [
   "enum-prototype-results/signedness-unsigned.reject.c",
   "enum-prototype-results/unsigned-enum-first.accept.c",
   "enum-prototype-results/unsigned-integer-first.accept.c",
+  "expressions/enum-field-promotions/dispatch.run.c",
   "fixed-enum-definitions/base.reject.c",
   "fixed-enum-definitions/bool-negative.reject.c",
   "fixed-enum-definitions/bool-range.reject.c",
@@ -6416,6 +6422,9 @@ title = "The switch statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/enum-field-promotions/converted.reject.c",
+  "expressions/enum-field-promotions/dispatch.run.c",
+  "expressions/enum-field-promotions/duplicate.reject.c",
   "expressions/pointer-return-guards/switch.reject.c",
   "first-native/control-flow.run.c",
   "if-completion/reachable.run.c",

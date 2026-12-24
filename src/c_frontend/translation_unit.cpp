@@ -1234,7 +1234,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto index = definition.ordinals.find(name);
     if (index == definition.ordinals.end()) return std::unexpected(unknown_assignment_member);
     const auto& member = result.records[definition.index].members[index->second];
-    return StructMember{member, index->second, member.name_token};
+    return StructMember{member, index->second, member.name_token, enum_integer(in.canonical(member.type))};
   };
   // Only these targets have a distinct ABI record. On Darwin the
   // character pointer must not admit unrelated pointer typedefs.
@@ -2917,8 +2917,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_context_member_type: return "C context argument requires a nonvolatile void pointer field";
       case context_discards_qualifiers: return "C context argument discards pointed-to qualifiers";
       case unsupported_scalar_member_type:
-        return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short or unsigned short "
-               "field without a bit width";
+        return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short "
+               "or complete nonfixed enum field without a bit width";
       case unsupported_link_initializer_base: return "C link initializer requires a visible complete struct";
       case unsupported_link_initializer_type: return "C link initializer requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
