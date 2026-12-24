@@ -963,6 +963,115 @@ void incoming_record_link() {
         front.messages.front().offset == bad.rfind("*link"), "reject qualifier loss at the dereference");
 }
 
+// #4558. N3096 §§6.3.2.3, 6.5.3.2 and 6.5.16.1.
+void incoming_record_store() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/incoming/source.h";
+  const std::string root = "#include \"source.h\"\n"
+      "int put(const struct Node **link, Source *item) { *link = item; return 1; }\n";
+  const std::string opaque = "typedef struct Node Source;\n";
+  const std::string complete = opaque + "struct Node { int key; };\n";
+  const std::string other = "struct Node { int key; }; typedef struct Other { int key; } Source;\n";
+  const auto inspect = [](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 2 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto item = in.canonical(slots[1].type);
+    if (!ast::is_pointer(in, item)) return false;
+    const auto record = in.canonical(ast::pointee_of(in, item));
+    if (!in.types.is<ast::TClass>(record) || ast::cv_of(record) != ast::Cv::none) return false;
+    const auto pointer = ast::pointer_to(in, in.qualified(record, ast::Cv::const_));
+    const auto link = ast::pointer_to(in, pointer);
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (in.canonical(slots[0].type) != link || stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts.front().id))
+      return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id)) return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (store.op != ast::AssignOp::assign || store.info.category != ast::ValueCategory::prvalue ||
+        in.canonical(store.info.type) != pointer || !tree.is<ast::Unary>(store.lhs.id) ||
+        !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+    const auto dst = tree.get<ast::Unary>(store.lhs.id);
+    const auto src = tree.get<ast::ImplicitConversion>(store.rhs.id);
+    const auto read = [&](ast::NodeId id, unsigned index) {
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto load = tree.get<ast::ImplicitConversion>(id);
+      return load.conversion == ast::ConversionKind::lvalue_to_rvalue && tree.is<ast::LocalRef>(load.operand.id) &&
+             tree.get<ast::LocalRef>(load.operand.id).local == index;
+    };
+    if (dst.op != ast::UnaryOp::deref || dst.info.category != ast::ValueCategory::lvalue ||
+        in.canonical(dst.info.type) != pointer || !read(dst.operand.id, 0) ||
+        src.conversion != ast::ConversionKind::qualification || in.canonical(src.info.type) != pointer ||
+        !read(src.operand.id, 1)) return false;
+
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    unsigned addresses = 0, writes = 0;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      const auto op = graph.node(n).op;
+      if (op != ir::Op::load && op != ir::Op::store) continue;
+      if (op == ir::Op::load && graph.value(graph.results_of(n).back()).type == ir::Ty::of(link)) ++addresses;
+      const auto args = graph.operands_of(n);
+      const auto address = graph.value(args[1]);
+      if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::load) continue;
+      if (op != ir::Op::store || address.type != ir::Ty::of(link) || graph.value(args.back()).type != ir::Ty::of(pointer))
+        return false;
+      ++writes;
+    }
+    return addresses == 1 && writes == 1;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, "/incoming/put.c", root, "put.o", {}, config);
+      for (auto text : {&opaque, &complete, &other, &complete, &opaque}) {
+        pl::Session cold;
+        cold.set_source(tu, "/incoming/put.c", root, "put.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &other)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.rfind("item"), "retargeting to a distinct tag fails at item");
+          else
+            check(!front.has_errors() && native.object && inspect(*s),
+                  "write one qualified pointer without loading the prior contents through link");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "slot writes match cold compilation across completion, retargeting and repair");
+      }
+    }
+  }
+  pl::Session s;
+  for (const auto rhs : {"item", "0", "nullptr"}) {
+    const auto text = opaque + std::format("int set(Source **link, Source *item) {{ *link = {}; return 1; }}", rhs);
+    source(s, "put.c", text);
+    check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object, text);
+  }
+  for (const auto& [params, marker] : std::array{
+           std::pair{"Source *const *link, Source *item", "="},
+           std::pair{"Source **link, const Source *item", "item"}}) {
+    const auto text = opaque + std::format("int set({}) {{ *link = item; return 1; }}", params);
+    source(s, "put.c", text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(marker), text);
+  }
+}
+
 // #4497. N3096 §§6.2.1, 6.3.2.1, 6.5.2.3 and 6.7.10.
 void record_link_initializers() {
   namespace ast = ycxx::ast;
@@ -5963,6 +6072,7 @@ int main(int argc, char** argv) {
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();
+    incoming_record_store();
     record_link_initializers();
     nested_record_links();
     callback_member_null_comparisons();

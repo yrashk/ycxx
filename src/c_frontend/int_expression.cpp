@@ -487,6 +487,12 @@ private:
     return IntExpression{builder_.add(conversion, prefix + builder_.width(value.node)), to};
   }
 
+  bool record_slot(const IntExpression& value) const {
+    return ast::kind_of(value.node) == ast::Nodes::index_of<ast::Unary>() &&
+           builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::deref &&
+           !sema::Types::is_volatile(value.type);
+  }
+
   Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at, bool member = false) {
     using enum IntExpressionProblem;
     const auto type = ast::without_cv(destination);
@@ -500,8 +506,7 @@ private:
       const bool unary = kind == ast::Nodes::index_of<ast::Unary>();
       const bool read = value.category == ast::ValueCategory::lvalue &&
                         (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>() ||
-                         (unary && builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::deref &&
-                          !sema::Types::is_volatile(value.type)));
+                         record_slot(value));
       const bool address = unary && builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
       if (!record_pointer(in_, value.type) || (!read && !address))
         return failure_at(at, unsupported_pointer_assignment);
@@ -962,10 +967,13 @@ private:
           if (slot && *slot < calls_->locals.size()) {
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
-            // N3096 §§6.3.2.1/2, 6.5.3.2/4. In *link the object read is
-            // the pointer slot, so its referent can still be incomplete.
-            if (record_operand_site_ && *record_operand_site_ + 1 == pos_ &&
-                region_.tokens[*record_operand_site_].kind == Tk::star && pos_ + 1 == end_ &&
+            // N3096 §§6.3.2.1/2, 6.5.3.2/4, 6.5.16.1. The same
+            // *link designator serves a read or a simple store. Only
+            // a read performs lvalue conversion on the pointer slot.
+            const bool load_slot = record_operand_site_ && *record_operand_site_ + 1 == pos_ && pos_ + 1 == end_;
+            const bool store_slot = discarded_root_ && *discarded_root_ + 1 == pos_ &&
+                                    pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
+            if ((load_slot || store_slot) && region_.tokens[pos_ - 1].kind == Tk::star &&
                 (local.flags & sema::local_flag::parameter) && record_double_pointer(in_, type) &&
                 readable_record_pointer(local)) {
               ++pos_;
@@ -1808,7 +1816,8 @@ private:
       const bool field_store = member && simple;
       const bool callback_store = field_store && callback_pointer(type);
       const bool link_store = simple && record_pointer(in_, type) &&
-                              (member || ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>());
+                              (member || ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>() ||
+                               record_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
       // Its usual arithmetic conversions and store also apply to members.
       const bool field_compound = op != A::assign && type == ast::builtin(in_, ast::Builtin::int_);
