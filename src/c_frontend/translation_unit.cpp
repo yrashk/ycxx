@@ -1206,12 +1206,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     return lookup_typedef(token);
   };
-  const auto nominal_typedef_site = [&](u32 token) -> std::optional<u32> {
-    const auto alias = typedefs.find(name_at(token));
-    if (alias == typedefs.end() ||
-        (named_record_kind(alias->second.type) != kw_struct && !enum_integer(alias->second.type))) return std::nullopt;
-    return alias->second.at.offset;
-  };
   const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
     const auto tag = file_tags.find(name_at(token));
     if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
@@ -1291,6 +1285,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           element = types.array(element, *count);
       }
       return element;
+    };
+    const auto nominal_typedef_site = [&](u32 token) -> std::optional<u32> {
+      const auto alias = typedefs.find(name_at(token));
+      if (alias == typedefs.end()) return std::nullopt;
+      const auto type = alias->second.type;
+      // N3096 §§6.7.6.1, 6.7.8/3. A second name for a complete
+      // tagless structure denotes the same nominal referent. The
+      // prototype parser still requires one explicit pointer layer.
+      if (named_record_kind(type) != kw_struct && !enum_integer(type)) {
+        if (!allow_grouped_callback || !types.is_class(type)) return std::nullopt;
+        const auto record = completed.find(types.class_of(type));
+        if (record == completed.end() || record->second.union_) return std::nullopt;
+      }
+      return alias->second.at.offset;
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
                                             LookupPrototypeTypedef{prototype_typedef}, ResolveParameterRows{resolve_rows},
@@ -1543,6 +1551,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (definition) {
       if (grouped_name) return failure(name_token - 1, unsupported_declarator);
       for (const auto& parameter : prototype->parameters) {
+        if (parameter.record_typedef &&
+            named_record_kind(ast::pointee_of(in, parameter.object_type)) != kw_struct) {
+          // The body lookup and forwarding path still requires a tag (#3917).
+          const auto [token, prior] = *parameter.record_typedef;
+          return failure(token, PrototypeError{token, PrototypeProblem::unsupported_parameter_type, prior},
+                         ast::Loc{source_item, prior});
+        }
         if (parameter.written_va_list) {
           const auto token = parameter.begin;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_va_list_parameter, {}});

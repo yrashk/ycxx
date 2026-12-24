@@ -3300,8 +3300,107 @@ void record_typedef_parameters(const ast::Target& target) {
             defined_input.region.locs[use.use_token].expansion != 0,
             "the macro-expanded formal names the written typedef at the use site");
     }
-    constexpr std::string_view tagless = "typedef struct { int x; } Alias; int f(Alias *);";
-    reject(tagless, unsupported_parameter_type, tagless.rfind("Alias"));
+  }
+}
+
+// #3841. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. Adapt c477aba56 to the
+// shared record alias and prototype sites, retaining the written CV.
+void tagless_record_typedef_pointer_parameters(const ast::Target& target) {
+  constexpr auto path = "/c23-unit/tagless-record-pointer-parameter.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "typedef struct { int measure; } Input;\n"
+      "typedef Input View;\n"
+      "#define PARAM View\n"
+      "int inspect(const PARAM *volatile restrict argument);\n"
+      "int inspect(Input const *);\n";
+  HeaderHost host;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 2 && parsed->records.size() == 2 &&
+          parsed->record_parameter_typedefs.size() == 2,
+          "reuse the same complete anonymous record in direct pointer parameter declarations");
+    if (parsed && parsed->functions.size() == 2 && parsed->records.size() == 2 &&
+        parsed->record_parameter_typedefs.size() == 2) {
+      const auto nominal = parsed->records.front().type;
+      const auto pointee = in.qualified(nominal, ast::Cv::const_);
+      const auto expected = ast::function_type(in, ast::builtin(in, ast::Builtin::int_),
+          std::array{ast::pointer_to(in, pointee)}, {.linkage = ast::LangLinkage::c});
+      const auto& first = parsed->functions.front();
+      const auto& second = parsed->functions.back();
+      const auto& uses = parsed->record_parameter_typedefs;
+      const auto& view = parsed->records.back();
+      const auto& initial = parsed->records.front();
+      check(first.declaration.type == expected && second.declaration.type == expected &&
+            first.group.identity == second.group.identity && first.written_parameters.size() == 1 &&
+            !first.definition && !second.definition && view.type == nominal &&
+            view.alias != ast::EntityId::none && initial.alias != ast::EntityId::none && view.alias != initial.alias &&
+            uses[0].declaration_token == view.alias_token && uses[1].declaration_token == initial.alias_token &&
+            input.region.site(uses[0].use_token).offset == source.find("PARAM *") &&
+            input.region.locs[uses[0].use_token].expansion != 0 &&
+            input.region.site(uses[1].use_token).offset == source.find("Input const"),
+            "retain the shared signature and each written alias site through macro expansion");
+      if (first.written_parameters.size() == 1 && view.alias != ast::EntityId::none) {
+        const auto& written = first.written_parameters.front();
+        check(ast::cv_of(written.object_type) == ast::Cv::volatile_ &&
+              in.types.is<ast::TPointer>(written.object_type) &&
+              in.canonical(ast::pointee_of(in, written.object_type)) == pointee && written.restrict_tokens.size() == 1 &&
+              input.region.site(written.restrict_tokens.front()).offset == source.find("restrict"),
+              "retain pointer CV and restrict on the declaration while adjusting its signature");
+        if (in.types.is<ast::TPointer>(written.object_type)) {
+          const auto written_pointee = in.types.get<ast::TPointer>(written.object_type).pointee;
+          check(in.types.is<ast::STypedef>(written_pointee) &&
+                in.types.get<ast::STypedef>(written_pointee).alias == view.alias,
+                "keep the written pointee synonym above the canonical anonymous record");
+        }
+      }
+    }
+
+    using enum c23::PrototypeProblem;
+    const auto reject = [&](std::string_view text, c23::PrototypeProblem reason, std::string_view use,
+                            std::optional<std::size_t> prior = std::nullopt) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto result = analyze(input.region);
+      const auto* error = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
+      check(input.diags.empty() && error && error->problem == reason &&
+            input.region.site(result.error().at.offset).offset == text.rfind(use) &&
+            result.error().previous.transform([&](ast::Loc at) {
+              return std::size_t(input.region.site(at.offset).offset);
+            }) == prior, text);
+    };
+    constexpr std::string_view by_value = "typedef struct { int n; } T; int f(T value);";
+    reject(by_value, unsupported_parameter_declarator, "value", by_value.find("T;"));
+    reject("typedef union { int n; } T; int f(T *value);", unsupported_parameter_type, "T *");
+    reject("typedef struct { int n; } T; typedef int F(T *);", unsupported_parameter_type, "T *");
+    reject("typedef struct { int n; } T; int f(int (*cb)(T *));", unsupported_callback_signature, "T *");
+    constexpr std::string_view deeper = "typedef struct { int n; } T; int f(T **value);";
+    reject(deeper, unsupported_parameter_declarator, "*value", deeper.find("T;"));
+    constexpr std::string_view array = "typedef struct { int n; } T; int f(T *array[2]);";
+    reject(array, unsupported_parameter_declarator, "[", array.find("T;"));
+    constexpr std::string_view definition = "typedef struct { int n; } T; int f(T *value) { return 0; }";
+    reject(definition, unsupported_parameter_type, "T *", definition.find("T;"));
+    constexpr std::string_view conflict =
+        "typedef struct { int n; } First; typedef struct { int n; } Second; "
+        "int inspect(First *); int inspect(Second *);";
+    const auto conflict_input = pp::preprocess(session, conflict, path);
+    const auto incompatible = analyze(conflict_input.region);
+    const auto* error = incompatible ? nullptr : std::get_if<c23::FunctionDeclarationError>(&incompatible.error().failure);
+    check(conflict_input.diags.empty() && error && error->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+          incompatible.error().previous &&
+          conflict_input.region.site(incompatible.error().at.offset).offset == conflict.rfind("inspect") &&
+          conflict_input.region.site(incompatible.error().previous->offset).offset == conflict.find("inspect"),
+          "diagnose both declaration sites for distinct anonymous records of equal size");
   }
 }
 
@@ -9645,8 +9744,7 @@ void record_definitions() {
   reject("typedef struct { int x; } Pair; Pair object;", "Pair", unsupported_record_use);
   reject("typedef struct { int x; } Pair; Pair *object;", "Pair", unsupported_record_use);
   reject("typedef struct { int x; } Pair; Pair *make(void);", "Pair", unsupported_record_use);
-  for (const std::string_view text : {"typedef struct { int x; } Pair; int read(Pair value);",
-                                      "typedef struct { int x; } Pair; int read(Pair *value);",
+  for (const std::string_view text : {"typedef union { int x; } Pair; int read(Pair *value);",
                                       "typedef union Tag Pair; int read(Pair *value);"}) {
     pp::Session session(host, config);
     ast::Interners in;
@@ -12166,6 +12264,7 @@ int main() {
   gnu_noreturn_prototypes();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_parameters(*target);
+    tagless_record_typedef_pointer_parameters(*target);
     record_null_comparisons(*target);
     file_scope_record_value_prototypes(*target);
   }
