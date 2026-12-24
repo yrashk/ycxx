@@ -113,18 +113,23 @@ public:
   QualType complex(QualType elem) { return ins_->intern_type(ast::TComplex{canonical(elem)}); }
   bool valid_member_owner(QualType owner) const { return is_class(owner) || is_dependent(owner); }
   bool valid_member_type(QualType member) const { return !is_void(member) && !is_reference(member); }
-  // [dcl.mptr]: the nested-name-specifier names a possibly incomplete class; no member of that
-  // class need have this type. A typedef to a cv-qualified class still names that class.
-  QualType member_pointer(QualType owner, QualType member) {
+  // [dcl.link]/5: ignore C linkage on the member function itself. Function
+  // types nested in its parameters or return type retain their linkage.
+  QualType member_function_linkage(QualType member) {
     QualType c = ins_->types.canon(member);
     if (ins_->types.is<ast::TFunction>(c)) {
       auto f = ins_->types.get<ast::TFunction>(c);
       if (f.linkage == LangLinkage::c) {
-        // [dcl.link]: C language linkage is ignored for a class member function's type.
         f.linkage = LangLinkage::cxx;
         member = ins_->intern_type(f);
       }
     }
+    return member;
+  }
+  // [dcl.mptr]: the nested-name-specifier names a possibly incomplete class; no member of that
+  // class need have this type. A typedef to a cv-qualified class still names that class.
+  QualType member_pointer(QualType owner, QualType member) {
+    member = member_function_linkage(member);
     return ins_->intern_type(ast::TMemberPtr{unqualified(canonical(owner)), member});
   }
   // An array whose bound is value-dependent ([temp.dep.constexpr]).
