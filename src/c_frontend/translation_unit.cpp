@@ -2674,6 +2674,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonzero_callback_null_cast: return "C callback null cast currently requires a zero integer literal";
       case incompatible_record_pointer_types: return "C equality compares pointers to incompatible record types";
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
+      case unsupported_link_initializer_base: return "C link initializer requires a visible complete struct";
+      case unsupported_link_initializer_type: return "C link initializer requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
         return "C member assignment requires a complete tagged struct via a pointer parameter or automatic object";
       case expected_assignment_member: return "expected a C member name after '.' or '->'";
