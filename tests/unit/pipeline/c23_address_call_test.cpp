@@ -654,6 +654,129 @@ void automatic_record_initializers() {
         front.messages.front().offset == excess.find("99"), "reject the first excess initializer at its expression");
 }
 
+// #4578. N3096 §§6.2.4, 6.3.2.1, 6.5.2.1 and 6.7.10.
+void automatic_record_arrays() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/record-array/use.c";
+  constexpr auto header = "/record-array/item.h";
+  const std::string root = "#include \"item.h\"\n"
+      "int observe(struct Item *, struct Item *);\n"
+      "int run(int i) { struct Item items[3] = {}; items[i].key = 7; return observe(items, &items[i]); }\n";
+  const std::string prefix = "enum State { empty, live }; struct Item { char pad[";
+  const std::string suffix = "]; int key; enum State state; struct Item *next; };\n";
+  const auto initial = prefix + "1" + suffix;
+  const auto larger = prefix + "17" + suffix;
+  const std::string incomplete = "struct Item;\n";
+  const auto inspect = [&](pl::Session& s, unsigned stride) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 2 || !in.types.is<ast::TArray>(locals[1].type) ||
+        (locals[1].flags & ast::local_flag::indeterminate) || !tree.is<ast::LocalVar>(locals[1].decl)) return false;
+    const auto array = in.types.get<ast::TArray>(locals[1].type);
+    if (!in.types.is<ast::TClass>(array.elem) || array.bound == ast::ConstId::none ||
+        ast::int_bits(in, array.bound) != ast::Bits128{3, 0}) return false;
+    const auto init = tree.get<ast::LocalVar>(locals[1].decl).init;
+    if (!tree.is<ast::ValueInit>(init.id) || tree.width(init.id) != 2 ||
+        tree.get<ast::ValueInit>(init.id).info.type != locals[1].type || !tree.is<ast::Compound>(fn.body.tree))
+      return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 3 || !tree.is<ast::Return>(stmts.back().id)) return false;
+    const auto result = tree.get<ast::Return>(stmts.back().id).value;
+    if (!tree.is<ast::Call>(result.id)) return false;
+    const auto args = tree.children(tree.get<ast::Call>(result.id).args);
+    if (args.size() != 2 || !tree.is<ast::ImplicitConversion>(args[0].id) || !tree.is<ast::Unary>(args[1].id))
+      return false;
+    const auto pointer = ast::pointer_to(in, array.elem);
+    const auto decay = tree.get<ast::ImplicitConversion>(args[0].id);
+    const auto address = tree.get<ast::Unary>(args[1].id);
+    if (decay.conversion != ast::ConversionKind::array_to_pointer || decay.info.type != pointer ||
+        !tree.is<ast::LocalRef>(decay.operand.id) || tree.get<ast::LocalRef>(decay.operand.id).local != 1 ||
+        address.op != ast::UnaryOp::address_of || address.info.type != pointer ||
+        !tree.is<ast::Unary>(address.operand.id)) return false;
+    const auto element = tree.get<ast::Unary>(address.operand.id);
+    if (element.op != ast::UnaryOp::deref || element.info.type != array.elem ||
+        element.info.category != ast::ValueCategory::lvalue) return false;
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    unsigned arrays = 0;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(n).op != ir::Op::alloc) continue;
+      const auto imms = graph.imms_of(n);
+      if (imms.size() < 3 || imms[0] != std::to_underlying(locals[1].type)) continue;
+      if (imms[1] != std::to_underlying(ir::Storage::automatic) ||
+          (imms[2] & 0xffu) != std::to_underlying(ir::Init::zero)) return false;
+      ++arrays;
+    }
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (arrays != 1 || !lowered.body) return false;
+    const auto& native = lowered.body->f;
+    bool storage = false, scale = false;
+    for (ast::u32 i = 0; i < native.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      if (native.node(id).op == l2::Op::alloca) {
+        const auto imms = native.imms_of(id);
+        if (imms.size() >= 2 && imms[0] == stride * 3 && imms[1] == 8) storage = true;
+      }
+      if (native.node(id).op != l2::Op::mul) continue;
+      for (auto arg : native.operands_of(id)) {
+        const auto value = native.value(arg);
+        if (value.param || native.nodes[value.def].op != l2::Op::const_) continue;
+        const auto imms = native.imms_of(ir::NodeId(value.def));
+        if (!imms.empty() && imms.front() == stride) scale = true;
+      }
+    }
+    return storage && scale;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto text : {&initial, &larger, &incomplete, &larger, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &incomplete)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("items"), "incomplete array element at the object name");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, text == &larger ? 40 : 24),
+                  "one typed empty initializer zeroes the whole allocation and indexing uses padded stride");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "record array layout edits, incompleteness and repair agree with cold compilation");
+      }
+    }
+  }
+  pl::Session s;
+  // Stay below the element-count limit on both sides of the byte budget.
+  const std::string start = "struct Cell { int value; char pad[508]; }; int f(void) { struct Cell cells[";
+  const std::string end = "] = {}; return 0; }";
+  source(s, file, start + "2048" + end);
+  check(!s.get<pl::TuFront>(tu).has_errors(), "one MiB of record elements fits the automatic storage budget");
+  for (auto bound : {"0", "2049"}) {
+    const auto text = start + bound + end;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find(bound[0] == '0' ? "0]" : "cells"), text);
+  }
+}
+
 void automatic_record_limits() {
   constexpr auto file = "/c23-jobs/budget.c";
   const std::string types = "struct Block { long words[65536]; }; struct Pad { char bytes[524287]; }; "
@@ -685,12 +808,8 @@ void automatic_record_limits() {
   source(session, file, local + " = {3}; return item.id; }");
   check(!session.get<pl::TuFront>(tu).has_errors() && session.get<pl::Tu>({tu}).object,
         "a positional initializer now supplies the automatic int field");
-  // Arrays of automatic records remain outside #4561.
-  const auto array = local + "[2]; return 0; }";
-  source(session, file, array);
-  const auto& bad = session.get<pl::TuFront>(tu);
-  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset >= local.size() &&
-        bad.messages.front().offset < array.find(';', local.size()) && !session.get<pl::Tu>({tu}).object, array);
+  // #4578 requires an empty initializer for this array form.
+  reject(local + "[2]; return 0; }", "[2]");
   const std::string duplicate = "struct Job { int id; }; int f(void) { struct Job one; struct Job one; return 0; }";
   reject(duplicate, "one;");
   const auto& front = session.get<pl::TuFront>(tu);
@@ -7057,6 +7176,7 @@ int main(int argc, char** argv) {
     record_link_value_arguments();
     automatic_record_stores();
     automatic_record_initializers();
+    automatic_record_arrays();
     automatic_record_limits();
     record_pointer_locals();
     named_record_pointer_formals();

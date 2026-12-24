@@ -1026,8 +1026,18 @@ private:
             }
             // Static initializers can inspect a local type but must
             // never decay an automatic array into an address constant.
-            if (ast::is_array(in_, type) && (unevaluated_ || (resolve_ && local.decl != ast::NodeId::none)))
-              return array_identifier(int_local_designator(builder_, type, *slot).node, type);
+            if (ast::is_array(in_, type) && (unevaluated_ || (resolve_ && local.decl != ast::NodeId::none))) {
+              const auto object = int_local_designator(builder_, type, *slot).node;
+              // N3096 §6.3.2.1/3. Only a completed local record array
+              // uses this path. Keep its pre-decay type for unary &.
+              const auto element = sema::Types(in_, target_).rec(type).inner;
+              if (in_.types.is<ast::TClass>(in_.canonical(element)) && calls_ && calls_->lookup_member &&
+                  calls_->lookup_member->complete(element)) {
+                ++pos_;
+                return array_decay(object, type);
+              }
+              return array_identifier(object, type);
+            }
             // N3096 §§6.2.1/7, 6.3.2.1/2. Neither sizeof nor direct
             // address formation reads the scalar being initialized.
             // Dot stores and direct addresses designate storage even
