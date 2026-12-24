@@ -1322,7 +1322,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto alias = typedefs.find(name_at(token));
       if (alias == typedefs.end()) return std::nullopt;
       const auto type = alias->second.type;
-      if (!enum_integer(type) && !struct_referent(type, allow_grouped_callback)) return std::nullopt;
+      const auto base = record_pointer(in, type) ? ast::pointee_of(in, type) : type;
+      if (!enum_integer(type) && !struct_referent(base, allow_grouped_callback)) return std::nullopt;
       return alias->second.at.offset;
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,

@@ -381,6 +381,13 @@ private:
       if (in_.canonical(type) != type) adjusted = ast::pointer_to(in_, type);
       return Result(std::in_place, ast::with_cv(adjusted, qualifiers), begin, token(), name, outer);
     }
+    // A pointer alias can supply the inner star. Preserve its own
+    // declaration anchor without requiring another written star.
+    if (alias_site && !record_typedef && context_ == PrototypeContext::direct_declaration &&
+        nominal_typedef_site_ && ast::is_pointer(in_, type)) {
+      if (const auto prior = (*nominal_typedef_site_)(*alias_site))
+        record_typedef = PrototypeTypedefUse{*alias_site, *prior};
+    }
     // N3096 §§6.7.3, 6.7.6.3/6. A typedef can supply the array
     // without written brackets. Canonical adjustment keeps element cv.
     if (ast::is_array(in_, type)) type = ast::adjust_parameter(in_, type);

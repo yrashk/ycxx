@@ -3315,6 +3315,19 @@ void record_typedef_parameters(const ast::Target& target) {
           ref_unit->functions[0].declaration.type == ref_unit->functions[1].declaration.type &&
           ref_unit->functions[0].group.identity == ref_unit->functions[1].group.identity,
           "a pointer typedef plus one written star matches a direct double pointer to the named tag");
+    const auto ref_sites = [&] {
+      if (!ref_unit || ref_unit->functions.size() != 2 || ref_unit->record_parameter_typedefs.size() != 1 ||
+          ref_unit->functions.front().written_parameters.size() != 1) return false;
+      const auto& param = ref_unit->functions.front().written_parameters.front();
+      const auto& use = ref_unit->record_parameter_typedefs.front();
+      const auto& region = ref_tokens.region;
+      return param.record_typedef && param.record_typedef->use_token == use.use_token &&
+             param.record_typedef->declaration_token == use.declaration_token && param.begin == use.use_token &&
+             region.site(use.use_token).offset == preformed.find("Ref *v") &&
+             region.site(use.declaration_token).offset == preformed.find("Ref;") &&
+             region.site(param.end).offset == preformed.find(");");
+    };
+    check(ref_sites(), "the written parameter and navigation reference identify Ref rather than its underlying T");
     constexpr std::string_view double_array = "typedef struct H Alias; int f(Alias **values[]);";
     reject(double_array, unsupported_parameter_declarator, double_array.find('['), double_array.find("Alias"));
     for (const auto code : {"typedef struct H Alias; typedef int (*Visit)(Alias **);",
