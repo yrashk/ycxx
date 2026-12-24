@@ -1143,6 +1143,7 @@ tests = [
   "compound-values/integer.run.c",
   "expressions/loop-integer-compound/loop-integer-compound.run.c",
   "integer-initializers/arithmetic.run.c",
+  "integer-members/totals.run.c",
   "procedural/factorial.run.c",
 ]
 
@@ -1215,6 +1216,8 @@ tests = [
   "integer-elements/discard-const.reject.c",
   "integer-elements/qualified.accept.c",
   "integer-elements/wide.run.c",
+  "integer-members/order.run.c",
+  "integer-members/totals.run.c",
   "link-equality/ring.run.c",
   "link-initializers/incoming.run.c",
   "link-initializers/snapshot.run.c",
@@ -1994,6 +1997,10 @@ tests = [
   "guarded-member-store/const-field.reject.c",
   "guarded-member-store/guarded.run.c",
   "guarded-member-store/unknown.reject.c",
+  "integer-members/missing-dot.reject.c",
+  "integer-members/missing.reject.c",
+  "integer-members/order.run.c",
+  "integer-members/totals.run.c",
   "link-equality/guarded.run.c",
   "link-equality/missing.reject.c",
   "link-equality/ring.run.c",
@@ -2464,6 +2471,7 @@ tests = [
   "integer-elements/boolean.run.c",
   "integer-elements/narrow.run.c",
   "integer-elements/wide.run.c",
+  "integer-members/totals.run.c",
   "matrix-parameters/stride.run.c",
   "matrix/stride.run.c",
   "matrix/width.reject.c",
@@ -2540,6 +2548,7 @@ tests = [
   "expressions/pointer-order/result.run.c",
   "expressions/pointer-order/zero.reject.c",
   "first-native/scalar-call.run.c",
+  "integer-members/order.run.c",
   "procedural/string-compare.run.c",
 ]
 

@@ -325,7 +325,7 @@ void automatic_record_stores() {
 
   // Deferred expressions. Never execute a read of an indeterminate link.
   for (auto statement : {"item.prev = &item + 1;", "item.prev->id = 1;",
-                         "item = item;", "item.id = 3; return item.id;"}) {
+                         "item = item;"}) {
     const auto text = prefix + statement + " return 0; }";
     source(session, "job.c", text);
     const auto& front = session.get<pl::TuFront>(tu);
@@ -829,6 +829,140 @@ void record_link_initializers() {
   check(front.has_errors() && !session.get<pl::Tu>({tu}).object && !front.messages.empty() &&
         front.messages.front().offset == nested.rfind("struct Node"),
         "the nested switch scope rejects the record declaration at its type specifier");
+}
+
+// #4498. N3096 §§6.3.2.1, 6.3.1.8, 6.5.2.3, 6.5.6 and 6.5.8.
+// Dot and arrow designate the same field, with a single read per occurrence.
+void integer_member_reads() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/sort/compare.c";
+  constexpr auto header = "/sort/row.h";
+  const std::string initial = "struct Row { int key; unsigned int flags; unsigned long serial; };\n";
+  const std::string moved = "struct Row { unsigned int flags; unsigned long serial; int key; };\n";
+  const std::string missing = "struct Row { int rank; unsigned int flags; unsigned long serial; };\n";
+  const std::string unstable = "struct Row { volatile int key; unsigned int flags; unsigned long serial; };\n";
+  const std::string root =
+      "#include \"row.h\"\n"
+      "int less(const struct Row *a, struct Row *b) { return a->key < b->key; }\n"
+      "int total(void) { struct Row item; item.key = 3; struct Row *p = &item; return item.key + p->key; }\n"
+      "int wider(struct Row *a) { return a->flags < a->serial; }\n";
+  const auto inspect = [&](pl::Session& session, unsigned ordinal) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+    for (unsigned i = 0; i != 3; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
+      auto id = tree.get<ast::Return>(stmts.back().id).value.id;
+      if (i != 1) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto result = tree.get<ast::ImplicitConversion>(id);
+        if (result.conversion != ast::ConversionKind::integral || result.info.type != integer) return false;
+        id = result.operand.id;
+      }
+      if (!tree.is<ast::Binary>(id)) return false;
+      const auto op = tree.get<ast::Binary>(id);
+      if (op.op != (i == 1 ? ast::BinaryOp::add : ast::BinaryOp::lt) ||
+          op.info.type != (i == 1 ? integer : ast::builtin(in, ast::Builtin::bool_))) return false;
+      for (bool left : {true, false}) {
+        auto value = (left ? op.lhs : op.rhs).id;
+        if (i == 2 && left) {
+          if (!tree.is<ast::ImplicitConversion>(value)) return false;
+          const auto widen = tree.get<ast::ImplicitConversion>(value);
+          if (widen.conversion != ast::ConversionKind::integral || widen.info.type != wide) return false;
+          value = widen.operand.id;
+        }
+        if (!tree.is<ast::ImplicitConversion>(value)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(value);
+        const auto type = i != 2 ? integer : left ? ast::builtin(in, ast::Builtin::unsigned_int) : wide;
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != type ||
+            !tree.is<ast::Member>(read.operand.id)) return false;
+        const auto member = tree.get<ast::Member>(read.operand.id);
+        if (member.arrow != !(i == 1 && left) || member.info.category != ast::ValueCategory::lvalue ||
+            member.info.type != ast::with_cv(type, i == 0 && left ? ast::Cv::const_ : ast::Cv::none) ||
+            (i != 2 && member.field != ordinal)) return false;
+        if (!member.arrow && !tree.is<ast::LocalRef>(member.object.id)) return false;
+      }
+      const auto& generated = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      unsigned reads = 0;
+      for (auto node : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(node).op != ir::Op::load) continue;
+        const auto address = graph.value(graph.operands_of(node)[1]);
+        if (!address.param && graph.node(ir::NodeId(address.def)).op == ir::Op::ptr_member) ++reads;
+      }
+      if (reads != 2) return false;
+    }
+    return true;
+  };
+  // N3096 §6.5.3.4. The operand is unevaluated but still requires semantic
+  // analysis. Member updates in this context are valid C, currently deferred.
+  {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    pl::Session session;
+    for (const std::string_view operand : {"p->key", "(p->key)++", "(p->key) += 1"}) {
+      const auto source = initial + "int size(struct Row *p) { return sizeof(" + std::string(operand) + "); }";
+      session.set_source(tu, file, source, "compare.o", {}, config);
+      const auto& front = session.get<pl::TuFront>(tu);
+      const auto& native = session.get<pl::Tu>({tu});
+      check(operand == "p->key" ? !front.has_errors() && native.object : front.has_errors() && !native.object,
+            "sizeof accepts a field designator and refuses deferred member updates");
+    }
+    const std::string call = unstable + "int consume(int); int pass(struct Row *p) { return consume(p->key); }";
+    session.set_source(tu, file, call, "compare.o", {}, config);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
+          front.messages.front().text ==
+              "C scalar member read requires a nonvolatile int, unsigned int or unsigned long field without a bit width" &&
+          front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+          front.messages.front().notes.front().source->first.line == 1 &&
+          front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
+          !session.get<pl::Tu>({tu}).object,
+          "a direct argument preserves the volatile member diagnostic and declaration note");
+  }
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto open = [&](pl::Session& s) { s.set_source(tu, file, root, "compare.o", {}, config); };
+      pl::Session warm;
+      open(warm);
+      for (const auto* layout : {&initial, &moved, &missing, &unstable, &initial}) {
+        pl::Session cold;
+        open(cold);
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &missing || layout == &unstable) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("key") &&
+                  (layout == &missing || front.messages.front().text ==
+                      "C scalar member read requires a nonvolatile int, unsigned int or unsigned long field without a bit width"),
+                  "the first missing or volatile member is diagnosed at its use");
+          } else {
+            const auto use = static_cast<ast::u32>(root.rfind("key"));
+            const auto site = s->get<pl::DefinitionAt>({tu, pp::path_id(file), use});
+            check(!front.has_errors() && native.object && inspect(*s, layout == &initial ? 0 : 2) &&
+                  site && site->path == header && site->offset == layout->find("key"),
+                  "member reads retain integer conversions, physical sites and the current field ordinal");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "integer field edits and repair produce the same object cold and resident");
+      }
+    }
+  }
 }
 
 // #4493. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.2 and 6.5.9.
@@ -2421,7 +2555,7 @@ void callback_member_null_comparisons() {
       for (const auto expression : {"!(state->open)[0]", "!(state->open)()"}) {
         const auto postfix = comparison_source(expression);
         install(resident, postfix);
-        rejects(postfix, "state->", "invalid or unsupported C expression");
+        rejects(postfix, "open", "C scalar member read requires a nonvolatile int", 5, 13);
       }
       const auto nonzero = comparison_source("state->open == 1");
       install(resident, nonzero);
@@ -2439,13 +2573,13 @@ void callback_member_null_comparisons() {
       const auto absent_guard = comparison_source("!state->missing");
       install(resident, absent_guard);
       rejects(absent_guard, "missing", "no such C struct member");
-      // #4493. The comparison path can select links as well as callbacks.
-      // Calls and unary negation retain their narrower callback diagnostics.
+      // #4493 and #4498. Integer fields also support equality and negation.
+      // Preserve the independent restrictions for callback fields.
       constexpr auto comparison_field =
-          "unsupported C member comparison (expected a nonvolatile record link or arrow-selected callback)";
+          "unsupported C member comparison (expected a nonvolatile integer, record link or arrow-selected callback)";
       const auto attempts = comparison_source("state->attempts == 0");
       install(resident, attempts);
-      rejects(attempts, "attempts", comparison_field, 4, 9);
+      check(resident.get<pl::Tu>({tu}).object.has_value(), "compare an ordinary int next to callback fields");
       const auto comparison_error = [&](const std::string& text, std::string_view marker, std::string_view message) {
         install(resident, text);
         const auto& front = resident.get<pl::TuFront>(tu);
@@ -2462,7 +2596,10 @@ void callback_member_null_comparisons() {
       constexpr auto wrong_field = "C callback access requires a nonvolatile function pointer member";
       const auto ordinary = comparison_source("!state->attempts");
       install(resident, ordinary);
-      rejects(ordinary, "attempts", wrong_field, 4, 9);
+      check(resident.get<pl::Tu>({tu}).object.has_value(), "negate an ordinary int next to callback fields");
+      const auto payload = comparison_source("!state->payload");
+      install(resident, payload);
+      rejects(payload, "payload", wrong_field, 7, 11);
       const auto negated = comparison_source("!state->open");
       install(resident, negated);
       const auto valid_guard = resident.get<pl::Tu>({tu}).object;
@@ -3873,6 +4010,7 @@ int main(int argc, char** argv) {
     record_pointer_negation();
     record_null_guards();
     record_link_equality();
+    integer_member_reads();
     record_link_initializers();
     callback_member_null_comparisons();
     null_pointer_member_stores();

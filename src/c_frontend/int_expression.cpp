@@ -668,6 +668,8 @@ private:
             case E::invalid_pointer_conditional:
             case E::invalid_pointer_order:
             case E::invalid_pointer_equality_operand:
+            case E::unsupported_scalar_member_base:
+            case E::unsupported_scalar_member_type:
             case E::unsupported_comparison_member_base:
             case E::unsupported_comparison_member_type:
             case E::unsupported_callback_member_base:
@@ -1107,7 +1109,10 @@ private:
   Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
     using enum IntExpressionProblem;
     const auto type = object.type;
-    if (!modifiable_scalar(in_, object) ||
+    // A member designator survives inside sizeof. Keep updates
+    // deferred there as well as in evaluated expressions.
+    if (object.member_declaration ||
+        !modifiable_scalar(in_, object) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
     if (!unevaluated) ++effects_;
@@ -1123,10 +1128,11 @@ private:
     return ast::is_pointer(in_, type) && ast::is_function(in_, ast::pointee_of(in_, type));
   }
 
-  enum class FieldUse { store, link, initializer, callback, comparison };
+  enum class FieldUse { store, link, initializer, callback, comparison, scalar };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
+    if (use == FieldUse::scalar) return unsupported_scalar_member_base;
     if (use == FieldUse::initializer) return unsupported_link_initializer_base;
     if (use == FieldUse::comparison) return unsupported_comparison_member_base;
     if (use == FieldUse::callback) return unsupported_callback_member_base;
@@ -1159,14 +1165,23 @@ private:
     const auto member = (*calls_->lookup_member)(record, name);
     if (!member) {
       if (member.error() != unknown_assignment_member) return failure_at(base, bad_base);
-      return failure_at(member_at, guard || use == FieldUse::initializer ? unknown_callback_member : unknown_assignment_member);
+      return failure_at(member_at, use == FieldUse::store || use == FieldUse::link ? unknown_assignment_member : unknown_callback_member);
     }
     const auto reject = [&](IntExpressionProblem problem) {
       return Expression(std::unexpect, member_at, problem, std::nullopt, std::nullopt, member->declaration_token);
     };
     sema::Types types(in_, target_);
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
-    if (guard) {
+    const auto builtin = ast::builtin_of(in_, type);
+    const bool integer = builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_int ||
+                         builtin == ast::Builtin::unsigned_long;
+    // N3096 §§6.3.2.1, 6.5.2.3. A field before an explicit argument
+    // list must still be a function pointer, even in an integer return.
+    const bool scalar = use == FieldUse::scalar || (guard && integer && kind() != Tk::l_paren);
+    if (scalar) {
+      if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
+        return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
+    } else if (guard) {
       const bool link = use == FieldUse::comparison && record_pointer(in_, type);
       if (sema::Types::is_volatile(type) || (!link && !(arrow && callback_pointer(type))))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_callback_member_type);
@@ -1177,9 +1192,6 @@ private:
         return reject(use == FieldUse::initializer ? unsupported_link_initializer_type : unsupported_assignment_member_type);
     } else {
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
-      const auto builtin = ast::builtin_of(in_, type);
-      const bool integer = builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_int ||
-                           builtin == ast::Builtin::unsigned_long;
       const bool character_pointer = ast::is_pointer(in_, type) &&
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
           !sema::Types::is_volatile(ast::pointee_of(in_, type));
@@ -1191,7 +1203,10 @@ private:
     const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0};
     const auto node = sema::field_access_node(info, member->field, member->ordinal, arrow, false,
                                               {arrow ? pointer_value(receiver).node : receiver.node, 0});
-    return IntExpression{builder_.add(node, pos_ - begin), type, info.category, {}, {}, member->declaration_token};
+    const IntExpression field{builder_.add(node, pos_ - begin), type, info.category, {}, {}, member->declaration_token};
+    if (!scalar || unevaluated_) return field;
+    const auto value_type = ast::without_cv(type);
+    return IntExpression{convert_int_expression(builder_, field, value_type), value_type};
   }
 
   // N3096 §§6.3.2.1/2, 6.5.2.3/4. Each arrow reads its receiver
@@ -1222,22 +1237,21 @@ private:
     if (!value) return failure_at(begin, member_base_problem(use));
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
-      if (guard) break;
+      if (guard || use == FieldUse::scalar) break;
     }
     return value;
   }
 
   Expression postfix(u32& depth) {
     const auto begin = pos_;
-    // Equality reads one link or callback pointer. A discarded
-    // store instead subjects the member to the modifiable-lvalue checks.
-    const bool guard = record_operand_site_ == begin;
-    const auto use = comparison_site_ == begin ? FieldUse::comparison
-                    : guard ? FieldUse::callback : FieldUse::store;
-    if ((guard || discarded_root_ == begin) && kind() == Tk::identifier && begin + 1 < end_ &&
-        (region_.tokens[begin + 1].kind == Tk::arrow ||
-         (use != FieldUse::callback && region_.tokens[begin + 1].kind == Tk::period))) {
-      return field_path(depth, use);
+    if (!constant_ && kind() == Tk::identifier && begin + 1 < end_) {
+      const auto next = region_.tokens[begin + 1].kind;
+      if (next == Tk::arrow || next == Tk::period) {
+        const auto use = comparison_site_ == begin ? FieldUse::comparison
+                       : record_operand_site_ == begin && next == Tk::arrow ? FieldUse::callback
+                       : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
+        return field_path(depth, use);
+      }
     }
     auto left = primary(depth);
     while (left && (kind() == Tk::l_square || step(kind()))) {
@@ -1671,7 +1685,8 @@ private:
                                value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool callback_store = field_store && callback_pointer(type);
       const bool link_store = field_store && record_pointer(in_, type);
-      if ((!callback_store && !link_store && !modifiable_scalar(in_, *value)) ||
+      if ((value->member_declaration && !field_store) ||
+          (!callback_store && !link_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
       if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);
