@@ -214,6 +214,55 @@ extern "C++" int conflict(int);
 namespace N { extern "C" int conflict(int); }
 extern "C++" int N::conflict(int) { return 0; }
 #else
+// #4490. [dcl.link]/5: only the member function itself keeps C++ linkage.
+extern "C" {
+  typedef int (*Callback)(int);
+  struct Methods {
+    typedef int Signature(int);
+    using Alternate = int(int);
+    static Signature entry;
+    Signature *via_typedef;
+    Alternate *via_alias;
+    int (*close)(int);
+    CxxFunction *native;
+    static int bridge(int);
+    static int install(int (*)(int));
+  };
+  extern "C++" { struct LocalMethods { int (*close)(int); }; }
+}
+// [dcl.link]/5 example 3. A C function typedef used to declare a
+// member function and the same typedef in a pointer field differ in spec.
+struct Outside {
+  CFunction member;
+  static CFunction entry;
+  CFunction *field;
+};
+int Outside::member(int value) { return value; }
+static_assert(__is_same(Methods::Signature, CFunction));
+static_assert(__is_same(Methods::Alternate, CFunction));
+static_assert(__is_same(decltype(Methods::via_typedef), Callback));
+static_assert(__is_same(decltype(Methods::via_alias), Callback));
+static_assert(__is_same(decltype(&Methods::entry), CxxFunction*));
+static_assert(__is_same(decltype(&Outside::entry), CxxFunction*));
+static_assert(__is_same(decltype(Outside::field), Callback));
+using Slot = Callback Methods::*;
+using Installer = int (*)(Callback);
+using NativeInstaller = int (*)(CxxFunction*);
+static_assert(__is_same(decltype(Methods::close), Callback));
+static_assert(__is_same(decltype(&Methods::close), Slot));
+static_assert(__is_same(decltype(Methods::native), CxxFunction*));
+static_assert(__is_same(decltype(LocalMethods::close), CxxFunction*));
+static_assert(__is_same(decltype(&Methods::bridge), CxxFunction*));
+static_assert(__is_same(decltype(&Methods::install), Installer));
+#ifdef SPEC_MODE
+static_assert(!__is_same(decltype(Methods::close), decltype(LocalMethods::close)));
+static_assert(!__is_same(decltype(&Methods::bridge), Callback));
+static_assert(!__is_same(decltype(&Methods::install), NativeInstaller));
+#else
+static_assert(__is_same(decltype(Methods::close), decltype(LocalMethods::close)));
+static_assert(__is_same(decltype(&Methods::bridge), Callback));
+static_assert(__is_same(decltype(&Methods::install), NativeInstaller));
+#endif
 extern "C" int named(int);
 int named(int n) { return n * 2; }
 CFunction declared;
