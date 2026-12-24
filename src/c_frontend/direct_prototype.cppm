@@ -100,7 +100,11 @@ using DirectPrototypeError = std::variant<BuiltinSpecifierError, PrototypeError>
 using LookupPrototypeTypedef = LookupTypedef;
 // Query the ordinary declaration only after prototype-scope lookup
 // accepted this spelling as a nominal typedef.
-using NominalTypedefSite = std::function_ref<std::optional<ast::u32>(ast::u32)>;
+struct NominalTypedefBinding {
+  ast::u32 declaration_token;
+  ast::u32 pointer_limit;
+};
+using NominalTypedefSite = std::function_ref<std::optional<NominalTypedefBinding>(ast::u32)>;
 
 struct PrototypeStructBinding {
   ast::QualType type;

@@ -1299,15 +1299,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       return element;
     };
-    const auto nominal_typedef_site = [&](u32 token) -> std::optional<u32> {
+    const auto nominal_typedef_site = [&](u32 token) -> std::optional<NominalTypedefBinding> {
       const auto alias = typedefs.find(name_at(token));
       if (alias == typedefs.end()) return std::nullopt;
       const auto type = alias->second.type;
-      // N3096 §§6.7.6.1, 6.7.8/3. A second name for a complete
-      // tagless structure denotes the same nominal referent. The
-      // prototype parser still requires one explicit pointer layer.
-      if (!struct_referent(type, allow_grouped_callback) && !enum_integer(type)) return std::nullopt;
-      return alias->second.at.offset;
+      // N3096 §§6.7.6.1, 6.7.6.3/14, 6.7.8/3. Direct declarations
+      // can derive two levels from a complete tagless structure or
+      // synonym. Only the outermost CV disappears from the signature.
+      const auto site = alias->second.at.offset;
+      if (enum_integer(type)) return NominalTypedefBinding{site, 0};
+      if (!struct_referent(type, allow_grouped_callback)) return std::nullopt;
+      return NominalTypedefBinding{site, named_record_kind(type) ? 1u : 2u};
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
                                             LookupPrototypeTypedef{prototype_typedef}, ResolveParameterRows{resolve_rows},

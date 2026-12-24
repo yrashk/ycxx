@@ -258,6 +258,7 @@ private:
     // typedef spelling. Structs require a pointer and enums a direct
     // by-value declarator in a nondefining prototype.
     std::optional<PrototypeTypedefUse> record_typedef, enum_typedef;
+    u32 record_pointer_limit = 1;
     const bool enumeration = in_.types.is<ast::TEnum>(in_.canonical(type));
     if (!struct_tag && (enumeration || in_.types.is<ast::TClass>(in_.canonical(type)))) {
       if (!alias_site || !nominal_typedef_site_) return failure(PrototypeProblem::unsupported_parameter_type, begin);
@@ -265,15 +266,16 @@ private:
       if (!declaration) return failure(PrototypeProblem::unsupported_parameter_type, begin);
       if (context_ == PrototypeContext::callback)
         return failure(PrototypeProblem::unsupported_callback_signature, *alias_site);
-      const PrototypeTypedefUse use{*alias_site, *declaration};
+      const PrototypeTypedefUse use{*alias_site, declaration->declaration_token};
       if (enumeration) {
         if (context_ != PrototypeContext::direct_declaration)
           return failure(PrototypeProblem::unsupported_parameter_type, *alias_site);
         if (kind() == Tk::star || kind() == Tk::l_paren)
-          return failure(PrototypeProblem::unsupported_parameter_declarator, token(), *declaration);
+          return failure(PrototypeProblem::unsupported_parameter_declarator, token(), declaration->declaration_token);
         enum_typedef = use;
       } else {
         record_typedef = use;
+        record_pointer_limit = declaration->pointer_limit;
       }
     }
     const auto record = struct_tag ? struct_tag : record_typedef;
@@ -292,7 +294,7 @@ private:
     }
     std::vector<u32> restrict_tokens;
     if (!pointer_declarator(in_, grouped ? *grouped : type, tokens_, pos_, RowPointers::bind,
-                            record ? 1 : max_pointer_depth, &restrict_tokens)) {
+                            record ? record_pointer_limit : max_pointer_depth, &restrict_tokens)) {
       if (!restrict_tokens.empty())
         return failure(PrototypeProblem::unsupported_parameter_restrict, first_token_ + restrict_tokens.front());
       return failure(PrototypeProblem::unsupported_parameter_declarator, grouped ? declarator : token(),
