@@ -682,7 +682,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     for (std::size_t index = 0; index < entry.sources.size(); ++index) {
       const auto& site = entry.sources[index];
       if (!declare_at(entry.record.enumerators[index].entity, site.token)) return false;
-      if (entry.definition_token)
+      if (entry.record.fixed)
         out.fixed_enumerators.push_back({*entry.tag_token, *entry.definition_token, site.token, site.type,
                                          site.value, site.initializer});
     }

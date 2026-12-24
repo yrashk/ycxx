@@ -10360,6 +10360,58 @@ void file_scope_fixed_enums(const ast::Target& target) {
     reject("enum Band : int; enum Band : unsigned int { low };", Problem::incompatible_fixed_enum_base, "Band", "Band");
     reject("enum Band : int { low, high = low };", Problem::unsupported_fixed_enumerator_use, "low");
     reject("enum Band : int { low }; enum { high = low };", Problem::unsupported_fixed_enumerator_use, "low");
+    // #4513. N3096 §§6.2.3, 6.6, 6.7.2.2 and 6.7.2.3. The tag and
+    // first enumerator share a spelling but belong to different namespaces.
+    constexpr std::string_view ordinary =
+        "enum Shade { Shade = 2, Next = Shade + 3, Last };\n"
+        "typedef int Tone; enum Tone { Dark = Next - 7 };\n"
+        "enum Other { Light = Last };\n"
+        "static_assert(Last == 6 && Dark == -2 && Light == 6);\n";
+    const auto named = pp::preprocess(session, ordinary, definitions);
+    const auto ordinary_unit = analyze(named.region);
+    const auto inspect = [&] {
+      if (!named.diags.empty() || !ordinary_unit || ordinary_unit->enums.size() != 3 ||
+          ordinary_unit->static_assertions.size() != 1 || ordinary_unit->assertion_enumerators.size() != 3)
+        return false;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto positive = ast::builtin(in, ast::Builtin::unsigned_int);
+      const auto& enums = ordinary_unit->enums;
+      constexpr std::array tags{"Shade", "Tone", "Other"};
+      constexpr std::array names{"Shade", "Next", "Last", "Dark", "Light"};
+      constexpr std::array values{2, 5, 6, -2, 6};
+      unsigned k = 0;
+      for (unsigned i = 0; i < enums.size(); ++i) {
+        const auto& e = enums[i];
+        const auto compatible = i == 1 ? integer : positive;
+        const auto keyword = ordinary.find(std::format("enum {}", tags[i]));
+        if (!e.tag_token || e.definition_token != e.tag_token ||
+            named.region.site(e.enum_token).offset != keyword || named.region.site(*e.tag_token).offset != keyword + 5 ||
+            !in.types.is<ast::TEnum>(e.type) || e.record.fixed || !e.record.defined || e.record.scoped ||
+            e.record.underlying != compatible || e.record.promotion != compatible ||
+            e.sources.size() != (i == 0 ? 3u : 1u) || e.record.enumerators.size() != e.sources.size()) return false;
+        for (unsigned j = 0; j < e.sources.size(); ++j, ++k) {
+          const auto& src = e.sources[j];
+          const auto& stored = e.record.enumerators[j];
+          if (src.type != integer || src.value != ast::int_value(in, target, integer, values[k]) ||
+              stored.value != ast::int_value(in, target, compatible, values[k]) ||
+              in.names.spelling(stored.name) != names[k] ||
+              named.region.site(src.token).offset != ordinary.find(names[k], ordinary.find('{', keyword)) ||
+              (k >= 2 && ordinary_unit->assertion_enumerators[k - 2].second != src.token)) return false;
+        }
+      }
+      return !in.same_type(enums[0].type, enums[2].type) && !in.same_type(enums[0].type, positive);
+    };
+    check(inspect(), "named nonfixed enums retain nominal identity, int constants and ordered tag and use sites");
+    reject("enum Unknown;", Problem::unsupported_enum_declarator, "Unknown");
+    reject("struct Clash; enum Clash { x };", Problem::conflicting_tag_kind, "Clash", "Clash");
+    reject("enum Clash { x }; union Clash;", Problem::conflicting_tag_kind, "Clash", "Clash");
+    reject("enum E { x }; enum E : unsigned int;", Problem::incompatible_fixed_enum_base, "E", "E");
+    reject("enum E { x }; enum E { x };", Problem::unsupported_repeated_enum_definition, "E", "E");
+    reject("enum E { x }; enum F { x };", Problem::enumerator_name_conflict, "x", "x");
+    reject("typedef int taken; enum E { taken };", Problem::enumerator_name_conflict, "taken", "taken");
+    reject("enum E { x = later, later };", Problem::invalid_enumerator_value, "later,");
+    reject("enum E { x = 2147483648ULL };", Problem::enumerator_out_of_range, "2147483648");
+    reject("enum E { x = 2147483647, next };", Problem::enumerator_out_of_range, "next");
     constexpr std::string_view observer = "enum Band : int { low }; static_assert(low == 0);";
     const auto tokens = pp::preprocess(session, observer, definitions);
     const auto observed = analyze(tokens.region);
