@@ -1318,17 +1318,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       return element;
     };
-    const auto nominal_typedef_site = [&](u32 token) -> std::optional<NominalTypedefBinding> {
+    const auto nominal_typedef_site = [&](u32 token) -> std::optional<u32> {
       const auto alias = typedefs.find(name_at(token));
       if (alias == typedefs.end()) return std::nullopt;
       const auto type = alias->second.type;
-      // N3096 §§6.7.6.1, 6.7.6.3/14, 6.7.8/3. Direct declarations
-      // can derive two levels from a complete tagless structure or
-      // synonym. Only the outermost CV disappears from the signature.
-      const auto site = alias->second.at.offset;
-      if (enum_integer(type)) return NominalTypedefBinding{site, 0};
-      if (!struct_referent(type, allow_grouped_callback)) return std::nullopt;
-      return NominalTypedefBinding{site, named_record_kind(type) ? 1u : 2u};
+      const auto base = record_pointer(in, type) ? ast::pointee_of(in, type) : type;
+      if (!enum_integer(type) && !struct_referent(base, allow_grouped_callback)) return std::nullopt;
+      return alias->second.at.offset;
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
                                             LookupPrototypeTypedef{prototype_typedef}, ResolveParameterRows{resolve_rows},
@@ -1355,16 +1351,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.1/4,7, 6.7.6.3/6. Preserve the written outer
     // suffix and binding omitted from the adjusted parameter type.
     for (const auto& parameter : prototype->parameters) {
-      // A pointer typedef bypasses the record star limit. Require
-      // the same complete tagless referent for its second level, and
-      // keep array adjustment separate (N3096 §§6.7.6.3/6, 6.7.8/3).
-      if (!parameter.record_typedef && ast::is_pointer(in, parameter.object_type)) {
-        const auto inner = ast::pointee_of(in, parameter.object_type);
-        if (record_pointer(in, inner)) {
-          const auto leaf = ast::pointee_of(in, inner);
-          if (parameter.array || named_record_kind(leaf) || !struct_referent(leaf, allow_grouped_callback))
-            return failure(parameter.begin, PrototypeError{parameter.begin, PrototypeProblem::unsupported_parameter_type, {}});
-        }
+      // A pointer typedef can hide a star. Check the adjusted type
+      // independently of the spelling and keep arrays out of this
+      // subset (N3096 §§6.7.6.3/6, 6.7.8/3).
+      if (record_double_pointer(in, parameter.object_type)) {
+        const auto leaf = ast::pointee_of(in, ast::pointee_of(in, parameter.object_type));
+        if (parameter.array || !allow_grouped_callback || !struct_referent(leaf, true))
+          return failure(parameter.begin, PrototypeError{parameter.begin, PrototypeProblem::unsupported_parameter_type, {}});
       }
       if (parameter.array) result.prototype_arrays.emplace_back(owner_name, *parameter.array);
       if (parameter.record_typedef) result.record_parameter_typedefs.push_back(*parameter.record_typedef);
@@ -1602,14 +1595,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          {prototype->function_type, {source_item, name_token}}, {}});
       }
       for (const auto& parameter : prototype->parameters) {
-        // N3096 §§6.7.8/3, 6.9.1/9–11. The existing incoming slot
-        // needs a single structure pointer regardless of tag spelling.
-        if (parameter.record_typedef &&
-            !struct_referent(ast::pointee_of(in, parameter.object_type), true)) {
-          const auto [token, prior] = *parameter.record_typedef;
-          return failure(token, PrototypeError{token, PrototypeProblem::unsupported_parameter_type, prior},
-                         ast::Loc{source_item, prior});
-        }
         if (parameter.written_va_list) {
           const auto token = parameter.begin;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_va_list_parameter, {}});

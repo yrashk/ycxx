@@ -79,6 +79,10 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)));
 }
 
+bool record_double_pointer(const ast::Interners& in, ast::QualType type) {
+  return ast::is_pointer(in, type) && record_pointer(in, ast::pointee_of(in, type));
+}
+
 // N3096 §§6.5.2.2, 6.8.6.4. The call and return conversions use the
 // declared type. Forwarding an opaque pointer needs no pointee layout.
 bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
