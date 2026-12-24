@@ -981,13 +981,117 @@ void record_link_initializers() {
   // Guard against uninitialized reads in this subset. Do not execute them.
   reject("struct Node *self = self;", "self", "unsupported C local initializer");
   reject("struct Node *raw; struct Node *p = raw;", "raw", "unsupported C local initializer");
+  // #4537 admits nested pointers, but keeps by-value declarations and
+  // switch entries that can bypass an initializer outside this subset.
+  reject("{ struct Node local; }", "local");
   const auto nested = initial + "int f(int n) { switch (n) { case 1: struct Node *p = nullptr; "
                                 "case 2: return p == 0; } return 0; }";
   source(session, "nested.c", nested);
   const auto& front = session.get<pl::TuFront>(tu);
   check(front.has_errors() && !session.get<pl::Tu>({tu}).object && !front.messages.empty() &&
         front.messages.front().offset == nested.rfind("struct Node"),
-        "the nested switch scope rejects the record declaration at its type specifier");
+        "a bypassable switch declaration is still diagnosed at its type specifier");
+}
+
+// #4537. N3096 §§6.2.1, 6.2.3, 6.2.4 and 6.8.5. The loop slot
+// shadows an incoming parameter and has three paths out of its scope.
+void nested_record_links() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/scan/work.c";
+  const std::string types = "struct Entry { int value; }; typedef struct Entry Row;\n";
+  const std::string loop = types +
+      "int scan(struct Entry *cursor, struct Entry *other, int count) {\n"
+      "  while (count) {\n"
+      "    Row *cursor = other;\n"
+      "    --count;\n"
+      "    if (count == 2) continue;\n"
+      "    cursor->value = 7;\n"
+      "    if (count == 1) break;\n"
+      "  }\n"
+      "  return cursor->value;\n}\n";
+  pl::Session session;
+  source(session, file, loop);
+  const auto inspect = [&] {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 4 || in.names.spelling(slots[0].name) != "cursor" ||
+        in.names.spelling(slots[3].name) != "cursor" || in.canonical(slots[3].type) != in.canonical(slots[0].type) ||
+        slots[3].flags & ast::local_flag::indeterminate || !tree.is<ast::LocalVar>(slots[3].decl) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto read = [&](ast::NodeId node) {
+      if (!tree.is<ast::ImplicitConversion>(node)) return ast::NodeId::none;
+      const auto cvt = tree.get<ast::ImplicitConversion>(node);
+      return cvt.conversion == ast::ConversionKind::lvalue_to_rvalue ? cvt.operand.id : ast::NodeId::none;
+    };
+    const auto from = [&](ast::NodeId node, unsigned slot) {
+      const auto id = read(node);
+      return id != ast::NodeId::none && tree.is<ast::LocalRef>(id) && tree.get<ast::LocalRef>(id).local == slot;
+    };
+    const auto receiver = [&](ast::NodeId id, unsigned slot) {
+      if (id == ast::NodeId::none || !tree.is<ast::Member>(id)) return false;
+      const auto member = tree.get<ast::Member>(id);
+      return member.arrow && member.field == 0 && from(member.object.id, slot);
+    };
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::While>(stmts.front().id) || !tree.is<ast::Return>(stmts.back().id) ||
+        !receiver(read(tree.get<ast::Return>(stmts.back().id).value.id), 0)) return false;
+    const auto body = tree.get<ast::While>(stmts.front().id).body;
+    if (!tree.is<ast::Compound>(body.id)) return false;
+    const auto parts = tree.children(tree.get<ast::Compound>(body.id).stmts);
+    if (parts.size() != 5 || !tree.is<ast::DeclStmt>(parts[0].id) || !tree.is<ast::ExprStmt>(parts[3].id))
+      return false;
+    const auto decls = tree.children(tree.get<ast::DeclStmt>(parts[0].id).decls);
+    if (decls.size() != 1 || decls[0].id != slots[3].decl ||
+        !from(tree.get<ast::LocalVar>(slots[3].decl).init.id, 1)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(parts[3].id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (!tree.is<ast::ScalarAssign>(discard.operand.id) ||
+        !receiver(tree.get<ast::ScalarAssign>(discard.operand.id).lhs.id, 3)) return false;
+    const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    // Only the loop-local allocation lies outside the entry block.
+    for (ast::u32 i = 0; i < graph.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      if (graph.node(id).op != ir::Op::alloc || std::ranges::contains(graph.nodes_of(ir::BlockId{0}), id)) continue;
+      const auto addr = graph.results_of(id).back();
+      const auto count = [&](ir::Op op) {
+        unsigned n = 0;
+        for (ast::u32 j = 0; j < graph.nodes.size(); ++j)
+          if (graph.nodes[j].op == op && std::ranges::contains(graph.operands_of(ir::NodeId(j)), addr)) ++n;
+        return n;
+      };
+      return count(ir::Op::store) == 1 && count(ir::Op::obj__begin) == 1 && count(ir::Op::load) == 1 &&
+             count(ir::Op::obj__end) == 3 && count(ir::Op::dealloc) == 3;
+    }
+    return false;
+  };
+  const auto first = object_bytes(session);
+  check(first && inspect(), "continue, break and fallthrough end the inner slot; the final read uses the outer cursor");
+  const auto shadow = types + "int bind(struct Entry *input) { { struct Entry *Row = input; "
+                              "if (Row == 0) return 0; } Row *p = input; return p->value; }";
+  source(session, file, shadow);
+  const auto resolves = [&](std::string_view use, std::string_view anchor) {
+    const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(shadow.find(use))});
+    return site && site->path == file && site->offset == shadow.find(anchor);
+  };
+  check(object_bytes(session) && resolves("Entry *Row", "Entry {") && resolves("Row *p", "Row;"),
+        "the nested declarator binds the tag and leaving its block restores the outer typedef");
+  const auto duplicate = types + "int bind(struct Entry *input) { { Row *p = input; struct Entry *p = 0; } return 0; }";
+  source(session, file, duplicate);
+  const auto& bad = session.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset == duplicate.rfind("p = 0") &&
+        bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+        bad.messages.front().notes.front().source->first.column == duplicate.find("p = input") - types.size() + 1 &&
+        !object_bytes(session), "same-scope duplicates retain the first inner declaration site");
+  source(session, file, loop);
+  check(first && object_bytes(session) == first && inspect(), "repair restores scope, control-flow cleanup and object");
 }
 
 // #4528. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.2 and 6.5.3.4.
@@ -5287,6 +5391,7 @@ int main(int argc, char** argv) {
     integer_member_updates();
     fixed_array_member_lvalues();
     record_link_initializers();
+    nested_record_links();
     callback_member_null_comparisons();
     tagless_pointer_results();
     record_result_locals();
