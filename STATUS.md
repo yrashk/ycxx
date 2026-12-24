@@ -3,8 +3,16 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
-## Experimental native C23 (#3414, 2026-12-21)
+## Experimental native C23 (#3414, 2026-12-24)
 
+- The [intrusive list](tests/own/c23/structures/list.c) passed all six
+  x86-64 Linux executions and all three edit sequences at
+  [`9beb972cd`](https://github.com/yrashk/ycxx/issues/4401#issuecomment-8019346047).
+  Across eight structure workloads that gives 6/48 executions and 3/24
+  edit sequences. The other seven stopped during compilation. The mixed
+  library passed 48/96 ABI checks, all with a GCC or Clang C provider
+  and a YCXX C++ consumer. The [stage results](https://github.com/yrashk/ycxx/issues/3425#issuecomment-8019331966)
+  separate native execution from cross-target object emission.
 - The [C23 guide](docs/guide/c23.md) shows how to run
   [CRC32](tests/own/c23/procedural/crc32.run.c) and a
   [two-file C library with a C++ caller](tests/own/c23/procedural/mixed).
