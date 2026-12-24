@@ -2928,12 +2928,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-               "char pointer, record pointer, or C function pointer field";
+               "ordinary enum, char pointer, record pointer, or C function pointer field";
       case expected_member_assignment_operator: return "C member assignment currently requires '='";
       case unsupported_member_assignment_value:
         return "C pointer member assignment currently requires a null pointer constant";
-      case unsupported_integer_member_assignment_value:
-        return "C integer member assignment currently requires an integer literal";
       case unsupported_callback_assignment_value:
         return "C callback member assignment currently requires one visible C function name";
       case incompatible_callback_assignment_value:

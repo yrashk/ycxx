@@ -2244,6 +2244,121 @@ void record_subscript_initializers() {
   }
 }
 
+// #4575. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
+void indexed_record_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/indexed/layout.h";
+  constexpr auto file = "/indexed/put.c";
+  const std::string root = "#include \"layout.h\"\n"
+      "int put(struct Entry *table, int i, int n) {\n"
+      "  table[i].key = n;\n"
+      "  table[i].value = n;\n"
+      "  table[i].state = live;\n"
+      "  return i;\n}\n";
+  const std::string prefix = "enum State { empty, live }; struct Entry { ";
+  const std::string initial = prefix + "unsigned key; int value; enum State state; char tail; };\n";
+  const std::string moved = prefix + "char pad[9]; unsigned key; int value; enum State state; char tail; };\n";
+  const std::string missing = prefix + "unsigned old; int value; enum State state; char tail; };\n";
+  const std::string locked = prefix + "const unsigned key; int value; enum State state; char tail; };\n";
+  const auto inspect = [&](pl::Session& s, unsigned first) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (!tree.is<ast::Compound>(fn.body.tree) || locals.size() != 3) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 4) return false;
+    constexpr std::array names{"key", "value", "state"};
+    for (unsigned i = 0; i < 3; ++i) {
+      if (!tree.is<ast::ExprStmt>(stmts[i].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(stmts[i].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (store.op != ast::AssignOp::assign || store.info.category != ast::ValueCategory::prvalue ||
+          !tree.is<ast::Member>(store.lhs.id)) return false;
+      const auto field = tree.get<ast::Member>(store.lhs.id);
+      const auto type = in.canonical(field.info.type);
+      const auto start = fn.body_offset + stmts[i].at + expr.at + discard.operand.at + store.lhs.at;
+      if (field.arrow || field.field != first + i || field.info.category != ast::ValueCategory::lvalue ||
+          !tree.is<ast::Unary>(field.object.id) || s.byte_offset(tu, {fn.item, start + 5}) != root.find(names[i]))
+        return false;
+      const auto element = tree.get<ast::Unary>(field.object.id);
+      if (element.op != ast::UnaryOp::deref || element.info.category != ast::ValueCategory::lvalue ||
+          element.info.type != ast::pointee_of(in, locals[0].type) || !tree.is<ast::Binary>(element.operand.id))
+        return false;
+      const auto add = tree.get<ast::Binary>(element.operand.id);
+      if (add.op != ast::BinaryOp::add || add.rhs.at != 2 || add.info.type != locals[0].type) return false;
+      if (i == 2) {
+        const auto& front = s.get<pl::TuFront>(tu);
+        if (!in.types.is<ast::TEnum>(type) || front.declared.empty() ||
+            in.types.get<ast::TEnum>(type).entity != front.declared.front().first ||
+            in.canonical(store.info.type) != type || !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+        const auto converted = tree.get<ast::ImplicitConversion>(store.rhs.id);
+        if (converted.conversion != ast::ConversionKind::integral || in.canonical(converted.info.type) != type)
+          return false;
+      } else {
+        if (type != ast::builtin(in, i ? ast::Builtin::int_ : ast::Builtin::unsigned_int) ||
+            in.canonical(store.info.type) != type || !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+        const auto rhs = tree.get<ast::ImplicitConversion>(store.rhs.id);
+        if (rhs.info.type != type || rhs.conversion != (i ? ast::ConversionKind::lvalue_to_rvalue
+                                                         : ast::ConversionKind::integral)) return false;
+      }
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    if (std::ranges::count(graph.nodes, ir::Op::ptr_add, &ir::Node::op) != 3 ||
+        std::ranges::count(graph.nodes, ir::Op::ptr_member, &ir::Node::op) != 3) return false;
+    unsigned stores = 0;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      const auto op = graph.node(n).op;
+      if (op != ir::Op::store && op != ir::Op::load) continue;
+      const auto ptr = graph.value(graph.operands_of(n)[1]);
+      if (ptr.param || graph.node(ir::NodeId(ptr.def)).op != ir::Op::ptr_member) continue;
+      const auto member = ir::NodeId(ptr.def);
+      const auto path = graph.imms_of(member);
+      const auto base = graph.value(graph.operands_of(member).front());
+      if (op != ir::Op::store || base.param || graph.node(ir::NodeId(base.def)).op != ir::Op::ptr_add ||
+          path.size() != 3 || path[2] != ir::encode({ir::Step::field, first + stores})) return false;
+      ++stores;
+    }
+    return stores == 3;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "put.o", {}, config);
+      for (auto layout : {&initial, &moved, &missing, &locked, &moved, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "put.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &missing || layout == &locked)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("key"), "missing or const indexed field fails at key");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout == &moved ? 1 : 0),
+                  "indexed fields retain the element lvalue, assignment type and one address per store");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "indexed member relocation, failure and repair match cold output");
+      }
+    }
+  }
+}
+
 // #4532. N3096 §§6.5.2.3–4, 6.5.3.1 and [expr.pre.incr].
 // The C prefix expression returns the new value, the postfix expression the old one.
 void integer_member_updates() {
@@ -3516,8 +3631,8 @@ void null_pointer_member_stores() {
             rejected("EntryRef", "box->memo = nullptr;", "memo", immutable, locked, "memo;"),
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
-          "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, char pointer, "
-          "record pointer, or C function pointer field";
+          "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
+          "ordinary enum, char pointer, record pointer, or C function pointer field";
       constexpr auto callback_rhs = "C callback member assignment currently requires one visible C function name";
       check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
@@ -3767,8 +3882,8 @@ void integer_member_store_sequences() {
       };
       constexpr auto immutable = "C assignment requires a modifiable struct member";
       constexpr auto wrong_field =
-          "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, char pointer, "
-          "record pointer, or C function pointer field";
+          "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
+          "ordinary enum, char pointer, record pointer, or C function pointer field";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
@@ -3777,9 +3892,10 @@ void integer_member_store_sequences() {
             reject("PacketRef", "box->packed = 3U;", "packed", wrong_field, "packed :"),
             "volatile, signed-long and bit-field targets retain their exact declaration notes");
       check(reject("PacketRef", "box->rank = 3; box->missing = 1;", "missing", "no such C struct member in assignment") &&
-            reject("PacketRef", "box->flags += 2;", "+=", "C member assignment currently requires '='") &&
-            reject("PacketRef", "box->rank = mode;", "mode;", "C integer member assignment currently requires an integer literal"),
-            "an invalid later field, operator or integer operand prevents emission at the written source token");
+            reject("PacketRef", "box->flags += 2;", "+=", "C member assignment currently requires '='"),
+            "an invalid later field or operator prevents emission at the written source token");
+      install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->rank = mode; return 29; }");
+      check(object(warm).has_value(), "an ordinary integer parameter supplies the field value");
 
       install(warm, original);
       check(first && object(warm) == first && inspect(warm, original, stores),
@@ -3978,6 +4094,7 @@ void guarded_member_stores() {
       for (const auto statements : {"if (box != nullptr) box->memo = ((void *)0);",
                                     "if (mode) { box->serial = 7UL; box->rank = 3; }",
                                     "if (mode) box->serial = 7UL; else box->rank = 3;",
+                                    "if (mode) box->serial = 7UL; else box->rank = mode;",
                                     "if (mode) box->serial = 7UL; while (mode) mode = 0;"}) {
         const auto text = std::string(include) + std::format(
             "int revise(JournalRef box, int mode) {{ {} return 0; }}\n", statements);
@@ -3986,8 +4103,6 @@ void guarded_member_stores() {
       }
       reject("if (mode) { box->rank = 1; box->memo = 2; }", "2;",
              "C pointer member assignment currently requires a null pointer constant");
-      reject("if (mode) box->serial = 7UL; else box->rank = mode;", "mode;",
-             "C integer member assignment currently requires an integer literal");
       reject("if (missing) box->serial = 7UL;", "missing", "invalid or unsupported C expression");
       reject("if (mode) box->missing = 7UL;", "missing", "no such C struct member in assignment");
       reject("if (mode) box->serial += 7UL;", "+=", "C member assignment currently requires '='");
@@ -4158,7 +4273,7 @@ void callback_member_stores() {
       check(object(warm).has_value(), "the same callback conversion works outside an if");
       check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
                    "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-                   "char pointer, record pointer, or C function pointer field"),
+                   "ordinary enum, char pointer, record pointer, or C function pointer field"),
             "the volatile field is diagnosed at the store independently of a guarded read");
       check(verify(original, layout, "default_alloc", 1) == first, "repair restores the original callback binding and object");
     }
@@ -6723,6 +6838,7 @@ int main(int argc, char** argv) {
     enum_field_promotions();
     short_member_reads();
     record_subscript_initializers();
+    indexed_record_stores();
     integer_member_updates();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
