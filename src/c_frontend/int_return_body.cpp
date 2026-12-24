@@ -1053,8 +1053,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto name = name_at(expression_at);
       const auto slot = find_local(name);
       if (!slot) {
-        const bool known = file_object(name) || lookup(name) || visible_typedef(begin + expression_at) ||
-                           (lookup_enumerator && (*lookup_enumerator)(name, begin + expression_at));
+        bool known = file_object(name) || lookup(name) || visible_typedef(begin + expression_at);
+        if (!known && lookup_enumerator) {
+          const auto enumerator = (*lookup_enumerator)(name, begin + expression_at);
+          // A fixed enumerator exists but cannot be read as an integer.
+          known = !enumerator || *enumerator != ast::ConstId::none;
+        }
         return failure(known ? unsupported_record_pointer_return_operand : undeclared_record_pointer_return_operand,
                        expression_at);
       }

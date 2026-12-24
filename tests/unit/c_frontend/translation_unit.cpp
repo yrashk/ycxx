@@ -4539,7 +4539,9 @@ void alias_pointer_results(const ast::Target& target, ast::Compatibility mode) {
   const auto written = in.types.get<ast::TPointer>(first.written_return_type).pointee;
   check(in.types.is<ast::STypedef>(written) && in.canonical(first.written_return_type) == expected &&
         !first.return_struct_tag && raw.return_struct_tag && !raw.return_record_typedef &&
-        !pointer_alias.return_record_typedef && in.types.is<ast::STypedef>(pointer_alias.written_return_type) &&
+        pointer_alias.return_record_typedef && in.types.is<ast::STypedef>(pointer_alias.written_return_type) &&
+        region.site(pointer_alias.return_record_typedef->use_token).offset == text.find("ReadPointer find_harbor") &&
+        region.site(pointer_alias.return_record_typedef->declaration_token).offset == text.find("ReadPointer;") &&
         region.site(use.declaration_token).offset == text.find("HarborAlias") &&
         region.site(use.use_token).offset == text.find("RETURN_ALIAS *") && region.locs[use.use_token].expansion != 0 &&
         repeat.return_record_typedef->declaration_token == use.declaration_token &&
