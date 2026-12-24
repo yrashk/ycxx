@@ -1436,7 +1436,7 @@ void integer_member_reads() {
     return true;
   };
   // N3096 §6.5.3.4. The operand is unevaluated but still requires semantic
-  // analysis. #4532 admits the update but compound assignment is still deferred.
+  // analysis. Both #4532 updates and #4547 compound assignments stay unevaluated.
   {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
@@ -1446,17 +1446,13 @@ void integer_member_reads() {
       session.set_source(tu, file, source, "compare.o", {}, config);
       const auto& front = session.get<pl::TuFront>(tu);
       const auto& native = session.get<pl::Tu>({tu});
-      if (operand == "(p->key) += 1") {
-        check(front.has_errors() && !native.object, "compound member assignment remains deferred");
-        continue;
-      }
       const auto& unit = session.get<pl::TuUnit>(tu);
       check(!front.has_errors() && native.object && unit.functions.size() == 1, source);
       if (unit.functions.size() != 1) continue;
       const auto& ir_fn = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
       check(ir_fn.body && std::ranges::none_of(ir_fn.body->nodes, [](const auto& node) {
         return node.op == ir::Op::load || node.op == ir::Op::ptr_member;
-      }), "neither sizeof operand evaluates the receiver or accesses its field");
+      }), "no sizeof operand evaluates the receiver or accesses its field");
     }
     const std::string call = unstable + "int consume(int); int pass(struct Row *p) { return consume(p->key); }";
     session.set_source(tu, file, call, "compare.o", {}, config);
@@ -1643,6 +1639,154 @@ void integer_member_updates() {
     return step.op == ast::UnaryOp::pre_inc && step.info.category == ast::ValueCategory::lvalue;
   };
   check(cpp_prefix(), "C++ still reads an lvalue prefix result");
+}
+
+// #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
+void integer_member_compound_assignments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/compound/step.c";
+  constexpr auto header = "/compound/layout.h";
+  const std::string root = "#include \"layout.h\"\n"
+      "int step(struct Meter *m, int input) { m->total += input; return m->total ^= 3U; }\n";
+  const std::string initial = "struct Meter { int total; int guard; };\n";
+  const std::string moved = "\nstruct Meter { int guard; int total; };\n";
+  const std::string missing = "struct Meter { int guard; };\n";
+  const auto inspect = [&](pl::Session& s, unsigned ordinal) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts.front().id) || !tree.is<ast::Return>(stmts.back().id))
+      return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    const auto returned = tree.get<ast::Return>(stmts.back().id).value;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto update = [&](ast::Child child, ast::u32 parent, bool used) {
+      if (!tree.is<ast::ScalarAssign>(child.id)) return false;
+      const auto assign = tree.get<ast::ScalarAssign>(child.id);
+      const auto computation = used ? ast::builtin(in, ast::Builtin::unsigned_int) : integer;
+      if (assign.op != (used ? ast::AssignOp::bit_xor : ast::AssignOp::add) ||
+          assign.info.category != ast::ValueCategory::prvalue || assign.info.type != integer ||
+          assign.computation != computation || !tree.is<ast::Member>(assign.lhs.id)) return false;
+      const auto member = tree.get<ast::Member>(assign.lhs.id);
+      const auto start = fn.body_offset + parent + child.at;
+      if (!member.arrow || member.field != ordinal || member.info.type != integer ||
+          member.info.category != ast::ValueCategory::lvalue ||
+          s.byte_offset(tu, {fn.item, start + assign.lhs.at + 2}) != (used ? root.rfind("total") : root.find("total")) ||
+          s.byte_offset(tu, {fn.item, start + assign.rhs.at}) != (used ? root.find("3U") : root.rfind("input")))
+        return false;
+      if (used) return tree.is<ast::Literal>(assign.rhs.id) && tree.get<ast::Literal>(assign.rhs.id).info.type == computation;
+      if (!tree.is<ast::ImplicitConversion>(assign.rhs.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(assign.rhs.id);
+      return read.conversion == ast::ConversionKind::lvalue_to_rvalue && tree.is<ast::LocalRef>(read.operand.id) &&
+             tree.get<ast::LocalRef>(read.operand.id).local == 1;
+    };
+    if (discard.conversion != ast::ConversionKind::to_void ||
+        !update(discard.operand, stmts.front().at + expr.at, false) || !update(returned, stmts.back().at, true))
+      return false;
+    const auto& ir_fn = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!ir_fn.body || !ir::verify(*ir_fn.body)) return false;
+    const auto& graph = *ir_fn.body;
+    std::vector<ir::ValueId> writes;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op != ir::Op::ptr_member) continue;
+      const auto path = graph.imms_of(node);
+      if (path.size() != 3 || path[2] != ir::encode({ir::Step::field, ordinal})) return false;
+      const auto address = graph.results_of(node).front();
+      unsigned reads = 0, stores = 0;
+      for (auto use : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(use).op;
+        if (op != ir::Op::store && op != ir::Op::load) continue;
+        const auto args = graph.operands_of(use);
+        if (args[1] != address) continue;
+        if (op == ir::Op::load) ++reads;
+        else {
+          if (reads != 1 || graph.value(args.back()).type != ir::Ty::of(integer)) return false;
+          writes.push_back(args.back());
+          ++stores;
+        }
+      }
+      if (reads != 1 || stores != 1) return false;
+    }
+    const auto ret = graph.terminator(ir::BlockId{0});
+    return writes.size() == 2 && graph.node(ret).op == ir::Op::ret && graph.operands_of(ret).back() == writes.back();
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "step.o", {}, config);
+      for (auto text : {&initial, &moved, &missing, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "step.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &missing) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("total"), "removed field fails at the first compound use");
+          } else {
+            const auto site = s->get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.rfind("total"))});
+            check(!front.has_errors() && native.object && inspect(*s, text == &moved ? 1 : 0) &&
+                  site && site->path == header && site->offset == text->find("total"),
+                  "compound assignment reads and writes each field once and returns the converted value");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "compound field relocation and repair agree with cold compilation");
+      }
+    }
+  }
+  pl::Session s;
+  for (const auto op : {"+=", "-=", "*=", "/=", "%=", "&=", "^=", "|=", "<<=", ">>="}) {
+    const auto text = initial + std::format(
+        "int f(struct Meter *m) {{ struct Meter a; a.total = 6; a.total {0} 2U; return (*m).total {0} 1; }}", op);
+    source(s, file, text);
+    check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object, text);
+  }
+  const auto frozen = initial + "int f(const struct Meter *m) { return m->total += 1; }";
+  source(s, file, frozen);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == frozen.rfind("total"), "readonly compound target diagnosed at field name");
+  // Valid C outside this subset. Do not silently omit volatile effects,
+  // treat a bit-field as a full int, or evaluate an effectful base twice.
+  for (const auto& text : {std::string("struct M { volatile int n; }; int f(struct M *m) { return m->n += 1; }"),
+                           std::string("struct M { signed int n : 4; }; int f(struct M *m) { return m->n += 1; }"),
+                           initial + "int f(struct Meter *m) { return (m++)->total += 1; }"}) {
+    source(s, file, text);
+    check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, text);
+  }
+  pp::Config cpp;
+  cpp.standard = ycxx::lex::SourceStandard::cxx26;
+  s.set_source(tu, "step.cpp", initial + "void step(Meter *m) { m->total ^= 3U; }", "step.o", {}, cpp);
+  const auto cpp_assignment = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto body = unit.functions.front().body.tree;
+    if (!tree.is<ast::Compound>(body)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(body).stmts);
+    if (stmts.empty() || !tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+    if (!tree.is<ast::Assign>(expr.id)) return false;
+    const auto assign = tree.get<ast::Assign>(expr.id);
+    return assign.info.category == ast::ValueCategory::lvalue && assign.op == ast::AssignOp::bit_xor &&
+           assign.info.type == ast::builtin(in, ast::Builtin::int_) &&
+           assign.computation == ast::builtin(in, ast::Builtin::unsigned_int);
+  };
+  check(cpp_assignment(), "C++ shares unsigned computation and int destination but preserves the lvalue result");
 }
 
 // #4519. N3096 §§6.3.1.2, 6.3.2.1 and 6.5.13–14. Compare both
@@ -2892,7 +3036,7 @@ void integer_member_store_sequences() {
             reject("PacketRef", "box->packed = 3U;", "packed", wrong_field, "packed :"),
             "volatile, signed-long and bit-field targets retain their exact declaration notes");
       check(reject("PacketRef", "box->rank = 3; box->missing = 1;", "missing", "no such C struct member in assignment") &&
-            reject("PacketRef", "box->rank += 2;", "+=", "C member assignment currently requires '='") &&
+            reject("PacketRef", "box->flags += 2;", "+=", "C member assignment currently requires '='") &&
             reject("PacketRef", "box->rank = mode;", "mode;", "C integer member assignment currently requires an integer literal"),
             "an invalid later field, operator or integer operand prevents emission at the written source token");
 
@@ -5708,6 +5852,7 @@ int main(int argc, char** argv) {
     record_link_truth();
     integer_member_reads();
     integer_member_updates();
+    integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();
     record_link_initializers();
