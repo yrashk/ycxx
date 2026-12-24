@@ -1211,15 +1211,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return ast::is_function(in, type) || types.is_class(type) || types.is_enum(type);
   };
   // N3096 §§6.2.3, 6.5.2.3. Resolve only a currently visible complete
-  // tagged structure. Its member namespace already indexes the published
+  // structure. Its member namespace already indexes the published
   // fields, including fields preceding the requested one in layout order.
+  const auto structure = [&](ast::QualType record) -> const CompleteRecord* {
+    if (!types.is_class(record)) return nullptr;
+    const auto found = completed.find(types.class_of(record));
+    if (found == completed.end() || found->second.union_) return nullptr;
+    return &found->second;
+  };
+  const auto complete_struct = [&](ast::QualType record) { return structure(record) != nullptr; };
   const auto lookup_member = [&](ast::QualType record, ast::NameId name)
       -> std::expected<StructMember, IntExpressionProblem> {
     using enum IntExpressionProblem;
-    if (named_record_kind(record) != kw_struct) return std::unexpected(unsupported_member_assignment_base);
-    const auto found = completed.find(types.class_of(record));
-    if (found == completed.end()) return std::unexpected(unsupported_member_assignment_base);
-    const auto& definition = found->second;
+    const auto* visible = structure(record);
+    if (!visible) return std::unexpected(unsupported_member_assignment_base);
+    const auto& definition = *visible;
     const auto index = definition.ordinals.find(name);
     if (index == definition.ordinals.end()) return std::unexpected(unknown_assignment_member);
     const auto& member = result.records[definition.index].members[index->second];
@@ -1716,7 +1722,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
                                                              remaining_table_bytes, source_item, warn, declare_extern},
-                                          LookupStructMember{lookup_member}, LookupIntEnumerator{body_enumerator},
+                                          LookupStructMember{complete_struct, lookup_member}, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalStruct{local_struct});
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
@@ -2899,6 +2905,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonzero_callback_null_cast: return "C callback null cast currently requires a zero integer literal";
       case incompatible_record_pointer_types: return "C equality compares pointers to incompatible record types";
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
+      case incomplete_subscript_element: return "C subscript requires a complete structure element type";
       case unsupported_scalar_member_base: return "C scalar member read requires a visible complete struct";
       case unsupported_context_member_type: return "C context argument requires a nonvolatile void pointer field";
       case context_discards_qualifiers: return "C context argument discards pointed-to qualifiers";

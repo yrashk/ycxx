@@ -58,6 +58,7 @@ enum class IntExpressionProblem {
   incompatible_record_pointer_types,
   unsupported_comparison_member_base,
   unsupported_comparison_member_type,
+  incomplete_subscript_element,
   unsupported_scalar_member_base,
   unsupported_scalar_member_type,
   unsupported_context_member_type,
@@ -184,8 +185,10 @@ struct StructMember {
   sema::FieldRec field;
   ast::u32 ordinal, declaration_token;
 };
-using LookupStructMember = std::function_ref<std::expected<StructMember, IntExpressionProblem>(
-    ast::QualType, ast::NameId)>;
+struct LookupStructMember {
+  std::function_ref<bool(ast::QualType)> complete;
+  std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId)> find;
+};
 
 // A visible int enumerator is a value, with a separate source binding.
 using LookupIntEnumerator = std::function_ref<std::expected<ast::ConstId, IntExpressionProblem>(

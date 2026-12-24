@@ -1499,6 +1499,117 @@ void integer_member_reads() {
   }
 }
 
+// #4549. N3096 §§6.5.2.1, 6.5.2.3, 6.5.3.2 and 6.5.6.
+void record_subscript_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/stride/use.c";
+  constexpr auto header = "/stride/record.h";
+  const std::string root = "#include \"record.h\"\n"
+      "int read(const struct Entry *p, int i) { unsigned int freq = p[i].key; return freq; }\n"
+      "int same(struct Entry *table, int index) { struct Entry *slot = &table[index]; return slot == table; }\n";
+  const std::string initial = "struct Entry { char prefix[1]; int key; char tail; };\n";
+  const std::string wider = "struct Entry { char prefix[9]; int key; char tail; };\n";
+  const std::string missing = "struct Entry { char prefix[9]; int old; char tail; };\n";
+  const auto inspect = [](pl::Session& s, unsigned stride) {
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto locals = in.seqs.elements(fn.body.locals);
+      if (locals.size() != 3 || !tree.is<ast::LocalVar>(locals[2].decl)) return false;
+      const auto pointer = in.canonical(locals[0].type);
+      if (!ast::is_pointer(in, pointer)) return false;
+      const auto record = in.canonical(ast::pointee_of(in, pointer));
+      if (!in.types.is<ast::TClass>(record) || ast::cv_of(record) != (i ? ast::Cv::none : ast::Cv::const_)) return false;
+      auto id = tree.get<ast::LocalVar>(locals[2].decl).init.id;
+      if (i == 0) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(id);
+        if (cast.conversion != ast::ConversionKind::integral || cast.info.type != ast::builtin(in, ast::Builtin::unsigned_int) ||
+            !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != ast::builtin(in, ast::Builtin::int_) ||
+            !tree.is<ast::Member>(read.operand.id)) return false;
+        const auto field = tree.get<ast::Member>(read.operand.id);
+        if (field.arrow || field.field != 1 || field.info.category != ast::ValueCategory::lvalue ||
+            field.info.type != ast::builtin(in, ast::Builtin::int_, ast::Cv::const_)) return false;
+        id = field.object.id;
+      } else {
+        if (!tree.is<ast::Unary>(id)) return false;
+        const auto address = tree.get<ast::Unary>(id);
+        if (address.op != ast::UnaryOp::address_of || address.info.type != pointer || address.operand.at != 1) return false;
+        id = address.operand.id;
+      }
+      if (!tree.is<ast::Unary>(id) || tree.width(id) != 4) return false;
+      const auto element = tree.get<ast::Unary>(id);
+      if (element.op != ast::UnaryOp::deref || element.info.type != record ||
+          element.info.category != ast::ValueCategory::lvalue || !tree.is<ast::Binary>(element.operand.id)) return false;
+      const auto add = tree.get<ast::Binary>(element.operand.id);
+      if (add.op != ast::BinaryOp::add || add.info.type != pointer || add.lhs.at != 0 || add.rhs.at != 2) return false;
+
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      if (std::ranges::count(graph.nodes, ir::Op::ptr_add, &ir::Node::op) != 1 ||
+          std::ranges::count(graph.nodes, ir::Op::ptr_member, &ir::Node::op) != (i ? 0 : 1)) return false;
+      // No element value is loaded in either case. The first reads only the
+      // selected int, the second takes an address even for a one-past index.
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(n).op != ir::Op::load) continue;
+        const auto address = graph.value(graph.operands_of(n)[1]);
+        if (!address.param && graph.node(ir::NodeId(address.def)).op == ir::Op::ptr_add) return false;
+      }
+      const auto& lowered = s.get<pl::Lower>(key);
+      if (!lowered.body) return false;
+      const auto& native = lowered.body->f;
+      bool scaled = false;
+      for (ast::u32 n = 0; n < native.nodes.size(); ++n) {
+        if (native.nodes[n].op != l2::Op::mul) continue;
+        for (auto arg : native.operands_of(ir::NodeId(n))) {
+          const auto value = native.value(arg);
+          if (value.param || native.nodes[value.def].op != l2::Op::const_) continue;
+          const auto imms = native.imms_of(ir::NodeId(value.def));
+          if (!imms.empty() && imms.front() == stride) scaled = true;
+        }
+      }
+      if (!scaled) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto text : {&initial, &wider, &missing, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &missing)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("key"), "missing indexed member diagnosed after the dot");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, text == &wider ? 20 : 12),
+                  "qualified element, address and integer conversion use the padded record stride");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "record subscript edit, removal and restoration match cold compilation");
+      }
+    }
+  }
+}
+
 // #4532. N3096 §§6.5.2.3–4, 6.5.3.1 and [expr.pre.incr].
 // The C prefix expression returns the new value, the postfix expression the old one.
 void integer_member_updates() {
@@ -5847,6 +5958,7 @@ int main(int argc, char** argv) {
     record_cursor_edits();
     record_link_truth();
     integer_member_reads();
+    record_subscript_initializers();
     integer_member_updates();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
