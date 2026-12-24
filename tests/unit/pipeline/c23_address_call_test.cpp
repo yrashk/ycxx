@@ -1028,12 +1028,25 @@ void fixed_array_member_lvalues() {
       if (!generated.body || !ir::verify(*generated.body) || !tree.is<ast::Compound>(fn.body.tree))
         return std::nullopt;
       const auto& graph = *generated.body;
-      unsigned addresses = 0;
+      // Decay projects element zero from the address of field one. The
+      // whole-array address stops after the first step; sizeof emits neither.
+      std::optional<ir::ValueId> field_address;
+      bool projected = false;
       for (auto node : graph.nodes_of(ir::BlockId{0})) {
         if (graph.node(node).op == ir::Op::ptr_member) {
           const auto path = graph.imms_of(node);
-          if (path.size() < 3 || path[2] != ir::encode({ir::Step::field, 1})) return std::nullopt;
-          ++addresses;
+          const auto operands = graph.operands_of(node);
+          const auto results = graph.results_of(node);
+          if (path.size() != 3 || path[1] != 1 || operands.size() != 1 || results.size() != 1)
+            return std::nullopt;
+          if (!field_address) {
+            if (path[2] != ir::encode({ir::Step::field, 1})) return std::nullopt;
+            field_address = results.front();
+          } else {
+            if (projected || operands.front() != *field_address || path[2] != ir::encode({ir::Step::elem, 0}))
+              return std::nullopt;
+            projected = true;
+          }
         }
         if (graph.node(node).op == ir::Op::load) {
           const auto address = graph.value(graph.operands_of(node)[1]);
@@ -1046,11 +1059,11 @@ void fixed_array_member_lvalues() {
       auto expr = tree.get<ast::Return>(statements.back().id).value;
       auto offset = fn.body_offset + statements.back().at + expr.at;
       if (!i) {
-        if (addresses || !tree.is<ast::Literal>(expr.id) || tree.get<ast::Literal>(expr.id).value != size(4 * width))
+        if (field_address || !tree.is<ast::Literal>(expr.id) || tree.get<ast::Literal>(expr.id).value != size(4 * width))
           return std::nullopt;
         continue;
       }
-      if (addresses != 1) return std::nullopt;
+      if (!field_address || projected != (i != 3)) return std::nullopt;
       use = root.find("items", use + 1);
       const auto element = i == 2 ? ast::with_cv(integer, ast::Cv::const_) : integer;
       const auto array = ast::array_of(in, target, element, size(width));
