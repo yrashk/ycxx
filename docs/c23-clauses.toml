@@ -2244,6 +2244,7 @@ tests = [
   "expressions/array-member/bound.reject.c",
   "expressions/array-member/whole.run.c",
   "expressions/generic/generic-lvalue-address.run.c",
+  "expressions/member-updates/arrow.run.c",
   "expressions/member-updates/prefix-address.reject.c",
   "expressions/value-comma/non-lvalue.reject.c",
   "file-address/imported.run.c",
