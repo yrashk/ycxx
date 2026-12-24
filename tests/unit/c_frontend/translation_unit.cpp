@@ -9227,6 +9227,7 @@ void record_definitions() {
   reject("struct Tag; typedef union Tag { int value; } Alias;", "Tag", conflicting_tag_kind, true);
   reject("union Tag; enum Tag : unsigned int;", "Tag", conflicting_tag_kind, true);
   reject("enum Tag : unsigned int; typedef union Tag { int n; } Alias;", "Tag", conflicting_tag_kind, true);
+  reject("union Tag; struct Box { struct Tag *left, *right; };", "Tag", conflicting_tag_kind, true);
   reject("union Tag; struct Box { struct Tag *member; };", "Tag", conflicting_tag_kind, true);
   reject("typedef int Alias; typedef union Tag { int value; } Alias;", "Alias", conflicting_typedef_type, true);
   reject("typedef union Tag { int code; long code; } Alias;", "code", duplicate_member, true);
@@ -9943,7 +9944,38 @@ void multiple_member_declarators() {
       reject("struct R { int a, (*p)[2]; };", "(");
       reject("typedef int *Pointer; struct R { Pointer first, *second; };", "*second");
       reject("typedef int (*Action)(int); struct R { Action start, stop[2]; };", "[");
-      reject("struct R { struct R *next, *prev; };", ",");
+      // #4518. N3096 §§6.7.2.1, 6.7.2.3, 6.7.6.1 and 6.7.8.
+      // Restart from the qualified record, never the previous derived type.
+      for (bool alias : {false, true}) {
+        const std::string prefix = alias ? "typedef struct { int id; } Link; struct Node { const Link "
+                                         : "struct Node { const struct Node ";
+        const auto text = prefix + "*volatile left, **right, *last; };";
+        const auto tokens = pp::preprocess(session, text, file);
+        const auto result = analyze(tokens.region);
+        const auto inspect = [&] {
+          if (!tokens.diags.empty() || !result || result->records.size() != (alias ? 2u : 1u)) return false;
+          const auto& fields = result->records.back().members;
+          const auto& base = result->records.front();
+          const auto link = ast::pointer_to(in, in.qualified(base.type, ast::Cv::const_));
+          const std::array types{ast::with_cv(link, ast::Cv::volatile_), ast::pointer_to(in, link), link};
+          constexpr std::array names{"left", "right", "last"};
+          if (fields.size() != names.size()) return false;
+          for (unsigned i = 0; i < fields.size(); ++i) {
+            if (in.canonical(fields[i].type) != types[i] ||
+                tokens.region.site(fields[i].name_token).offset != text.find(names[i])) return false;
+            auto written = in.types.get<ast::TPointer>(fields[i].type).pointee;
+            if (i == 1) written = in.types.get<ast::TPointer>(written).pointee;
+            if (alias && (!in.types.is<ast::STypedef>(written) ||
+                          in.types.get<ast::STypedef>(written).alias != base.alias)) return false;
+          }
+          return true;
+        };
+        check(inspect(), "independent record pointer depth, CV and written typedef in each list position");
+        reject(prefix + "*left, *left; };", "left", true);
+        reject(prefix + "*left, right; };", "right");
+        reject(prefix + "*left, *right[2]; };", "[");
+        reject(prefix + "*left[2], *right; };", ",");
+      }
       reject("union R { int *p, *q; };", ",");
       reject("struct R { int a,b:2; };", ":");
       reject("struct R { int a:2,b; };", ",");

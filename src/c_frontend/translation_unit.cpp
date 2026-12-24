@@ -803,6 +803,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (tag == named_records.end()) return std::nullopt;
     return tag->second;
   };
+  // Tags identify incomplete structures too. A tagless typedef
+  // supplies its nominal referent through the completed record.
+  const auto struct_referent = [&](ast::QualType type, bool allow_tagless) {
+    if (const auto key = named_record_kind(type)) return *key == kw_struct;
+    if (!allow_tagless || !types.is_class(type)) return false;
+    const auto record = completed.find(types.class_of(type));
+    return record != completed.end() && !record->second.union_;
+  };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
                                      const auto& function_type)
@@ -967,10 +975,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const u32 member_pointer_limit = types.is_class(member_type) ? max_pointer_depth : 1;
       // N3096 §6.7.8/3. A pointer typedef supplies the same complete
       // pointer type to every direct declarator, including its qualifiers.
-      const bool ordinary_list = !is_union && !parent && (scalar_base || ast::is_pointer(in, member_type));
+      const bool record_links = kind(pos) == star && !record_declaration && struct_referent(member_type, true);
+      const bool ordinary_list = !is_union && !parent &&
+                                 (scalar_base || ast::is_pointer(in, member_type) || record_links);
       for (bool after_comma = false; ; after_comma = true) {
         auto field_type = member_type;
         const auto declarator = pos;
+        // A later field cannot inherit a star or use the incomplete
+        // referent by value (N3096 §§6.7.2.1/3, 6.7.6.1).
+        if (record_links && kind(pos) != star) return failure(pos, unsupported_member_declarator);
         // A pointer typedef already supplies the complete field type.
         if (!ast::is_pointer(in, field_type) &&
             !pointer_declarator(in, field_type, tokens, pos, RowPointers::reject, member_pointer_limit))
@@ -1045,7 +1058,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto [prior, fresh] = names.emplace(name, u32(members.size()));
         if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
         members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width},
-                           token, introduced_tag, inline_record});
+                           token, after_comma ? std::nullopt : introduced_tag, inline_record});
         placements.push_back(field);
         ++pos;
         if (!more) break;
@@ -1293,11 +1306,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §§6.7.6.1, 6.7.8/3. A second name for a complete
       // tagless structure denotes the same nominal referent. The
       // prototype parser still requires one explicit pointer layer.
-      if (named_record_kind(type) != kw_struct && !enum_integer(type)) {
-        if (!allow_grouped_callback || !types.is_class(type)) return std::nullopt;
-        const auto record = completed.find(types.class_of(type));
-        if (record == completed.end() || record->second.union_) return std::nullopt;
-      }
+      if (!struct_referent(type, allow_grouped_callback) && !enum_integer(type)) return std::nullopt;
       return alias->second.at.offset;
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
