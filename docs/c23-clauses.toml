@@ -3135,6 +3135,7 @@ tests = [
   "expressions/incoming-link-store/discard.reject.c",
   "expressions/incoming-link-store/nominal.reject.c",
   "expressions/incoming-link-store/store.run.c",
+  "expressions/indexed-field-stores/pointer.reject.c",
   "expressions/indexed-field-stores/put.run.c",
   "expressions/link-address-arguments/depth.reject.c",
   "expressions/link-value-arguments/discard.reject.c",
