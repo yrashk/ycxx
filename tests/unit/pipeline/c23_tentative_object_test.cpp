@@ -3950,6 +3950,85 @@ void tagged_union_structure_members(const ast::Target& target, ast::Compatibilit
   }
 }
 
+// #4540. N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3. The array controls
+// extent and the scalar controls alignment, including in the outer struct.
+void structure_union_members(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  constexpr auto file = "/expr/use.c";
+  constexpr auto header = "/expr/value.h";
+  const std::string root = "#include \"value.h\"\n"
+      "struct Expr { char head; const union Value value; volatile View copy; char tail; };\n";
+  const std::string forward = "union Value;\ntypedef union Value View;\n";
+  const std::string initial = forward + "union Value { unsigned long word; unsigned char bytes[9]; };\n";
+  const std::string changed = "\n" + forward + "union Value { unsigned int word; unsigned char bytes[25]; };\n";
+  const Probe::Value before{{16, 8, 0, 0}, {48, 8, 0, 8, 24, 40}};
+  const Probe::Value after{{28, 4, 0, 0}, {64, 4, 0, 4, 32, 60}};
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.compatibility = mode;
+  config.target = &target;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "use.o", {}, config);
+  std::optional<std::array<ast::Fp128, 2>> identity;
+  for (auto text : {&initial, &changed, &forward, &initial}) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "use.o", {}, config);
+    for (auto s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(pp::path_id(header), *text);
+      const auto& front = s->get<pl::TuFront>(tu);
+      const auto& native = s->get<pl::Tu>({tu});
+      if (text == &forward) {
+        check(front.has_errors() && !native.object && !front.messages.empty() &&
+              front.messages.front().offset == root.find("union Value") &&
+              front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+              front.messages.front().notes.front().source->file == header &&
+              front.messages.front().notes.front().source->first.line == 1 &&
+              front.messages.front().notes.front().source->first.column == 7,
+              "a forward alone does not complete the union at the point of use");
+        continue;
+      }
+      const auto& classes = front.shapes.classes;
+      if (front.has_errors() || classes.size() != 2 || !classes[0].union_ || classes[1].union_ ||
+          classes[1].fields.size() != 4) {
+        check(false, "publish the two records and preserve the distinct tag kinds");
+        continue;
+      }
+      auto& in = s->interners();
+      const auto type = in.intern_type(ast::TClass{classes[0].entity});
+      const auto& fields = classes[1].fields;
+      const std::array ids{in.entities.fp(classes[0].entity), in.entities.fp(classes[1].entity)};
+      if (!identity) identity = ids;
+      check(ids == *identity && ids[0] != ids[1] && fields[1] == in.qualified(type, ast::Cv::const_) &&
+            in.types.is<ast::STypedef>(fields[2]) &&
+            in.canonical(fields[2]) == in.qualified(type, ast::Cv::volatile_),
+            "direct and typedef members preserve qualification and the same nominal union across edits");
+      for (auto name : {"Value", "View"}) {
+        const auto def = s->get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find(name))});
+        check(def && def->path == header && def->offset == text->find(name),
+              "each spelling navigates to its first declaration after relocation");
+      }
+      check(s->get<Probe>(tu) == (text == &initial ? before : after) &&
+            native.object && native.errors.empty() && native.object->symbols.empty(),
+            "overlapping variants and outer padding follow both size and alignment changes");
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "header completion, removal and repair agree cold and resident");
+  }
+  const auto reject = [&](const std::string& text, std::string_view token, bool conflict) {
+    warm.set_source(tu, file, text, "use.o", {}, config);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(token) &&
+          !warm.get<pl::Tu>({tu}).object && (!conflict ||
+          (front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+           front.messages.front().notes.front().source->first.column == text.find(token) + 1)), text);
+  };
+  reject("struct Value; struct Expr { union Value value; };", "Value", true);
+  reject("union Value; struct Expr { struct Value value; };", "Value", true);
+  // This spelling is outside the direct union-by-value slice. It must
+  // never take the implicit structure-pointer declaration path.
+  reject("union Value { int word; }; struct Expr { union Value *ptr; };", "*", false);
+}
+
 // #3639, N3096 §6.7.2.1. Adapt 352649bb8 to query the published
 // field entities and real native layout across same-path edits.
 void tagless_union_layout(const ast::Target& target, ast::Compatibility mode) {
@@ -8665,6 +8744,7 @@ int main() {
       tagless_union_layout(*target, mode);
       union_structure_members(*target, mode);
       tagged_union_structure_members(*target, mode);
+      structure_union_members(*target, mode);
       named_union_layout(*target, mode);
       named_int_bit_fields(*target, mode);
       record_pointer_alias_edits(*target, mode);

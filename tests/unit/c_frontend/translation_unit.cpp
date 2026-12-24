@@ -9556,7 +9556,7 @@ void record_definitions() {
   reject("struct Ready; union Named { struct Ready entry; };",
          "struct Ready entry", incomplete_record_member, true, "Ready;");
   reject("union Ready; union Named { struct Ready entry; };", "Ready", conflicting_tag_kind, true);
-  reject("union Recursive { union Recursive self; };", "union Recursive self", unsupported_record_member);
+  reject("union Recursive { union Recursive self; };", "union Recursive self", incomplete_record_member, true, "Recursive {");
   reject("struct Ready { int n; }; union Named { struct Ready entry; int entry; };",
          "entry", duplicate_member, true);
   reject("typedef union Slot { int n; } Slot; typedef union { Slot field; } U;",

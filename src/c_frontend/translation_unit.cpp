@@ -880,7 +880,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         member_type = in.qualified(children.back().type, specs.qualifiers());
         record_declaration = ast::Loc{source_item, type_site};
-      } else if (kind(pos) == kw_struct || kind(pos) == kw_enum) {
+      } else if (kind(pos) == kw_struct || kind(pos) == kw_union || kind(pos) == kw_enum) {
         // N3096 §§6.7.2.1/3, 6.7.2.3. By-value fields need a complete
         // type here. Reuse its placement from this analysis, never from
         // a previous revision with the same nominal identity.
@@ -902,6 +902,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           result.member_enum_tags.emplace_back(tag_token, tag->second.first);
           type_site = keyword_at;
         } else if (kind(pos) == star) {
+          // Implicit tag links currently support structure pointers only.
+          if (kind(keyword_at) == kw_union) return failure(pos, unsupported_member_declarator);
           // N3096 §§6.2.1, 6.7.2.3. Only the pointer must be complete.
           // A previously unseen tag enters file scope at this specifier.
           const auto& pointee = bind_tag(tag_token);
@@ -971,7 +973,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §§6.2.3, 6.7.8. Keep the written tag or typedef
         // reference independently of the shared nominal layout.
         if (!inline_record) {
-          const auto use = kind(type_site) == kw_struct ? type_site + 1 : type_site;
+          const auto use = kind(type_site) == identifier ? type_site : type_site + 1;
           result.member_record_types.emplace_back(use, record_declaration->offset);
         }
         // Bound the longest by-value path, even for one-byte records.
