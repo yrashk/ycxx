@@ -3263,6 +3263,58 @@ void named_pointer_alias_edits(const ast::Target& target) {
         "repair restores the original alias, function type and object");
 }
 
+// #4518. N3096 §§6.2.1, 6.2.3 and 6.7.2.3. The implicit Payload
+// tag is declared once, before either field that uses its pointer type.
+void record_link_lists(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  const auto open = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/links/use.c", "#include \"node.h\"\n", "use.o", {}, config);
+  };
+  const auto inspect = [](pl::Session& session, const std::string& text, unsigned offset) {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    constexpr std::array names{"Node", "pad", "id", "prev", "next", "Payload", "first", "last"};
+    if (front.has_errors() || front.declared.size() != names.size() || front.shapes.classes.size() != 1 ||
+        !native.object || !native.object->symbols.empty() || !native.errors.empty() ||
+        session.get<Probe>(tu) != Probe::Value{offset + 32, 8, 0, offset - 4, offset, offset + 8,
+                                              offset + 16, offset + 24}) return false;
+    for (unsigned i = 0; i < names.size(); ++i)
+      if (session.byte_offset(tu, front.declared[i].second) != text.find(names[i])) return false;
+    auto& in = session.interners();
+    const auto self = ast::pointer_to(in, in.intern_type(ast::TClass{front.declared[0].first}));
+    const auto payload = ast::pointer_to(in, in.intern_type(ast::TClass{front.declared[5].first}));
+    const auto& fields = front.shapes.classes.front().fields;
+    return self != payload && fields.size() == 6 && fields[2] == self && fields[3] == self &&
+           fields[4] == payload && fields[5] == payload;
+  };
+  pl::Session warm;
+  open(warm);
+  for (unsigned width : {1u, 25u, 0u, 1u}) {
+    const auto text = std::format("struct Node {{ char pad[{}]; int id; struct Node *prev, *next; "
+                                  "struct Payload *first, *{}; }};\n", width ? width : 25, width ? "last" : "first");
+    pl::Session cold;
+    open(cold);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id("/links/node.h"), text);
+      if (width) {
+        check(inspect(*session, text, width == 1 ? 8 : 32), "each grouped link follows its current record layout");
+      } else {
+        const auto& bad = session->get<pl::TuFront>(tu);
+        check(bad.has_errors() && bad.messages.size() == 1 && !session->get<pl::Tu>({tu}).object &&
+              bad.messages.front().source && bad.messages.front().source->first.column == text.rfind("first") + 1 &&
+              bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+              bad.messages.front().notes.front().source->first.column == text.find("first") + 1,
+              "a duplicate after tag introduction retains both physical name sites");
+      }
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, "link list edits match cold after repair");
+  }
+}
+
 // #4458. N3096 §§6.7.2.1, 6.7.6.1 and 6.7.8. A pointer typedef
 // supplies the complete type of every direct declarator in the list.
 void pointer_alias_lists(const ast::Target& target, ast::Compatibility mode) {
@@ -8542,6 +8594,7 @@ int main() {
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
       pointer_alias_lists(*target, mode);
+      record_link_lists(*target, mode);
       named_struct_pointer_chains(*target, mode);
       record_typedef_pointer_members(*target, mode);
       function_member_edits(*target, mode);
