@@ -1316,7 +1316,8 @@ private:
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
           !sema::Types::is_volatile(ast::pointee_of(in_, type));
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer && !character_pointer && !record_pointer(in_, type) && !callback_pointer(type)))
+          (!integer && !member->enum_integer && !character_pointer &&
+           !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
     if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
@@ -1449,7 +1450,11 @@ private:
       if (record) {
         // Keep the qualified lvalue for . and &. Never request a
         // whole-record value from the scalar expression reader.
-        if (kind() == Tk::period) return field_member(*left, begin, depth, FieldUse::scalar);
+        if (kind() == Tk::period) {
+          const bool store = discarded_root_ == begin && end_ - pos_ > 2 &&
+                             region_.tokens[pos_ + 2].kind == Tk::equal;
+          return field_member(*left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
+        }
         if (begin && record_operand_site_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::amp)
           return left;
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
@@ -1865,6 +1870,9 @@ private:
       const bool simple = discarded_root_ == start && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool field_store = member && simple;
+      // field_member has already checked the compatible integer type.
+      // Preserve the nominal enum on the lvalue and assignment result.
+      const bool enum_store = field_store && in_.types.is<ast::TEnum>(type);
       const bool callback_store = field_store && callback_pointer(type);
       const bool link_store = simple && record_pointer(in_, type) &&
                               (member || ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>() ||
@@ -1873,7 +1881,7 @@ private:
       // Its usual arithmetic conversions and store also apply to members.
       const bool field_compound = op != A::assign && type == ast::builtin(in_, ast::Builtin::int_);
       if ((value->member_declaration && !field_store && !field_compound) ||
-          (!callback_store && !link_store && !modifiable_scalar(in_, *value)) ||
+          (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
       if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);
@@ -1891,22 +1899,14 @@ private:
         if (value && kind() != Tk::eof && kind() != Tk::comma) return failure(unsupported_pointer_assignment);
         break;
       }
-      // #4020. Constrain the integer field operand to a signed or
-      // grouped literal. The ordinary expression path checks the groups
-      // and computes the value before conversion to the field type.
-      if (field_store && !ast::is_pointer(in_, type)) {
-        auto at = start;
-        const auto token = [&] { return at < end_ ? region_.tokens[at].kind : Tk::eof; };
-        while (token() == Tk::l_paren || token() == Tk::plus || token() == Tk::minus) ++at;
-        if (token() != Tk::int_lit) return failure_at(at, unsupported_integer_member_assignment_value);
-        ++at;
-        while (token() == Tk::r_paren) ++at;
-        if (token() != Tk::eof && token() != Tk::comma)
-          return failure_at(at, unsupported_integer_member_assignment_value);
-      }
       if (kind() == Tk::comma || kind() == Tk::eof) return failure(expected_expression);
       depth = 0;
+      // N3096 §§6.5.16.1, 6.7.2.2. An integer or enum field takes
+      // an arithmetic operand, including a visible int enumerator.
+      const bool integer_field = field_store && !ast::is_pointer(in_, type);
+      const auto outer_enumerator = std::exchange(allow_enumerator_, allow_enumerator_ || integer_field);
       value = expression(depth);
+      allow_enumerator_ = outer_enumerator;
       if (!value && member && ast::is_pointer(in_, type) &&
           (value.error().problem == nonzero_null_pointer_cast || value.error().problem == unsupported_body_int_cast_type))
         return failure_at(start, unsupported_member_assignment_value);
