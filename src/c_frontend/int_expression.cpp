@@ -1386,7 +1386,10 @@ private:
     return value;
   }
 
-  Expression postfix(u32& depth, bool prefix_update = false) {
+  enum class PostfixUse { ordinary, prefix_update, copy_source };
+
+  Expression postfix(u32& depth, PostfixUse context = PostfixUse::ordinary) {
+    const bool prefix_update = context == PostfixUse::prefix_update;
     const auto begin = pos_;
     // N3096 §§6.5.2.3–4, 6.5.3.1. Keep the field lvalue for the
     // ordinary unary update path. In (*p).field the existing primary
@@ -1468,6 +1471,9 @@ private:
                              region_.tokens[pos_ + 2].kind == Tk::equal;
           return field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
         }
+        if ((discarded_root_ == begin && kind() == Tk::equal) ||
+            (context == PostfixUse::copy_source && (kind() == Tk::eof || kind() == Tk::comma)))
+          return left;
         if (begin && record_operand_site_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::amp)
           return left;
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
@@ -1699,7 +1705,8 @@ private:
       if (slot_address == SlotAddress::local) return primary(depth, true);
       if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
       return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs)
-                                     : postfix(depth, at != begin && step(region_.tokens[at - 1].kind));
+                                     : postfix(depth, at != begin && step(region_.tokens[at - 1].kind)
+                                                          ? PostfixUse::prefix_update : PostfixUse::ordinary);
     };
     const bool measured = at != begin && region_.tokens[at - 1].kind == Tk::kw_sizeof;
     auto operand = measured ? with_void(VoidEnd::sizeof_operand, primary_operand)
@@ -1859,6 +1866,40 @@ private:
     return IntExpression{decay_function(name, **decl, token, token), destination};
   }
 
+  // N3096 §§6.5.16, 6.5.16.1. Only a discarded whole-object
+  // assignment can consume these indexed designators. Do not let a
+  // record escape into the scalar arithmetic or chained store paths.
+  Expression structure_copy(IntExpression destination, u32 begin, u32& depth) {
+    using enum IntExpressionProblem;
+    const auto type = in_.canonical(destination.type);
+    const auto* limits = calls_->lookup_member->complete(type);
+    if (!limits) return failure_at(begin, incomplete_subscript_element);
+    if (sema::Types::is_const(type) || limits->const_member)
+      return Expression(std::unexpect, pos_, unmodifiable_structure_destination, std::nullopt,
+                        std::nullopt, limits->const_member);
+    if (sema::Types::is_volatile(type) || limits->volatile_member)
+      return Expression(std::unexpect, pos_, unsupported_volatile_structure_copy, std::nullopt,
+                        std::nullopt, limits->volatile_member);
+    const auto op = pos_++;
+    const auto rhs = pos_;
+    u32 right_depth = 0;
+    const auto source = postfix(right_depth, PostfixUse::copy_source);
+    if (!source) return source;
+    const auto from = in_.canonical(source->type);
+    if (source->category != ast::ValueCategory::lvalue || !same_unqualified(from, type) ||
+        (kind() != Tk::eof && kind() != Tk::comma))
+      return failure_at(rhs, incompatible_structure_source);
+    if (sema::Types::is_volatile(from)) return failure_at(rhs, unsupported_volatile_structure_copy);
+    depth = 1 + std::max(depth, right_depth + 1);
+    if (depth > max_depth) return failure_at(op, nested_too_deeply);
+    const auto read = builder_.add(ast::builtin_conversion(source->node, ast::ConversionKind::lvalue_to_rvalue, type),
+                                   pos_ - rhs);
+    const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+    const ast::ScalarAssign copy{info, {destination.node, 0}, {read, rhs - begin}, ast::AssignOp::trivial_class_copy};
+    ++effects_;
+    return IntExpression{builder_.add(copy, pos_ - begin), type};
+  }
+
   // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
   // iteratively. Each store consumes the converted result of the inner
   // assignment, including when the outermost result is discarded.
@@ -1878,6 +1919,9 @@ private:
       if (!written) break;
       const auto op = sema::Sema::assignment_node_operator(*written);
       const auto type = value->type;
+      if (discarded_root_ == start && op == A::assign && value->category == ast::ValueCategory::lvalue &&
+          in_.types.is<ast::TClass>(in_.canonical(type)) && calls_ && calls_->lookup_member)
+        return structure_copy(*value, start, depth);
       const bool offset = op != A::assign && ast::is_pointer(in_, type);
       const bool member = ast::kind_of(value->node) == ast::Nodes::index_of<ast::Member>();
       const bool simple = discarded_root_ == start && op == A::assign &&

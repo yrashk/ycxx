@@ -59,6 +59,9 @@ enum class IntExpressionProblem {
   unsupported_comparison_member_base,
   unsupported_comparison_member_type,
   incomplete_subscript_element,
+  unmodifiable_structure_destination,
+  incompatible_structure_source,
+  unsupported_volatile_structure_copy,
   unsupported_scalar_member_base,
   unsupported_scalar_member_type,
   unsupported_context_member_type,
@@ -185,8 +188,12 @@ struct StructMember {
   ast::u32 ordinal, declaration_token;
   std::optional<ast::QualType> enum_integer = std::nullopt;
 };
+struct StructureCopyLimits {
+  std::optional<ast::u32> const_member;
+  std::optional<ast::u32> volatile_member;
+};
 struct LookupStructMember {
-  std::function_ref<bool(ast::QualType)> complete;
+  std::function_ref<const StructureCopyLimits*(ast::QualType)> complete;
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
 };
 

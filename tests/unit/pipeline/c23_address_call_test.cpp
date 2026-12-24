@@ -2362,6 +2362,119 @@ void record_subscript_initializers() {
   }
 }
 
+// #4570. N3096 §§6.3.2.1, 6.5.2.1, 6.5.16 and 6.5.16.1.
+// A const pointee does not make the pointer field itself immutable.
+void indexed_record_copy() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/copy/layout.h";
+  const std::string root = "#include \"layout.h\"\n"
+      "int move_one(struct Row *dst, const Source *src, int i, int j) { dst[i++] = src[j]; return i; }\n";
+  const std::string row = "struct Row { char lead; struct Data data; const int *ref; };\n";
+  const std::string alias = "typedef struct Row Source;\n";
+  const std::string data = "struct Data { int keys[2]; };\n";
+  const auto initial = data + row + alias;
+  const auto larger = "struct Data { int keys[9]; };\n" + row + alias;
+  const auto locked = "struct Data { const int keys[2]; };\n" + row + alias;
+  const auto unstable = "struct Data { volatile int keys[2]; };\n" + row + alias;
+  const auto other = data + row + "typedef struct Peer { char lead; struct Data data; const int *ref; } Source;\n";
+  constexpr auto immutable = "C structure assignment requires a modifiable destination";
+  constexpr auto mismatch = "C structure assignment requires compatible structure types";
+  constexpr auto unsupported = "volatile C structure assignment is not supported";
+  const auto inspect = [&](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 4 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto record = in.canonical(ast::pointee_of(in, locals[0].type));
+    const auto qualified = ast::with_cv(record, ast::Cv::const_);
+    if (!in.types.is<ast::TClass>(record) || ast::cv_of(record) != ast::Cv::none ||
+        in.canonical(ast::pointee_of(in, in.canonical(locals[1].type))) != qualified) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto copy = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (copy.op != ast::AssignOp::trivial_class_copy || copy.info.category != ast::ValueCategory::prvalue ||
+        in.canonical(copy.info.type) != record || !tree.is<ast::ImplicitConversion>(copy.rhs.id)) return false;
+    const auto value = tree.get<ast::ImplicitConversion>(copy.rhs.id);
+    if (value.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(value.info.type) != record) return false;
+    const auto element = [&](ast::NodeId id, ast::QualType expected) {
+      if (!tree.is<ast::Unary>(id)) return false;
+      const auto deref = tree.get<ast::Unary>(id);
+      return deref.op == ast::UnaryOp::deref && deref.info.category == ast::ValueCategory::lvalue &&
+             in.canonical(deref.info.type) == expected && tree.is<ast::Binary>(deref.operand.id) &&
+             tree.get<ast::Binary>(deref.operand.id).op == ast::BinaryOp::add;
+    };
+    const auto start = fn.body_offset + stmts.front().at + expr.at + discard.operand.at;
+    if (!element(copy.lhs.id, record) || !element(value.operand.id, qualified) ||
+        s.byte_offset(tu, {fn.item, start + copy.lhs.at}) != root.find("dst[") ||
+        s.byte_offset(tu, {fn.item, start + copy.rhs.at}) != root.find("src[")) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& nodes = generated.body->nodes;
+    return std::ranges::count(nodes, ir::Op::ptr_add, &ir::Node::op) == 2 &&
+           std::ranges::count(nodes, ir::Op::add, &ir::Node::op) == 1 &&
+           std::ranges::count(nodes, ir::Op::copy, &ir::Node::op) == 1;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, "/copy/one.c", root, "one.o", {}, config);
+      for (auto text : {&initial, &larger, &locked, &unstable, &other, &larger, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, "/copy/one.c", root, "one.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &initial || text == &larger) {
+            check(!front.has_errors() && native.object && inspect(*s),
+                  "copy from a const element into a writable padded structure containing a fixed array");
+          } else {
+            const auto expected = text == &other ? mismatch : text == &locked ? immutable : unsupported;
+            check(front.has_errors() && !native.object && !front.messages.empty() && front.messages.front().text == expected &&
+                  front.messages.front().offset == root.find(text == &other ? "src[" : "="),
+                  "nested array qualification and nominal mismatch identify the offending operand");
+            if (text != &other && !front.messages.empty()) {
+              const auto& notes = front.messages.front().notes;
+              check(notes.size() == 1 && notes.front().source && notes.front().source->file == header &&
+                    notes.front().source->first.line == 1 &&
+                    notes.front().source->first.column == text->find("keys") + 1,
+                    "the qualification note locates the nested array, not the enclosing data field");
+            }
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "record stride edits, rejection and repair match cold compilation");
+      }
+    }
+  }
+  pl::Session s;
+  for (const auto& [params, marker, diagnostic] : std::array{
+           std::tuple{"const Source *dst, Source *src", "=", immutable},
+           std::tuple{"volatile Source *dst, Source *src", "=", unsupported},
+           std::tuple{"Source *dst, volatile Source *src", "src[", unsupported}}) {
+    const auto text = initial + std::format("int f({}) {{ dst[1] = src[2]; return 0; }}", params);
+    source(s, "copy.c", text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find(marker) && front.messages.front().text == diagnostic, text);
+  }
+  source(s, "copy.c", initial + "int f(Source *p, int i) { p[i] = p[i]; return i; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "exact self-assignment is permitted");
+}
+
 // #4575. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
 void indexed_record_stores() {
   namespace ast = ycxx::ast;
@@ -6957,6 +7070,7 @@ int main(int argc, char** argv) {
     enum_field_promotions();
     short_member_reads();
     record_subscript_initializers();
+    indexed_record_copy();
     indexed_record_stores();
     integer_member_updates();
     integer_member_compound_assignments();

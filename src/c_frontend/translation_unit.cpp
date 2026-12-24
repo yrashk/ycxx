@@ -708,6 +708,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::Placed placement;
     u32 depth;
     bool union_;
+    StructureCopyLimits copy_limits;
     std::unordered_map<ast::NameId, u32> ordinals;
   };
   struct FileTag {
@@ -1131,6 +1132,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     auto layout = ast::record_layout({}, placements, is_union, true, std::to_underlying(entity), nullptr, 0,
                                      ast::max_record_bytes(target, compatibility));
     if (layout.overflow) return failure(keyword, unsupported_record_layout);
+    // N3096 §6.3.2.1/1. Summarize subobjects once at completion.
+    // Arrays and by-value records propagate qualifications. Pointers
+    // stop the walk, including self-referential links.
+    StructureCopyLimits limits;
+    for (const auto& member : members) {
+      const auto field = in.canonical(member.type);
+      const auto element = types.innermost_array_element(field);
+      if (!limits.const_member && (types.is_const(field) || types.is_const(element)))
+        limits.const_member = member.name_token;
+      if (!limits.volatile_member && (types.is_volatile(field) || types.is_volatile(element)))
+        limits.volatile_member = member.name_token;
+      if (types.is_class(element)) {
+        const auto& child = completed.at(types.class_of(element)).copy_limits;
+        if (!limits.const_member) limits.const_member = child.const_member;
+        if (!limits.volatile_member) limits.volatile_member = child.volatile_member;
+      }
+    }
     // The immutable entity key uses the canonical type. A spelling-only
     // edit changes the revision's field type but must not retain a stale alias.
     for (auto& member : members)
@@ -1142,7 +1160,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
                        std::move(children)});
     completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union,
-                                              std::move(names)});
+                                              limits, std::move(names)});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
@@ -1224,7 +1242,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return nullptr;
     return &found->second;
   };
-  const auto complete_struct = [&](ast::QualType record) { return visible_record(record) != nullptr; };
+  const auto complete_struct = [&](ast::QualType record) {
+    const auto* definition = visible_record(record);
+    return definition ? &definition->copy_limits : nullptr;
+  };
   const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool nested)
       -> std::expected<StructMember, IntExpressionProblem> {
     using enum IntExpressionProblem;
@@ -2912,6 +2933,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case nonzero_callback_null_cast: return "C callback null cast currently requires a zero integer literal";
       case incompatible_record_pointer_types: return "C equality compares pointers to incompatible record types";
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
+      case unmodifiable_structure_destination: return "C structure assignment requires a modifiable destination";
+      case incompatible_structure_source: return "C structure assignment requires compatible structure types";
+      case unsupported_volatile_structure_copy: return "volatile C structure assignment is not supported";
       case incomplete_subscript_element: return "C subscript requires a complete structure element type";
       case unsupported_scalar_member_base: return "C scalar member read requires a visible complete struct";
       case unsupported_context_member_type: return "C context argument requires a nonvolatile void pointer field";
