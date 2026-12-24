@@ -572,6 +572,11 @@ private:
   // N3096 §6.5.2.2/8, N3220 §6.5.3.3/8. The function designator
   // and arguments need not be evaluated in source order. With an
   // indirect callee admit only int literals and nonvolatile int slots.
+  bool context_pointer(ast::QualType type) const {
+    return ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type)) &&
+           admitted_call_pointer(in_, type);
+  }
+
   bool callback_argument() const {
     if (kind() == Tk::int_lit) return true;
     if (kind() != Tk::identifier || !calls_->find_slot) return false;
@@ -614,7 +619,9 @@ private:
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
-        (member && (fn.ret != int_type || !std::ranges::all_of(params, [=](auto p) { return p == int_type; }))) ||
+        (member && (fn.ret != int_type || !std::ranges::all_of(params, [&](auto p) {
+          return p == int_type || context_pointer(p);
+        }))) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (member)
         return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
@@ -634,8 +641,15 @@ private:
         // opaque-record null argument path before va_list calls are supported.
         if (param == calls_->va_list_parameter) return fail(designator.token, unsupported_prototype);
         const auto at = pos_;
-        if (member) {
-          if (!callback_argument()) return fail(at, unsupported_argument);
+        // N3096 §§6.5.2.2, 6.5.2.3. A whole context argument
+        // reads one pointer slot. Keep indirect arguments free of
+        // side effects relative to the other arguments and callee.
+        const bool context = fn.ret == int_type && context_pointer(param) && end_ - at >= 4 &&
+            kind() == Tk::identifier && region_.tokens[at + 1].kind == Tk::arrow &&
+            region_.tokens[at + 2].kind == Tk::identifier &&
+            (region_.tokens[at + 3].kind == Tk::comma || region_.tokens[at + 3].kind == Tk::r_paren);
+        if (member && !context) {
+          if (param != int_type || !callback_argument()) return fail(at, unsupported_argument);
           if (at + 1 < end_ && region_.tokens[at + 1].kind != Tk::comma && region_.tokens[at + 1].kind != Tk::r_paren)
             return fail(at + 1, unsupported_argument);
         }
@@ -657,7 +671,7 @@ private:
             record_operand_site_ = at;
         }
         const auto outer_enumerator = std::exchange(allow_enumerator_, param == int_type);
-        const auto arg = assignment(arg_depth);
+        const auto arg = context ? field_path(arg_depth, FieldUse::context) : assignment(arg_depth);
         allow_enumerator_ = outer_enumerator;
         record_operand_site_ = outer_argument;
         if (!arg) {
@@ -674,6 +688,8 @@ private:
             case E::invalid_pointer_conditional:
             case E::invalid_pointer_order:
             case E::invalid_pointer_equality_operand:
+            case E::unsupported_context_member_type:
+            case E::context_discards_qualifiers:
             case E::unsupported_scalar_member_base:
             case E::unsupported_scalar_member_type:
             case E::unsupported_comparison_member_base:
@@ -703,7 +719,7 @@ private:
             default: return fail(error.token, unsupported_argument);
           }
         }
-        if (member && ast::without_cv(arg->type) != int_type) return fail(at, unsupported_argument);
+        if (member && !context && ast::without_cv(arg->type) != int_type) return fail(at, unsupported_argument);
         depth = std::max(depth, arg_depth);
         const auto argument = pointer_value(*arg);
         // N3096 §6.5.2.2/2,6. Convert as for assignment to each declared
@@ -720,8 +736,12 @@ private:
           const auto from = ast::pointee_of(in_, argument.type);
           const auto to = ast::pointee_of(in_, param);
           if (!matching_pointees(from, to)) return fail(at, incompatible_address_argument);
-          if (!preserves_cv(from, to))
+          if (!preserves_cv(from, to)) {
+            if (context)
+              return Expression(std::unexpect, at + 2, IntExpressionProblem::context_discards_qualifiers,
+                                std::nullopt, std::nullopt, arg->member_declaration);
             return fail(at, discarded_pointer_qualifiers);
+          }
           // N3096 §6.5.16.1. A compatible record pointer can add
           // pointee qualifiers without requiring the record layout.
           // Conversion through void * is still outside this path.
@@ -1139,11 +1159,11 @@ private:
     return ast::is_pointer(in_, type) && ast::is_function(in_, ast::pointee_of(in_, type));
   }
 
-  enum class FieldUse { store, link, initializer, callback, comparison, scalar };
+  enum class FieldUse { store, link, initializer, callback, comparison, scalar, context };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
-    if (use == FieldUse::scalar) return unsupported_scalar_member_base;
+    if (use == FieldUse::scalar || use == FieldUse::context) return unsupported_scalar_member_base;
     if (use == FieldUse::initializer) return unsupported_link_initializer_base;
     if (use == FieldUse::comparison) return unsupported_comparison_member_base;
     if (use == FieldUse::callback) return unsupported_callback_member_base;
@@ -1189,7 +1209,9 @@ private:
     // N3096 §§6.3.2.1, 6.5.2.3. A field before an explicit argument
     // list must still be a function pointer, even in an integer return.
     const bool scalar = use == FieldUse::scalar || (guard && integer && kind() != Tk::l_paren);
-    if (scalar) {
+    if (use == FieldUse::context) {
+      if (member->field.bit_width || !context_pointer(type)) return reject(unsupported_context_member_type);
+    } else if (scalar) {
       if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
@@ -1247,7 +1269,7 @@ private:
     if (!value) return failure_at(begin, member_base_problem(use));
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
-      if (use == FieldUse::callback || use == FieldUse::scalar) break;
+      if (use == FieldUse::callback || use == FieldUse::scalar || use == FieldUse::context) break;
       if (use == FieldUse::comparison && kind() != Tk::arrow) break;
     }
     return value;

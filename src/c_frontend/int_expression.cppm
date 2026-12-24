@@ -60,6 +60,8 @@ enum class IntExpressionProblem {
   unsupported_comparison_member_type,
   unsupported_scalar_member_base,
   unsupported_scalar_member_type,
+  unsupported_context_member_type,
+  context_discards_qualifiers,
   unsupported_link_initializer_base,
   unsupported_link_initializer_type,
   unsupported_member_assignment_base,
