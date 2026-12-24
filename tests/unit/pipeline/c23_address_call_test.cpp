@@ -2284,7 +2284,7 @@ void nested_payload_stores() {
     }
   }
   pl::Session s;
-  for (auto field : {"int *volatile left;", "int left : 3;"}) {
+  for (auto field : {"volatile int left;", "int left : 3;"}) {
     const auto text = "struct Pair { " + std::string(field) + " }; union Value { struct Pair operands; };\n" + outer +
                       "int f(struct Expr *p) { p->value.operands.left = 0; return 0; }";
     source(s, file, text);
