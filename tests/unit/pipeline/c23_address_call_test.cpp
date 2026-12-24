@@ -965,6 +965,127 @@ void integer_member_reads() {
   }
 }
 
+// #4501. N3096 §§6.5.2.3, 6.5.9, 6.5.14, 6.5.16.1 and 6.8.5.3.
+// The body rebinds the same initialized slot that anchors both comparisons.
+void record_cursor_edits() {
+  namespace ast = ycxx::ast;
+  constexpr auto header = "/walk/list.h";
+  const std::string initial = "struct Node { int id; struct Node *prev; struct Node *next; };\n";
+  const std::string moved = "struct Node { struct Node *next; int id; struct Node *prev; };\n";
+  const std::string broken = "struct Node { struct Node *other; int id; struct Node *prev; };\n";
+  const std::string root =
+      "#include \"list.h\"\n"
+      "int walk(struct Node *start) { struct Node *p = start;\n"
+      "  for (int i = 0; i < 3; ++i) {\n"
+      "    if (p == 0 || p->prev == 0 || p != p->prev->next) return 0;\n"
+      "    p = p->prev;\n"
+      "  }\n"
+      "  if (p == 0 || p->prev == 0) return 0;\n"
+      "  return p->prev->next == p; }\n";
+  const auto inspect = [](pl::Session& s, unsigned prev, unsigned next) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 3 || slots[1].type != slots[0].type || !ast::is_pointer(in, slots[1].type) ||
+        (slots[1].flags & ast::local_flag::indeterminate)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 4 || !tree.is<ast::For>(stmts[1].id)) return false;
+    const auto loop = tree.get<ast::For>(stmts[1].id);
+    const auto body = tree.children(tree.get<ast::Compound>(loop.body.id).stmts);
+    if (body.size() != 2 || !tree.is<ast::ExprStmt>(body.back().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(body.back().id).expr;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id)) return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    const auto cursor = [&](ast::NodeId id) {
+      return id != ast::NodeId::none && tree.is<ast::LocalRef>(id) && tree.get<ast::LocalRef>(id).local == 1;
+    };
+    const auto read = [&](ast::NodeId id) {
+      if (!tree.is<ast::ImplicitConversion>(id)) return ast::NodeId::none;
+      const auto cast = tree.get<ast::ImplicitConversion>(id);
+      return cast.conversion == ast::ConversionKind::lvalue_to_rvalue && cast.info.type == slots[1].type
+                 ? cast.operand.id : ast::NodeId::none;
+    };
+    const auto receiver = [&](ast::NodeId id, unsigned ordinal) {
+      const auto field = read(id);
+      if (field == ast::NodeId::none || !tree.is<ast::Member>(field)) return ast::NodeId::none;
+      const auto link = tree.get<ast::Member>(field);
+      return link.arrow && link.field == ordinal && link.info.type == slots[1].type &&
+             link.info.category == ast::ValueCategory::lvalue ? link.object.id : ast::NodeId::none;
+    };
+    if (store.op != ast::AssignOp::assign || store.info.type != slots[1].type || !cursor(store.lhs.id)) return false;
+    const auto step = receiver(store.rhs.id, prev);
+    if (step == ast::NodeId::none || !cursor(read(step))) return false;
+    const auto result = tree.get<ast::Return>(stmts.back().id).value;
+    const auto cast = tree.get<ast::ImplicitConversion>(result.id);
+    const auto cmp = tree.get<ast::Binary>(cast.operand.id);
+    const auto chain = receiver(cmp.lhs.id, next);
+    if (chain == ast::NodeId::none || cmp.op != ast::BinaryOp::eq || !cursor(read(cmp.rhs.id))) return false;
+    const auto base = receiver(chain, prev);
+    return base != ast::NodeId::none && cursor(read(base));
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, "/walk/use.c", root, "walk.o", {}, config);
+      for (const auto* layout : {&initial, &moved, &broken, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, "/walk/use.c", root, "walk.o", {}, config);
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &broken)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("next"), "locate the missing terminal member");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout == &initial ? 1 : 2,
+                                                                layout == &initial ? 2 : 0),
+                  "one cursor slot and ordinary typed members survive a layout change");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, "cursor edits agree cold and resident");
+      }
+    }
+  }
+  pl::Session session;
+  const auto reject = [&](const std::string& text, std::string_view site) {
+    source(session, "cursor.c", text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(site) &&
+          !session.get<pl::Tu>({tu}).object, text);
+  };
+  const auto start = initial + "int f(struct Node *n) { ";
+  reject(start + "struct Node *const p = n; p = n->prev; return 0; }", "p = n->prev");
+  reject(start + "struct Node *p; p = n->prev; return 0; }", "p = n->prev");
+  reject(start + "struct Node *p; if (0) return p->prev->next == n; return 0; }", "p->prev");
+  reject(start + "struct Node *p = n; const struct Node *q = n; p = q; return 0; }", "q;");
+  reject("struct Other; struct Node { struct Other *prev; }; "
+         "int f(struct Node *n) { struct Node *p = n; p = n->prev; return 0; }", "n->prev");
+  reject("struct Other; struct Node { struct Other *prev; }; "
+         "int f(struct Node *p) { return p->prev->next == p; }", "->next");
+  for (unsigned depth : {100u, 140u}) {
+    auto chain = start + "return n";
+    for (unsigned i = 0; i < depth; ++i) chain += "->next";
+    chain += " == n; }";
+    source(session, "cursor.c", chain);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (depth == 100)
+      check(!front.has_errors() && native.object, "an in-budget chain retains all pointer reads");
+    else
+      check(front.has_errors() && !native.object && !front.messages.empty() &&
+            front.messages.front().text == "C expression nested too deeply" &&
+            front.messages.front().offset && chain.substr(*front.messages.front().offset, 4) == "next", "bound the comparison chain at a member");
+  }
+}
+
 // #4493. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.2 and 6.5.9.
 // Both forms read one link. Only the arrow needs a read of the receiver.
 void record_link_equality() {
@@ -1064,7 +1185,7 @@ void record_link_equality() {
   // Current subset boundaries. Dead branches avoid evaluating uninitialized data.
   pl::Session session;
   const auto prefix = initial + "int test(struct Node *p) { struct Node a, *q; if (0) return ";
-  for (std::string_view expr : {"p == &a + 1", "p->next->next == p", "p == q", "a == a"}) {
+  for (std::string_view expr : {"p == &a + 1", "p == q", "a == a"}) {
     const auto text = prefix + std::string(expr) + "; return 0; }";
     source(session, "boundary.c", text);
     const auto& front = session.get<pl::TuFront>(tu);
@@ -4010,6 +4131,7 @@ int main(int argc, char** argv) {
     record_pointer_negation();
     record_null_guards();
     record_link_equality();
+    record_cursor_edits();
     integer_member_reads();
     record_link_initializers();
     callback_member_null_comparisons();

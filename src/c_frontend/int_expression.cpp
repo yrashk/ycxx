@@ -466,11 +466,11 @@ private:
     return IntExpression{builder_.add(conversion, prefix + builder_.width(value.node)), to};
   }
 
-  Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at, bool member = false) {
+  Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at, bool checked_link = false) {
     using enum IntExpressionProblem;
     const auto type = ast::without_cv(destination);
     if (const auto converted = null_pointer(value, type)) return *converted;
-    if (member) {
+    if (checked_link) {
       // Link values either read a designator once or use an address
       // directly. Both go through the same pointee compatibility check.
       if (!record_pointer(in_, type)) return failure_at(at, unsupported_member_assignment_value);
@@ -494,7 +494,7 @@ private:
   // N3096 §§6.5.1, 6.5.2.2. Parentheses preserve a designator.
   // Recognize only a balanced group around a single name. In particular
   // (f(x)) is an ordinary grouped expression, not a grouped designator.
-  struct DirectName { u32 token, after; };
+  struct DirectName { u32 token, after; bool over_depth = false; };
 
   enum class NameUse { ordinary, equality, negation };
   std::optional<DirectName> direct_name(NameUse use = NameUse::ordinary) const {
@@ -517,14 +517,20 @@ private:
     if (cursor == end_ || region_.tokens[cursor].kind != Tk::identifier) return std::nullopt;
     auto groups = cursor - pos_ - unsigned(address);
     ++cursor;
-    // Only the comparison and negation contexts admit one direct
-    // member. Equality also permits a typed null, (Alias)0. A cast's
+    // Equality can follow a bounded arrow chain, while negation
+    // selects one member. Equality permits a typed null, (Alias)0. A cast's
     // opening parenthesis belongs to the type, not to a group.
     if (!address && use != NameUse::ordinary && end_ - cursor >= 2 &&
         (region_.tokens[cursor].kind == Tk::arrow ||
          (use == NameUse::equality && region_.tokens[cursor].kind == Tk::period)) &&
         region_.tokens[cursor + 1].kind == Tk::identifier) {
       cursor += 2;
+      while (use == NameUse::equality && end_ - cursor >= 2 &&
+             region_.tokens[cursor].kind == Tk::arrow && region_.tokens[cursor + 1].kind == Tk::identifier) {
+        // Let field_member diagnose the first excessive step.
+        if (cursor - site > 2 * max_depth) return DirectName{site, cursor, true};
+        cursor += 2;
+      }
     } else if (!address && use == NameUse::equality && groups && end_ - cursor >= 2 &&
                region_.tokens[cursor].kind == Tk::r_paren && region_.tokens[cursor + 1].kind == Tk::int_lit) {
       --groups;
@@ -917,7 +923,12 @@ private:
               const bool initialized = local.decl != ast::NodeId::none &&
                   ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
                   !(local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate));
-              if (record_operand_site_ != pos_ || (!(local.flags & sema::local_flag::parameter) && !initialized) ||
+              // A simple reassignment may advance an initialized
+              // cursor. Do not treat a first store as proof of a read.
+              const bool target = initialized && discarded_root_ == pos_ && pos_ + 1 < end_ &&
+                                  region_.tokens[pos_ + 1].kind == Tk::equal;
+              if ((!target && record_operand_site_ != pos_) ||
+                  (!(local.flags & sema::local_flag::parameter) && !initialized) ||
                   !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_))
                 return failure(unsupported_identifier_operand);
               ++pos_;
@@ -1232,12 +1243,12 @@ private:
     const auto saved = std::exchange(record_operand_site_, begin);
     auto value = primary(depth);
     record_operand_site_ = saved;
-    const bool guard = use == FieldUse::callback || use == FieldUse::comparison;
     if (!value && use == FieldUse::initializer) return value;
     if (!value) return failure_at(begin, member_base_problem(use));
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
-      if (guard || use == FieldUse::scalar) break;
+      if (use == FieldUse::callback || use == FieldUse::scalar) break;
+      if (use == FieldUse::comparison && kind() != Tk::arrow) break;
     }
     return value;
   }
@@ -1681,10 +1692,12 @@ private:
       const auto type = value->type;
       const bool offset = op != A::assign && ast::is_pointer(in_, type);
       const bool member = ast::kind_of(value->node) == ast::Nodes::index_of<ast::Member>();
-      const bool field_store = member && discarded_root_ == start && op == A::assign &&
-                               value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
+      const bool simple = discarded_root_ == start && op == A::assign &&
+                          value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
+      const bool field_store = member && simple;
       const bool callback_store = field_store && callback_pointer(type);
-      const bool link_store = field_store && record_pointer(in_, type);
+      const bool link_store = simple && record_pointer(in_, type) &&
+                              (member || ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>());
       if ((value->member_declaration && !field_store) ||
           (!callback_store && !link_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
@@ -1737,7 +1750,7 @@ private:
       if (pointer && target.op == A::assign) {
         if (!callback_pointer(type)) {
           const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
-          value = pointer_store_value(*value, type, rhs, member);
+          value = pointer_store_value(*value, type, rhs, member || record_pointer(in_, type));
           if (!value) return value;
         }
         converted = value->node;
@@ -1905,6 +1918,7 @@ private:
     if (constant_ || minimum_precedence > equality + 1) return std::nullopt;
     const auto name = direct_name(NameUse::equality);
     if (!name) return std::nullopt;
+    if (name->over_depth) return name->token;
     const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
     const auto op = sema::common_binary_operator(next);
     if (minimum_precedence <= equality) {
