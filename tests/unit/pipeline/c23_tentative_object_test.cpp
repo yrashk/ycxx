@@ -4375,6 +4375,78 @@ void alias_result_edits(const ast::Target& target, ast::Compatibility mode) {
   }
 }
 
+// #3841. N3096 §§6.2.7 and 6.7.6.3. Adapt c477aba56 to all native profiles.
+void tagless_prototype_pointer_header(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/c23-tagless-parameter/consumer.c";
+  constexpr auto header = "/c23-tagless-parameter/api.h";
+  constexpr std::string_view root =
+      "#include \"api.h\"\n"
+      "int save(const View *state);\n"
+      "int save(Packet const *);\n";
+  const std::string definitions =
+      "typedef struct { int value; } Packet;\n"
+      "typedef struct { int value; } Other;\n";
+  const auto original = definitions + "typedef Packet View;\n";
+  const auto moved = "\n" + original;
+  const auto prepare = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, file, std::string(root), "tagless-parameter.o", {}, config);
+  };
+  const auto set_header = [&](pl::Session& session, std::string content) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(content));
+  };
+  const auto navigation = [&](pl::Session& session) {
+    return session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<std::uint32_t>(root.find("View"))});
+  };
+  const auto object = [&](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+  const auto trace = [&](pl::Session& session) { return session.get<pl::TuFront>(tu).source_declaration_trace; };
+
+  pl::Session warm;
+  prepare(warm);
+  set_header(warm, original);
+  const auto initial_object = object(warm);
+  const auto initial_location = navigation(warm);
+  const auto initial_trace = trace(warm);
+  check(initial_object && initial_object->symbols.empty() &&
+        std::ranges::all_of(initial_object->sections, [](const auto& section) { return section.relocs.empty(); }) &&
+        initial_location &&
+        initial_location->path == header && initial_location->offset == original.find("View") &&
+        initial_trace.contains("C prototype record typedef View at /c23-tagless-parameter/consumer.c:2:16"
+                               " declared at /c23-tagless-parameter/api.h:3:16"),
+        "navigate from a written anonymous record synonym and emit a declaration-only object");
+
+  set_header(warm, moved);
+  pl::Session cold;
+  prepare(cold);
+  set_header(cold, moved);
+  const auto warm_location = navigation(warm);
+  const auto cold_location = navigation(cold);
+  const auto moved_object = object(warm);
+  check(warm_location && warm_location->path == header && warm_location->offset == moved.find("View") &&
+        cold_location && cold_location->path == warm_location->path && cold_location->offset == warm_location->offset &&
+        moved_object && moved_object->symbols.empty() && moved_object == object(cold) &&
+        trace(warm) == trace(cold) && trace(warm).contains("declared at /c23-tagless-parameter/api.h:4:16"),
+        "move the typedef declaration site without changing cold and resident agreement");
+
+  set_header(warm, definitions + "typedef Other View;\n");
+  const auto& errors = warm.get<pl::TuFront>(tu).messages;
+  check(errors.size() == 1 && errors.front().text == "incompatible declarations of C function" &&
+        errors.front().source && errors.front().source->first.line == 3 && errors.front().source->first.column == 5 &&
+        errors.front().notes.size() == 1 && errors.front().notes.front().source &&
+        errors.front().notes.front().source->first.line == 2 &&
+        errors.front().notes.front().source->first.column == 5 && !object(warm),
+        "an anonymous record of the same layout conflicts at the two prototype sites");
+
+  set_header(warm, original);
+  const auto restored = navigation(warm);
+  check(initial_location && restored && restored->path == initial_location->path &&
+        restored->offset == initial_location->offset && object(warm) == initial_object &&
+        trace(warm) == initial_trace, "recover the original source reference and object after the conflicting header edit");
+}
+
 // #3650, N3096 §§6.2.7, 6.7.6.1, 6.7.6.3 and 6.7.8.
 // Adapt c863b216e to the resident record and prototype probes.
 void edit_record_parameter_header(const ast::Target& target, ast::Compatibility mode) {
@@ -8336,6 +8408,7 @@ int main() {
       record_pointer_forwarding(*target, mode);
       direct_tag_parameter_edits(*target, mode);
       edit_record_parameter_header(*target, mode);
+      tagless_prototype_pointer_header(*target, mode);
       alias_result_edits(*target, mode);
       gnu_prototype_header_edits(*target, mode);
       declaration_only_stream_pointers(*target, mode);
