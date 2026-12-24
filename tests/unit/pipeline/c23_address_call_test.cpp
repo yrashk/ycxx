@@ -2165,6 +2165,125 @@ void nested_union_reads() {
   }
 }
 
+// #4581. N3096 §§6.3.2.1, 6.3.2.3 and 6.5.2.2–3.
+// The caller supplies an expression with the operands member active.
+void nested_link_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/nested/expr.h";
+  constexpr auto file = "/nested/visit.c";
+  const std::string root = "#include \"expr.h\"\nint visit(struct Expr *);\n"
+      "int run(const struct Expr *p) { return visit(p->value.operands.left); }\n";
+  const std::string prefix = "struct Expr; struct Pair { ";
+  const std::string suffix = " }; union Value { int number; struct Pair operands; };\n"
+                             "struct Expr { int tag; union Value value; };\n";
+  const auto initial = prefix + "struct Expr *left; struct Expr *right;" + suffix;
+  const auto moved = prefix + "struct Expr *right; struct Expr *left;" + suffix;
+  const auto other = "struct Peer; " + prefix + "struct Peer *left;" + suffix;
+  const auto frozen = prefix + "const struct Expr *left;" + suffix;
+  auto missing = moved;
+  missing.replace(missing.find("operands"), 8, "children");
+  const auto inspect = [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto visit = std::ranges::find(unit.entities, std::string_view("visit"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || visit == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 1 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto record = ast::pointee_of(in, locals.front().type);
+    const auto pointer = ast::pointer_to(in, ast::with_cv(record, ast::Cv::none));
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+    const auto result = tree.get<ast::Return>(stmts.front().id).value;
+    if (!tree.is<ast::Call>(result.id)) return false;
+    const auto call = tree.get<ast::Call>(result.id);
+    const auto args = tree.children(call.args);
+    if (call.function != visit->id || args.size() != 1 || !tree.is<ast::ImplicitConversion>(args[0].id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(args[0].id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer) return false;
+    const auto& front = s.get<pl::TuFront>(tu);
+    auto id = read.operand.id;
+    constexpr std::array fields{"left;", "operands;", "value;"};
+    for (unsigned i = 0; i < fields.size(); ++i) {
+      if (!tree.is<ast::Member>(id)) return false;
+      const auto member = tree.get<ast::Member>(id);
+      const auto type = in.canonical(member.info.type);
+      if (member.arrow != (i == 2) || member.field != (i == 0 && layout == initial ? 0u : 1u) ||
+          member.info.category != ast::ValueCategory::lvalue || ast::cv_of(type) != ast::Cv::const_ ||
+          (i == 0 ? type != ast::with_cv(pointer, ast::Cv::const_) : !in.types.is<ast::TClass>(type)) ||
+          !std::ranges::any_of(front.declared, [&](const auto& decl) {
+            return decl.first == member.member && s.byte_offset(tu, decl.second) == layout.find(fields[i]);
+          })) return false;
+      id = member.object.id;
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    // Only the receiver and selected pointer are loaded, never either aggregate.
+    if (std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) != 2) return false;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(n).op != ir::Op::call) continue;
+      const auto inputs = graph.operands_of(n);
+      if (inputs.size() != 2) return false;
+      const auto arg = graph.value(inputs[1]);
+      if (arg.param || arg.type != ir::Ty::of(pointer) || graph.node(ir::NodeId(arg.def)).op != ir::Op::load)
+        return false;
+      const auto address = graph.value(graph.operands_of(ir::NodeId(arg.def))[1]);
+      return !address.param && graph.node(ir::NodeId(address.def)).op == ir::Op::ptr_member;
+    }
+    return false;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "visit.o", {}, config);
+      std::string mismatch;
+      for (auto layout : {&initial, &moved, &other, &frozen, &missing, &moved, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "visit.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &initial || layout == &moved) {
+            check(!front.has_errors() && native.object && inspect(*s, *layout),
+                  "one nested link load supplies the direct argument through a const receiver");
+          } else {
+            const auto at = root.find(layout == &missing ? "operands" : "p->");
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == at &&
+                  (layout != &missing || front.messages.front().text.contains("no such C record member")),
+                  "argument mismatches and unresolved intermediate names retain separate source anchors");
+            if (!front.messages.empty()) {
+              const auto& message = front.messages.front().text;
+              if (layout == &other) mismatch = message;
+              if (layout == &frozen)
+                check(!mismatch.empty() && !message.empty() && mismatch != message,
+                      "loss of pointee const is distinct from incompatible structure tags");
+            }
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "nested argument layout, qualification and lookup edits recover to cold output");
+      }
+    }
+  }
+  pl::Session s;
+  source(s, file, initial + "int walk(const struct Expr *p) { if (!p) return 0; "
+                            "return walk(p->value.operands.right); }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "a recursive nested argument may add pointee const");
+  source(s, file, prefix + "struct Expr *volatile left;" + suffix +
+      "int visit(struct Expr *); int f(struct Expr *p) { return visit(p->value.operands.left); }");
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
+        "a volatile link cannot be silently forwarded as an ordinary load");
+}
+
 // #4555. N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.3, 6.7.2.2 and 6.8.4.2.
 void enum_field_promotions() {
   namespace ast = ycxx::ast;
@@ -7187,6 +7306,7 @@ int main(int argc, char** argv) {
     record_link_truth();
     integer_member_reads();
     nested_union_reads();
+    nested_link_arguments();
     enum_field_promotions();
     short_member_reads();
     record_subscript_initializers();
