@@ -2645,7 +2645,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
-        return "C callback call currently requires an int result and fixed int parameters";
+        return "C callback call currently requires an int result and fixed int or void pointer parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
@@ -2753,6 +2753,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incompatible_record_pointer_types: return "C equality compares pointers to incompatible record types";
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
       case unsupported_scalar_member_base: return "C scalar member read requires a visible complete struct";
+      case unsupported_context_member_type: return "C context argument requires a nonvolatile void pointer field";
+      case context_discards_qualifiers: return "C context argument discards pointed-to qualifiers";
       case unsupported_scalar_member_type:
         return "C scalar member read requires a nonvolatile int, unsigned int or unsigned long field without a bit width";
       case unsupported_link_initializer_base: return "C link initializer requires a visible complete struct";
