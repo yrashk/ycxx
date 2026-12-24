@@ -79,6 +79,16 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)));
 }
 
+// N3096 §§6.2.4, 6.3.2.1/2. A parameter has an incoming value.
+// An automatic pointer's slot exists even during its initializer.
+// Require a completed declaration whose initialization cannot be skipped.
+bool readable_record_pointer(const ast::LocalRec& local) {
+  if (!sema::Sema::cv_within(ast::cv_of(local.type), ast::Cv::const_)) return false;
+  if (local.flags & sema::local_flag::parameter) return true;
+  return local.decl != ast::NodeId::none && ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
+         !(local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate));
+}
+
 bool record_double_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && record_pointer(in, ast::pointee_of(in, type));
 }
@@ -950,18 +960,10 @@ private:
             // or a null test can read the pointer without a layout.
             // Arrow access separately requires a completed definition.
             if (record_pointer(in_, type)) {
-              // The current declarator has a slot but no declaration
-              // until its initializer is complete. Never read it early.
-              const bool initialized = local.decl != ast::NodeId::none &&
-                  ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
-                  !(local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate));
-              // A simple reassignment may advance an initialized
-              // cursor. Do not treat a first store as proof of a read.
-              const bool target = initialized && discarded_root_ == pos_ && pos_ + 1 < end_ &&
-                                  region_.tokens[pos_ + 1].kind == Tk::equal;
-              if ((!target && record_operand_site_ != pos_) ||
-                  (!(local.flags & sema::local_flag::parameter) && !initialized) ||
-                  !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_))
+              // A simple reassignment may advance an initialized local.
+              const bool target = !(local.flags & sema::local_flag::parameter) && discarded_root_ == pos_ &&
+                                  pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
+              if ((!target && record_operand_site_ != pos_) || !readable_record_pointer(local))
                 return failure(unsupported_identifier_operand);
               ++pos_;
               return int_local_designator(builder_, type, *slot);
