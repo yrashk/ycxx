@@ -214,6 +214,97 @@ void enum_typedef_record_members(const ast::Target& target, ast::Compatibility m
         "repair restores the nominal fields, layout and native output");
 }
 
+// #4522. N3096 §§6.2.3 and 6.7.2.1–3. The compatible integer can
+// change independently of both the nominal field type and the ABI offsets.
+void enum_tag_record_members(const ast::Target& target, ast::Compatibility mode) {
+  using c23_array_prototype_test::EnumFieldLayouts;
+  constexpr auto file = "/enum-tag/entry.c";
+  constexpr auto header = "/enum-tag/layout.h";
+  const std::string initial =
+      "typedef int Mode;\n"
+      "enum Mode { First = 1, Last = First + 7 };\n"
+      "enum Other { Ready };\n"
+      "struct Entry { char prefix[1]; enum Mode mode; const enum Mode frozen; "
+      "volatile enum Mode live; unsigned long tail; };\n";
+  auto negative = initial;
+  negative.insert(negative.find("1,"), "-");
+  auto padded = "\n" + negative;
+  padded.replace(padded.find("[1]"), 3, "[9]");
+  const auto open = [&](pl::Session& s) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    s.set_source(c, file, "#include \"layout.h\"\n", "entry.o", {}, config);
+  };
+  const auto edit = [&](pl::Session& s, const std::string& text) {
+    s.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  pl::Session warm;
+  open(warm);
+  std::optional<ast::Fp128> identity;
+  const auto verify = [&](const std::string& text, ast::Builtin integer, bool wide) {
+    pl::Session cold;
+    open(cold);
+    for (auto* session : {&warm, &cold}) {
+      edit(*session, text);
+      const auto& front = session->get<pl::TuFront>(c);
+      const auto& enums = front.shapes.enums;
+      const auto& records = front.shapes.classes;
+      if (front.has_errors() || enums.size() != 2 || records.size() != 1 || records[0].fields.size() != 5) {
+        check(false, "publish both enum tags and the five fields of Entry");
+        continue;
+      }
+      auto& in = session->interners();
+      const auto tag = in.intern_type(ast::TEnum{enums[0].entity});
+      const auto& fields = records[0].fields;
+      if (!identity) identity = in.types.fp(tag);
+      check(in.types.fp(tag) == *identity && enums[0].entity != enums[1].entity &&
+            enums[0].underlying == ast::builtin(in, integer) &&
+            enums[1].underlying == ast::builtin(in, ast::Builtin::unsigned_int) &&
+            fields[1] == tag && fields[2] == in.qualified(tag, ast::Cv::const_) &&
+            fields[3] == in.qualified(tag, ast::Cv::volatile_),
+            "the tag wins over the ordinary typedef and retains independent field qualifications");
+      for (auto spelling : {"Mode mode", "Mode frozen", "Mode live"}) {
+        const auto site = definition(*session, c, header, text.find(spelling) + 3);
+        check(site && site->path == header && site->offset == text.find("Mode {"),
+              "each field type navigates to the current enum tag, not the ordinary name");
+      }
+      const EnumFieldLayouts::Value expected = wide ? EnumFieldLayouts::Value{{32, 8, 0, 12, 16, 20, 24}}
+                                                   : EnumFieldLayouts::Value{{24, 8, 0, 4, 8, 12, 16}};
+      const auto& object = session->get<pl::Tu>({c}).object;
+      check(session->get<EnumFieldLayouts>(c) == expected && object && object->symbols.empty(),
+            "the shared layout query follows the prefix edit without emitting any type-only symbols");
+    }
+    check(warm.get<pl::Tu>({c}).object == cold.get<pl::Tu>({c}).object,
+          "header edits agree with an isolated native compilation");
+  };
+  verify(initial, ast::Builtin::unsigned_int, false);
+  verify(negative, ast::Builtin::int_, false);
+  verify(padded, ast::Builtin::int_, true);
+  const auto reject = [&](const std::string& text, std::string_view marker, std::string_view prior = {}) {
+    edit(warm, text);
+    const auto& front = warm.get<pl::TuFront>(c);
+    const auto where = std::format("layout.h:1:{}", text.rfind(marker) + 1);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().where.ends_with(where) &&
+          !warm.get<pl::Tu>({c}).object, text);
+    if (prior.empty() || front.messages.empty()) return;
+    const auto& notes = front.messages.front().notes;
+    check(notes.size() == 1 && notes.front().source && notes.front().source->file == header &&
+          notes.front().source->first.line == 1 && notes.front().source->first.column == text.find(prior) + 1,
+          "member or tag collision identifies the original declaration");
+  };
+  reject("struct Entry { enum Unknown field; };", "Unknown");
+  reject("struct Mode; struct Entry { enum Mode field; };", "Mode", "Mode");
+  reject("enum Mode : int { A }; struct Entry { enum Mode field; };", "Mode");
+  const std::string prefix = "enum Mode { A }; struct Entry { enum Mode ";
+  reject(prefix + "field; enum Mode field; };", "field", "field");
+  reject(prefix + "*ptr; };", "*");
+  reject(prefix + "values[2]; };", "[");
+  reject(prefix + "a, b; };", ",");
+  verify(initial, ast::Builtin::unsigned_int, false);
+}
+
 // #3657, #3805. Adapt 7b4e6d9c1 to the shared trace and JSON checks.
 void gnu_const_prototype_trace() {
   constexpr auto file = "/c23-gnu-const/caller.c";
@@ -1265,6 +1356,7 @@ int main() {
       enum_prototype_source_facts(*target, mode, true);
       record_typedef_references(*target, mode);
       record_prototype_result_header(*target, mode);
+      enum_tag_record_members(*target, mode);
       enum_member_bound_edits(*target, mode);
       body_enumerator_edits(*target, mode);
     }
