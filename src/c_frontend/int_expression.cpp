@@ -27,7 +27,8 @@ std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
   return size.lo;
 }
 
-ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk closing) {
+static ast::u32 expression_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk closing,
+                               bool comma_separates) {
   using enum lex::Tk;
   // Only an outer comma separates declarators or elements. A conditional's
   // middle operand may itself contain a comma (N3096 §6.5.15).
@@ -35,13 +36,17 @@ ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk
   for (; pos < tokens.size(); ++pos) {
     const auto token = tokens[pos].kind;
     if (token == semi || token == eof || token == r_brace) break;
-    if (!depth && (token == closing || (token == comma && !questions))) break;
+    if (!depth && (token == closing || (comma_separates && token == comma && !questions))) break;
     if (!depth && token == question) ++questions;
     if (!depth && questions && token == colon) --questions;
     if (token == l_paren || token == l_square) ++depth;
     if (depth && (token == r_paren || token == r_square)) --depth;
   }
   return pos;
+}
+
+ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk closing) {
+  return expression_end(tokens, pos, closing, true);
 }
 
 std::expected<ScalarInitializerRange, ast::u32> scalar_initializer_range(
@@ -546,7 +551,7 @@ private:
     // through one subscript before checking operand precedence. Leave
     // index analysis and evaluation to the ordinary postfix path.
     if (address && cursor == site + 2 && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square) {
-      const auto close = initializer_end(std::span(region_.tokens).first(end_), cursor + 1, Tk::r_square);
+      const auto close = expression_end(std::span(region_.tokens).first(end_), cursor + 1, Tk::r_square, false);
       if (close == end_ || region_.tokens[close].kind != Tk::r_square) return std::nullopt;
       cursor = close + 1;
     }
