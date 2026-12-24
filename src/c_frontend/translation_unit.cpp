@@ -786,7 +786,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (standalone) result.standalone_aliases.push_back({name, alias, entity, token});
     return entity;
   };
-  // Only completed, nonfixed tagless enums have a selected integer
+  // Only completed, nonfixed enums have a selected integer
   // in this translation unit. Representation is not nominal identity.
   std::unordered_map<ast::EntityId, ast::QualType> enum_integers;
   const auto enum_integer = [&](ast::QualType type) -> std::optional<ast::QualType> {
@@ -880,7 +880,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         member_type = in.qualified(children.back().type, specs.qualifiers());
         record_declaration = ast::Loc{source_item, type_site};
-      } else if (kind(pos) == kw_struct) {
+      } else if (kind(pos) == kw_struct || kind(pos) == kw_enum) {
         // N3096 §§6.7.2.1/3, 6.7.2.3. By-value fields need a complete
         // type here. Reuse its placement from this analysis, never from
         // a previous revision with the same nominal identity.
@@ -893,7 +893,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           specs.add(kind(pos), pos);
           ++pos;
         }
-        if (kind(pos) == star) {
+        if (kind(keyword_at) == kw_enum) {
+          // N3096 §§6.2.3, 6.7.2.3. conflicting_tag checked the kind.
+          // An ordinary enum must already have its compatible integer.
+          const auto tag = file_tags.find(name_at(tag_token));
+          if (tag == file_tags.end()) return failure(tag_token, incomplete_record_member);
+          member_type = in.qualified(types.enum_type(tag->second.entity), specs.qualifiers());
+          result.member_enum_tags.emplace_back(tag_token, tag->second.first);
+          type_site = keyword_at;
+        } else if (kind(pos) == star) {
           // N3096 §§6.2.1, 6.7.2.3. Only the pointer must be complete.
           // A previously unseen tag enters file scope at this specifier.
           const auto& pointee = bind_tag(tag_token);
@@ -922,16 +930,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             if (binding && types.class_of(member_type) == binding->entity)
               return failure(type_site, incomplete_record_member, record_declaration);
           }
-        } else if (types.is_enum(member_type)) {
-          // N3096 §§6.7.2.1/3, 6.7.2.2/12, 6.7.2.3/1,9. Only placement
-          // uses the compatible integer. Keep the written, qualified enum
-          // for field identity and same-scope definition checks.
-          if (is_union || kind(pos) != identifier || kind(pos + 1) != semi)
-            return failure(start, unsupported_record_member);
-          const auto integer = enum_integer(member_type);
-          if (!integer) return failure(start, unsupported_record_member);
-          placement = types.fixed_scalar_placement(*integer);
-          if (!placement) return failure(start, unsupported_record_member);
         } else if (ast::is_function(in, member_type)) {
           // N3096 §§6.7.2.1/3, 6.7.6.1/1–2, 6.7.8/3. A function
           // cannot be a field, but the ordinary star below can derive
@@ -943,9 +941,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             return failure(start, unsupported_record_member);
           result.function_member_typedefs.push_back({type_site, declaration.offset});
           allows_array = false;
-        } else if (!ast::builtin_of(in, member_type) && !ast::is_pointer(in, member_type)) {
+        } else if (!types.is_enum(member_type) && !ast::builtin_of(in, member_type) &&
+                   !ast::is_pointer(in, member_type)) {
           return failure(start, unsupported_record_member);
         }
+      }
+      if (types.is_enum(member_type)) {
+        // N3096 §§6.7.2.1/3, 6.7.2.2/12, 6.7.2.3/1,9. Tags and
+        // typedefs use the compatible integer for placement only.
+        // Preserve the nominal qualified enum in the field.
+        if (is_union) return failure(start, unsupported_record_member);
+        if (kind(pos) != identifier || kind(pos + 1) != semi) {
+          if (kind(type_site) != kw_enum) return failure(start, unsupported_record_member);
+          return failure(kind(pos) == identifier ? pos + 1 : pos, unsupported_member_declarator);
+        }
+        const auto integer = enum_integer(member_type);
+        if (!integer) return failure(kind(type_site) == kw_enum ? type_site + 1 : start, unsupported_record_member);
+        placement = types.fixed_scalar_placement(*integer);
+        if (!placement) return failure(start, unsupported_record_member);
       }
       if (record_declaration) {
         const auto prior = completed.find(types.class_of(member_type));

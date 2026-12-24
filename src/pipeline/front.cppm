@@ -149,6 +149,7 @@ struct SemaResult {
   std::vector<std::pair<std::uint32_t, std::uint32_t>> assertion_enumerators;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> member_bound_enumerators;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> body_enumerators;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> member_enum_tags;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> local_struct_tags;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
   std::vector<PolicySite> policy_aliases;
@@ -4410,6 +4411,8 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   // declarations still matter for navigation after value-only edits.
   for (const auto& site : sema.body_enumerators)
     place_reference(site, "C body enumerator");
+  for (const auto& site : sema.member_enum_tags)
+    place_reference(site, "C member enum tag");
   for (const auto& site : sema.local_struct_tags)
     place_reference(site, "C local struct tag");
   const bool bodies_full = full;

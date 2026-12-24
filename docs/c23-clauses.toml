@@ -588,6 +588,9 @@ tests = [
   "block-typedefs/object.run.c",
   "block-typedefs/parameter.reject.c",
   "block-typedefs/restore.run.c",
+  "declarations/enum-field-tag/duplicate.reject.c",
+  "declarations/enum-field-tag/spaces.accept.c",
+  "declarations/enum-field-tag/wrong-kind.reject.c",
   "declarations/extern-pointers/alias.reject.c",
   "declarations/tentative-array/function-after-omitted-bound-array.reject.c",
   "declarations/tentative-array/function-before-omitted-bound-array.reject.c",
@@ -3687,6 +3690,9 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "declarations/enum-field-tag/duplicate.reject.c",
+  "declarations/enum-field-tag/fields.accept.c",
+  "declarations/enum-field-tag/missing.reject.c",
   "file-tags/single.accept.c",
   "forward-tags/completed.accept.c",
   "forward-tags/incomplete.reject.c",
@@ -3849,6 +3855,7 @@ tests = [
   "assert-enumerators/equal.accept.c",
   "assert-enumerators/false-message.reject.c",
   "assert-enumerators/signed.accept.c",
+  "declarations/enum-field-tag/fields.accept.c",
   "enum-aliases/constants.accept.c",
   "enum-aliases/progression.accept.c",
   "enum-constants/duplicate.reject.c",
@@ -3928,6 +3935,10 @@ tests = [
   "alias-parameters/distinct.reject.c",
   "alias-results/completion.accept.c",
   "alias-results/distinct.reject.c",
+  "declarations/enum-field-tag/fields.accept.c",
+  "declarations/enum-field-tag/missing.reject.c",
+  "declarations/enum-field-tag/spaces.accept.c",
+  "declarations/enum-field-tag/wrong-kind.reject.c",
   "declarations/extern-pointers/completion.accept.c",
   "declarations/extern-pointers/distinct.reject.c",
   "declarations/record-double-pointer-parameters/distinct-nominal-records.reject.c",
