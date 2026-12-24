@@ -356,17 +356,23 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return std::nullopt;
     return alias;
   };
+  const auto record_alias = [&](u32 at) -> std::optional<ast::QualType> {
+    if (kind(at) != identifier) return std::nullopt;
+    const auto alias = visible_typedef(begin + at);
+    if (!alias || !in.types.is<ast::TClass>(in.canonical(*alias))) return std::nullopt;
+    return alias;
+  };
   const auto starts_declaration = [&](u32 at) {
     if (kind(at) == kw_volatile) {
       while (kind(at) == kw_const || kind(at) == kw_volatile) ++at;
-      return kind(at) == kw_struct;
+      return kind(at) == kw_struct || record_alias(at);
     }
     return kind(at) == kw_struct || kind(at) == kw_typedef || kind(at) == kw_extern ||
            (statics && kind(at) == kw_static) ||
            kind(at) == kw_int || kind(at) == kw_long ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
            kind(at) == kw_bool || kind(at) == kw_const || kind(at) == kw_void ||
-           (kind(at) == identifier && object_alias(at));
+           (kind(at) == identifier && (object_alias(at) || record_alias(at)));
   };
   // The array element budget does not account for arrays inside a
   // record. Bound aligned storage for all automatic records together.
@@ -823,13 +829,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // Resolve the base here, then let the normal declarator qualify the
     // pointer separately and bind the automatic slot, even for an opaque tag.
     std::optional<LocalStructBinding> tagged;
-    if (kind(pos) == kw_struct) {
+    // N3096 §6.7.8. Once an ordinary name resolves to a structure
+    // synonym, both spellings share pointer declarators and local slots.
+    const auto alias = *resolved ? std::nullopt : record_alias(pos);
+    if (alias || kind(pos) == kw_struct) {
       if (*resolved || storage != eof || scope.nested ||
           function.ret != ast::builtin(in, ast::Builtin::int_))
         return failure(unsupported_local_declarator, pos);
-      if (kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
-      tagged = lookup_struct ? (*lookup_struct)(begin + pos) : std::nullopt;
-      if (!tagged) return failure(unknown_local_struct_tag, pos);
+      if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
+      if (lookup_struct) tagged = (*lookup_struct)(begin + pos, alias);
+      if (!tagged) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
       ++pos;
       while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
         specs.add(kind(pos), pos);
@@ -850,8 +859,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.7, 6.7.6. In struct S *p, a, *q only a needs a
       // complete type and consumes space in the aggregate storage budget.
       if (tagged && type == base) {
-        if (specs.qualifiers() != ast::Cv::none)
-          return failure(unsupported_local_declarator, pos);
+        if (alias || specs.qualifiers() != ast::Cv::none)
+          return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
         // N3096 §§6.2.4, 6.7.10/11. Use the shared indeterminate slot
         // below. Check padding and size before either addition.

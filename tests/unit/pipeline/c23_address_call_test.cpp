@@ -570,6 +570,165 @@ void record_pointer_locals() {
   check(object_bytes(resident) && unused_slot(resident, "wait_for_lane", "cursor", ast::Cv::none, ast::Cv::none),
         "a pointer to a visible incomplete tag needs no pointee allocation or layout");
 
+  // #4011. N3096 §§6.2.1, 6.7.6.1, 6.7.8 and 6.7.10.
+  // Adapt the independent slot and span checks from 15b927a2e..390199f11.
+  const std::string record_alias = "typedef struct { int units; } Payload;\n";
+  const std::string aliased = record_alias +
+      "typedef Payload Sample;\n"
+      "struct Payload { int distinct; };\n"
+      "typedef struct Pending Pending;\n"
+      "int take_payload(Payload *);\n"
+      "int take_tag(struct Payload *);\n"
+      "int take_pending(Pending *);\n"
+      "int inspect(int count) {\n"
+      "    const Sample *volatile cursor;\n"
+      "    Payload *const stable;\n"
+      "    Payload *Payload;\n"
+      "    struct Payload *tagged;\n"
+      "    Pending *next;\n"
+      "    int snapshot = count;\n"
+      "    return snapshot;\n}\n";
+  struct AliasSlot {
+    std::string_view spelling, name, prototype;
+    ast::Cv pointer, pointee;
+  };
+  constexpr std::array alias_slots{
+      AliasSlot{"const Sample *volatile cursor;", "cursor", "take_payload", ast::Cv::volatile_, ast::Cv::const_},
+      AliasSlot{"Payload *const stable;", "stable", "take_payload", ast::Cv::const_, ast::Cv::none},
+      AliasSlot{"Payload *Payload;", "Payload", "take_payload", ast::Cv::none, ast::Cv::none},
+      AliasSlot{"struct Payload *tagged;", "tagged", "take_tag", ast::Cv::none, ast::Cv::none},
+      AliasSlot{"Pending *next;", "next", "take_pending", ast::Cv::none, ast::Cv::none},
+  };
+  source(resident, file, aliased);
+  const auto alias_object = object_bytes(resident);
+  check(alias_object.has_value(), "emit a function with complete, incomplete and independently qualified typedef pointer locals");
+  const auto alias_ast_matches = [&] {
+    const auto& unit = resident.get<pl::TuUnit>(tu);
+    const auto inspect = std::ranges::find(unit.entities, std::string_view("inspect"), &pl::Entity::name);
+    if (inspect == unit.entities.end()) return false;
+    const auto fn = std::ranges::find(unit.functions, inspect->id, &pl::FunctionDef::entity);
+    auto& in = resident.interners();
+    if (fn == unit.functions.end() || !in.ast.is<ast::Compound>(fn->body.tree)) return false;
+    const auto locals = in.seqs.elements(fn->body.locals);
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(fn->body.tree).stmts);
+    if (locals.size() != alias_slots.size() + 2 || statements.size() != alias_slots.size() + 2) return false;
+    for (std::size_t i = 0; i < alias_slots.size(); ++i) {
+      const auto& expected = alias_slots[i];
+      const auto prototype = std::ranges::find(unit.entities, expected.prototype, &pl::Entity::name);
+      if (prototype == unit.entities.end()) return false;
+      const auto prototype_type = in.canonical(prototype->type);
+      if (!in.types.is<ast::TFunction>(prototype_type)) return false;
+      const auto signature = in.types.get<ast::TFunction>(prototype_type);
+      const auto formals = in.seqs.elements(signature.params);
+      if (formals.size() != 1 || !ast::is_pointer(in, in.canonical(formals[0]))) return false;
+      const auto nominal = in.canonical(ast::pointee_of(in, in.canonical(formals[0])));
+      const auto& local = locals[i + 1];
+      const auto& statement = statements[i];
+      if (!in.ast.is<ast::DeclStmt>(statement.id)) return false;
+      const auto decls = in.ast.children(in.ast.get<ast::DeclStmt>(statement.id).decls);
+      if (decls.size() != 1 || !in.ast.is<ast::LocalVar>(decls[0].id) || local.decl != decls[0].id) return false;
+      const auto declared = in.canonical(local.type);
+      if (!ast::is_pointer(in, declared) ||
+          in.canonical(ast::pointee_of(in, declared)) != ast::with_cv(nominal, expected.pointee) ||
+          in.names.spelling(local.name) != expected.name) return false;
+      const auto at = fn->body_offset + statement.at;
+      const auto child_at = at + decls[0].at;
+      const auto written = aliased.find(expected.spelling);
+      const auto semicolon = written + expected.spelling.size() - 1;
+      if (resident.byte_offset(tu, {fn->item, at}) != written ||
+          resident.byte_offset(tu, {fn->item, at + in.ast.width(statement.id) - 1}) != semicolon ||
+          resident.byte_offset(tu, {fn->item, child_at}) != written ||
+          resident.byte_offset(tu, {fn->item, child_at + in.ast.width(decls[0].id) - 1}) != semicolon ||
+          !unused_slot(resident, "inspect", expected.name, expected.pointer, expected.pointee)) return false;
+    }
+    return true;
+  };
+  check(alias_object && alias_ast_matches(),
+        "typedef pointer declarations retain the original nominal type, qualifiers, declaration span and unread automatic slot");
+
+  source(resident, file, record_alias + "int inspect(void) { const Payload *volatile p, *q; return 0; }");
+  check(object_bytes(resident) && unused_slot(resident, "inspect", "p", ast::Cv::volatile_, ast::Cv::const_) &&
+        unused_slot(resident, "inspect", "q", ast::Cv::none, ast::Cv::const_),
+        "a shared typedef propagates pointee qualifiers independently of each pointer slot");
+  source(resident, file, record_alias + "int inspect(void) { Payload *cursor = nullptr; return cursor == 0; }");
+  check(object_bytes(resident).has_value(), "null initialization permits reading an automatic typedef pointer");
+
+  // #4011 with #4508. Each initialized declarator binds before the
+  // following initializer, and both use the same written synonym.
+  const std::string local_types = "typedef struct Entry { int units; } Entry;\n"
+                                  "typedef Entry View;\n"
+                                  "struct Other { int units; };\n";
+  const auto grouped_init = local_types + "int inspect(struct Entry *input) {\n"
+      "    const View *first = input, *later = first;\n"
+      "    return later == first;\n}\n";
+  const auto initialized_aliases = [&] {
+    const auto& unit = resident.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = resident.interners();
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 3 || !ast::is_pointer(in, in.canonical(slots[0].type))) return false;
+    const auto record = in.canonical(ast::pointee_of(in, in.canonical(slots[0].type)));
+    const auto view = ast::pointer_to(in, in.qualified(record, ast::Cv::const_));
+    for (ast::u32 i = 1; i <= 2; ++i) {
+      const auto& slot = slots[i];
+      if (in.canonical(slot.type) != view || (slot.flags & ast::local_flag::indeterminate) ||
+          !in.ast.is<ast::LocalVar>(slot.decl)) return false;
+      const auto decl = in.ast.get<ast::LocalVar>(slot.decl);
+      if (decl.local != i || !in.ast.is<ast::ImplicitConversion>(decl.init.id)) return false;
+      const auto init = in.ast.get<ast::ImplicitConversion>(decl.init.id);
+      if (in.canonical(init.info.type) != view) return false;
+      if (i == 1 && init.conversion != ast::ConversionKind::qualification) return false;
+      if (i == 2 && (init.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+                     !in.ast.is<ast::LocalRef>(init.operand.id) ||
+                     in.ast.get<ast::LocalRef>(init.operand.id).local != 1)) return false;
+    }
+    for (auto offset : {0u, 3u}) {
+      const auto def = resident.get<pl::DefinitionAt>(
+          {tu, pp::path_id(file), static_cast<ast::u32>(grouped_init.rfind("View") + offset)});
+      if (!def || def->path != file || def->offset != grouped_init.find("View;")) return false;
+    }
+    return true;
+  };
+  source(resident, file, grouped_init);
+  const auto grouped_bytes = object_bytes(resident);
+  check(grouped_bytes && initialized_aliases(),
+        "grouped initialization adds const, reads the first binding and resolves the written typedef");
+  for (const auto& invalid : {
+           local_types + "int inspect(struct Other *input) { View *first = input, *later = nullptr; return 0; }",
+           local_types + "int inspect(const struct Entry *input) { View *first = nullptr, *later = input; return 0; }"}) {
+    source(resident, file, invalid);
+    const auto& front = resident.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == invalid.rfind("input") &&
+          !resident.get<pl::Tu>({tu}).object, invalid);
+  }
+  source(resident, file, grouped_init);
+  check(grouped_bytes && object_bytes(resident) == grouped_bytes && initialized_aliases(),
+        "repair restores grouped declarations, exact typedef navigation and the original object");
+
+  const auto reject_alias = [&](std::string_view body, std::string_view site) {
+    const auto text = record_alias + "int consume(Payload *);\n" + std::string(body);
+    source(resident, file, text);
+    const auto& front = resident.get<pl::TuFront>(tu);
+    const auto at = text.rfind(site);
+    check(front.has_errors() && front.messages.size() == 1 && at != std::string::npos &&
+          front.messages.front().offset >= at && front.messages.front().offset < at + site.size() &&
+          !resident.get<pl::Tu>({tu}).object, text);
+  };
+  // The extra star and array are subset limits. Hidden aliases cannot
+  // start declarations, whether hidden by a parameter or the prior local.
+  reject_alias("int inspect(void) { Payload **cursor; return 1; }", "*");
+  reject_alias("int inspect(void) { Payload *cursor[2]; return 1; }", "[");
+  reject_alias("int inspect(int Payload) { Payload *cursor; return 1; }", "Payload *cursor");
+  reject_alias("int inspect(void) { Payload *Payload; Payload *other; return 1; }", "Payload *other");
+  reject_alias("int inspect(void) { Payload value; return 1; }", "Payload value");
+  // As for a raw tag, check unsupported reads without evaluating them.
+  reject_alias("int inspect(void) { Payload *cursor; if (0) return consume(cursor); return 1; }", "consume(cursor)");
+  reject_alias("int inspect(void) { Payload *cursor; if (0) return cursor == 0; return 1; }", "cursor == 0");
+
+  source(resident, file, aliased);
+  check(alias_object && object_bytes(resident) == alias_object && alias_ast_matches(),
+        "repair restores the typedef pointer declarations and the original object");
+
   source(resident, file, complete);
   const auto restored = image(resident);
   pl::Session cold;

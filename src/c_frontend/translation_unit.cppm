@@ -314,6 +314,7 @@ struct FileScopeDeclarations {
   // written references. A callback typedef has no FileScopeFunction.
   std::vector<std::pair<ast::NameId, ParameterArray>> prototype_arrays;
   std::vector<PrototypeTypedefUse> record_parameter_typedefs;
+  std::vector<PrototypeTypedefUse> local_record_typedefs;
   std::vector<PrototypeTypedefUse> function_member_typedefs;
   std::vector<FileScopeIntObject> objects;
   // TU token and semantic node for each checked assertion declaration.
