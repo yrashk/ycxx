@@ -1336,6 +1336,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.1/4,7, 6.7.6.3/6. Preserve the written outer
     // suffix and binding omitted from the adjusted parameter type.
     for (const auto& parameter : prototype->parameters) {
+      // A pointer typedef bypasses the record star limit. Require
+      // the same complete tagless referent for its second level, and
+      // keep array adjustment separate (N3096 §§6.7.6.3/6, 6.7.8/3).
+      if (!parameter.record_typedef && ast::is_pointer(in, parameter.object_type)) {
+        const auto inner = ast::pointee_of(in, parameter.object_type);
+        if (record_pointer(in, inner)) {
+          const auto leaf = ast::pointee_of(in, inner);
+          if (parameter.array || named_record_kind(leaf) || !struct_referent(leaf, allow_grouped_callback))
+            return failure(parameter.begin, PrototypeError{parameter.begin, PrototypeProblem::unsupported_parameter_type, {}});
+        }
+      }
       if (parameter.array) result.prototype_arrays.emplace_back(owner_name, *parameter.array);
       if (parameter.record_typedef) result.record_parameter_typedefs.push_back(*parameter.record_typedef);
     }

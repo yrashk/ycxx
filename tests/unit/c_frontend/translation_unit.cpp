@@ -3435,6 +3435,41 @@ void tagless_record_typedef_pointer_parameters(const ast::Target& target) {
             bad.error().previous && words.region.site(bad.error().previous->offset).offset == code.find("send") &&
             words.region.site(bad.error().at.offset).offset == code.rfind("send"), code);
     }
+    // #3847. N3096 §§6.3.2.3 and 6.5.2.2. The existing null argument
+    // conversion sees the same T ** with either spelling of the inner pointer.
+    for (const std::string_view declarations : {"int f(T **);", "typedef T *Ref; int f(Ref *); int f(T **);"}) {
+      const auto code = std::format("typedef struct {{ int n; }} T; {} int g(void) {{ return f(0); }}", declarations);
+      const auto zero = pp::preprocess(session, code, path);
+      const auto unit = analyze(zero.region);
+      const auto converted = [&] {
+        if (!zero.diags.empty() || !unit || unit->records.empty() ||
+            unit->functions.size() != (declarations.starts_with("typedef") ? 3u : 2u) ||
+            !unit->functions.back().definition) return false;
+        const auto& first = unit->functions.front().declaration;
+        const auto& last = unit->functions[unit->functions.size() - 2].declaration;
+        const auto result = returned_expression(in, *unit->functions.back().definition);
+        if (!in.ast.is<ast::Call>(result)) return false;
+        const auto call = in.ast.get<ast::Call>(result);
+        const auto args = in.ast.children(call.args);
+        if (args.size() != 1 || !in.ast.is<ast::ImplicitConversion>(args.front().id)) return false;
+        const auto cast = in.ast.get<ast::ImplicitConversion>(args.front().id);
+        const auto expected = ast::pointer_to(in, ast::pointer_to(in, unit->records.front().type));
+        return first.entity == last.entity && first.type == last.type && call.function == first.entity &&
+               cast.conversion == ast::ConversionKind::null_pointer && in.canonical(cast.info.type) == expected;
+      };
+      check(converted(), code);
+      auto nonzero = code;
+      nonzero[nonzero.rfind('0')] = '1';
+      const auto one = pp::preprocess(session, nonzero, path);
+      const auto failed = analyze(one.region);
+      const auto* issue = failed ? nullptr : std::get_if<c23::IntReturnBodyError>(&failed.error().failure);
+      check(one.diags.empty() && issue && has_return_problem(*issue, c23::DirectIntCallProblem::nonzero_pointer_argument) &&
+            one.region.site(failed.error().at.offset).offset == nonzero.rfind('1'), nonzero);
+    }
+    reject("typedef struct { int n; } T; typedef T *Ref; int f(Ref v[]);", unsupported_parameter_type, "Ref v");
+    reject("typedef struct S T; typedef T *Ref; int f(Ref *v);", unsupported_parameter_type, "Ref *");
+    constexpr std::string_view double_definition = "typedef struct { int n; } T; int f(T **v) { return 0; }";
+    reject(double_definition, unsupported_parameter_type, "T **", double_definition.find("T;"));
     constexpr std::string_view deeper = "typedef struct { int n; } T; int f(T ***value);";
     reject(deeper, unsupported_parameter_declarator, "*value", deeper.find("T;"));
     constexpr std::string_view array = "typedef struct { int n; } T; int f(T *array[2]);";
