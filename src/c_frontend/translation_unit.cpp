@@ -1217,6 +1217,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!types.is_class(record)) return nullptr;
     const auto found = completed.find(types.class_of(record));
     if (found == completed.end() || found->second.union_) return nullptr;
+    // An inline definition indexes its parent's children, not the file
+    // list. Only a file-scope definition can supply this receiver.
+    const auto index = found->second.index;
+    if (index >= result.records.size() || types.class_of(result.records[index].type) != found->first)
+      return nullptr;
     return &found->second;
   };
   const auto complete_struct = [&](ast::QualType record) { return structure(record) != nullptr; };
