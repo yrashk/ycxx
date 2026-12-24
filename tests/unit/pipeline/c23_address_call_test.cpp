@@ -1242,7 +1242,7 @@ void integer_member_reads() {
     return true;
   };
   // N3096 §6.5.3.4. The operand is unevaluated but still requires semantic
-  // analysis. Member updates in this context are valid C, currently deferred.
+  // analysis. #4532 admits the update but compound assignment is still deferred.
   {
     pp::Config config;
     config.standard = ycxx::lex::SourceStandard::c23;
@@ -1252,8 +1252,17 @@ void integer_member_reads() {
       session.set_source(tu, file, source, "compare.o", {}, config);
       const auto& front = session.get<pl::TuFront>(tu);
       const auto& native = session.get<pl::Tu>({tu});
-      check(operand == "p->key" ? !front.has_errors() && native.object : front.has_errors() && !native.object,
-            "sizeof accepts a field designator and refuses deferred member updates");
+      if (operand == "(p->key) += 1") {
+        check(front.has_errors() && !native.object, "compound member assignment remains deferred");
+        continue;
+      }
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      check(!front.has_errors() && native.object && unit.functions.size() == 1, source);
+      if (unit.functions.size() != 1) continue;
+      const auto& ir_fn = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+      check(ir_fn.body && std::ranges::none_of(ir_fn.body->nodes, [](const auto& node) {
+        return node.op == ir::Op::load || node.op == ir::Op::ptr_member;
+      }), "neither sizeof operand evaluates the receiver or accesses its field");
     }
     const std::string call = unstable + "int consume(int); int pass(struct Row *p) { return consume(p->key); }";
     session.set_source(tu, file, call, "compare.o", {}, config);
@@ -1302,6 +1311,144 @@ void integer_member_reads() {
       }
     }
   }
+}
+
+// #4532. N3096 §§6.5.2.3–4, 6.5.3.1 and [expr.pre.incr].
+// The C prefix expression returns the new value, the postfix expression the old one.
+void integer_member_updates() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/updates/step.c";
+  constexpr auto header = "/updates/meter.h";
+  const std::string root =
+      "#include \"meter.h\"\n"
+      "int step(struct Meter *m) { m->runs--; return ++m->runs; }\n"
+      "int local(void) { struct Meter m; m.runs = 7; --m.runs; return m.runs++; }\n";
+  const std::string initial = "struct Meter { int before; int runs; int after; };\n";
+  const std::string moved = "\nstruct Meter { int before; int after; int runs; };\n";
+  const std::string missing = "struct Meter { int before; int after; };\n";
+  const auto inspect = [&](pl::Session& s, unsigned ordinal) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    for (unsigned i = 0; i != 2; ++i) {
+      const bool arrow = i == 0;
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != (arrow ? 2u : 4u)) return false;
+      const auto discarded = stmts[stmts.size() - 2];
+      if (!tree.is<ast::ExprStmt>(discarded.id) || !tree.is<ast::Return>(stmts.back().id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(discarded.id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      const auto returned = tree.get<ast::Return>(stmts.back().id).value;
+      const auto update = [&](ast::Child child, ast::u32 parent, ast::UnaryOp op, std::string_view spelling) {
+        if (!tree.is<ast::Unary>(child.id)) return false;
+        const auto step = tree.get<ast::Unary>(child.id);
+        if (step.op != op || step.info.type != integer || step.info.category != ast::ValueCategory::prvalue ||
+            !tree.is<ast::Member>(step.operand.id)) return false;
+        const auto member = tree.get<ast::Member>(step.operand.id);
+        const auto start = fn.body_offset + parent + child.at;
+        if (member.arrow != arrow || member.field != ordinal || member.info.type != integer ||
+            member.info.category != ast::ValueCategory::lvalue ||
+            s.byte_offset(tu, {fn.item, start}) != root.find(spelling) ||
+            s.byte_offset(tu, {fn.item, start + step.operand.at + 2}) != root.find(spelling) + spelling.find("runs"))
+          return false;
+        auto base = member.object.id;
+        if (arrow) {
+          if (!tree.is<ast::ImplicitConversion>(base)) return false;
+          const auto read = tree.get<ast::ImplicitConversion>(base);
+          if (read.conversion != ast::ConversionKind::lvalue_to_rvalue) return false;
+          base = read.operand.id;
+        }
+        return tree.is<ast::LocalRef>(base) && tree.get<ast::LocalRef>(base).local == 0;
+      };
+      if (discard.conversion != ast::ConversionKind::to_void ||
+          !update(discard.operand, discarded.at + expr.at, arrow ? ast::UnaryOp::post_dec : ast::UnaryOp::pre_dec,
+                  arrow ? "m->runs--" : "--m.runs") ||
+          !update(returned, stmts.back().at, arrow ? ast::UnaryOp::pre_inc : ast::UnaryOp::post_inc,
+                  arrow ? "++m->runs" : "m.runs++")) return false;
+
+      const auto& ir_fn = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!ir_fn.body || !ir::verify(*ir_fn.body)) return false;
+      const auto& graph = *ir_fn.body;
+      std::vector<ir::ValueId> addresses, reads, writes;
+      for (auto node : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(node).op;
+        if (op == ir::Op::ptr_member) {
+          const auto path = graph.imms_of(node);
+          if (path.size() != 3 || path[2] != ir::encode({ir::Step::field, ordinal})) return false;
+          addresses.push_back(graph.results_of(node).front());
+        }
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto args = graph.operands_of(node);
+        if (addresses.empty() || args[1] != addresses.back()) continue;
+        if (op == ir::Op::load) reads.push_back(graph.results_of(node).back());
+        else writes.push_back(args.back());
+      }
+      // The dot case has one additional initializing store.
+      if (addresses.size() != (arrow ? 2u : 3u) || reads.size() != 2 || writes.size() != addresses.size()) return false;
+      const auto ret = graph.terminator(ir::BlockId{0});
+      if (graph.node(ret).op != ir::Op::ret || graph.operands_of(ret).back() != (arrow ? writes.back() : reads.back()))
+        return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "step.o", {}, config);
+      for (auto text : {&initial, &moved, &missing, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "step.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &missing)
+            check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find("runs") &&
+                  !native.object, "a removed field is diagnosed at the first update");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, text == &moved ? 2 : 1),
+                  "dot and arrow retain C update categories, field sites and one load/store per update");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "member update relocation and recovery agree with cold compilation");
+      }
+    }
+  }
+  pl::Session s;
+  const auto frozen = initial + "int f(const struct Meter *m) { return ++m->runs; }";
+  source(s, file, frozen);
+  const auto& bad = s.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset == frozen.rfind("runs") &&
+        !s.get<pl::Tu>({tu}).object, "the receiver's const qualification forbids an update at the field name");
+  pp::Config cpp;
+  cpp.standard = ycxx::lex::SourceStandard::cxx26;
+  s.set_source(tu, "step.cpp", initial + "int step(Meter *m) { return ++m->runs; }", "step.o", {}, cpp);
+  const auto cpp_prefix = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& tree = s.interners().ast;
+    const auto body = unit.functions.front().body.tree;
+    if (!tree.is<ast::Compound>(body)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(body).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+    const auto result = tree.get<ast::Return>(stmts.front().id).value;
+    if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(result.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Unary>(read.operand.id)) return false;
+    const auto step = tree.get<ast::Unary>(read.operand.id);
+    return step.op == ast::UnaryOp::pre_inc && step.info.category == ast::ValueCategory::lvalue;
+  };
+  check(cpp_prefix(), "C++ still reads an lvalue prefix result");
 }
 
 // #4519. N3096 §§6.3.1.2, 6.3.2.1 and 6.5.13–14. Compare both
@@ -4960,6 +5107,7 @@ int main(int argc, char** argv) {
     record_cursor_edits();
     record_link_truth();
     integer_member_reads();
+    integer_member_updates();
     fixed_array_member_lvalues();
     record_link_initializers();
     callback_member_null_comparisons();

@@ -1152,9 +1152,9 @@ private:
   Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
     using enum IntExpressionProblem;
     const auto type = object.type;
-    // A member designator survives inside sizeof. Keep updates
-    // deferred there as well as in evaluated expressions.
-    if (object.member_declaration ||
+    // Grouping and sizeof can preserve a field designator. Apply
+    // the same member limit even when the operator is outside it.
+    if ((object.member_declaration && ast::builtin_of(in_, type) != ast::Builtin::int_) ||
         !modifiable_scalar(in_, object) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
@@ -1171,11 +1171,12 @@ private:
     return ast::is_pointer(in_, type) && ast::is_function(in_, ast::pointee_of(in_, type));
   }
 
-  enum class FieldUse { store, link, initializer, callback, comparison, scalar, context };
+  enum class FieldUse { store, link, initializer, callback, comparison, scalar, context, update };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
-    if (use == FieldUse::scalar || use == FieldUse::context) return unsupported_scalar_member_base;
+    if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update)
+      return unsupported_scalar_member_base;
     if (use == FieldUse::initializer) return unsupported_link_initializer_base;
     if (use == FieldUse::comparison) return unsupported_comparison_member_base;
     if (use == FieldUse::callback) return unsupported_callback_member_base;
@@ -1225,7 +1226,10 @@ private:
     // element of a field lvalue. Never treat an array as a callee.
     const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context) &&
                        kind() != Tk::l_paren && ast::is_array(in_, type);
-    if (array) {
+    if (use == FieldUse::update) {
+      if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
+        return reject(invalid_update_target);
+    } else if (array) {
       if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
         return reject(unsupported_scalar_member_type);
     } else if (use == FieldUse::context) {
@@ -1288,33 +1292,48 @@ private:
     return value;
   }
 
-  Expression field_path(u32& depth, FieldUse use) {
+  Expression field_path(u32& depth, FieldUse use, u32 receiver_offset = 0) {
     const auto begin = pos_;
-    const auto saved = std::exchange(record_operand_site_, begin);
+    const auto saved = std::exchange(record_operand_site_, begin + receiver_offset);
     auto value = primary(depth);
     record_operand_site_ = saved;
     if (!value && use == FieldUse::initializer) return value;
     if (!value) return failure_at(begin, member_base_problem(use));
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
-      if (use == FieldUse::scalar || use == FieldUse::context) break;
+      if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update) break;
       if ((use == FieldUse::comparison || use == FieldUse::callback) && kind() != Tk::arrow) break;
     }
     return value;
   }
 
-  Expression postfix(u32& depth) {
+  Expression postfix(u32& depth, bool prefix_update = false) {
     const auto begin = pos_;
-    if (!constant_ && kind() == Tk::identifier && begin + 1 < end_) {
-      const auto next = region_.tokens[begin + 1].kind;
-      if (next == Tk::arrow || next == Tk::period) {
-        const auto use = comparison_site_ == begin ? FieldUse::comparison
-                       : record_operand_site_ == begin && next == Tk::arrow ? FieldUse::callback
-                       : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
-        return field_path(depth, use);
+    // N3096 §§6.5.2.3–4, 6.5.3.1. Keep the field lvalue for the
+    // ordinary unary update path. In (*p).field the existing primary
+    // parser builds the dereference and parentheses at their own sites.
+    std::optional<u32> update_receiver;
+    if (!constant_ && end_ - begin >= 2) {
+      const auto tokens = std::span{region_.tokens}.subspan(begin, end_ - begin);
+      const auto updating = [&](u32 op) {
+        return prefix_update || (tokens.size() > op + 2 && step(tokens[op + 2].kind));
+      };
+      const auto next = tokens[1].kind;
+      if (kind() == Tk::identifier && (next == Tk::arrow || next == Tk::period)) {
+        if (!updating(1)) {
+          const auto use = comparison_site_ == begin ? FieldUse::comparison
+                         : record_operand_site_ == begin && next == Tk::arrow ? FieldUse::callback
+                         : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
+          return field_path(depth, use);
+        }
+        update_receiver = 0;
+      } else if (tokens.size() >= 5 && kind() == Tk::l_paren && next == Tk::star &&
+                 tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
+                 tokens[4].kind == Tk::period && updating(4)) {
+        update_receiver = 2;
       }
     }
-    auto left = primary(depth);
+    auto left = update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
     while (left && (kind() == Tk::l_square || step(kind()))) {
       if (step(kind())) {
         const auto at = pos_++;
@@ -1562,7 +1581,8 @@ private:
       }
     }
     const auto primary_operand = [&] {
-      return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs) : postfix(depth);
+      return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs)
+                                     : postfix(depth, at != begin && step(region_.tokens[at - 1].kind));
     };
     const bool measured = at != begin && region_.tokens[at - 1].kind == Tk::kw_sizeof;
     auto operand = measured ? with_void(VoidEnd::sizeof_operand, primary_operand)
