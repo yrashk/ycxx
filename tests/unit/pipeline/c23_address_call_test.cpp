@@ -4220,6 +4220,128 @@ void pointer_member_arguments() {
   }
 }
 
+// #4568. N3096 §§6.5.2.2, 6.5.2.3 and 6.5.9. Each call can change
+// the handler through its first argument, so the next call must reload it.
+void automatic_callback_dispatch() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/dispatch/meter.h";
+  constexpr auto file = "/dispatch/run.c";
+  const std::string root = "#include \"meter.h\"\n"
+      "int run(int i) { struct Meter m = {START}; int stream[] = {7, 19};\n"
+      "  if (m.step(&m, stream[i]) != 1) return 7;\n"
+      "  if (m.step != idle) return 8;\n"
+      "  return m.step(&m, stream[i]) + 3; }\n";
+  const std::string prefix = "struct Meter; typedef int (*Handler)(struct Meter *, int); int idle(struct Meter *, int);\n";
+  const std::string first = prefix + "struct Meter { Handler step; int count; };\n#define START idle, 0\n";
+  const std::string moved = prefix + "struct Meter { int count; Handler step; };\n#define START 0, idle\n";
+  const std::string wrong = "struct Meter; typedef int (*Handler)(struct Meter *, unsigned int); "
+                            "int idle(struct Meter *, unsigned int);\n"
+                            "struct Meter { int count; Handler step; };\n#define START 0, idle\n";
+  const auto inspect = [](pl::Session& s, unsigned ordinal) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 3 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
+    const auto result = tree.get<ast::Return>(stmts.back().id).value;
+    if (!tree.is<ast::Binary>(result.id)) return false;
+    const auto sum = tree.get<ast::Binary>(result.id);
+    if (sum.op != ast::BinaryOp::add || !tree.is<ast::Call>(sum.lhs.id)) return false;
+    const auto call = tree.get<ast::Call>(sum.lhs.id);
+    const auto args = tree.children(call.args);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto receiver = ast::pointer_to(in, locals[1].type);
+    if (call.function != ast::EntityId::none || call.info.type != integer || args.size() != 2 ||
+        !tree.is<ast::ImplicitConversion>(call.callee.id) || !tree.is<ast::Unary>(args[0].id) ||
+        !tree.is<ast::ImplicitConversion>(args[1].id)) return false;
+    const auto callee = tree.get<ast::ImplicitConversion>(call.callee.id);
+    if (callee.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(callee.operand.id)) return false;
+    const auto field = tree.get<ast::Member>(callee.operand.id);
+    const auto address = tree.get<ast::Unary>(args[0].id);
+    const auto input = tree.get<ast::ImplicitConversion>(args[1].id);
+    if (field.arrow || field.field != ordinal || field.info.category != ast::ValueCategory::lvalue ||
+        !tree.is<ast::LocalRef>(field.object.id) || tree.get<ast::LocalRef>(field.object.id).local != 1 ||
+        address.op != ast::UnaryOp::address_of || in.canonical(address.info.type) != receiver ||
+        !tree.is<ast::LocalRef>(address.operand.id) || tree.get<ast::LocalRef>(address.operand.id).local != 1 ||
+        input.conversion != ast::ConversionKind::lvalue_to_rvalue || input.info.type != integer ||
+        !tree.is<ast::Unary>(input.operand.id) || tree.get<ast::Unary>(input.operand.id).op != ast::UnaryOp::deref)
+      return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    std::vector<ir::ValueId> handlers;
+    for (ast::u32 i = 0; i < graph.nodes.size(); ++i) {
+      if (graph.nodes[i].op != ir::Op::call_ind) continue;
+      const auto inputs = graph.operands_of(ir::NodeId(i));
+      if (inputs.size() != 4 || graph.value(inputs[1]).param || graph.value(inputs[2]).type != ir::Ty::of(receiver) ||
+          graph.value(inputs[3]).type != ir::Ty::of(integer)) return false;
+      const auto load = ir::NodeId(graph.value(inputs[1]).def);
+      if (graph.node(load).op != ir::Op::load) return false;
+      const auto slot = graph.value(graph.operands_of(load)[1]);
+      if (slot.param) return false;
+      const auto member = ir::NodeId(slot.def);
+      const auto path = graph.imms_of(member);
+      if (graph.node(member).op != ir::Op::ptr_member || graph.operands_of(member).front() != inputs[2] ||
+          path.size() != 3 || path[2] != ir::encode({ir::Step::field, ordinal})) return false;
+      handlers.push_back(inputs[1]);
+    }
+    return handlers.size() == 2 && handlers[0] != handlers[1];
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "run.o", {}, config);
+      for (auto layout : {&first, &moved, &wrong, &moved, &first}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "run.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &wrong)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("step"), "unsupported signature at the first callback call");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout == &moved ? 1 : 0),
+                  "each dot call reloads the current callback from the same object passed by address");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "callback signature and offset edits and repair match cold compilation");
+      }
+    }
+  }
+  pl::Session s;
+  const auto reject = [&](std::string_view expr, std::string_view marker) {
+    const auto text = first + "int other(int); int f(int i) { struct Meter m = {START}; "
+        "int stream[] = {4, 9}; return " + std::string(expr) + "; }";
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(marker), text);
+  };
+  reject("m.step != other", "other");
+  reject("m.step(&m)", ");");
+  reject("m.step(&m, i++)", "++");
+  reject("m.step(&m, stream[i++])", "stream");
+  const auto forward = first + "int f(struct Meter *p) { return p->step(p, 1); }";
+  source(s, file, forward);
+  check(s.get<pl::Tu>({tu}).object.has_value(), "forward a compatible record pointer to an arrow-selected handler");
+  const auto drop = first + "int f(const struct Meter *p) { return p->step(p, 1); }";
+  source(s, file, drop);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == drop.rfind("p, 1"), "the callback argument cannot discard pointee const");
+}
+
 // #4029. N3096 §6.5.2.2. Adapt 6edb33aa8 for three profiles and use a
 // macro literal here so enumerator expression support is independent.
 void callback_member_calls() {
@@ -4440,7 +4562,8 @@ void callback_member_calls() {
       auto changed = grouped;
       changed.insert(changed.find("int middle"), "unsigned ");
       install_layout(warm, changed);
-      rejects(original, "selected", "C callback call currently requires an int result and fixed int or void pointer parameters",
+      rejects(original, "selected", "C callback call currently requires an int result and fixed int, "
+                                    "void pointer or record pointer parameters",
               "selected)", changed);
       install_layout(warm, grouped);
       check(first && object(warm) == first && inspect(warm, *target, grouped, 1),
@@ -4450,7 +4573,8 @@ void callback_member_calls() {
         auto wrong = layout;
         wrong.replace(wrong.find("Evaluate const selected"), std::string_view("Evaluate").size(), replacement);
         install_layout(warm, wrong);
-        rejects(original, "selected", "C callback call currently requires an int result and fixed int or void pointer parameters",
+        rejects(original, "selected", "C callback call currently requires an int result and fixed int, "
+                                    "void pointer or record pointer parameters",
                 "selected;", wrong);
       }
 
@@ -4467,7 +4591,8 @@ void callback_member_calls() {
       rejects(program("table->selected(right, Accent, left + 1)"), "+", unsupported);
       rejects(program("table->selected(direct(1, 2, 3), Accent, left)"), "direct(", unsupported);
       rejects(program("table->selected(table->marker, Accent, left)"), "table->marker", unsupported);
-      rejects(program("table->selected(right, Accent, left) + 1"), "+", unsupported);
+      install(warm, program("table->selected(right, Accent, left) + 1"));
+      check(object(warm).has_value(), "use an arrow-selected callback result in arithmetic");
       rejects(program("table->missing(right, Accent, left)"), "missing", "no such C struct member");
       constexpr auto bad_member = "C callback access requires a nonvolatile function pointer member";
       rejects(program("table->marker(right, Accent, left)"), "marker", bad_member, "marker;");
@@ -4719,7 +4844,7 @@ void callback_member_null_comparisons() {
       // #4493 and #4498. Integer fields also support equality and negation.
       // Preserve the independent restrictions for callback fields.
       constexpr auto comparison_field =
-          "unsupported C member comparison (expected a nonvolatile integer, record link or arrow-selected callback)";
+          "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";
       const auto attempts = comparison_source("state->attempts == 0");
       install(resident, attempts);
       check(resident.get<pl::Tu>({tu}).object.has_value(), "compare an ordinary int next to callback fields");
@@ -4733,9 +4858,9 @@ void callback_member_null_comparisons() {
                        "next", comparison_field);
       comparison_error("struct N; int f(struct N *p) { return p->next == p; }",
                        "p->next", "C member comparison requires a visible complete struct");
-      // The deferred dot form must not execute an uninitialized callback read.
-      comparison_error(include + "int f(void) { struct StateRecord local; if (0) return local.open == 0; return 0; }",
-                       "open", comparison_field);
+      install(resident, "typedef int (*Fn)(int); struct Slot { Fn open; }; "
+                        "int f(void) { struct Slot local = {}; return local.open == 0; }");
+      check(resident.get<pl::Tu>({tu}).object.has_value(), "compare a zero-initialized dot-selected callback");
       constexpr auto wrong_field = "C callback access requires a nonvolatile function pointer member";
       const auto ordinary = comparison_source("!state->attempts");
       install(resident, ordinary);
@@ -6507,6 +6632,7 @@ int main(int argc, char** argv) {
     integer_member_store_sequences();
     guarded_member_stores();
     callback_member_stores();
+    automatic_callback_dispatch();
     callback_member_calls();
     pointer_member_arguments();
     resident_null();
