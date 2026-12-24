@@ -225,6 +225,121 @@ void automatic_record_addresses() {
   }
 }
 
+// #4566. N3096 §§6.5.2.2, 6.5.2.3 and 6.5.3.2. The three addresses
+// designate different pointer objects. Two have indeterminate contents.
+void record_link_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/links/node.h";
+  const std::string root = "#include \"node.h\"\n"
+      "int bind(Node **, Node **, Node **);\n"
+      "int run(struct Node *node) { struct Node *local; struct Node obj;\n"
+      "  return bind(&node->left, &local, &obj.left); }\n";
+  const std::string initial = "typedef struct Node { int key; struct Node *left; } Node;\n";
+  const std::string moved = "typedef struct Node { struct Node *left; int key; } Node;\n";
+  const std::string wrong = "struct Peer; typedef struct Node { struct Peer *left; int key; } Node;\n";
+  const auto inspect = [&](pl::Session& s, unsigned ordinal) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 3 || !tree.is<ast::Compound>(fn.body.tree) ||
+        !(locals[1].flags & ast::local_flag::indeterminate) || !(locals[2].flags & ast::local_flag::indeterminate))
+      return false;
+    const auto pointer = ast::pointer_to(in, locals[2].type);
+    const auto slot = ast::pointer_to(in, pointer);
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
+    const auto result = tree.get<ast::Return>(stmts.back().id).value;
+    if (!tree.is<ast::Call>(result.id)) return false;
+    const auto args = tree.children(tree.get<ast::Call>(result.id).args);
+    if (args.size() != 3) return false;
+    constexpr std::array sites{"&node", "&local", "&obj"};
+    for (unsigned i = 0; i != 3; ++i) {
+      const auto at = fn.body_offset + stmts.back().at + result.at + args[i].at;
+      if (s.byte_offset(tu, {fn.item, at}) != root.find(sites[i]) || !tree.is<ast::Unary>(args[i].id)) return false;
+      const auto address = tree.get<ast::Unary>(args[i].id);
+      if (address.op != ast::UnaryOp::address_of || in.canonical(address.info.type) != slot ||
+          address.info.category != ast::ValueCategory::prvalue) return false;
+      auto id = address.operand.id;
+      if (i != 1) {
+        if (!tree.is<ast::Member>(id)) return false;
+        const auto field = tree.get<ast::Member>(id);
+        if (field.arrow != (i == 0) || field.field != ordinal || in.canonical(field.info.type) != pointer ||
+            field.info.category != ast::ValueCategory::lvalue) return false;
+        id = field.object.id;
+        if (i == 0) {
+          if (!tree.is<ast::ImplicitConversion>(id)) return false;
+          const auto read = tree.get<ast::ImplicitConversion>(id);
+          if (read.conversion != ast::ConversionKind::lvalue_to_rvalue) return false;
+          id = read.operand.id;
+        }
+      }
+      if (!tree.is<ast::LocalRef>(id) || tree.get<ast::LocalRef>(id).local != i) return false;
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    // Only the incoming receiver is read. Pass the two computed field
+    // addresses and the allocation of local directly to the call.
+    if (std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) != 1 ||
+        std::ranges::count(graph.nodes, ir::Op::ptr_member, &ir::Node::op) != 2) return false;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(n).op != ir::Op::call) continue;
+      const auto inputs = graph.operands_of(n);
+      if (inputs.size() != 4 || inputs[1] == inputs[3]) return false;
+      for (unsigned i = 1; i != 4; ++i) {
+        const auto value = graph.value(inputs[i]);
+        if (value.param || value.type != ir::Ty::of(slot) ||
+            graph.node(ir::NodeId(value.def)).op != (i == 2 ? ir::Op::alloc : ir::Op::ptr_member)) return false;
+      }
+      return true;
+    }
+    return false;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, "/links/run.c", root, "run.o", {}, config);
+      for (auto text : {&initial, &moved, &wrong, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, "/links/run.c", root, "run.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &wrong)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("&node"), "wrong link tag diagnosed at address operator");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, text == &moved ? 0 : 1),
+                  "the call passes three link addresses without reading their contents");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "link field relocation, retarget and repair agree with cold compilation");
+      }
+    }
+  }
+  pl::Session s;
+  for (const auto text : {"int take(Node **); int f(const Node *p) { return take(&p->left); }",
+                          "int take(const Node **); int f(Node *p) { return take(&p->left); }"}) {
+    const auto code = initial + text;
+    source(s, "link.c", code);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == code.find('&'), code);
+  }
+  source(s, "link.c", initial + "int see(Node *const *); int f(const Node *p) { return see(&p->left); }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "a const receiver contributes const to the pointer slot itself");
+}
+
 // #4483. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.2 and 6.5.16.1.
 // A dot target designates the slot itself, without an aggregate read.
 void automatic_record_stores() {
@@ -6270,6 +6385,7 @@ int main(int argc, char** argv) {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     automatic_record_storage();
     automatic_record_addresses();
+    record_link_arguments();
     automatic_record_stores();
     automatic_record_initializers();
     automatic_record_limits();

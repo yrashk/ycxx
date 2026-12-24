@@ -626,6 +626,8 @@ private:
            ast::without_cv(local.type) == ast::builtin(in_, ast::Builtin::int_);
   }
 
+  enum class SlotAddress { none, local, field };
+
   Expression call(u32& depth, DirectName designator, const IntExpression* member = nullptr) {
     using enum DirectIntCallProblem;
     const auto fail = [](u32 at, DirectIntCallProblem problem) {
@@ -706,8 +708,18 @@ private:
           else if (kind() == Tk::amp && record_pointer(in_, param))
             record_operand_site_ = at;
         }
+        // N3096 §§6.5.2.2, 6.5.3.2. A direct call can pass the
+        // address of a link without reading the pointer stored there.
+        auto slot_address = SlotAddress::none;
+        if (!member && kind() == Tk::amp && end_ - at >= 3 && region_.tokens[at + 1].kind == Tk::identifier &&
+            record_double_pointer(in_, param) && admits_record_forwarding(in_, fn.ret)) {
+          const auto next = region_.tokens[at + 2].kind;
+          if (next == Tk::comma || next == Tk::r_paren) slot_address = SlotAddress::local;
+          if (next == Tk::period || next == Tk::arrow) slot_address = SlotAddress::field;
+        }
         const auto outer_enumerator = std::exchange(allow_enumerator_, param == int_type);
-        const auto arg = context ? field_path(arg_depth, FieldUse::context) : assignment(arg_depth);
+        const auto arg = context ? field_path(arg_depth, FieldUse::context)
+                       : slot_address != SlotAddress::none ? unary(arg_depth, slot_address) : assignment(arg_depth);
         allow_enumerator_ = outer_enumerator;
         record_operand_site_ = outer_argument;
         if (!arg) {
@@ -768,7 +780,7 @@ private:
         } else if (pointer_param) {
           if (argument.constant_token) return fail(*argument.constant_token, nonzero_pointer_argument);
           const bool forwarding = record_pointer(in_, argument.type);
-          if (null_only && !forwarding) return fail(designator.token, unsupported_prototype);
+          if (null_only && !forwarding && slot_address == SlotAddress::none) return fail(designator.token, unsupported_prototype);
           if (!ast::is_pointer(in_, argument.type)) return fail(at, pointer_argument_requires_address);
           const auto from = ast::pointee_of(in_, argument.type);
           const auto to = ast::pointee_of(in_, param);
@@ -936,7 +948,7 @@ private:
     return array_decay(object, type);
   }
 
-  Expression primary(u32& depth) {
+  Expression primary(u32& depth, bool designate_slot = false) {
     using enum IntExpressionProblem;
     if (const auto name = direct_name(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
       return call(depth, *name);
@@ -992,7 +1004,8 @@ private:
               const bool target = !(local.flags & sema::local_flag::parameter) && discarded_root_ == pos_ &&
                                   pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
               const bool indexed = pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_square;
-              if ((!target && !indexed && record_operand_site_ != pos_) || !readable_record_pointer(local))
+              if (!designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
+                                      !readable_record_pointer(local)))
                 return failure(unsupported_identifier_operand);
               ++pos_;
               return int_local_designator(builder_, type, *slot);
@@ -1540,7 +1553,7 @@ private:
     return sizeof_value(operand, begin, type_at, bounds);
   }
 
-  Expression unary(u32& depth) {
+  Expression unary(u32& depth, SlotAddress slot_address = SlotAddress::none) {
     const u32 begin = pos_;
     // C cast-expressions and unary prefix operators associate to the
     // right (N3096 §§6.5.3, 6.5.4). A parenthesis without a type specifier
@@ -1638,6 +1651,10 @@ private:
       }
     }
     const auto primary_operand = [&] {
+      // Only a whole local operand can designate an uninitialized
+      // pointer slot. An arrow receiver still needs a readable value.
+      if (slot_address == SlotAddress::local) return primary(depth, true);
+      if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
       return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs)
                                      : postfix(depth, at != begin && step(region_.tokens[at - 1].kind));
     };
@@ -1674,9 +1691,10 @@ private:
         const auto object = sema::Types(in_, target_).rec(operand->type);
         const bool fixed = object.kind == sema::TypeKind::array && object.bound_value != ast::ConstId::none;
         const bool record = saved_site == at && in_.types.is<ast::TClass>(in_.canonical(operand->type));
-        if (operand->category != ast::ValueCategory::lvalue ||
-            (!fixed && !record && (!admitted_scalar_object(in_, operand->type) ||
-                        pointer_depth(in_, operand->type) >= max_pointer_depth)))
+        const bool allowed = slot_address != SlotAddress::none ? record_pointer(in_, operand->type)
+            : fixed || record || (admitted_scalar_object(in_, operand->type) &&
+                                  pointer_depth(in_, operand->type) < max_pointer_depth);
+        if (operand->category != ast::ValueCategory::lvalue || !allowed)
           return failure_at(operand_at, IntExpressionProblem::unsupported_address_operand);
         const auto type = ast::pointer_to(in_, operand->type);
         const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
