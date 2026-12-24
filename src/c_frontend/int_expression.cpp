@@ -285,7 +285,7 @@ public:
       auto value = link_value(depth, FieldUse::initializer);
       if (!value) return value;
       if (!complete()) return invalid_continuation();
-      return pointer_store_value(*value, *calls_->destination, begin, true);
+      return pointer_store_value(*value, *calls_->destination, begin);
     }
     // N3096 §6.6. A constant-expression ends at the conditional level.
     // Leave even a stray '=' for the caller's delimiter diagnostic.
@@ -487,14 +487,15 @@ private:
     return IntExpression{builder_.add(conversion, prefix + builder_.width(value.node)), to};
   }
 
-  Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at, bool checked_link = false) {
+  Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at, bool member = false) {
     using enum IntExpressionProblem;
     const auto type = ast::without_cv(destination);
     if (const auto converted = null_pointer(value, type)) return *converted;
-    if (checked_link) {
+    // N3096 §§6.5.16.1, 6.7.10/12. The destination determines the
+    // conversion even when grouping bypasses the simple link reader.
+    if (record_pointer(in_, type)) {
       // Link values either read a designator once or use an address
       // directly. Both go through the same pointee compatibility check.
-      if (!record_pointer(in_, type)) return failure_at(at, unsupported_member_assignment_value);
       const auto kind = ast::kind_of(value.node);
       const bool read = value.category == ast::ValueCategory::lvalue &&
                         (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>());
@@ -502,6 +503,8 @@ private:
                            builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
       if (!record_pointer(in_, value.type) || (!read && !address))
         return failure_at(at, unsupported_pointer_assignment);
+    } else if (member) {
+      return failure_at(at, unsupported_member_assignment_value);
     }
     if (value.constant_token) return failure_at(*value.constant_token, nonzero_pointer_assignment);
     if (!ast::is_pointer(in_, value.type)) return failure_at(at, unsupported_pointer_assignment);
@@ -1822,7 +1825,7 @@ private:
       if (pointer && target.op == A::assign) {
         if (!callback_pointer(type)) {
           const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
-          value = pointer_store_value(*value, type, rhs, member || record_pointer(in_, type));
+          value = pointer_store_value(*value, type, rhs, member);
           if (!value) return value;
         }
         converted = value->node;

@@ -2120,6 +2120,17 @@ State *choose(State *left, State *right, int select) {
       // Subset guards only. Do not execute an indeterminate read.
       reject("State *f(State *p) { State *v; return v; }", "v;", unreadable);
       reject("State *f(State *p) { State *volatile v; return v; }", "v;", unreadable);
+      reject("State *f(void) { void *raw; State *q = raw; return q; }", "raw;");
+      reject("State *f(void) { void *raw; State *q = (raw); return q; }", "(raw)");
+      // Grouping cannot admit a deferred void pointer call, but it
+      // preserves the null pointer constant in both spellings.
+      reject("void *get(void); State *f(void) { State *q = get(); return q; }", "get()");
+      reject("void *get(void); State *f(void) { State *q = (get()); return q; }", "(get())");
+      for (const auto value : {"(0)", "(nullptr)"}) {
+        const auto text = std::format("#include \"shape.h\"\nState *f(void) {{ State *q = {}; return q; }}", value);
+        warm.set_source(tu, file, text, "choose.o", {}, config);
+        check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object, text);
+      }
       reject("State *f(State *p) { State *q = p; }", "}");
       reject("State *f(State *p) { int p = 1; return p; }", "p = 1");
       constexpr auto incompatible = "incompatible pointer type in C record pointer return";
