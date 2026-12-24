@@ -877,6 +877,92 @@ void record_pointer_negation() {
   }
 }
 
+// #4545. N3096 §§6.3.2.1, 6.3.2.3, 6.5.3.2 and 6.7.10.
+void incoming_record_link() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/incoming/slot.h";
+  const std::string root = "#include \"slot.h\"\n"
+      "int empty(const Source *const *link) { const struct Node *node = *link; return !node; }\n";
+  const std::string opaque = "typedef struct Node Source;\n";
+  const std::string complete = opaque + "struct Node { int key; };\n";
+  const std::string other = "struct Node { int key; }; typedef struct Other { int key; } Source;\n";
+  const auto inspect = [](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 2 || !tree.is<ast::LocalVar>(locals[1].decl) ||
+        (locals[1].flags & ast::local_flag::indeterminate)) return false;
+    const auto pointer = in.canonical(locals[1].type);
+    if (!ast::is_pointer(in, pointer) || ast::cv_of(pointer) != ast::Cv::none) return false;
+    const auto node = in.canonical(ast::pointee_of(in, pointer));
+    if (!in.types.is<ast::TClass>(node) || ast::cv_of(node) != ast::Cv::const_) return false;
+    const auto slot = in.qualified(pointer, ast::Cv::const_);
+    const auto link = ast::pointer_to(in, slot);
+    if (in.canonical(locals[0].type) != link) return false;
+    const auto init = tree.get<ast::LocalVar>(locals[1].decl).init;
+    if (!tree.is<ast::ImplicitConversion>(init.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(init.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+        !tree.is<ast::Unary>(read.operand.id)) return false;
+    const auto deref = tree.get<ast::Unary>(read.operand.id);
+    if (deref.op != ast::UnaryOp::deref || deref.info.category != ast::ValueCategory::lvalue ||
+        in.canonical(deref.info.type) != slot || !tree.is<ast::ImplicitConversion>(deref.operand.id)) return false;
+    const auto address = tree.get<ast::ImplicitConversion>(deref.operand.id);
+    if (address.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(address.info.type) != link ||
+        !tree.is<ast::LocalRef>(address.operand.id) || tree.get<ast::LocalRef>(address.operand.id).local != 0) return false;
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    unsigned indirect = 0;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(n).op != ir::Op::load) continue;
+      const auto input = graph.value(graph.operands_of(n)[1]);
+      if (input.param || graph.node(ir::NodeId(input.def)).op != ir::Op::load) continue;
+      if (input.type != ir::Ty::of(link) || graph.value(graph.results_of(n).back()).type != ir::Ty::of(pointer))
+        return false;
+      ++indirect;
+    }
+    return indirect == 1 && std::ranges::none_of(graph.nodes, [](const auto& n) { return n.op == ir::Op::ptr_member; });
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      for (const auto* text : {&opaque, &complete, &other, &complete, &opaque}) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->set_source(tu, "/incoming/load.c", root, "load.o", {}, config);
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &other) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.rfind("*link"), "same layout cannot hide a different link tag");
+          } else {
+            check(!front.has_errors() && native.object && inspect(*s),
+                  "read one incoming pointer, dropping only the slot's const and never reading the referent");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "opaque and complete link initializers match cold after retarget and repair");
+      }
+    }
+  }
+  pl::Session s;
+  const std::string bad = opaque + "int f(const Source **link) { struct Node *node = *link; return !node; }";
+  source(s, "drop.c", bad);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == bad.rfind("*link"), "reject qualifier loss at the dereference");
+}
+
 // #4497. N3096 §§6.2.1, 6.3.2.1, 6.5.2.3 and 6.7.10.
 void record_link_initializers() {
   namespace ast = ycxx::ast;
@@ -5623,6 +5709,7 @@ int main(int argc, char** argv) {
     integer_member_reads();
     integer_member_updates();
     fixed_array_member_lvalues();
+    incoming_record_link();
     record_link_initializers();
     nested_record_links();
     callback_member_null_comparisons();

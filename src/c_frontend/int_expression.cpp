@@ -281,7 +281,7 @@ public:
     // N3096 §§6.7.10/12, 6.5.16.1. Read a link as for a member
     // store. Literal nulls follow the ordinary expression path below.
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
-        record_pointer(in_, *calls_->destination) && link_start()) {
+        record_pointer(in_, *calls_->destination) && (link_start() || kind() == Tk::star)) {
       auto value = link_value(depth, FieldUse::initializer);
       if (!value) return value;
       if (!complete()) return invalid_continuation();
@@ -497,10 +497,12 @@ private:
       // Link values either read a designator once or use an address
       // directly. Both go through the same pointee compatibility check.
       const auto kind = ast::kind_of(value.node);
+      const bool unary = kind == ast::Nodes::index_of<ast::Unary>();
       const bool read = value.category == ast::ValueCategory::lvalue &&
-                        (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>());
-      const bool address = kind == ast::Nodes::index_of<ast::Unary>() &&
-                           builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
+                        (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>() ||
+                         (unary && builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::deref &&
+                          !sema::Types::is_volatile(value.type)));
+      const bool address = unary && builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
       if (!record_pointer(in_, value.type) || (!read && !address))
         return failure_at(at, unsupported_pointer_assignment);
     } else if (member) {
@@ -959,6 +961,15 @@ private:
           if (slot && *slot < calls_->locals.size()) {
             const auto& local = calls_->locals[*slot];
             const auto type = local.type;
+            // N3096 §§6.3.2.1/2, 6.5.3.2/4. In *link the object read is
+            // the pointer slot, so its referent can still be incomplete.
+            if (record_operand_site_ && *record_operand_site_ + 1 == pos_ &&
+                region_.tokens[*record_operand_site_].kind == Tk::star && pos_ + 1 == end_ &&
+                (local.flags & sema::local_flag::parameter) && record_double_pointer(in_, type) &&
+                readable_record_pointer(local)) {
+              ++pos_;
+              return int_local_designator(builder_, type, *slot);
+            }
             // N3096 §§6.3.2.1/2, 6.5.2.2–3, 6.5.9. A direct call
             // or a null test can read the pointer without a layout.
             // Arrow access separately requires a completed definition.
@@ -1290,7 +1301,7 @@ private:
   }
 
   Expression link_value(u32& depth, FieldUse use) {
-    if (kind() != Tk::amp) return field_path(depth, use);
+    if (kind() != Tk::amp && kind() != Tk::star) return field_path(depth, use);
     const auto saved = std::exchange(record_operand_site_, pos_);
     auto value = unary(depth);
     record_operand_site_ = saved;
