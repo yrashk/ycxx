@@ -1687,7 +1687,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         auto record = sema::static_local_record(local, type, entity, ordinals[local]++, ast::LangLinkage::c, origin);
         return register_entity(std::move(record));
       };
-      const auto local_struct = [&](u32 token) -> std::optional<LocalStructBinding> {
+      const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias)
+          -> std::optional<LocalStructBinding> {
+        if (alias) {
+          const auto binding = typedefs.find(name_at(token));
+          if (binding == typedefs.end() || binding->second.type != *alias || !struct_referent(*alias, true))
+            return std::nullopt;
+          result.local_record_typedefs.push_back({token, binding->second.at.offset});
+          // This spelling currently admits only pointers, even for a complete type.
+          return LocalStructBinding{*alias, 0, 0};
+        }
         const auto tag = prototype_struct(token);
         if (!tag) return std::nullopt;
         result.local_struct_tags.emplace_back(token, tag->declaration_token);

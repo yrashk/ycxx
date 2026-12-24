@@ -95,7 +95,10 @@ struct LocalStructBinding {
   ast::u64 size;
   ast::u64 align;  // Zero for an incomplete tag.
 };
-using LookupLocalStruct = std::function_ref<std::optional<LocalStructBinding>(ast::u32)>;
+// An ordinary typedef has already passed block-scope lookup. A tag
+// instead uses the separate tag namespace at the written token.
+using LookupLocalStruct = std::function_ref<std::optional<LocalStructBinding>(
+    ast::u32, std::optional<ast::QualType>)>;
 
 struct IntReturnBodyError {
   ast::u32 token;
