@@ -3520,7 +3520,40 @@ void file_scope_extern_pointer_objects() {
       check(input.region.site(objects[0].first_token).offset == source.find("input"),
             "the compatible repeats keep the initial extern name site");
     }
+    // #4516. N3096 §§6.2.2, 6.2.7, 6.7.2.3 and 6.9.2. Completion
+    // and later extern declarations retain the first ordinary name binding.
+    constexpr std::string_view records =
+        "struct Box; extern struct Box shared; extern struct Box shared;\n"
+        "extern const struct Box view; struct Box { int key; };\n"
+        "struct Box shared = { 7 }; extern struct Box shared;\n"
+        "static struct Box hidden = { 9 }; extern struct Box hidden;\n";
+    const auto tags = pp::preprocess(session, records, file);
+    const auto group = analyze(tags.region);
+    check(tags.diags.empty() && group && !group->records.empty() && group->objects.size() == 3,
+          "coalesce declared, initialized and redeclared structure objects");
+    if (group && !group->records.empty() && group->objects.size() == 3) {
+      const auto type = group->records.front().type;
+      const auto& shared = group->objects[0];
+      const auto& view = group->objects[1];
+      const auto& hidden = group->objects[2];
+      check(in.types.is<ast::TClass>(type) && shared.type == type && hidden.type == type &&
+            view.type == in.qualified(type, ast::Cv::const_) && !view.initializer &&
+            view.linkage == ast::Linkage::external && shared.linkage == ast::Linkage::external &&
+            hidden.linkage == ast::Linkage::internal && shared.entity != view.entity && hidden.entity != shared.entity &&
+            !shared.first_tentative && !hidden.first_tentative && !view.first_tentative &&
+            shared.initializer && hidden.initializer &&
+            tags.region.site(shared.first_token).offset == records.find("shared") &&
+            tags.region.site(shared.initializer->definition_token).offset == records.find("shared =") &&
+            hidden.initializer->definition_token == hidden.first_token,
+            "preserve the nominal type, declared CV, definition sites and inherited internal linkage");
+    }
     for (const auto [text, expected] : std::array{
+             std::pair{std::string_view{"struct A; struct B; extern struct A slot; extern struct B slot;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"struct A { int x; }; extern const struct A slot; struct A slot = { 1 };"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"struct A; int slot(void); extern struct A slot;"}, Problem::object_name_conflict},
+             std::pair{std::string_view{"struct A; typedef int slot; extern struct A slot;"}, Problem::object_name_conflict},
              std::pair{std::string_view{"typedef struct End Handle; struct Other; extern Handle *slot; "
                                         "extern struct Other *slot;"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"typedef struct End Handle; extern const Handle *slot; extern Handle *slot;"},
@@ -3538,6 +3571,9 @@ void file_scope_extern_pointer_objects() {
             conflicting.region.site(rejected.error().previous->offset).offset == text.find("slot"), text);
     }
     for (const std::string_view deferred : {
+             "extern struct End slot;", "struct End; struct End slot = {};",
+             "struct End { int x; }; struct End slot;", "struct End { int x; }; extern struct End slot[2];",
+             "struct End; extern struct End slot, other;", "union End; extern union End slot;",
              "extern struct End *slot;", "typedef struct End Handle; extern Handle * const slot;",
              "typedef struct End Handle; extern Handle **slot;", "typedef struct End Handle; Handle *slot;",
              "typedef struct End Handle; extern Handle *slot = nullptr;",
