@@ -2904,7 +2904,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_comparison_member_type:
         return "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";
       case unsupported_callback_member_base:
-        return "C callback access requires a named parameter pointing to a visible complete struct";
+        return "C callback access requires a visible complete structure object or a pointer to one";
       case unknown_callback_member: return "no such C struct member";
       case unsupported_callback_member_type: return "C callback access requires a nonvolatile function pointer member";
       case unsupported_callback_null_cast:
