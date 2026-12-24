@@ -9136,8 +9136,40 @@ void record_definitions() {
   reject("typedef union { int value; char tail[]; } Value;", "[", unsupported_flexible_member);
   reject("struct Opaque; typedef union { struct Opaque entry; int id; } Value;",
          "struct Opaque entry", incomplete_record_member, true, "Opaque;");
-  reject("struct Ready { int n; }; typedef union { struct Ready entry; } Value;",
+  // #3756. N3096 §6.7.2.1 and N3220 §6.7.3.2. Port the independent
+  // 2b224f650 controls through ordinary tag and typedef lookup.
+  {
+    constexpr std::string_view text =
+        "struct Slot { char mark; long value; }; typedef struct Slot Slot; "
+        "typedef union { const struct Slot by_tag; volatile Slot by_alias; "
+        "unsigned char bytes[17]; short align; } SlotUnion;";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && !unit->records.empty() && unit->records.back().union_ &&
+          unit->records.back().members.size() == 4, text);
+    if (unit && !unit->records.empty() && unit->records.back().members.size() == 4) {
+      const auto type = unit->records.front().type;
+      const auto& fields = unit->records.back().members;
+      check(fields[0].type == in.qualified(type, ast::Cv::const_) &&
+            in.types.is<ast::STypedef>(fields[1].type) &&
+            in.canonical(fields[1].type) == in.qualified(type, ast::Cv::volatile_) &&
+            input.region.site(fields[0].name_token).offset == text.find("by_tag") &&
+            input.region.site(fields[1].name_token).offset == text.find("by_alias"),
+            "the union fields preserve nominal type, written alias, qualifiers and declarator sites");
+    }
+  }
+  reject("typedef struct Slot Alias; typedef union { Alias field; } U;",
+         "Alias field", incomplete_record_member, true, "Alias;");
+  reject("typedef struct Slot { int value; } Slot; typedef union { struct Slot field; Slot field; } U;",
+         "field", duplicate_member, true);
+  reject("struct Ready { int n; }; union Named { struct Ready entry; };",
          "struct Ready entry", unsupported_record_member);
+  reject("typedef union Slot { int n; } Slot; typedef union { Slot field; } U;",
+         "Slot field", unsupported_record_member);
   reject("typedef union { int n; } Value; typedef union { int n; } Value;", "Value", conflicting_typedef_type, true);
   reject("typedef union { int n; } Value; typedef struct { int n; } Value;", "Value", conflicting_typedef_type, true);
   reject("typedef struct { int x; long x; } Pair;", "x", duplicate_member, true);

@@ -797,6 +797,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||
                              target.triple == ast::aarch64_darwin.triple;
+  const auto named_record_kind = [&](ast::QualType type) -> std::optional<lex::Tk> {
+    if (!types.is_class(type)) return std::nullopt;
+    const auto tag = named_records.find(types.class_of(type));
+    if (tag == named_records.end()) return std::nullopt;
+    return tag->second;
+  };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
                                      const auto& function_type)
@@ -936,8 +942,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (record_declaration) {
         const auto prior = completed.find(types.class_of(member_type));
         if (prior == completed.end()) return failure(type_site, incomplete_record_member, record_declaration);
-        // Previously named by-value types in unions remain separate.
-        if (is_union && !inline_record) return failure(type_site, unsupported_record_member);
+        // N3096 §6.7.2.1/3,16. A tag and its typedef use the same
+        // current placement. Union layout supplies the zero offset.
+        if (is_union && !inline_record &&
+            (tagged || !has_alias || parent || named_record_kind(member_type) != kw_struct))
+          return failure(type_site, unsupported_record_member);
         // Bound the longest by-value path, even for one-byte records.
         constexpr u32 max_record_depth = 64;
         const auto& complete = prior->second;
@@ -946,7 +955,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         placement = complete.placement;
         // Only earlier complete structures, whether named by a tag or
         // a synonym, supply record elements (N3096 §§6.7.2.1/3, 6.7.8/3).
-        allows_array = !inline_record && !complete.union_;
+        allows_array = !is_union && !inline_record && !complete.union_;
       }
       // N3096 §§6.7.2.1/1, 6.7.6.1/1–2. Each declarator starts
       // from the shared, qualified base. Derive its own pointer before
@@ -1164,12 +1173,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto unsupported_leaf = [&](ast::QualType type) {
     while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
     return ast::is_function(in, type) || types.is_class(type) || types.is_enum(type);
-  };
-  const auto named_record_kind = [&](ast::QualType type) -> std::optional<lex::Tk> {
-    if (!types.is_class(type)) return std::nullopt;
-    const auto tag = named_records.find(types.class_of(type));
-    if (tag == named_records.end()) return std::nullopt;
-    return tag->second;
   };
   // N3096 §§6.2.3, 6.5.2.3. Resolve only a currently visible complete
   // tagged structure. Its member namespace already indexes the published

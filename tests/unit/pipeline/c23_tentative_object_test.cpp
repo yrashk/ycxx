@@ -3754,6 +3754,68 @@ void named_union_layout(const ast::Target& target, ast::Compatibility mode) {
         "restoring the combined union recovers the original identity, layout, source anchors and symbol-free object");
 }
 
+// #3756. N3096 §6.7.2.1. The AMD64 SysV, AAPCS64 and Darwin arm64
+// layouts round the 17-byte array up to the structure's alignment.
+void union_structure_members(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  constexpr auto header = "/slots/layout.h";
+  const std::string initial = "struct Slot { char mark; long value; };\n";
+  const std::string changed = "struct Slot { char mark; long value; unsigned char extra[16]; };\n";
+  const std::string incomplete = "struct Slot;\n";
+  const std::string root =
+      "#include \"layout.h\"\ntypedef struct Slot Slot;\n"
+      "typedef union { const struct Slot by_tag; volatile Slot by_alias; unsigned char bytes[17]; short align; } U;\n";
+  const auto open = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, "/slots/use.c", root, "use.o", {}, config);
+  };
+  const Probe::Value before{{16, 8, 0, 8}, {24, 8, 0, 0, 0, 0}};
+  const Probe::Value after{{32, 8, 0, 8, 16}, {32, 8, 0, 0, 0, 0}};
+  using Ids = std::array<ast::Fp128, 4>;
+  const auto inspect = [&](pl::Session& session, const Probe::Value& expected) -> std::optional<Ids> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    if (front.has_errors() || front.shapes.classes.size() != 2 || !front.shapes.classes.back().union_ ||
+        !native.errors.empty() || !native.object || !native.object->symbols.empty() ||
+        session.get<Probe>(tu) != expected) return std::nullopt;
+    auto& in = session.interners();
+    Ids ids{in.entities.fp(front.shapes.classes[0].entity), in.entities.fp(front.shapes.classes[1].entity)};
+    constexpr std::array names{"by_tag", "by_alias"};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      const auto field = std::ranges::find_if(front.declared, [&](const auto& decl) {
+        return session.byte_offset(tu, decl.second) == root.find(names[i]);
+      });
+      if (field == front.declared.end()) return std::nullopt;
+      ids[i + 2] = in.entities.fp(field->first);
+    }
+    return ids;
+  };
+  pl::Session warm;
+  open(warm);
+  warm.db().set<pp::FileContent>(pp::path_id(header), initial);
+  const auto ids = inspect(warm, before);
+  check(ids && (*ids)[2] != (*ids)[3], "distinct fields overlap at zero and inherit the structure alignment");
+  for (const auto* layout : {&changed, &incomplete, &initial}) {
+    pl::Session cold;
+    open(cold);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), *layout);
+      if (layout == &incomplete) {
+        const auto& front = session->get<pl::TuFront>(tu);
+        check(front.has_errors() && !front.messages.empty() &&
+              front.messages.front().offset == root.find("struct Slot by_tag") && !session->get<pl::Tu>({tu}).object,
+              "removing completion diagnoses the first by-value type and clears the object");
+      } else {
+        check(ids && inspect(*session, layout == &changed ? after : before) == ids,
+              "cold and resident layout follow the current member size while keeping nominal and field identities");
+      }
+    }
+  }
+}
+
 // #3639, N3096 §6.7.2.1. Adapt 352649bb8 to query the published
 // field entities and real native layout across same-path edits.
 void tagless_union_layout(const ast::Target& target, ast::Compatibility mode) {
@@ -8177,6 +8239,7 @@ int main() {
       initializer_scope(*target, mode, false);
       initializer_scope(*target, mode, true);
       tagless_union_layout(*target, mode);
+      union_structure_members(*target, mode);
       named_union_layout(*target, mode);
       named_int_bit_fields(*target, mode);
       record_pointer_alias_edits(*target, mode);
