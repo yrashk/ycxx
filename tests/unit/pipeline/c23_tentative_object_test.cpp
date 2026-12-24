@@ -3969,7 +3969,8 @@ void structure_union_members(const ast::Target& target, ast::Compatibility mode)
   config.target = &target;
   pl::Session warm;
   warm.set_source(tu, file, root, "use.o", {}, config);
-  std::optional<std::array<ast::Fp128, 2>> identity;
+  std::array<ast::Fp128, 2> identity{};
+  bool have_identity = false;
   for (auto text : {&initial, &changed, &forward, &initial}) {
     pl::Session cold;
     cold.set_source(tu, file, root, "use.o", {}, config);
@@ -3997,8 +3998,11 @@ void structure_union_members(const ast::Target& target, ast::Compatibility mode)
       const auto type = in.intern_type(ast::TClass{classes[0].entity});
       const auto& fields = classes[1].fields;
       const std::array ids{in.entities.fp(classes[0].entity), in.entities.fp(classes[1].entity)};
-      if (!identity) identity = ids;
-      check(ids == *identity && ids[0] != ids[1] && fields[1] == in.qualified(type, ast::Cv::const_) &&
+      if (!have_identity) {
+        identity = ids;
+        have_identity = true;
+      }
+      check(ids == identity && ids[0] != ids[1] && fields[1] == in.qualified(type, ast::Cv::const_) &&
             in.types.is<ast::STypedef>(fields[2]) &&
             in.canonical(fields[2]) == in.qualified(type, ast::Cv::volatile_),
             "direct and typedef members preserve qualification and the same nominal union across edits");
