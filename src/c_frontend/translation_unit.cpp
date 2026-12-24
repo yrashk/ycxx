@@ -2919,8 +2919,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_scalar_member_type:
         return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short "
                "or complete nonfixed enum field without a bit width";
-      case unsupported_link_initializer_base: return "C link initializer requires a visible complete struct";
-      case unsupported_link_initializer_type: return "C link initializer requires a nonvolatile record pointer member";
+      case unsupported_link_value_base: return "C link value requires a visible complete struct";
+      case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
         return "C member assignment requires a complete tagged struct via a pointer parameter or automatic object";
       case expected_assignment_member: return "expected a C member name after '.' or '->'";
