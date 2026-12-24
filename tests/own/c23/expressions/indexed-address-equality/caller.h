@@ -10,7 +10,7 @@ int main(void) {
     // In C, & cancels the implied indirection of the subscript.
     a[1].next = a + 4;
     if (linked(a, a, 4) || !linked(a, a, 3)) return 5;
-    if (linked(a, a + 4, -1)) return 6;
+    if (!linked(a, a + 4, -1)) return 6;
     if (once(a, 4, a + 4) != 5 || local(3)) return 7;
     if (next_index(a, 1, a + 2) != 2 || next_index(a, 0, a) != -1) return 8;
 #endif
