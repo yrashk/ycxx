@@ -231,6 +231,12 @@ public:
     // its operators. Only a root void call or cast needs context here.
     if (use == ExpressionUse::discarded_operation) discarded_root_ = pos_;
     constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::constant_prefix;
+    // N3096 §§6.8.4.1, 6.8.5. An entire controlling expression can
+    // be a pointer. A subexpression still needs its own operator.
+    if (use == ExpressionUse::scalar_condition) {
+      if (const auto name = direct_name(NameUse::truth); name && name->after == end_)
+        comparison_site_ = record_operand_site_ = name->token;
+    }
     // #4029. Keep the first indirect call to a whole int return.
     // postfix resolves the same readable member used by a null guard.
     if (use == ExpressionUse::returned_value && calls_ && calls_->destination == ast::builtin(in_, ast::Builtin::int_) &&
@@ -496,7 +502,7 @@ private:
   // (f(x)) is an ordinary grouped expression, not a grouped designator.
   struct DirectName { u32 token, after; bool over_depth = false; };
 
-  enum class NameUse { ordinary, equality, negation };
+  enum class NameUse { ordinary, equality, truth };
   std::optional<DirectName> direct_name(NameUse use = NameUse::ordinary) const {
     u32 cursor = pos_;
     while (cursor < end_ && region_.tokens[cursor].kind == Tk::l_paren) {
@@ -517,15 +523,15 @@ private:
     if (cursor == end_ || region_.tokens[cursor].kind != Tk::identifier) return std::nullopt;
     auto groups = cursor - pos_ - unsigned(address);
     ++cursor;
-    // Equality can follow a bounded arrow chain, while negation
-    // selects one member. Equality permits a typed null, (Alias)0. A cast's
+    // Equality and truth tests can follow a bounded arrow chain.
+    // Equality permits a typed null, (Alias)0. A cast's
     // opening parenthesis belongs to the type, not to a group.
     if (!address && use != NameUse::ordinary && end_ - cursor >= 2 &&
         (region_.tokens[cursor].kind == Tk::arrow ||
          (use == NameUse::equality && region_.tokens[cursor].kind == Tk::period)) &&
         region_.tokens[cursor + 1].kind == Tk::identifier) {
       cursor += 2;
-      while (use == NameUse::equality && end_ - cursor >= 2 &&
+      while (end_ - cursor >= 2 &&
              region_.tokens[cursor].kind == Tk::arrow && region_.tokens[cursor + 1].kind == Tk::identifier) {
         // Let field_member diagnose the first excessive step.
         if (cursor - site > 2 * max_depth) return DirectName{site, cursor, true};
@@ -1215,7 +1221,9 @@ private:
       if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
-      const bool link = use == FieldUse::comparison && record_pointer(in_, type);
+      // Negation and indirect calls share the arrow reader. Only a
+      // callback can precede an argument list.
+      const bool link = kind() != Tk::l_paren && record_pointer(in_, type);
       if (sema::Types::is_volatile(type) || (!link && !(arrow && callback_pointer(type))))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_callback_member_type);
     } else if (use == FieldUse::link || use == FieldUse::initializer) {
@@ -1269,8 +1277,8 @@ private:
     if (!value) return failure_at(begin, member_base_problem(use));
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
-      if (use == FieldUse::callback || use == FieldUse::scalar || use == FieldUse::context) break;
-      if (use == FieldUse::comparison && kind() != Tk::arrow) break;
+      if (use == FieldUse::scalar || use == FieldUse::context) break;
+      if ((use == FieldUse::comparison || use == FieldUse::callback) && kind() != Tk::arrow) break;
     }
     return value;
   }
@@ -1527,7 +1535,7 @@ private:
     // layout. Negating its callback field still requires member lookup.
     // Postfix operators bind more tightly in both cases.
     if (!constant_ && at != begin && region_.tokens[at - 1].kind == Tk::exclaim) {
-      if (const auto name = direct_name(NameUse::negation)) {
+      if (const auto name = direct_name(NameUse::truth)) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
         if (next != Tk::l_square && next != Tk::l_paren && next != Tk::arrow && next != Tk::period && !step(next))
           record_operand_site_ = name->token;
@@ -1932,10 +1940,10 @@ private:
     return IntExpression{node, type};
   }
 
-  // N3096 §§6.3.2.3/3, 6.5.9/2–6. Grant access only to a whole
+  // N3096 §§6.3.2.3/3, 6.5.9/2–6, 6.5.13–14. Grant access only to a whole
   // operand, optionally parenthesized. A tighter operator on either side
   // (as in 1 + p == 0 or 0 == p[1]) must not gain a record operand.
-  std::optional<u32> equality_name(unsigned minimum_precedence) const {
+  std::optional<u32> predicate_name(unsigned minimum_precedence) const {
     constexpr auto equality = std::to_underlying(BinaryPrecedence::equality);
     if (constant_ || minimum_precedence > equality + 1) return std::nullopt;
     const auto name = direct_name(NameUse::equality);
@@ -1943,14 +1951,19 @@ private:
     if (name->over_depth) return name->token;
     const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
     const auto op = sema::common_binary_operator(next);
-    if (minimum_precedence <= equality) {
-      if (op && op->precedence == BinaryPrecedence::equality) return name->token;
-    } else {
-      // The RHS of equality is parsed at equality + 1.
-      if (op ? std::to_underlying(op->precedence) <= equality
-             : next == Tk::eof || next == Tk::comma || next == Tk::r_paren || next == Tk::r_square ||
-               next == Tk::question || next == Tk::colon)
-        return name->token;
+    // Only a complete operand can be read. In particular, a pointer
+    // on the RHS of && must not gain access to a tighter + or &.
+    const auto operand = [&](BinaryPrecedence level) {
+      const auto precedence = std::to_underlying(level);
+      if (minimum_precedence <= precedence) return op && op->precedence == level;
+      if (minimum_precedence != precedence + 1) return false;
+      return op ? std::to_underlying(op->precedence) <= precedence
+                : next == Tk::eof || next == Tk::comma || next == Tk::r_paren || next == Tk::r_square ||
+                  next == Tk::question || next == Tk::colon;
+    };
+    if (operand(BinaryPrecedence::equality)) return name->token;
+    if (operand(BinaryPrecedence::logical_and) || operand(BinaryPrecedence::logical_or)) {
+      if (const auto truth = direct_name(NameUse::truth); truth && truth->after == name->after) return truth->token;
     }
     return std::nullopt;
   }
@@ -1960,7 +1973,7 @@ private:
     const u32 begin = pos_;
     const auto saved_site = record_operand_site_;
     const auto saved_comparison = comparison_site_;
-    if (!saved_site) comparison_site_ = record_operand_site_ = equality_name(minimum_precedence);
+    if (!saved_site) comparison_site_ = record_operand_site_ = predicate_name(minimum_precedence);
     auto left = unary(depth);
     comparison_site_ = saved_comparison;
     record_operand_site_ = saved_site;

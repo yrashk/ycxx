@@ -14953,6 +14953,15 @@ int main() {
                             "void clear(struct Link *p) { p->next = nullptr; p->next = 0; }";
     const auto nulls = pp::preprocess(pointer_session, stores, "/c23-unit/clear-link.c");
     check(nulls.diags.empty() && analyze(nulls.region, owner).has_value(), "both null constants clear a record link");
+    // #4519. N3096 §§6.3.1.2, 6.5.3.3 and 6.8.4.1.
+    for (const auto text : {"typedef struct S View; int f(View *slot) { if (slot) return 1; return 0; }",
+                            "struct S { struct S *next; }; int f(struct S *p) { if (p->next) return !p->next->next; return 1; }",
+                            "struct S { struct S *next; }; int f(struct S *root) { struct S *p = root->next; "
+                            "for (; p && p != root; p = p->next) { if (p->next && p->next->next == p) return 1; } "
+                            "return !p; }"}) {
+      const auto tokens = pp::preprocess(pointer_session, text, "/c23-unit/link-conditions.c");
+      check(tokens.diags.empty() && analyze(tokens.region, owner).has_value(), text);
+    }
     // N3096 §6.3.2.3. All four are valid C. This slice supports the
     // null pointer constant but defers general void pointer conversions
     // and nested assignment expressions.
@@ -14997,7 +15006,7 @@ int main() {
                    "7U", c23::IntExpressionProblem::invalid_pointer_equality_operand);
   for (const auto body : {"return (slot + 1) == 0;", "return 0 == slot + 1;", "return 1 + slot == 0;",
                           "return sizeof(0 == (slot)[1]);", "return 0 == (slot)[1];",
-                          "if (slot) return 1; return 0;", "return slot == other;"})
+                          "return slot == other;"})
     reject_forward(std::format("typedef struct S View; int f(View *slot, void *other) {{ {} }}", body),
                    "slot", c23::IntExpressionProblem::unsupported_identifier_operand);
   reject_forward("struct S; int f(struct S *slot) { return *slot; }",

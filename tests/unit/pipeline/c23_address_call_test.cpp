@@ -965,6 +965,87 @@ void integer_member_reads() {
   }
 }
 
+// #4519. N3096 §§6.3.1.2, 6.3.2.1 and 6.5.13–14. Compare both
+// languages at the branch guarding the one load through a record pointer.
+void record_link_truth() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string record = "struct Link { struct Link *next; };\n";
+  const auto inspect = [](pl::Session& s, bool both, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!cpp) {
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != 2 || !tree.is<ast::Return>(stmts.back().id)) return false;
+      const auto value = tree.get<ast::Return>(stmts.back().id).value;
+      if (!tree.is<ast::ImplicitConversion>(value.id)) return false;
+      const auto result = tree.get<ast::ImplicitConversion>(value.id);
+      if (result.conversion != ast::ConversionKind::integral || result.info.type != ast::builtin(in, ast::Builtin::int_) ||
+          !tree.is<ast::OrderedBinary>(result.operand.id)) return false;
+      const auto logical = tree.get<ast::OrderedBinary>(result.operand.id);
+      if (logical.op != (both ? ast::OrderedOp::logical_and : ast::OrderedOp::logical_or) ||
+          logical.info.type != ast::builtin(in, ast::Builtin::bool_)) return false;
+      for (const bool left : {true, false}) {
+        const auto id = left ? logical.lhs.id : logical.rhs.id;
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto truth = tree.get<ast::ImplicitConversion>(id);
+        if (truth.conversion != ast::ConversionKind::boolean || !tree.is<ast::ImplicitConversion>(truth.operand.id))
+          return false;
+        const auto read = tree.get<ast::ImplicitConversion>(truth.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !ast::is_pointer(in, read.info.type) ||
+            ast::cv_of(read.info.type) != ast::Cv::none) return false;
+        if (left) {
+          if (!tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 2)
+            return false;
+        } else if (!tree.is<ast::Member>(read.operand.id) || !tree.get<ast::Member>(read.operand.id).arrow)
+          return false;
+      }
+    }
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    const auto branch = graph.terminator(ir::BlockId{0});
+    const auto edges = graph.succs_of(branch);
+    if (graph.node(branch).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target ||
+        std::ranges::count(graph.nodes, ir::Op::ptr_member, &ir::Node::op) != 1) return false;
+    const auto taken = graph.nodes_of(edges[both ? 0 : 1].target);
+    const auto member = std::ranges::find(taken, ir::Op::ptr_member, [&](auto n) { return graph.node(n).op; });
+    if (member == taken.end()) return false;
+    const auto address = graph.results_of(*member).front();
+    return std::ranges::count_if(taken, [&](auto n) {
+      return graph.node(n).op == ir::Op::load && graph.operands_of(n)[1] == address;
+    }) == 1;
+  };
+  for (bool both : {true, false}) {
+    for (bool cpp : {false, true}) {
+      pl::Session s;
+      pp::Config config;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      const auto text = record + (cpp ? "extern \"C\" " : "") +
+          "int test(struct Link *start, struct Link *fallback) { struct Link *const p = start; return " +
+          (both ? "p && p->next" : "p || fallback->next") + "; }";
+      s.set_source(tu, cpp ? "truth.cpp" : "truth.c", text, "truth.o", {}, config);
+      check(s.get<pl::Tu>({tu}).object && inspect(s, both, cpp), text);
+    }
+  }
+  pl::Session s;
+  const std::string unstable = "struct Link { struct Link *volatile next; };\nint f(struct Link *p) { return p && p->next; }";
+  source(s, "truth.c", unstable);
+  const auto& bad = s.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset == unstable.rfind("next") &&
+        bad.messages.front().notes.size() == 1 && bad.messages.front().notes.front().source &&
+        bad.messages.front().notes.front().source->first.column == unstable.find("next") + 1 &&
+        !s.get<pl::Tu>({tu}).object, "refuse a volatile link read and cite the field declaration");
+  const auto uninitialized = record + "int f(void) { struct Link *p; return 0 && p; }";
+  source(s, "truth.c", uninitialized);
+  const auto& raw = s.get<pl::TuFront>(tu);
+  check(raw.has_errors() && !raw.messages.empty() && raw.messages.front().offset == uninitialized.rfind("p;") &&
+        !s.get<pl::Tu>({tu}).object, "a skipped right operand still goes through the uninitialized-slot guard");
+}
+
 // #4501. N3096 §§6.5.2.3, 6.5.9, 6.5.14, 6.5.16.1 and 6.8.5.3.
 // The body rebinds the same initialized slot that anchors both comparisons.
 void record_cursor_edits() {
@@ -4291,6 +4372,7 @@ int main(int argc, char** argv) {
     record_null_guards();
     record_link_equality();
     record_cursor_edits();
+    record_link_truth();
     integer_member_reads();
     record_link_initializers();
     callback_member_null_comparisons();
