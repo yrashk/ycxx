@@ -389,11 +389,30 @@ void automatic_record_initializers() {
     }
     const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
     if (!generated.body || !ir::verify(*generated.body)) return false;
-    const auto& nodes = generated.body->nodes;
-    return std::ranges::count(nodes, ir::Op::func_addr, &ir::Node::op) == 1 &&
-           std::ranges::count(nodes, ir::Op::call, &ir::Node::op) == 0 &&
-           std::ranges::count(nodes, ir::Op::obj__begin, &ir::Node::op) == 2 &&
-           std::ranges::count(nodes, ir::Op::obj__end, &ir::Node::op) == 2;
+    const auto& graph = *generated.body;
+    if (std::ranges::count(graph.nodes, ir::Op::func_addr, &ir::Node::op) != 1 ||
+        std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 0) return false;
+    // Field initializers also begin subobject lifetimes. Track the two
+    // records by their allocation results, excluding field addresses.
+    std::vector<ir::ValueId> roots;
+    const auto nodes = graph.nodes_of(ir::BlockId{0});
+    for (auto n : nodes) {
+      if (graph.node(n).op != ir::Op::alloc) continue;
+      const auto imms = graph.imms_of(n);
+      if (!imms.empty() && imms.front() == std::to_underlying(locals[0].type))
+        roots.push_back(graph.results_of(n).back());
+    }
+    if (roots.size() != 2 || roots[0] == roots[1]) return false;
+    for (auto root_address : roots) {
+      std::vector<ir::Op> lifetime;
+      for (auto n : nodes) {
+        const auto op = graph.node(n).op;
+        if (op != ir::Op::obj__begin && op != ir::Op::obj__end && op != ir::Op::dealloc) continue;
+        if (graph.operands_of(n)[1] == root_address) lifetime.push_back(op);
+      }
+      if (lifetime != std::vector{ir::Op::obj__begin, ir::Op::obj__end, ir::Op::dealloc}) return false;
+    }
+    return true;
   };
   for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
