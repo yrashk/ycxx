@@ -837,7 +837,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // synonym, both spellings share pointer declarators and local slots.
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
     if (alias || kind(pos) == kw_struct) {
-      if (*resolved || storage != eof || scope.nested ||
+      // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
+      // the same saved bindings and slot lifetimes as scalar locals.
+      // Keep switch entry out until bypassed pointer initialization is modeled.
+      if (*resolved || storage != eof || scope.switch_entry ||
           (!returns_record_pointer && function.ret != ast::builtin(in, ast::Builtin::int_)))
         return failure(unsupported_local_declarator, pos);
       if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
@@ -863,6 +866,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.7, 6.7.6. In struct S *p, a, *q only a needs a
       // complete type and consumes space in the aggregate storage budget.
       if (tagged && type == base) {
+        if (scope.nested) return failure(unsupported_local_declarator, pos);
         if (alias || returns_record_pointer || specs.qualifiers() != ast::Cv::none)
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
