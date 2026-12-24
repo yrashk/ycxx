@@ -276,7 +276,7 @@ public:
     // store. Literal nulls follow the ordinary expression path below.
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
         record_pointer(in_, *calls_->destination) && (link_start() || kind() == Tk::star)) {
-      auto value = link_value(depth, FieldUse::initializer);
+      auto value = link_value(depth, FieldUse::link_value);
       if (!value) return value;
       if (!complete()) return invalid_continuation();
       return pointer_store_value(*value, *calls_->destination, begin);
@@ -688,13 +688,15 @@ private:
         // opaque-record null argument path before va_list calls are supported.
         if (param == calls_->va_list_parameter) return fail(designator.token, unsupported_prototype);
         const auto at = pos_;
-        // N3096 §§6.5.2.2, 6.5.2.3. A whole context argument
-        // reads one pointer slot. Keep indirect arguments free of
-        // side effects relative to the other arguments and callee.
-        const bool context = fn.ret == int_type && context_pointer(param) && end_ - at >= 4 &&
-            kind() == Tk::identifier && region_.tokens[at + 1].kind == Tk::arrow &&
+        // N3096 §§6.3.2.1, 6.5.2.2–3. Keep a whole field argument
+        // as a designator until the ordinary parameter conversion below.
+        const bool field = end_ - at >= 4 && kind() == Tk::identifier &&
             region_.tokens[at + 2].kind == Tk::identifier &&
             (region_.tokens[at + 3].kind == Tk::comma || region_.tokens[at + 3].kind == Tk::r_paren);
+        const bool arrow = field && region_.tokens[at + 1].kind == Tk::arrow;
+        const bool context = arrow && fn.ret == int_type && context_pointer(param);
+        const bool link = field && !member && (arrow || region_.tokens[at + 1].kind == Tk::period) &&
+                          record_pointer(in_, param) && admits_record_forwarding(in_, fn.ret);
         if (member && !context) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
@@ -729,6 +731,7 @@ private:
         }
         const auto outer_enumerator = std::exchange(allow_enumerator_, param == int_type);
         const auto arg = context ? field_path(arg_depth, FieldUse::context)
+                       : link ? field_path(arg_depth, FieldUse::link_value)
                        : slot_address != SlotAddress::none ? unary(arg_depth, slot_address) : assignment(arg_depth);
         allow_enumerator_ = outer_enumerator;
         record_operand_site_ = outer_argument;
@@ -746,6 +749,8 @@ private:
             case E::invalid_pointer_conditional:
             case E::invalid_pointer_order:
             case E::invalid_pointer_equality_operand:
+            case E::unsupported_link_value_base:
+            case E::unsupported_link_value_type:
             case E::unsupported_context_member_type:
             case E::context_discards_qualifiers:
             case E::incomplete_subscript_element:
@@ -1224,13 +1229,13 @@ private:
     return ast::is_pointer(in_, type) && ast::is_function(in_, ast::pointee_of(in_, type));
   }
 
-  enum class FieldUse { store, link, initializer, callback, comparison, scalar, context, update };
+  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
     if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update)
       return unsupported_scalar_member_base;
-    if (use == FieldUse::initializer) return unsupported_link_initializer_base;
+    if (use == FieldUse::link_value) return unsupported_link_value_base;
     if (use == FieldUse::comparison) return unsupported_comparison_member_base;
     if (use == FieldUse::callback) return unsupported_callback_member_base;
     return unsupported_member_assignment_base;
@@ -1299,11 +1304,11 @@ private:
       const bool link = kind() != Tk::l_paren && record_pointer(in_, type);
       if (sema::Types::is_volatile(type) || (!link && !callback_pointer(type)))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_callback_member_type);
-    } else if (use == FieldUse::link || use == FieldUse::initializer) {
+    } else if (use == FieldUse::link || use == FieldUse::link_value) {
       // An intermediate field can be const. Only the final destination
       // must be modifiable. Never strip volatile from a field read.
       if (!record_pointer(in_, type) || sema::Types::is_volatile(type))
-        return reject(use == FieldUse::initializer ? unsupported_link_initializer_type : unsupported_assignment_member_type);
+        return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_assignment_member_type);
     } else {
       if (kind() != Tk::equal && builtin != ast::Builtin::int_) return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
@@ -1357,7 +1362,7 @@ private:
     const auto saved = std::exchange(record_operand_site_, begin + receiver_offset);
     auto value = primary(depth);
     record_operand_site_ = saved;
-    if (!value && use == FieldUse::initializer) return value;
+    if (!value && use == FieldUse::link_value) return value;
     if (!value) return failure_at(begin, member_base_problem(use));
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);

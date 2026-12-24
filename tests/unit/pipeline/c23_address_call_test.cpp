@@ -340,6 +340,110 @@ void record_link_arguments() {
         "a const receiver contributes const to the pointer slot itself");
 }
 
+// #4572. N3096 §§6.3.2.1, 6.3.2.3 and 6.5.2.2–3. A const
+// receiver makes the link itself const, not the object it points to.
+void record_link_value_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/forward/node.h";
+  const std::string root = "#include \"node.h\"\n"
+      "int take(Node *);\n"
+      "int arrow(const struct Node *node) { return take(node->left); }\n"
+      "int dot(void) { struct Node obj; obj.left = &obj; return take(obj.left); }\n";
+  const std::string initial = "typedef struct Node { int key; struct Node *left; } Node;\n";
+  const std::string moved = "typedef struct Node { struct Node *left; int key; } Node;\n";
+  const std::string other = "struct Peer; typedef struct Node { struct Peer *left; int key; } Node;\n";
+  const std::string frozen = "typedef struct Node { const struct Node *left; int key; } Node;\n";
+  const auto inspect = [&](pl::Session& s, unsigned ordinal) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto take = std::ranges::find(unit.entities, std::string_view("take"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 2 || take == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto obj = in.seqs.elements(unit.functions.back().body.locals);
+    if (obj.size() != 1 || !in.types.is<ast::TClass>(obj.front().type)) return false;
+    const auto pointer = ast::pointer_to(in, obj.front().type);
+    for (unsigned i = 0; i < 2; ++i) {
+      const bool arrow = i == 0;
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
+      const auto result = tree.get<ast::Return>(stmts.back().id).value;
+      if (!tree.is<ast::Call>(result.id)) return false;
+      const auto call = tree.get<ast::Call>(result.id);
+      const auto args = tree.children(call.args);
+      if (call.function != take->id || args.size() != 1 || !tree.is<ast::ImplicitConversion>(args[0].id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(args[0].id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+          !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto member = tree.get<ast::Member>(read.operand.id);
+      const auto at = fn.body_offset + stmts.back().at + result.at + args[0].at;
+      if (member.arrow != arrow || member.field != ordinal || member.info.category != ast::ValueCategory::lvalue ||
+          in.canonical(member.info.type) != ast::with_cv(pointer, arrow ? ast::Cv::const_ : ast::Cv::none) ||
+          s.byte_offset(tu, {fn.item, at}) != (arrow ? root.find("node->left") : root.rfind("obj.left"))) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      unsigned reads = 0;
+      bool forwarded = false;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(n).op != ir::Op::load) continue;
+        const auto address = graph.value(graph.operands_of(n)[1]);
+        if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::ptr_member) continue;
+        ++reads;
+        const auto value = graph.results_of(n).back();
+        if (graph.value(value).type != ir::Ty::of(pointer)) return false;
+        for (auto use : graph.nodes_of(ir::BlockId{0})) {
+          if (graph.node(use).op != ir::Op::call) continue;
+          const auto inputs = graph.operands_of(use);
+          forwarded = inputs.size() == 2 && inputs[1] == value;
+        }
+      }
+      if (reads != 1 || !forwarded) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, "/forward/use.c", root, "use.o", {}, config);
+      for (auto text : {&initial, &moved, &other, &frozen, &moved, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, "/forward/use.c", root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &other || text == &frozen)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("node->left"),
+                  "tag mismatch and pointee const loss fail at the start of the link argument");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, text == &moved ? 0 : 1),
+                  "dot and arrow each supply one pointer load to a direct call");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "link argument relocation, rejection and repair agree with cold compilation");
+      }
+    }
+  }
+  pl::Session s;
+  source(s, "walk.c", initial + "int walk(Node *node, int n) { if (!node) return n; "
+                                 "int prefix = walk(node->left, n); return prefix; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "a recursive initializer can pass a link and a scalar argument");
+  source(s, "walk.c", frozen + "int see(const Node *); int f(Node *node) { return see(node->left); }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "a pointer to const is accepted when the formal preserves it");
+  source(s, "walk.c", "struct N { struct N *volatile left; }; int see(struct N *); "
+                      "int f(struct N *node) { return see(node->left); }");
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
+        "volatile link reads remain outside ordinary forwarding");
+}
+
 // #4483. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.2 and 6.5.16.1.
 // A dot target designates the slot itself, without an aggregate read.
 void automatic_record_stores() {
@@ -6637,6 +6741,7 @@ int main(int argc, char** argv) {
     automatic_record_storage();
     automatic_record_addresses();
     record_link_arguments();
+    record_link_value_arguments();
     automatic_record_stores();
     automatic_record_initializers();
     automatic_record_limits();
