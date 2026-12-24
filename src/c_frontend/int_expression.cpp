@@ -1219,7 +1219,7 @@ private:
     if (kind() != Tk::identifier) return failure(expected_assignment_member);
     const auto member_at = pos_++;
     if (arrow && use == FieldUse::store && kind() == Tk::arrow) use = FieldUse::link;
-    if (use == FieldUse::store && kind() != Tk::equal) return failure(expected_member_assignment_operator);
+    if (use == FieldUse::store && !sema::assignment_operator(kind())) return failure(expected_member_assignment_operator);
     const auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
     const auto member = (*calls_->lookup_member)(record, name);
@@ -1265,6 +1265,7 @@ private:
       if (!record_pointer(in_, type) || sema::Types::is_volatile(type))
         return reject(use == FieldUse::initializer ? unsupported_link_initializer_type : unsupported_assignment_member_type);
     } else {
+      if (kind() != Tk::equal && builtin != ast::Builtin::int_) return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       const bool character_pointer = ast::is_pointer(in_, type) &&
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
@@ -1334,8 +1335,14 @@ private:
       const auto updating = [&](u32 op) {
         return prefix_update || (tokens.size() > op + 2 && step(tokens[op + 2].kind));
       };
+      const auto compound = [&](u32 op) {
+        if (prefix_update || tokens.size() <= op + 2) return false;
+        const auto after = tokens[op + 2].kind;
+        return after != Tk::equal && sema::assignment_operator(after);
+      };
       const auto next = tokens[1].kind;
       if (kind() == Tk::identifier && (next == Tk::arrow || next == Tk::period)) {
+        if (compound(1)) return field_path(depth, FieldUse::store);
         if (!updating(1)) {
           const auto use = comparison_site_ == begin ? FieldUse::comparison
                          : record_operand_site_ == begin && next == Tk::arrow ? FieldUse::callback
@@ -1345,8 +1352,9 @@ private:
         update_receiver = 0;
       } else if (tokens.size() >= 5 && kind() == Tk::l_paren && next == Tk::star &&
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
-                 tokens[4].kind == Tk::period && updating(4)) {
-        update_receiver = 2;
+                 tokens[4].kind == Tk::period) {
+        if (compound(4)) return field_path(depth, FieldUse::store, 2);
+        if (updating(4)) update_receiver = 2;
       }
     }
     auto left = update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
@@ -1784,7 +1792,10 @@ private:
       const bool callback_store = field_store && callback_pointer(type);
       const bool link_store = simple && record_pointer(in_, type) &&
                               (member || ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>());
-      if ((value->member_declaration && !field_store) ||
+      // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
+      // Its usual arithmetic conversions and store also apply to members.
+      const bool field_compound = op != A::assign && type == ast::builtin(in_, ast::Builtin::int_);
+      if ((value->member_declaration && !field_store && !field_compound) ||
           (!callback_store && !link_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
@@ -1806,7 +1817,7 @@ private:
       // #4020. Constrain the integer field operand to a signed or
       // grouped literal. The ordinary expression path checks the groups
       // and computes the value before conversion to the field type.
-      if (member && !ast::is_pointer(in_, type)) {
+      if (field_store && !ast::is_pointer(in_, type)) {
         auto at = start;
         const auto token = [&] { return at < end_ ? region_.tokens[at].kind : Tk::eof; };
         while (token() == Tk::l_paren || token() == Tk::plus || token() == Tk::minus) ++at;
