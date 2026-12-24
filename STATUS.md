@@ -5346,6 +5346,12 @@ The interpreter and native code share the same scoped evaluation. Translation un
 builtin track presumed lines in their semantic input.
 [Design](docs/design/source-line-defaults.md)
 
+`__builtin_FILE()` and `__builtin_FUNCTION()` produce constant-expression pointers to the
+presumed filename and the enclosing unqualified function name. The function name is empty at
+namespace scope. Ordinary function defaults, including nested defaults, inherit the invocation
+context. GCC mode takes the presumed file from the opening parenthesis. Spec and Clang modes
+use the written call name. [#3077](https://github.com/yrashk/ycxx/issues/3077)
+
 x86-64 Linux and arm64 Darwin support the pinned libycxx `std::source_location::current()` descriptor
 for ordinary omitted arguments. The descriptor stores the presumed filename, line,
 one-based byte column and enclosing function in translation-unit-local storage.
