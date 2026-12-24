@@ -966,8 +966,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §6.7.2.1/3,16. A tag and its typedef use the same
         // current placement. Union layout supplies the zero offset.
         if (is_union && !inline_record &&
-            (tagged || !has_alias || parent || named_record_kind(member_type) != kw_struct))
+            (parent || (!tagged && !has_alias) || named_record_kind(member_type) != kw_struct))
           return failure(type_site, unsupported_record_member);
+        // N3096 §§6.2.3, 6.7.8. Keep the written tag or typedef
+        // reference independently of the shared nominal layout.
+        if (!inline_record) {
+          const auto use = kind(type_site) == kw_struct ? type_site + 1 : type_site;
+          result.member_record_types.emplace_back(use, record_declaration->offset);
+        }
         // Bound the longest by-value path, even for one-byte records.
         constexpr u32 max_record_depth = 64;
         const auto& complete = prior->second;

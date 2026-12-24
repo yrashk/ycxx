@@ -3875,6 +3875,81 @@ void union_structure_members(const ast::Target& target, ast::Compatibility mode)
   }
 }
 
+// #4523. N3096 §§6.2.3, 6.7.2.1 and 6.7.2.3. The array initially
+// determines the extent, the structure the alignment. Then Pair grows.
+void tagged_union_structure_members(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  constexpr auto header = "/value/pair.h";
+  constexpr auto file = "/value/expr.c";
+  const std::string initial =
+      "struct Expr;\nstruct Pair { struct Expr *left; struct Expr *right; };\n"
+      "typedef struct Pair Duplex;\ntypedef Duplex View;\n";
+  auto changed = "\n" + initial;
+  changed.insert(changed.find("};"), "unsigned char extra[9]; ");
+  const std::string incomplete = "struct Pair;\ntypedef struct Pair Duplex;\ntypedef Duplex View;\n";
+  const std::string root =
+      "#include \"pair.h\"\nunion Value { const struct Pair pair; volatile View other; "
+      "unsigned long scalar; unsigned char bytes[19]; };\n";
+  const Probe::Value before{{16, 8, 0, 8}, {24, 8, 0, 0, 0, 0}};
+  const Probe::Value after{{32, 8, 0, 8, 16}, {32, 8, 0, 0, 0, 0}};
+  const auto open = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, file, root, "expr.o", {}, config);
+  };
+  pl::Session warm;
+  open(warm);
+  std::optional<std::array<ast::Fp128, 2>> original;
+  for (const auto* text : std::array<const std::string*, 4>{&initial, &changed, &incomplete, &initial}) {
+    pl::Session cold;
+    open(cold);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), *text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      const auto& native = session->get<pl::Tu>({tu});
+      if (text == &incomplete) {
+        check(front.has_errors() && !native.object && !front.messages.empty() &&
+              front.messages.front().offset == root.find("struct Pair") &&
+              front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+              front.messages.front().notes.front().source->file == header &&
+              front.messages.front().notes.front().source->first.line == 1 &&
+              front.messages.front().notes.front().source->first.column == 8,
+              "incomplete by-value member cites the type specifier and the original tag in the header");
+        continue;
+      }
+      const auto& records = front.shapes.classes;
+      if (front.has_errors() || records.size() != 2 || records[0].union_ || !records[1].union_ ||
+          records[1].fields.size() != 4) {
+        check(false, "publish the completed structure and its enclosing tagged union");
+        continue;
+      }
+      auto& in = session->interners();
+      const auto pair = in.intern_type(ast::TClass{records[0].entity});
+      const auto& fields = records[1].fields;
+      const std::array ids{in.entities.fp(records[0].entity), in.entities.fp(records[1].entity)};
+      if (!original) original = ids;
+      check(ids == *original && ids[0] != ids[1] && fields[0] == in.qualified(pair, ast::Cv::const_) &&
+            in.types.is<ast::STypedef>(fields[1]) &&
+            in.canonical(fields[1]) == in.qualified(pair, ast::Cv::volatile_) &&
+            fields[2] == ast::builtin(in, ast::Builtin::unsigned_long),
+            "both fields retain their written types and share Pair independently of the enclosing Value");
+      const auto resolves = [&](std::string_view use, std::string_view declaration) {
+        const auto def = session->get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find(use))});
+        return def && def->path == header && def->offset == text->find(declaration);
+      };
+      check(resolves("Pair pair", "Pair {") && resolves("View other", "View;"),
+            "the direct tag and the written synonym navigate to their own relocated declarations");
+      check(session->get<Probe>(tu) == (text == &changed ? after : before) &&
+            native.errors.empty() && native.object && native.object->symbols.empty(),
+            "all alternatives start at zero and the maximum size is rounded to the shared alignment");
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "record completion edits and recovery agree with an isolated translation");
+  }
+}
+
 // #3639, N3096 §6.7.2.1. Adapt 352649bb8 to query the published
 // field entities and real native layout across same-path edits.
 void tagless_union_layout(const ast::Target& target, ast::Compatibility mode) {
@@ -8589,6 +8664,7 @@ int main() {
       initializer_scope(*target, mode, true);
       tagless_union_layout(*target, mode);
       union_structure_members(*target, mode);
+      tagged_union_structure_members(*target, mode);
       named_union_layout(*target, mode);
       named_int_bit_fields(*target, mode);
       record_pointer_alias_edits(*target, mode);
