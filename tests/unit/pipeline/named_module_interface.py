@@ -13,10 +13,12 @@ INTERFACE = """\
 module;
 #include "global.h"
 #include "concepts.h"
+#include "operators.h"
 export module sample.core;
 export {}
 export ;
 export using library::Complete;
+export namespace operator_api { using operators::operator+, operators::operator==; }
 static_assert(Complete<int>);
 int helper() { return 4; }
 export {
@@ -119,6 +121,22 @@ def main():
             'namespace { template<class T> concept Hidden = true; }\n'
             '}\n'
         )
+        (work / "operators.h").write_text(
+            'namespace operators {\n'
+            'struct Number { int value; };\n'
+            'inline int operator+(Number a, Number b) { return a.value + b.value; }\n'
+            'inline bool operator==(Number a, Number b) { return a.value == b.value; }\n'
+            '}\n'
+            'void* operator new(decltype(sizeof(0)), int*) noexcept;\n'
+        )
+        (work / "typename_operator.cppm").write_text(
+            'module;\n#include "operators.h"\nexport module typename_operator;\n'
+            'export namespace operator_api { using typename operators::operator+; }\n'
+        )
+        (work / "typename_global_operator.cppm").write_text(
+            'module;\n#include "operators.h"\nexport module typename_global_operator;\n'
+            'export using typename ::operator new;\n'
+        )
         (work / "interface.cppm").write_text(INTERFACE)
         (work / "partition.cppm").write_text(PARTITION)
         (work / "textual.cpp").write_text(TEXTUAL)
@@ -200,6 +218,12 @@ def main():
                 assert downstream.get(prefix + "_ZW6sampleW6source7measurei") is False, downstream
 
         for mode in ("spec", "gcc", "clang"):
+            for source, rejected in (("typename_operator.cppm", ("clang",)),
+                                     ("typename_global_operator.cppm", ("gcc", "clang"))):
+                named_operator = compile_(source, targets[0][0], mode)
+                assert named_operator.returncode == int(mode in rejected), (source, mode, named_operator.stderr)
+                if mode in rejected:
+                    assert "unexpected 'operator'" in named_operator.stderr, (source, mode, named_operator.stderr)
             for declaration, body, diagnostic in (
                 ('module sample.source;', 'int use() { return private_to_file(); }',
                  "use of undeclared identifier 'private_to_file'"),
