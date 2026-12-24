@@ -740,6 +740,97 @@ void record_typedef_references(const ast::Target& target, ast::Compatibility mod
         "restoring the included declaration restores its original trace and navigation");
 }
 
+// #3875, N3096 §§6.2.7, 6.7.6.1 and 6.7.8/3. Adapt c8249be26 across targets and profiles.
+void tagless_pointer_result_identity_and_navigation(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/c23-tagless-pointer-result/consumer.c";
+  constexpr auto header = "/c23-tagless-pointer-result/batch-api.h";
+  const std::string types = "typedef struct { int pending; } Batch;\n"
+                            "typedef struct { int pending; } ForeignBatch;\n"
+                            "typedef Batch CurrentBatch;\n"
+                            "typedef const volatile Batch *BatchView;\n";
+  constexpr std::string_view direct = "extern const volatile CurrentBatch *open_batch(void);\n";
+  constexpr std::string_view alias = "extern BatchView open_batch(void);\n";
+  const auto original = types + std::string(direct) + std::string(alias);
+  const auto reversed = '\n' + types + std::string(alias) + std::string(direct);
+  const auto set_header = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(c, file, "#include \"batch-api.h\"\n", "batch.o", {}, config);
+  };
+  const auto prototype = [&](pl::Session& session) { return signature(session, c, "open_batch"); };
+  const auto symbol_free = [&](pl::Session& session) {
+    const auto& native = session.get<pl::Tu>({c});
+    return native.errors.empty() && native.object && native.object->symbols.empty() &&
+        std::ranges::all_of(native.object->sections, [](const auto& section) { return section.relocs.empty(); });
+  };
+  const auto reference_at = [&](pl::Session& session, std::string_view text, unsigned use_line, unsigned decl_line) {
+    const auto target = definition(session, c, header, text.rfind("CurrentBatch") + 2);
+    const auto& front = session.get<pl::TuFront>(c);
+    return !front.has_errors() && target && target->path == header && target->offset == text.find("CurrentBatch;") &&
+        front.source_declaration_trace.contains(std::format(
+            "C prototype result record typedef CurrentBatch at {}:{}:23 declared at {}:{}:15",
+            header, use_line, header, decl_line));
+  };
+
+  pl::Session resident;
+  setup(resident);
+  set_header(resident, original);
+  const auto initial = prototype(resident);
+  auto& in = resident.interners();
+  if (!initial || !in.types.is<ast::TFunction>(*initial)) {
+    check(false, "the two compatible result spellings publish a C function type");
+    return;
+  }
+  const auto function = in.types.get<ast::TFunction>(*initial);
+  const auto result = in.canonical(function.ret);
+  if (!in.types.is<ast::TPointer>(result)) {
+    check(false, "the function result stays a pointer");
+    return;
+  }
+  const auto pointee = in.canonical(ast::pointee_of(in, result));
+  check(function.linkage == ast::LangLinkage::c && ast::cv_of(result) == ast::Cv::none &&
+        in.types.is<ast::TClass>(pointee) && ast::cv_of(pointee) == ast::Cv::const_volatile &&
+        reference_at(resident, original, 5, 3) && symbol_free(resident),
+        "the declaration preserves const-volatile record pointee and the written synonym's source without ABI work");
+
+  set_header(resident, types + std::string(alias));
+  check(prototype(resident) == initial &&
+        !resident.get<pl::TuFront>(c).source_declaration_trace.contains("prototype result record typedef") &&
+        symbol_free(resident), "the preformed alias alone keeps the signature with no direct result reference");
+  set_header(resident, reversed);
+  pl::Session cold;
+  setup(cold);
+  set_header(cold, reversed);
+  const auto cold_type = prototype(cold);
+  check(prototype(resident) == initial && cold_type && in.types.fp(*initial) == cold.interners().types.fp(*cold_type) &&
+        reference_at(resident, reversed, 7, 4) && reference_at(cold, reversed, 7, 4) &&
+        symbol_free(resident) && symbol_free(cold),
+        "reversing the redeclaration order and moving the synonym keeps its canonical type and cold source mapping");
+
+  for (const std::string_view conflict : {"extern const volatile ForeignBatch *open_batch(void);\n",
+                                          "extern const CurrentBatch *open_batch(void);\n"}) {
+    set_header(resident, types + std::string(alias) + std::string(conflict));
+    const auto& front = resident.get<pl::TuFront>(c);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().text == "incompatible declarations of C function" &&
+          front.messages.front().where == std::format("{}:6:{}", header, conflict.find("open_batch") + 1) &&
+          front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+          front.messages.front().notes.front().source->file == header &&
+          front.messages.front().notes.front().source->first.line == 5 &&
+          front.messages.front().notes.front().source->first.column == alias.find("open_batch") + 1 &&
+          !resident.get<pl::Tu>({c}).object,
+          "a distinct tagless record or changed pointee CV conflicts at the function and points to the earlier prototype");
+  }
+  set_header(resident, original);
+  check(prototype(resident) == initial && reference_at(resident, original, 5, 3) && symbol_free(resident),
+        "restoring the header restores the original signature, synonym target and empty object");
+}
+
 // #3860, N3096 §§6.6/7–8 and 6.7.6.2/1–4. Adapt 6793ff143 and
 // cbc26cb15 to follow the physical enum bindings across header edits.
 void enum_member_bound_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -1021,8 +1112,10 @@ int main() {
     gnu_malloc_prototype_trace(*target);
     gnu_warn_unused_result_prototype_trace(*target);
     gnu_noreturn_prototype_trace(*target);
-    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang})
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       enum_typedef_record_members(*target, mode);
+      tagless_pointer_result_identity_and_navigation(*target, mode);
+    }
   }
   prototype_trace_limits();
   const std::string named = "int inspect(int count, const int values[count]);\n";

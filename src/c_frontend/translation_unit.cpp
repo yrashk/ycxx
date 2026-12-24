@@ -2284,8 +2284,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto declarator = pos;
       const auto base_type = object_type;
       // Only an ordinary typedef can spell a by-value record result.
-      // Pointer forms still require one unqualified star and a named
-      // structure. Check each declarator independently (N3096 §6.7.6).
+      // A direct pointer result can use the same complete tagless
+      // referent as a parameter (N3096 §§6.7.6.1, 6.7.8/3).
       const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
       if (return_enum_typedef) {
         if (!direct) return failure(pos, unsupported_enum_declarator);
@@ -2298,7 +2298,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const bool record_object = record_alias && record_kind == kw_struct &&
                                  record_object_name(pos, tag_specifier && declarator == first);
       if (record_alias && !record_object && !(return_record_typedef && direct)) {
-        if (return_record_typedef && (record_kind != kw_struct || kind(pos) != star))
+        const bool direct_pointer = kind(pos + 1) == identifier && kind(pos + 2) == l_paren;
+        if (return_record_typedef && (kind(pos) != star || !struct_referent(base_type, direct_pointer)))
           return failure(declarator == first ? begin : pos, unsupported_record_use);
         if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
         if (kind(pos + 1) != identifier && !grouped_function_name(pos + 1))
