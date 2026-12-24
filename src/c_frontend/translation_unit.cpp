@@ -714,7 +714,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::EntityId entity;
     u32 first;
     lex::Tk key;
-    std::optional<std::size_t> fixed_enum{};  // Index in result.enums, stable across insertions.
+    std::optional<std::size_t> enum_index{};  // Index in result.enums, stable across insertions.
   };
   std::unordered_map<ast::NameId, FileTag> file_tags;
   // N3096 §§6.2.3/1, 6.7.2.3/1–6. One namespace for all tag kinds.
@@ -1824,8 +1824,26 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return std::unexpected(record.error());
       continue;
     }
+    // N3096 §§6.7.2.2–3. Tag identity is independent of the
+    // representation selected from the enumerator values in this revision.
+    const bool named_enum = kind(pos) == kw_enum && kind(pos + 1) == identifier;
+    const bool ordinary_definition = named_enum && kind(pos + 2) == l_brace;
+    const auto declare_enum_tag = [&](u32 token) {
+      const auto tag = name_at(token);
+      const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.enum_tag"), owner), in.names.fp(tag));
+      const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = tag,
+          .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
+      file_tags.emplace(tag, FileTag{entity, token, kw_enum, result.enums.size()});
+      return entity;
+    };
+    if (named_enum && kind(pos + 2) == semi)
+      return failure(pos + 1, unsupported_enum_declarator);
+    if (ordinary_definition) {
+      if (const auto prior = file_tags.find(name_at(pos + 1)); prior != file_tags.end())
+        return failure(pos + 1, unsupported_repeated_enum_definition, ast::Loc{source_item, prior->second.first});
+    }
     FileScopeEnum* fixed = nullptr;
-    if (kind(pos) == kw_enum && kind(pos + 1) == identifier && kind(pos + 2) == colon) {
+    if (named_enum && kind(pos + 2) == colon) {
       const auto tag_token = pos + 1;
       const auto tag = name_at(tag_token);
       pos += 3;
@@ -1844,14 +1862,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // completes the layout. A later definition fills the same enum.
       const auto underlying = types.builtin(*builtin);
       if (const auto earlier = file_tags.find(tag); earlier != file_tags.end()) {
-        fixed = &result.enums[*earlier->second.fixed_enum];
-        if (fixed->record.underlying != underlying)
+        fixed = &result.enums[*earlier->second.enum_index];
+        if (!fixed->record.fixed || fixed->record.underlying != underlying)
           return failure(tag_token, incompatible_fixed_enum_base, ast::Loc{source_item, earlier->second.first});
       } else {
-        const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.enum_tag"), owner), in.names.fp(tag));
-        const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = tag,
-            .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
-        file_tags.emplace(tag, FileTag{entity, tag_token, kw_enum, result.enums.size()});
+        const auto entity = declare_enum_tag(tag_token);
         result.enums.push_back({.type = types.enum_type(entity), .enum_token = begin,
                                 .record = {.fixed = true, .underlying = underlying, .promotion = {}, .enumerators = {}},
                                 .sources = {}, .tag_token = tag_token});
@@ -1866,11 +1881,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       fixed->definition_token = tag_token;
       ++pos;
     }
-    if (fixed || (key == kw_enum && kind(type_keyword + 1) == l_brace)) {
+    if (fixed || ordinary_definition || (key == kw_enum && kind(type_keyword + 1) == l_brace)) {
       const bool has_alias = !fixed && type_keyword != pos;
       const u32 enum_token = type_keyword;
       if (!native_layout) return failure(enum_token, unsupported_enum_target);
-      if (!fixed) pos = enum_token + 2;
+      if (!fixed) pos = enum_token + (ordinary_definition ? 3 : 2);
       std::vector<PendingEnumerator> pending;
       const auto int_type = types.builtin(ast::Builtin::int_);
       const auto constant_type = fixed ? fixed->type : int_type;
@@ -1941,18 +1956,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++pos;
 
       if (!fixed) {
-        // An unnamed enumeration has its own type. The first enumerator
-        // identifies this occurrence without incorporating its value.
-        const auto scope = ast::mix(ast::seed("ycxx.c23.anonymous_enum"), owner);
-        const auto identity = ast::mix(scope, in.names.fp(pending.front().name));
-        const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = in.names.intern(""),
-            .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
+        const auto tag = ordinary_definition ? std::optional<u32>{enum_token + 1} : std::nullopt;
+        const auto entity = [&] {
+          if (tag) return declare_enum_tag(*tag);
+          // The first enumerator identifies an unnamed enumeration
+          // without incorporating its value.
+          const auto scope = ast::mix(ast::seed("ycxx.c23.anonymous_enum"), owner);
+          const auto identity = ast::mix(scope, in.names.fp(pending.front().name));
+          return register_entity({.kind = sema::EntityKind::enum_, .name = in.names.intern(""),
+              .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
+        }();
         const auto compatible = std::ranges::any_of(pending, [](const PendingEnumerator& member) {
           return ast::is_negative(member.value);
         }) ? int_type : ast::builtin(in, ast::Builtin::unsigned_int);
         result.enums.push_back({.type = types.enum_type(entity), .enum_token = enum_token,
                                 .record = {.underlying = compatible, .promotion = compatible, .enumerators = {}},
-                                .sources = {}});
+                                .sources = {}, .tag_token = tag, .definition_token = tag});
         enum_integers.emplace(entity, compatible);
       }
       auto& enumeration = fixed ? *fixed : result.enums.back();
@@ -2543,6 +2562,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_fixed_enum_base: return "unsupported C fixed enum underlying type specifier";
       case invalid_fixed_enum_base: return "C fixed enum underlying type must be an integer type other than an enum or _BitInt";
       case incompatible_fixed_enum_base: return "incompatible underlying type in a C fixed enum redeclaration";
+      case unsupported_repeated_enum_definition: return "repeated C enum definitions are unsupported";
       case duplicate_fixed_enum_definition: return "redefinition of C fixed enum tag";
       case fixed_enumerator_out_of_range: return "C enumerator value is not representable in the fixed underlying type";
       case fixed_enumerator_successor_overflow: return "implicit C enumerator exceeds the fixed underlying type";
@@ -2553,9 +2573,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case enumerator_name_conflict: return "a C enumerator and another ordinary declaration use the same name";
       case invalid_enumerator_value: return "invalid C integer constant expression in enumerator";
       case unsupported_enumerator_value: return "unsupported value or separator in a C enum";
-      case enumerator_out_of_range: return "this C anonymous enum currently requires values representable by int";
       case unsupported_qualified_enum_result: return "C enum result qualifiers are unsupported in prototypes";
-      case unsupported_enum_declarator: return "C anonymous enum declarators currently require a single bare typedef name";
+      case enumerator_out_of_range: return "this C nonfixed enum currently requires values representable by int";
+      case unsupported_enum_declarator: return "expected a standalone C enum definition or a supported enum typedef";
       case incompatible_union_definition: return "incompatible definition of C union tag";
       case incompatible_struct_definition: return "incompatible definition of C structure tag";
       case unsupported_record_use: return "unsupported use of a C record type";

@@ -106,6 +106,7 @@ enum class TranslationUnitProblem {
   invalid_fixed_enum_base,
   incompatible_fixed_enum_base,
   duplicate_fixed_enum_definition,
+  unsupported_repeated_enum_definition,
   fixed_enumerator_out_of_range,
   fixed_enumerator_successor_overflow,
   unsupported_fixed_enumerator_use,
