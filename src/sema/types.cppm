@@ -948,6 +948,14 @@ struct FieldRec {
   u8 wide_bit_width = 0;
 };
 
+// [dcl.init.aggr]/16 and C23 N3096 §6.7.10. Positional lists
+// follow declaration order. A union offers just its first member.
+// Both field lists already exclude unnamed bit-fields.
+template<class Field>
+std::span<const Field> positional_fields(std::span<const Field> fields, bool is_union) {
+  return is_union && !fields.empty() ? fields.first(1) : fields;
+}
+
 // [expr.ref] and C23 N3096 §6.5.2.3/4. Qualification flows from
 // the object, not the pointer used to reach it. Only C++ has reference
 // and mutable members.

@@ -1725,6 +1725,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         auto record = sema::static_local_record(local, type, entity, ordinals[local]++, ast::LangLinkage::c, origin);
         return register_entity(std::move(record));
       };
+      const auto positional_record = [&](ast::QualType type, const CompleteRecord& definition) {
+        const auto& fields = result.records[definition.index].members;
+        return LocalStructBinding{type, definition.placement.size, definition.placement.align,
+                                  sema::positional_fields(std::span<const RecordMember>(fields), definition.union_)};
+      };
+      const auto nested_record = [&](ast::QualType type) -> std::optional<LocalStructBinding> {
+        const auto* definition = visible_record(type, true);
+        if (!definition || definition->copy_limits.volatile_member) return std::nullopt;
+        return positional_record(type, *definition);
+      };
       const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias)
           -> std::optional<LocalStructBinding> {
         if (alias) {
@@ -1740,9 +1750,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         result.local_struct_tags.emplace_back(token, tag->declaration_token);
         const auto* definition = visible_record(tag->type);
         if (!definition) return LocalStructBinding{tag->type, 0, 0};
-        const auto& placement = definition->placement;
-        return LocalStructBinding{tag->type, placement.size, placement.align,
-                                  result.records[definition->index].members};
+        return positional_record(tag->type, *definition);
       };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
@@ -1750,7 +1758,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
                                                              remaining_table_bytes, source_item, warn, declare_extern},
                                           LookupStructMember{complete_struct, lookup_member}, LookupIntEnumerator{body_enumerator},
-                                          va_list_parameter, LookupLocalStruct{local_struct});
+                                          va_list_parameter, LookupLocalStruct{local_struct, nested_record});
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
             problem && *problem == IntReturnBodyProblem::unknown_local_struct_tag) {

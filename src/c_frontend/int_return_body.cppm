@@ -112,8 +112,11 @@ struct LocalStructBinding {
 };
 // An ordinary typedef has already passed block-scope lookup. A tag
 // instead uses the separate tag namespace at the written token.
-using LookupLocalStruct = std::function_ref<std::optional<LocalStructBinding>(
-    ast::u32, std::optional<ast::QualType>)>;
+struct LookupLocalStruct {
+  std::function_ref<std::optional<LocalStructBinding>(ast::u32, std::optional<ast::QualType>)> named;
+  // A nested field carries its resolved tag identity, including unions.
+  std::function_ref<std::optional<LocalStructBinding>(ast::QualType)> nested;
+};
 
 struct IntReturnBodyError {
   ast::u32 token;

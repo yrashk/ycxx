@@ -3118,10 +3118,8 @@ public:
     } else if (const ClassRec* c = tr.kind == TypeKind::class_ ? class_rec(tr.entity) : nullptr) {
       // [dcl.init.aggr]/2: the direct bases in declaration order, then the members.
       for (const BaseRec& b : c->bases) r.push_back({types().add_cv(types().class_type(b.cls), Types::cv(t)), no_name()});
-      for (const FieldRec& f : c->fields) {
+      for (const FieldRec& f : positional_fields(std::span<const FieldRec>(c->fields), c->union_))
         r.push_back({types().add_cv(f.type, Types::cv(t)), f.name, f.init, f.dmi ? f.entity : EntityId::none});
-        if (c->union_) break;  // [dcl.init.aggr]/16: a union's list initializes its first member
-      }
     }
     return r;
   }
