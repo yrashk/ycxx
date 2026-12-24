@@ -2181,8 +2181,11 @@ void nested_link_arguments() {
   const auto moved = prefix + "struct Expr *right; struct Expr *left;" + suffix;
   const auto other = "struct Peer; " + prefix + "struct Peer *left;" + suffix;
   const auto frozen = prefix + "const struct Expr *left;" + suffix;
-  auto missing = moved;
-  missing.replace(missing.find("operands"), 8, "children");
+  const auto missing = [&] {
+    auto text = moved;
+    text.replace(text.find("operands"), 8, "children");
+    return text;
+  }();
   const auto inspect = [&](pl::Session& s, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     const auto visit = std::ranges::find(unit.entities, std::string_view("visit"), &pl::Entity::name);
@@ -2193,7 +2196,7 @@ void nested_link_arguments() {
     const auto locals = in.seqs.elements(fn.body.locals);
     if (locals.size() != 1 || !tree.is<ast::Compound>(fn.body.tree)) return false;
     const auto record = ast::pointee_of(in, locals.front().type);
-    const auto pointer = ast::pointer_to(in, ast::with_cv(record, ast::Cv::none));
+    const auto pointer = ast::pointer_to(in, ast::without_cv(record));
     const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
     if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
     const auto result = tree.get<ast::Return>(stmts.front().id).value;
