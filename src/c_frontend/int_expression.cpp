@@ -1031,8 +1031,12 @@ private:
               // N3096 §6.3.2.1/3. Only a completed local record array
               // uses this path. Keep its pre-decay type for unary &.
               const auto element = sema::Types(in_, target_).rec(type).inner;
-              if (in_.types.is<ast::TClass>(in_.canonical(element)) && calls_ && calls_->lookup_member &&
-                  calls_->lookup_member->complete(element)) {
+              if (in_.types.is<ast::TClass>(in_.canonical(element))) {
+                const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
+                const bool argument = record_operand_site_ == pos_ && (next == Tk::comma || next == Tk::r_paren);
+                if ((!argument && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
+                    !calls_->lookup_member->complete(element))
+                  return failure(unsupported_identifier_operand);
                 ++pos_;
                 return array_decay(object, type);
               }
@@ -1819,6 +1823,12 @@ private:
       const bool pointer = ast::is_pointer(in_, operand->type);
       if (!cast && region_.tokens[at].kind == Tk::star) {
         if (!pointer || ast::is_void(in_, ast::pointee_of(in_, operand->type)))
+          return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
+        // A record produced by unary * can only serve as the receiver
+        // of (*p).field here. Do not pass it into scalar conversions.
+        if (record_pointer(in_, operand->type) &&
+            !(saved_site == operand_at && at == begin && kind() == Tk::r_paren &&
+              pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period))
           return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
         operand = dereference(*operand, at, operand_at - at);
         continue;
