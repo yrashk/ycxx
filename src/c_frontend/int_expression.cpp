@@ -79,6 +79,16 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)));
 }
 
+// N3096 §§6.2.4, 6.3.2.1/2. A parameter has an incoming value.
+// An automatic pointer's slot exists even during its initializer.
+// Require a completed declaration whose initialization cannot be skipped.
+bool readable_record_pointer(const ast::LocalRec& local) {
+  if (!sema::Sema::cv_within(ast::cv_of(local.type), ast::Cv::const_)) return false;
+  if (local.flags & sema::local_flag::parameter) return true;
+  return local.decl != ast::NodeId::none && ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
+         !(local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate));
+}
+
 bool record_double_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && record_pointer(in, ast::pointee_of(in, type));
 }
@@ -275,7 +285,7 @@ public:
       auto value = link_value(depth, FieldUse::initializer);
       if (!value) return value;
       if (!complete()) return invalid_continuation();
-      return pointer_store_value(*value, *calls_->destination, begin, true);
+      return pointer_store_value(*value, *calls_->destination, begin);
     }
     // N3096 §6.6. A constant-expression ends at the conditional level.
     // Leave even a stray '=' for the caller's delimiter diagnostic.
@@ -477,14 +487,15 @@ private:
     return IntExpression{builder_.add(conversion, prefix + builder_.width(value.node)), to};
   }
 
-  Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at, bool checked_link = false) {
+  Expression pointer_store_value(IntExpression value, ast::QualType destination, u32 at, bool member = false) {
     using enum IntExpressionProblem;
     const auto type = ast::without_cv(destination);
     if (const auto converted = null_pointer(value, type)) return *converted;
-    if (checked_link) {
+    // N3096 §§6.5.16.1, 6.7.10/12. The destination determines the
+    // conversion even when grouping bypasses the simple link reader.
+    if (record_pointer(in_, type)) {
       // Link values either read a designator once or use an address
       // directly. Both go through the same pointee compatibility check.
-      if (!record_pointer(in_, type)) return failure_at(at, unsupported_member_assignment_value);
       const auto kind = ast::kind_of(value.node);
       const bool read = value.category == ast::ValueCategory::lvalue &&
                         (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>());
@@ -492,6 +503,8 @@ private:
                            builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
       if (!record_pointer(in_, value.type) || (!read && !address))
         return failure_at(at, unsupported_pointer_assignment);
+    } else if (member) {
+      return failure_at(at, unsupported_member_assignment_value);
     }
     if (value.constant_token) return failure_at(*value.constant_token, nonzero_pointer_assignment);
     if (!ast::is_pointer(in_, value.type)) return failure_at(at, unsupported_pointer_assignment);
@@ -950,18 +963,10 @@ private:
             // or a null test can read the pointer without a layout.
             // Arrow access separately requires a completed definition.
             if (record_pointer(in_, type)) {
-              // The current declarator has a slot but no declaration
-              // until its initializer is complete. Never read it early.
-              const bool initialized = local.decl != ast::NodeId::none &&
-                  ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
-                  !(local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate));
-              // A simple reassignment may advance an initialized
-              // cursor. Do not treat a first store as proof of a read.
-              const bool target = initialized && discarded_root_ == pos_ && pos_ + 1 < end_ &&
-                                  region_.tokens[pos_ + 1].kind == Tk::equal;
-              if ((!target && record_operand_site_ != pos_) ||
-                  (!(local.flags & sema::local_flag::parameter) && !initialized) ||
-                  !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_))
+              // A simple reassignment may advance an initialized local.
+              const bool target = !(local.flags & sema::local_flag::parameter) && discarded_root_ == pos_ &&
+                                  pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
+              if ((!target && record_operand_site_ != pos_) || !readable_record_pointer(local))
                 return failure(unsupported_identifier_operand);
               ++pos_;
               return int_local_designator(builder_, type, *slot);
@@ -1820,7 +1825,7 @@ private:
       if (pointer && target.op == A::assign) {
         if (!callback_pointer(type)) {
           const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
-          value = pointer_store_value(*value, type, rhs, member || record_pointer(in_, type));
+          value = pointer_store_value(*value, type, rhs, member);
           if (!value) return value;
         }
         converted = value->node;

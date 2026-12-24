@@ -1951,7 +1951,7 @@ void tagless_pointer_results() {
       check(rejected("Borrowed pick(LoadRef value) { return value; }\n", "value",
                      "adding pointee qualification in a C record pointer return is unsupported"),
             "a valid qualification addition remains deferred at the operand");
-      constexpr auto bare = "C record pointer return currently needs a bare named pointer parameter";
+      constexpr auto bare = "C record pointer return currently needs a named pointer parameter or initialized local";
       check(rejected("LoadRef pick(LoadRef value) { return nullptr; }\n", "nullptr", bare) &&
             rejected("LoadRef pick(LoadRef value) { return (value); }\n", "(value)", bare) &&
             rejected("LoadRef pick(LoadRef value) { return value + 1; }\n", "+", bare) &&
@@ -1963,12 +1963,185 @@ void tagless_pointer_results() {
       check(rejected("LoadRef pick(LoadRef value) { return missing; }\n", "missing",
                      "use of an undeclared name in C record pointer return") &&
             rejected("LoadRef pick(LoadRef value) { return; }\n", ";",
-                     "expected a pointer parameter after C return"),
+                     "expected a pointer name after C return"),
             "an undeclared or missing return operand diagnoses its written site");
 
       open(warm, initial);
       check(original && warm.get<pl::Tu>({tu}).object == original && inspect(warm, initial, 1),
             "repair restores the original returned slot, source site and native object");
+    }
+  }
+}
+
+// #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
+// The bound edit can change a local type without changing the returned value.
+void record_result_locals() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/choose/select.c";
+  constexpr auto header = "/choose/shape.h";
+  const std::string initial = "#define N 2\ntypedef struct { int value; } State;\n";
+  const std::string edited = "\n#define N 5\ntypedef struct { int value; } State;\n";
+  const std::string root =
+      "#include \"shape.h\"\n"
+      "State *choose(State *left) {\n"
+      "  int count = 2, index = 0, scratch[N];\n"
+      "  State *cursor = left, *none = 0;\n"
+      "  return cursor;\n}\n";
+  // Independent #4533 provider. Different exits must read different slots.
+  const std::string provider = R"(#include "shape.h"
+State *choose(State *left, State *right, int select) {
+    int count = 2, index = 0, scratch[N];
+    scratch[0] = count;
+    scratch[N-1] = index + 1;
+    State *a = left, *b = right;
+    if (select == scratch[0]) return a;
+    if (select == scratch[N-1]) return b;
+    State *none = 0;
+    return none;
+}
+)";
+  auto null_result = root;
+  null_result.replace(root.rfind("cursor"), 6, "none");
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& text,
+                           const std::string& shape, unsigned selected) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto bound = ast::int_value(in, target, target.size_type, shape == initial ? 2 : 5);
+    const auto array = in.canonical(ast::array_of(in, target, integer, bound));
+    if (slots.size() != 6 || slots[1].type != integer || slots[2].type != integer ||
+        in.canonical(slots[3].type) != array || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto pointer = in.canonical(slots[0].type);
+    if (!ast::is_pointer(in, pointer) || !in.types.is<ast::TClass>(ast::pointee_of(in, pointer)) ||
+        in.canonical(slots[4].type) != pointer || in.canonical(slots[5].type) != pointer) return false;
+    constexpr std::array names{"left", "count", "index", "scratch", "cursor", "none"};
+    for (unsigned i = 1; i != slots.size(); ++i) {
+      if (in.names.spelling(slots[i].name) != names[i] || !tree.is<ast::LocalVar>(slots[i].decl) ||
+          bool(slots[i].flags & ast::local_flag::indeterminate) != (i == 3)) return false;
+      const auto decl = tree.get<ast::LocalVar>(slots[i].decl);
+      if (decl.local != i || (decl.init == ast::Child{}) != (i == 3)) return false;
+    }
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 3 || !tree.is<ast::DeclStmt>(stmts[0].id) || !tree.is<ast::DeclStmt>(stmts[1].id) ||
+        !tree.is<ast::Return>(stmts[2].id)) return false;
+    const auto reads = [&](ast::Child expr, unsigned slot) {
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(expr.id);
+      return read.conversion == ast::ConversionKind::lvalue_to_rvalue && in.canonical(read.info.type) == pointer &&
+             tree.is<ast::LocalRef>(read.operand.id) && tree.get<ast::LocalRef>(read.operand.id).local == slot;
+    };
+    const auto value = tree.get<ast::Return>(stmts[2].id).value;
+    const auto null = tree.get<ast::LocalVar>(slots[5].decl).init;
+    if (!reads(tree.get<ast::LocalVar>(slots[4].decl).init, 0) || !reads(value, selected) ||
+        !tree.is<ast::ImplicitConversion>(null.id) ||
+        tree.get<ast::ImplicitConversion>(null.id).conversion != ast::ConversionKind::null_pointer ||
+        s.byte_offset(tu, {fn.item, fn.body_offset + stmts[2].at + value.at}) != text.rfind(names[selected])) return false;
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(text.find("State *cursor"))});
+    if (!site || site->path != header || site->offset != shape.find("State;")) return false;
+
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    const auto nodes = graph.nodes_of(ir::BlockId{0});
+    const auto ret = graph.terminator(ir::BlockId{0});
+    if (graph.node(ret).op != ir::Op::ret) return false;
+    const auto returned = graph.value(graph.operands_of(ret).back());
+    if (returned.param) return false;
+    const auto load = ir::NodeId(returned.def);
+    if (graph.node(load).op != ir::Op::load) return false;
+    const auto address = graph.operands_of(load)[1];
+    std::vector<ir::Op> scratch, result;
+    for (auto node : nodes) {
+      if (graph.node(node).op != ir::Op::alloc) continue;
+      const auto slot = graph.results_of(node).back();
+      const auto imms = graph.imms_of(node);
+      if (imms.size() < 3 || imms[1] != std::to_underlying(ir::Storage::automatic)) return false;
+      if (slot != address && imms[0] != std::to_underlying(array)) continue;
+      if (slot != address && (imms[2] & 0xffu) != std::to_underlying(ir::Init::indeterminate)) return false;
+      for (auto use : nodes)
+        if (std::ranges::contains(graph.operands_of(use), slot))
+          (slot == address ? result : scratch).push_back(graph.node(use).op);
+    }
+    // An explicit initializer stores its value before the lifetime begins in IR.
+    return scratch == std::vector{ir::Op::obj__begin, ir::Op::obj__end, ir::Op::dealloc} &&
+           result == std::vector{ir::Op::store, ir::Op::obj__begin, ir::Op::load, ir::Op::obj__end, ir::Op::dealloc};
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& shape, unsigned selected) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), shape);
+          s->set_source(tu, file, text, "choose.o", {}, config);
+          check(s->get<pl::Tu>({tu}).object && inspect(*s, *target, text, shape, selected),
+                "return the initialized pointer before cleanup and never load the uninitialized array");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "checked record pointer returns agree cold and resident");
+      };
+      verify(root, initial, 4);
+      const auto original = warm.get<pl::Tu>({tu}).object;
+      verify(root, edited, 4);
+      verify(null_result, edited, 5);
+      for (auto shape : {&initial, &edited}) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *shape);
+          s->set_source(tu, file, provider, "choose.o", {}, config);
+          const auto& unit = s->get<pl::TuUnit>(tu);
+          check(!unit.front_failed && unit.functions.size() == 1 && s->get<pl::Tu>({tu}).object,
+                "the two array stores and early pointer returns compile in a record-result function");
+          if (unit.front_failed || unit.functions.size() != 1) continue;
+          const auto& ir_fn = s->get<pl::FunctionIr>({tu, unit.functions.front().entity});
+          check(ir_fn.body && ir::verify(*ir_fn.body) &&
+                std::ranges::count(ir_fn.body->nodes, ir::Op::cond_br, &ir::Node::op) == 2,
+                "both index checks guard their respective return paths");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "the array-bound edit on the full provider agrees cold and resident");
+      }
+      warm.set_source(tu, file, "#include \"shape.h\"\nState *f(State *p) { int scratch[N] = {1}; "
+                      "State *q = 0; scratch[1] = 2; if (scratch[1]) return p; return q; }", "choose.o", {}, config);
+      check(warm.get<pl::Tu>({tu}).object.has_value(), "initialize a local array before a store and an early return");
+      const auto reject = [&](std::string_view body, std::string_view token, std::string_view reason = {}) {
+        const auto text = "#include \"shape.h\"\n" + std::string(body);
+        warm.set_source(tu, file, text, "choose.o", {}, config);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(token) &&
+              (reason.empty() || front.messages.front().text == reason) && !warm.get<pl::Tu>({tu}).object, text);
+      };
+      constexpr auto unreadable = "C record pointer return currently needs a named pointer parameter or initialized local";
+      // Subset guards only. Do not execute an indeterminate read.
+      reject("State *f(State *p) { State *v; return v; }", "v;", unreadable);
+      reject("State *f(State *p) { State *volatile v; return v; }", "v;", unreadable);
+      reject("State *f(void) { void *raw; State *q = raw; return q; }", "raw;");
+      reject("State *f(void) { void *raw; State *q = (raw); return q; }", "(raw)");
+      // Grouping cannot admit a deferred void pointer call, but it
+      // preserves the null pointer constant in both spellings.
+      reject("void *get(void); State *f(void) { State *q = get(); return q; }", "get()");
+      reject("void *get(void); State *f(void) { State *q = (get()); return q; }", "(get())");
+      for (const auto value : {"(0)", "(nullptr)"}) {
+        const auto text = std::format("#include \"shape.h\"\nState *f(void) {{ State *q = {}; return q; }}", value);
+        warm.set_source(tu, file, text, "choose.o", {}, config);
+        check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object, text);
+      }
+      reject("State *f(State *p) { State *q = p; }", "}");
+      reject("State *f(State *p) { int p = 1; return p; }", "p = 1");
+      constexpr auto incompatible = "incompatible pointer type in C record pointer return";
+      reject("State *f(const State *p) { const State *q = p; return q; }", "q;", incompatible);
+      reject("typedef struct { int value; } Other; State *f(Other *p) { Other *q = p; return q; }", "q;", incompatible);
+      verify(root, initial, 4);
+      check(original && original == warm.get<pl::Tu>({tu}).object, "repair restores the original native object");
     }
   }
 }
@@ -5116,6 +5289,7 @@ int main(int argc, char** argv) {
     record_link_initializers();
     callback_member_null_comparisons();
     tagless_pointer_results();
+    record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
     guarded_member_stores();

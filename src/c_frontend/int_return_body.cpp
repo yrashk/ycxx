@@ -211,7 +211,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       (!returns_void && !returns_record_pointer && !admitted_integer_value(in, ast::without_cv(function.ret)) &&
        !admitted_call_pointer(in, function.ret)))
     return failure(unsupported_function_type, 0);
-  if (returns_record_pointer && kind(1) != kw_return) return failure(unsupported_statement, 1);
   std::vector<ast::LocalRec> locals;
   locals.reserve(params.size());
   // Keep the ordered ABI slots independent of the
@@ -826,6 +825,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       ++pos;
     }
+    if (returns_record_pointer && storage != eof) return failure(unsupported_local_declarator, at);
     const bool is_static = storage == kw_static;
     auto resolved = specs.resolve(in);
     if (!resolved) return failure(unsupported_local_declarator, resolved.error().token);
@@ -838,7 +838,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
     if (alias || kind(pos) == kw_struct) {
       if (*resolved || storage != eof || scope.nested ||
-          function.ret != ast::builtin(in, ast::Builtin::int_))
+          (!returns_record_pointer && function.ret != ast::builtin(in, ast::Builtin::int_)))
         return failure(unsupported_local_declarator, pos);
       if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
       if (lookup_struct) tagged = (*lookup_struct)(begin + pos, alias);
@@ -863,7 +863,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.7, 6.7.6. In struct S *p, a, *q only a needs a
       // complete type and consumes space in the aggregate storage budget.
       if (tagged && type == base) {
-        if (alias || specs.qualifiers() != ast::Cv::none)
+        if (alias || returns_record_pointer || specs.qualifiers() != ast::Cv::none)
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
         // N3096 §§6.2.4, 6.7.10/11. Use the shared indeterminate slot
@@ -1058,11 +1058,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
     if (returns_record_pointer) {
-      // N3096 §§6.3.2.1/2, 6.8.6.4/3. Read exactly one incoming
-      // object. Only its outer qualification disappears in the read.
+      // N3096 §§6.3.2.1/2, 6.8.6.4/3. A named parameter or
+      // initialized local loses only its outer qualifiers on read.
       if (kind(expression_at) != identifier) return failure(unsupported_record_pointer_return_operand, expression_at);
       if (expression_at + 1 != semicolon_at) return failure(unsupported_record_pointer_return_operand, expression_at + 1);
-      if (kind(semicolon_at + 1) != r_brace) return failure(unsupported_statement, semicolon_at + 1);
       const auto name = name_at(expression_at);
       const auto slot = find_local(name);
       if (!slot) {
@@ -1076,7 +1075,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                        expression_at);
       }
       const auto object = locals[*slot].type;
-      if (!record_pointer(in, object)) return failure(unsupported_record_pointer_return_operand, expression_at);
+      if (!record_pointer(in, object) || !readable_record_pointer(locals[*slot]))
+        return failure(unsupported_record_pointer_return_operand, expression_at);
       if (ast::without_cv(object) != function.ret) {
         const auto from = ast::pointee_of(in, object);
         const auto to = ast::pointee_of(in, function.ret);
@@ -1319,6 +1319,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         children.push_back({item->first, next - at});
         next = item->second;
       }
+      // Early returns use the ordinary statement and lifetime paths.
+      // Keep a final return until other non-fallthrough forms are verified.
+      if (outer && returns_record_pointer &&
+          (children.empty() || ast::kind_of(children.back().id) != ast::Nodes::index_of<ast::Return>()))
+        return failure(unsupported_statement, next);
       // Bindings end at the closing brace. The shared Compound ends each
       // automatic object's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).
       leave_scope(scope);

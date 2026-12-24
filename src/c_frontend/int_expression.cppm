@@ -213,6 +213,7 @@ struct IntCallContext {
 // A direct pointer to a nominal record may be passed without access to
 // its pointee. It is not yet a general scalar expression operand.
 bool record_pointer(const ast::Interners& in, ast::QualType type);
+bool readable_record_pointer(const ast::LocalRec& local);
 bool record_double_pointer(const ast::Interners& in, ast::QualType type);
 // Result types supported for direct functions forwarding opaque record pointers.
 bool admits_record_forwarding(const ast::Interners& in, ast::QualType result);
