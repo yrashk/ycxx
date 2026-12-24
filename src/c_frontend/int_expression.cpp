@@ -1250,9 +1250,12 @@ private:
     const auto builtin = ast::builtin_of(in_, type);
     const bool integer = builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_int ||
                          builtin == ast::Builtin::unsigned_long;
+    // N3096 §§6.3.1.1, 6.3.2.1. Keep the declared width through
+    // lvalue conversion. The consuming operation controls promotion.
+    const bool readable_integer = integer || builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
     // N3096 §§6.3.2.1, 6.5.2.3. A field before an explicit argument
     // list must still be a function pointer, even in an integer return.
-    const bool scalar = use == FieldUse::scalar || (guard && integer && kind() != Tk::l_paren);
+    const bool scalar = use == FieldUse::scalar || (guard && readable_integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
     // element of a field lvalue. Never treat an array as a callee.
     const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context) &&
@@ -1266,7 +1269,7 @@ private:
     } else if (use == FieldUse::context) {
       if (member->field.bit_width || !context_pointer(type)) return reject(unsupported_context_member_type);
     } else if (scalar) {
-      if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
+      if (!readable_integer || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
       // Negation and indirect calls share the arrow reader. Only a

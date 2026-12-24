@@ -1686,7 +1686,8 @@ void integer_member_reads() {
     const auto& front = session.get<pl::TuFront>(tu);
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
           front.messages.front().text ==
-              "C scalar member read requires a nonvolatile int, unsigned int or unsigned long field without a bit width" &&
+              "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short or unsigned short "
+              "field without a bit width" &&
           front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
           front.messages.front().notes.front().source->first.line == 1 &&
           front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
@@ -1713,7 +1714,8 @@ void integer_member_reads() {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
                   front.messages.front().offset == root.find("key") &&
                   (layout == &missing || front.messages.front().text ==
-                      "C scalar member read requires a nonvolatile int, unsigned int or unsigned long field without a bit width"),
+                      "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short or unsigned short "
+                      "field without a bit width"),
                   "the first missing or volatile member is diagnosed at its use");
           } else {
             const auto use = static_cast<ast::u32>(root.rfind("key"));
@@ -1727,6 +1729,118 @@ void integer_member_reads() {
               "integer field edits and repair produce the same object cold and resident");
       }
     }
+  }
+}
+
+// #4563. N3096 §§6.3.1.1, 6.3.1.3, 6.5.2.3 and 6.7.10.
+void short_member_reads() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/narrow/read.c";
+  constexpr auto header = "/narrow/layout.h";
+  const std::string root = "#include \"layout.h\"\n"
+      "int indexed(const struct Row *p, int i) { unsigned int freq = p[i].key; return freq; }\n"
+      "int promote(const struct Row *p) { return p->key + 1; }\n";
+  const std::string first = "typedef short Key; struct Row { char pad; Key key; char tail; };\n";
+  const std::string high = "typedef unsigned short Key; struct Row { char pad; Key key; char tail; };\n";
+  const std::string moved = "typedef unsigned short Key; struct Row { char pad; int extra; Key key; char tail; };\n";
+  const std::string unstable = "typedef unsigned short Key; struct Row { char pad; volatile Key key; char tail; };\n";
+  const auto inspect = [](pl::Session& s, bool uns, unsigned ordinal, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto narrow = ast::builtin(in, uns ? ast::Builtin::unsigned_short : ast::Builtin::short_);
+    for (const auto& fn : unit.functions) {
+      if (!cpp) {
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        const auto locals = in.seqs.elements(fn.body.locals);
+        const bool arrow = locals.size() == 1;
+        if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
+        auto id = tree.get<ast::Return>(stmts.back().id).value.id;
+        if (arrow) {
+          if (!tree.is<ast::Binary>(id)) return false;
+          id = tree.get<ast::Binary>(id).lhs.id;
+        } else {
+          if (locals.size() != 3 || !tree.is<ast::LocalVar>(locals[2].decl)) return false;
+          id = tree.get<ast::LocalVar>(locals[2].decl).init.id;
+        }
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(id);
+        const auto result = ast::builtin(in, arrow ? ast::Builtin::int_ : ast::Builtin::unsigned_int);
+        if (cast.conversion != ast::ConversionKind::integral || cast.info.type != result ||
+            !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != narrow ||
+            !tree.is<ast::Member>(read.operand.id)) return false;
+        const auto member = tree.get<ast::Member>(read.operand.id);
+        if (member.arrow != arrow || member.field != ordinal || member.info.category != ast::ValueCategory::lvalue ||
+            member.info.type != ast::with_cv(narrow, ast::Cv::const_)) return false;
+      }
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      const auto& lowered = s.get<pl::Lower>(key);
+      if (!generated.body || !ir::verify(*generated.body) || !lowered.body) return false;
+      const auto& body = lowered.body->f;
+      unsigned extensions = 0;
+      for (ast::u32 i = 0; i < body.nodes.size(); ++i) {
+        const auto id = ir::NodeId(i);
+        if (body.node(id).op != (uns ? l2::Op::zext : l2::Op::sext) || body.operands_of(id).size() != 1) continue;
+        const auto value = body.operands_of(id).front();
+        if (body.type(value) == l2::Type::i16 && body.type(body.result(id)) == l2::Type::i32 &&
+            !body.value(value).param && body.nodes[body.value(value).def].op == l2::Op::load) ++extensions;
+      }
+      if (extensions != 1) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "read.o", {}, config);
+      for (auto text : {&first, &high, &moved, &unstable, &moved, &first}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "read.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &unstable) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("key") &&
+                  front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+                  front.messages.front().notes.front().source->first.column == text->find("key") + 1,
+                  "volatile short read points to the indexed field and its declaration");
+          } else {
+            const auto site = s->get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.rfind("key"))});
+            check(!front.has_errors() && native.object && inspect(*s, text != &first, text == &moved ? 2 : 1, false) &&
+                  site && site->path == header && site->offset == text->find("key"),
+                  "qualified short lvalues retain signedness through promotion and unsigned initialization");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "signedness and layout edits, failure and repair match cold native emission");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/narrow/read.cpp", root, "read.o", {}, config);
+      for (auto text : {&first, &high}) {
+        cpp.db().set<pp::FileContent>(pp::path_id(header), *text);
+        check(inspect(cpp, text == &high, 1, true), "C++ extends the same signed and unsigned halfword loads");
+      }
+    }
+  }
+  pl::Session s;
+  for (auto stmt : {"p->key = 1;", "p->key++;", "p->key += 1;"}) {
+    const auto text = high + "int f(struct Row *p) { " + stmt + " return 0; }";
+    source(s, file, text);
+    check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, text);
   }
 }
 
@@ -6190,6 +6304,7 @@ int main(int argc, char** argv) {
     record_cursor_edits();
     record_link_truth();
     integer_member_reads();
+    short_member_reads();
     record_subscript_initializers();
     integer_member_updates();
     integer_member_compound_assignments();
