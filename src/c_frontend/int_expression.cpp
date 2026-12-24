@@ -278,6 +278,11 @@ public:
       return result;
     }
     const auto begin = pos_;
+    // A named callback decays identically in a field initializer and
+    // a later assignment. Nulls use the ordinary pointer conversion.
+    if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
+        callback_pointer(*calls_->destination) && kind() == Tk::identifier && pos_ + 1 == end_)
+      return callback_designator(*calls_->destination);
     // N3096 §§6.7.10/12, 6.5.16.1. Read a link as for a member
     // store. Literal nulls follow the ordinary expression path below.
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
@@ -1774,7 +1779,7 @@ private:
   // #4027. The two prototypes already carry adjusted parameter types.
   // Require exact identity before decay, without the object-pointer
   // conversions or null constants accepted for other fields.
-  Expression callback_designator(const IntExpression& field) {
+  Expression callback_designator(ast::QualType destination, std::optional<u32> declaration = {}) {
     using enum IntExpressionProblem;
     if (kind() != Tk::identifier || (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind != Tk::comma))
       return failure(unsupported_callback_assignment_value);
@@ -1783,11 +1788,11 @@ private:
     if (!decl) return failure(unsupported_callback_assignment_value);
     const auto type = in_.canonical((*decl)->type);
     if (in_.types.get<ast::TFunction>(type).linkage != ast::LangLinkage::c ||
-        !in_.same_type(type, ast::pointee_of(in_, field.type)))
+        !in_.same_type(type, ast::pointee_of(in_, destination)))
       return Expression(std::unexpect, pos_, incompatible_callback_assignment_value,
-                        std::nullopt, std::nullopt, field.member_declaration);
+                        std::nullopt, std::nullopt, declaration);
     const auto token = pos_++;
-    return IntExpression{decay_function(name, **decl, token, token), field.type};
+    return IntExpression{decay_function(name, **decl, token, token), destination};
   }
 
   // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
@@ -1830,7 +1835,7 @@ private:
       stores.push_back({*value, op, start, pos_, depth});
       start = ++pos_;
       if (callback_store) {
-        value = callback_designator(*value);
+        value = callback_designator(type, value->member_declaration);
         depth = 1;
         break;
       }

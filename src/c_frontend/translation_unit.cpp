@@ -1717,10 +1717,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto tag = prototype_struct(token);
         if (!tag) return std::nullopt;
         result.local_struct_tags.emplace_back(token, tag->declaration_token);
-        const auto found = completed.find(types.class_of(tag->type));
-        if (found == completed.end()) return LocalStructBinding{tag->type, 0, 0};
-        const auto& placement = found->second.placement;
-        return LocalStructBinding{tag->type, placement.size, placement.align};
+        const auto* definition = structure(tag->type);
+        if (!definition) return LocalStructBinding{tag->type, 0, 0};
+        const auto& placement = definition->placement;
+        return LocalStructBinding{tag->type, placement.size, placement.align,
+                                  result.records[definition->index].members};
       };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
@@ -2850,6 +2851,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_array_designator_equal: return "expected '=' after C array designator";
       case negative_array_designator: return "C array designator index must be nonnegative";
       case array_designator_out_of_bounds: return "C array designator index exceeds the last array index";
+      case excess_record_initializer: return "excess initializer for C structure";
       case unsupported_local_initializer: return "unsupported C local initializer";
       case unsupported_statement: return "unsupported C statement";
       case body_too_large: return "C function body exceeds the syntax tree size limit";

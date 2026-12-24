@@ -258,18 +258,6 @@ struct FileScopeTypeAlias {
   ast::u32 first_token;
 };
 
-struct ImplicitTag {
-  ast::EntityId entity;
-  ast::u32 token;
-};
-
-// Keep the shared semantic field and add the C declaration sites.
-struct RecordMember : sema::FieldRec {
-  ast::u32 name_token;
-  std::optional<ImplicitTag> introduced_tag;
-  std::optional<ast::u32> inline_record{};  // Index into the enclosing record's inline_records.
-};
-
 struct FileScopeRecord {
   ast::QualType type;
   ast::EntityId alias;
