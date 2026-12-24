@@ -1905,14 +1905,24 @@ void enum_field_promotions() {
         check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
               "enum range, layout, error and restoration match cold compilation");
       }
-      const auto duplicate = first + "int f(struct Expr *p) { switch(p->op) { case -1: return 1; "
-                                     "case 4294967295U: return 2; } return 0; }";
-      warm.set_source(tu, file, duplicate, "use.o", {}, config);
-      const auto& front = warm.get<pl::TuFront>(tu);
-      check(front.has_errors() && !warm.get<pl::Tu>({tu}).object && !front.messages.empty() &&
-            front.messages.front().offset == duplicate.find("case 429") &&
-            front.messages.front().text.contains("duplicate converted C case value"),
-            "the second label duplicates -1 after conversion to unsigned int");
+      for (const auto gap : {" ", "\n    ", " "}) {
+        const auto duplicate = first + "int f(struct Expr *p) { switch(p->op) {" + gap +
+            "case -1: return 1; case 4294967295U: return 2; } return 0; }";
+        warm.set_source(tu, file, duplicate, "use.o", {}, config);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        check(front.has_errors() && !warm.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+              front.messages.front().offset == duplicate.find("case 429") &&
+              front.messages.front().text.contains("duplicate converted C case value"),
+              "the second label duplicates -1 after conversion to unsigned int");
+        if (front.messages.empty()) continue;
+        const auto& notes = front.messages.front().notes;
+        const auto at = duplicate.find("case -1");
+        check(notes.size() == 1 && notes.front().text == "previous case label is here" &&
+              notes.front().source && notes.front().source->file == file &&
+              notes.front().source->first.line == (gap[0] == '\n' ? 3u : 2u) &&
+              notes.front().source->first.column == at - duplicate.rfind('\n', at),
+              "the previous case note follows the first case keyword through relocation and restoration");
+      }
     }
   }
 }

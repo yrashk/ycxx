@@ -1297,7 +1297,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   struct Selection {
     ast::QualType type;
     u32 entry_elements;
-    std::unordered_set<ast::ConstId> values;
+    std::unordered_map<ast::ConstId, u32> values;
     bool has_default = false;
   };
   struct Control {
@@ -1348,7 +1348,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto converted = constant_prefix(pos, unsupported_case_value, expected_case_colon, selection->type);
         if (!converted) return std::unexpected(converted.error());
         value = *converted;
-        if (!selection->values.insert(value).second) return failure(duplicate_case, at);
+        const auto [prior, inserted] = selection->values.emplace(value, begin + at);
+        if (!inserted) {
+          auto error = failure(duplicate_case, at);
+          error.error().prior_token = prior->second;
+          return error;
+        }
       } else if (std::exchange(selection->has_default, true)) {
         return failure(duplicate_default, at);
       }
