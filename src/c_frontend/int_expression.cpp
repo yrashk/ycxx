@@ -85,7 +85,8 @@ bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
   result = in.canonical(result);
   const auto builtin = ast::builtin_of(in, result);
   return ast::cv_of(result) == ast::Cv::none &&
-         (ast::is_void(in, result) || builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long);
+         (ast::is_void(in, result) || builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long ||
+          (ast::is_pointer(in, result) && admitted_integer_object(in, ast::pointee_of(in, result))));
 }
 
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
@@ -889,17 +890,18 @@ private:
     return {builder_.add(conversion, builder_.width(object)), value, ast::ValueCategory::prvalue, type};
   }
 
-  Expression array_identifier(ast::NodeId object, ast::QualType type) {
+  bool admits_array_decay(ast::QualType type) const {
     // A fixed matrix decays to a pointer to its first row. Array cv
     // resides on the leaf (N3096 §6.7.3). Preserve it through decay.
     const sema::Types types(in_, target_);
     const auto element = types.rec(type).inner;
-    if (ast::is_array(in_, element)) {
-      if (!admitted_integer_object(in_, types.innermost_array_element(element)))
-        return failure(IntExpressionProblem::unsupported_identifier_operand);
-    } else if (!admitted_scalar_object(in_, element)) {
-      return failure(IntExpressionProblem::unsupported_identifier_operand);
-    }
+    if (ast::is_array(in_, element))
+      return admitted_integer_object(in_, types.innermost_array_element(element));
+    return admitted_array_element(in_, element);
+  }
+
+  Expression array_identifier(ast::NodeId object, ast::QualType type) {
+    if (!admits_array_decay(type)) return failure(IntExpressionProblem::unsupported_identifier_operand);
     ++pos_;
     return array_decay(object, type);
   }
@@ -1215,7 +1217,14 @@ private:
     // N3096 §§6.3.2.1, 6.5.2.3. A field before an explicit argument
     // list must still be a function pointer, even in an integer return.
     const bool scalar = use == FieldUse::scalar || (guard && integer && kind() != Tk::l_paren);
-    if (use == FieldUse::context) {
+    // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
+    // element of a field lvalue. Never treat an array as a callee.
+    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context) &&
+                       kind() != Tk::l_paren && ast::is_array(in_, type);
+    if (array) {
+      if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
+        return reject(unsupported_scalar_member_type);
+    } else if (use == FieldUse::context) {
       if (member->field.bit_width || !context_pointer(type)) return reject(unsupported_context_member_type);
     } else if (scalar) {
       if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
@@ -1245,6 +1254,13 @@ private:
     const auto node = sema::field_access_node(info, member->field, member->ordinal, arrow, false,
                                               {arrow ? pointer_value(receiver).node : receiver.node, 0});
     const IntExpression field{builder_.add(node, pos_ - begin), type, info.category, {}, {}, member->declaration_token};
+    if (array) {
+      // before_decay recovers this same lvalue under unary & and
+      // sizeof uses its full type without evaluating the receiver.
+      auto value = array_decay(field.node, type);
+      value.member_declaration = member->declaration_token;
+      return value;
+    }
     if (!scalar || unevaluated_) return field;
     const auto value_type = ast::without_cv(type);
     return IntExpression{convert_int_expression(builder_, field, value_type), value_type};

@@ -990,6 +990,173 @@ void record_link_initializers() {
         "the nested switch scope rejects the record declaration at its type specifier");
 }
 
+// #4528. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.2 and 6.5.3.4.
+// Only the ordinary pointer contexts decay. Neither & nor sizeof loads the array.
+void fixed_array_member_lvalues() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/buffer/use.c";
+  constexpr auto header = "/buffer/layout.h";
+  const std::string root =
+      "#include \"layout.h\"\n"
+      "unsigned long extent(struct Buffer *p) { return sizeof(p->items); }\n"
+      "int *first(struct Buffer *p) { return p->items; }\n"
+      "const int *view(const struct Buffer *p) { return p->items; }\n"
+      "int whole(struct Buffer *p) { int (*a)[WIDTH] = &p->items; return 0; }\n"
+      "int local(void) { struct Buffer b; int *a = b.items; return a != 0; }\n";
+  const std::string initial = "#define WIDTH 3\nstruct Buffer { char prefix[1]; int items[WIDTH]; };\n";
+  const std::string moved = "\n#define WIDTH 3\nstruct Buffer { char prefix[9]; int items[WIDTH]; };\n";
+  const std::string wider = "#define WIDTH 5\nstruct Buffer { char prefix[9]; int items[WIDTH]; };\n";
+  const std::string missing = "#define WIDTH 5\nstruct Buffer { char prefix[9]; int other[WIDTH]; };\n";
+  const auto inspect = [&](pl::Session& session, const ast::Target& target, const std::string& text,
+                           unsigned width) -> std::optional<ast::Fp128> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (front.has_errors() || unit.front_failed || unit.functions.size() != 5) return std::nullopt;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto field = std::ranges::find_if(front.declared, [&](const auto& decl) {
+      return session.byte_offset(tu, decl.second) == text.find("items[");
+    });
+    if (field == front.declared.end()) return std::nullopt;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto size = [&](unsigned n) { return ast::int_value(in, target, target.size_type, n); };
+    auto use = root.find("items");
+    for (unsigned i = 0; i != 5; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto& generated = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body) || !tree.is<ast::Compound>(fn.body.tree))
+        return std::nullopt;
+      const auto& graph = *generated.body;
+      unsigned addresses = 0;
+      for (auto node : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(node).op == ir::Op::ptr_member) {
+          const auto path = graph.imms_of(node);
+          if (path.size() < 3 || path[2] != ir::encode({ir::Step::field, 1})) return std::nullopt;
+          ++addresses;
+        }
+        if (graph.node(node).op == ir::Op::load) {
+          const auto address = graph.value(graph.operands_of(node)[1]);
+          if (i == 0 || (!address.param && graph.node(ir::NodeId(address.def)).op == ir::Op::ptr_member))
+            return std::nullopt;
+        }
+      }
+      const auto statements = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (statements.empty() || !tree.is<ast::Return>(statements.back().id)) return std::nullopt;
+      auto expr = tree.get<ast::Return>(statements.back().id).value;
+      auto offset = fn.body_offset + statements.back().at + expr.at;
+      if (!i) {
+        if (addresses || !tree.is<ast::Literal>(expr.id) || tree.get<ast::Literal>(expr.id).value != size(4 * width))
+          return std::nullopt;
+        continue;
+      }
+      if (addresses != 1) return std::nullopt;
+      use = root.find("items", use + 1);
+      const auto element = i == 2 ? ast::with_cv(integer, ast::Cv::const_) : integer;
+      const auto array = ast::array_of(in, target, element, size(width));
+      if (i >= 3) {
+        if (statements.size() != i - 1) return std::nullopt;
+        const auto statement = statements[i - 3];
+        if (!tree.is<ast::DeclStmt>(statement.id)) return std::nullopt;
+        const auto children = tree.children(tree.get<ast::DeclStmt>(statement.id).decls);
+        if (children.size() != 1 || !tree.is<ast::LocalVar>(children[0].id)) return std::nullopt;
+        expr = tree.get<ast::LocalVar>(children[0].id).init;
+        offset = fn.body_offset + statement.at + children[0].at + expr.at;
+      }
+      if (i == 3) {
+        if (!tree.is<ast::Unary>(expr.id)) return std::nullopt;
+        const auto address = tree.get<ast::Unary>(expr.id);
+        if (address.op != ast::UnaryOp::address_of || address.info.type != ast::pointer_to(in, array)) return std::nullopt;
+        expr = address.operand;
+      } else {
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return std::nullopt;
+        const auto decay = tree.get<ast::ImplicitConversion>(expr.id);
+        if (decay.conversion != ast::ConversionKind::array_to_pointer ||
+            decay.info.type != ast::pointer_to(in, element)) return std::nullopt;
+        expr = decay.operand;
+      }
+      if (!tree.is<ast::Member>(expr.id) || session.byte_offset(tu, {fn.item, offset + expr.at + 2}) != use)
+        return std::nullopt;
+      const auto member = tree.get<ast::Member>(expr.id);
+      if (member.arrow != (i != 4) || member.field != 1 || member.info.category != ast::ValueCategory::lvalue ||
+          in.canonical(member.info.type) != array) return std::nullopt;
+      auto base = member.object.id;
+      if (member.arrow) {
+        if (!tree.is<ast::ImplicitConversion>(base)) return std::nullopt;
+        const auto read = tree.get<ast::ImplicitConversion>(base);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue) return std::nullopt;
+        base = read.operand.id;
+      }
+      if (!tree.is<ast::LocalRef>(base) || tree.get<ast::LocalRef>(base).local != 0) return std::nullopt;
+    }
+    return in.entities.fp(field->first);
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      std::optional<ast::Fp128> original;
+      for (auto text : {&initial, &moved, &wider, &missing, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto session : {&warm, &cold}) {
+          session->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& native = session->get<pl::Tu>({tu});
+          if (text == &missing) {
+            const auto& front = session->get<pl::TuFront>(tu);
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("items"),
+                  "an unevaluated member still requires lookup after a header edit");
+            continue;
+          }
+          const auto id = inspect(*session, *target, *text, text == &wider ? 5 : 3);
+          if (!original) original = id;
+          check(native.object && native.errors.empty() && id && original && (id != original) == (text == &wider),
+                "array lvalues retain their base, qualification and source site; only the extent changes field identity");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "member offset and extent edits, failure and repair agree with cold native emission");
+      }
+    }
+  }
+  pl::Session forward;
+  source(forward, file, initial + "int consume(int *); int send(struct Buffer *p) { return consume(p->items); }");
+  const auto forwards = [&] {
+    const auto& unit = forward.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || !forward.get<pl::Tu>({tu}).object) return false;
+    auto& in = forward.interners();
+    const auto& tree = in.ast;
+    const auto body = unit.functions.front().body.tree;
+    if (!tree.is<ast::Compound>(body)) return false;
+    const auto statements = tree.children(tree.get<ast::Compound>(body).stmts);
+    if (statements.size() != 1 || !tree.is<ast::Return>(statements[0].id)) return false;
+    const auto value = tree.get<ast::Return>(statements[0].id).value;
+    if (!tree.is<ast::Call>(value.id)) return false;
+    const auto args = tree.children(tree.get<ast::Call>(value.id).args);
+    if (args.size() != 1 || !tree.is<ast::ImplicitConversion>(args[0].id)) return false;
+    const auto decay = tree.get<ast::ImplicitConversion>(args[0].id);
+    return decay.conversion == ast::ConversionKind::array_to_pointer &&
+           decay.info.type == ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_)) &&
+           tree.is<ast::Member>(decay.operand.id) && tree.get<ast::Member>(decay.operand.id).field == 1;
+  };
+  check(forwards(), "a direct int pointer argument receives the first element address of the member array");
+  // The uninitialized receiver is a subset guard. Only analyze it, never execute it.
+  pl::Session invalid;
+  for (const auto body : {"int *bad(const struct Buffer *p) { return p->items; }",
+                          "int bad(struct Buffer *p) { int (*a)[4] = &p->items; return 0; }",
+                          "int bad(struct Buffer *p) { int **a = &p->items; return 0; }",
+                          "int bad(struct Buffer *p) { return p->items(); }",
+                          "int bad(struct Buffer *p, struct Buffer *q) { p->items = q->items; return 0; }",
+                          "int bad(void) { struct Buffer *p; int (*a)[3] = &p->items; return 0; }"}) {
+    source(invalid, file, initial + body);
+    check(invalid.get<pl::TuFront>(tu).has_errors() && !invalid.get<pl::Tu>({tu}).object, body);
+  }
+}
+
 // #4498. N3096 §§6.3.2.1, 6.3.1.8, 6.5.2.3, 6.5.6 and 6.5.8.
 // Dot and arrow designate the same field, with a single read per occurrence.
 void integer_member_reads() {
@@ -4681,6 +4848,7 @@ int main(int argc, char** argv) {
     record_cursor_edits();
     record_link_truth();
     integer_member_reads();
+    fixed_array_member_lvalues();
     record_link_initializers();
     callback_member_null_comparisons();
     tagless_pointer_results();
