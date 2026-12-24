@@ -1265,7 +1265,8 @@ private:
                          builtin == ast::Builtin::unsigned_long;
     // N3096 §§6.3.1.1, 6.3.2.1. Keep the declared width through
     // lvalue conversion. The consuming operation controls promotion.
-    const bool readable_integer = integer || builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
+    const bool readable_integer = integer || member->enum_integer ||
+                                  builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
     // N3096 §§6.3.2.1, 6.5.2.3. A field before an explicit argument
     // list must still be a function pointer, even in an integer return.
     const bool scalar = use == FieldUse::scalar || (guard && readable_integer && kind() != Tk::l_paren);
@@ -1317,8 +1318,11 @@ private:
       value.member_declaration = member->declaration_token;
       return value;
     }
-    if (!scalar || unevaluated_) return field;
-    const auto value_type = ast::without_cv(type);
+    // N3096 §§6.3.1.1, 6.7.2.2. These enums are compatible with
+    // int or unsigned int. Read the nominal type before converting.
+    // Unevaluated arithmetic needs the same promoted operand type.
+    if (!scalar || (unevaluated_ && !member->enum_integer)) return field;
+    const auto value_type = member->enum_integer.value_or(ast::without_cv(type));
     return IntExpression{convert_int_expression(builder_, field, value_type), value_type};
   }
 
@@ -1385,7 +1389,8 @@ private:
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
                  tokens[4].kind == Tk::period) {
         if (compound(4)) return field_path(depth, FieldUse::store, 2);
-        if (updating(4)) update_receiver = 2;
+        if (!updating(4)) return field_path(depth, FieldUse::scalar, 2);
+        update_receiver = 2;
       }
     }
     auto left = update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);

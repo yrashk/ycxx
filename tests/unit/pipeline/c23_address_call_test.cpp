@@ -1778,8 +1778,8 @@ void integer_member_reads() {
     const auto& front = session.get<pl::TuFront>(tu);
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
           front.messages.front().text ==
-              "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short or unsigned short "
-              "field without a bit width" &&
+              "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short "
+              "or complete nonfixed enum field without a bit width" &&
           front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
           front.messages.front().notes.front().source->first.line == 1 &&
           front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
@@ -1806,8 +1806,8 @@ void integer_member_reads() {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
                   front.messages.front().offset == root.find("key") &&
                   (layout == &missing || front.messages.front().text ==
-                      "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short or unsigned short "
-                      "field without a bit width"),
+                      "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short "
+                      "or complete nonfixed enum field without a bit width"),
                   "the first missing or volatile member is diagnosed at its use");
           } else {
             const auto use = static_cast<ast::u32>(root.rfind("key"));
@@ -1820,6 +1820,99 @@ void integer_member_reads() {
         check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
               "integer field edits and repair produce the same object cold and resident");
       }
+    }
+  }
+}
+
+// #4555. N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.3, 6.7.2.2 and 6.8.4.2.
+void enum_field_promotions() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/enum-field/layout.h";
+  constexpr auto file = "/enum-field/use.c";
+  const std::string root = "#include \"layout.h\"\n"
+      "int dispatch(const struct Expr *p) { switch (p->op) { case Low: return 11; case High: return 22; } return 33; }\n"
+      "int match(const struct Expr *p) { return (*p).op == High; }\n"
+      "int width(const struct Expr *p) { return sizeof(p->op + 1); }\n";
+  const std::string first = "enum Op { Low = 0, High = 42 }; struct Expr { char pad; enum Op op; };\n";
+  const std::string negative = "enum Op { Low = -3, High = 42 }; struct Expr { char pad; enum Op op; };\n";
+  const std::string moved = "enum Op { Low = 0, High = 42 }; struct Expr { int a; int b; enum Op op; };\n";
+  const std::string unstable = "enum Op { Low = 0, High = 42 }; struct Expr { char pad; volatile enum Op op; };\n";
+  const auto inspect = [&](pl::Session& s, const auto& target, const std::string& text) {
+    const auto& front = s.get<pl::TuFront>(tu);
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3 || front.declared.empty()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.empty() || !tree.is<ast::Switch>(stmts.front().id)) return false;
+    const auto sw = tree.get<ast::Switch>(stmts.front().id);
+    if (!tree.is<ast::ImplicitConversion>(sw.condition.id) || !tree.is<ast::Compound>(sw.body.id)) return false;
+    const auto promoted = tree.get<ast::ImplicitConversion>(sw.condition.id);
+    const auto type = ast::builtin(in, text == negative ? ast::Builtin::int_ : ast::Builtin::unsigned_int);
+    if (front.shapes.enums.size() != 1 || front.shapes.enums.front().underlying != type) return false;
+    if (promoted.conversion != ast::ConversionKind::integral || promoted.info.type != type ||
+        !tree.is<ast::ImplicitConversion>(promoted.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(promoted.operand.id);
+    const auto nominal = in.canonical(read.info.type);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !in.types.is<ast::TEnum>(nominal) ||
+        ast::cv_of(nominal) != ast::Cv::none || in.types.get<ast::TEnum>(nominal).entity != front.declared.front().first ||
+        !tree.is<ast::Member>(read.operand.id)) return false;
+    const auto field = tree.get<ast::Member>(read.operand.id);
+    if (!field.arrow || field.field != (text == moved ? 2u : 1u) || field.info.category != ast::ValueCategory::lvalue ||
+        in.canonical(field.info.type) != ast::with_cv(nominal, ast::Cv::const_) ||
+        !std::ranges::any_of(front.declared, [&](const auto& decl) {
+          return decl.first == field.member && s.byte_offset(tu, decl.second) == text.find("op;");
+        })) return false;
+    const auto labels = tree.children(tree.get<ast::Compound>(sw.body.id).stmts);
+    if (labels.size() != 2 || !tree.is<ast::Case>(labels[0].id) || !tree.is<ast::Case>(labels[1].id) ||
+        tree.get<ast::Case>(labels[0].id).value != ast::int_value(in, target, type, text == negative ? -3 : 0) ||
+        tree.get<ast::Case>(labels[1].id).value != ast::int_value(in, target, type, 42)) return false;
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& ir_fn = s.get<pl::FunctionIr>({tu, unit.functions[i].entity});
+      if (!ir_fn.body || !ir::verify(*ir_fn.body) ||
+          std::ranges::count(ir_fn.body->nodes, ir::Op::ptr_member, &ir::Node::op) != (i == 2 ? 0 : 1)) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto text : {&first, &negative, &moved, &unstable, &moved, &first}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &unstable)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("op)") && front.messages.front().notes.size() == 1 &&
+                  front.messages.front().notes.front().source &&
+                  front.messages.front().notes.front().source->first.column == text->find("op;") + 1,
+                  "volatile enum member points to the read and the declaration");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, *target, *text),
+                  "qualified enum member retains its tag before promotion and case conversion");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "enum range, layout, error and restoration match cold compilation");
+      }
+      const auto duplicate = first + "int f(struct Expr *p) { switch(p->op) { case -1: return 1; "
+                                     "case 4294967295U: return 2; } return 0; }";
+      warm.set_source(tu, file, duplicate, "use.o", {}, config);
+      const auto& front = warm.get<pl::TuFront>(tu);
+      check(front.has_errors() && !warm.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+            front.messages.front().offset == duplicate.find("case 429") &&
+            front.messages.front().text.contains("duplicate converted C case value"),
+            "the second label duplicates -1 after conversion to unsigned int");
     }
   }
 }
@@ -6397,6 +6490,7 @@ int main(int argc, char** argv) {
     record_cursor_edits();
     record_link_truth();
     integer_member_reads();
+    enum_field_promotions();
     short_member_reads();
     record_subscript_initializers();
     integer_member_updates();

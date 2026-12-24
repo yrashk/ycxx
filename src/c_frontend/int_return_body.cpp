@@ -396,8 +396,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       -> std::expected<ast::ConstId, IntReturnBodyError> {
     auto absolute = begin + pos;
     const auto item = statics ? statics->source_item : ast::ItemId{};
+    // N3096 §6.8.4.2. Case labels see body enumerators before
+    // conversion to the promoted type of the controlling expression.
+    const auto calls = call_context(int_body && problem == unsupported_case_value);
     auto result = integer_prefix(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
-                                 call_context(), problem, missing_delimiter, destination);
+                                 calls, problem, missing_delimiter, destination);
     pos = absolute - begin;
     return result;
   };
