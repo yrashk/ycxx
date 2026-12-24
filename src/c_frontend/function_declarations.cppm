@@ -55,7 +55,7 @@ struct FunctionDeclarationGroup {
   std::optional<GnuPurityAttribute> first_gnu_purity = std::nullopt;
 
   PrototypeSite visible{};
-  std::optional<PrototypeSite> first_enum_formal{};
+  std::optional<PrototypeSite> first_enum_component{};
 
   std::optional<FunctionAsmLabel> asm_label = std::nullopt;
 
@@ -92,7 +92,7 @@ private:
   ast::Fp128 owner_;
   struct State {
     FunctionDeclarationGroup group;
-    // First written enum at each position, for incompatible redeclaration notes.
+    // First written enum at each position. Slot zero holds the result.
     std::vector<std::optional<PrototypeSite>> enum_sites{};
     std::optional<ast::Loc> first_use{};
   };

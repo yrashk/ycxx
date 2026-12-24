@@ -36,10 +36,14 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   // N3096 §§6.7.6.3/1,4, 6.5.2.2/1, 6.9.1/3. A prototype may
   // return even an incomplete record. This admits no aggregate calls,
   // definitions or callback signatures.
+  const auto direct_enum = [&](ast::QualType component) {
+    return direct_declaration && in.types.is<ast::TEnum>(component) && lookup_enum_integer &&
+           (*lookup_enum_integer)(component).has_value();
+  };
   const bool record_result = direct_declaration && in.types.is<ast::TClass>(in.canonical(fn.ret));
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
       fn.noexcept_ != ast::bool_value(in, false) ||
-      (!record_result && !supported_type(in, fn.ret, true, direct_declaration)))
+      (!record_result && !direct_enum(fn.ret) && !supported_type(in, fn.ret, true, direct_declaration)))
     return false;
   // A callback typedef can also take an opaque record pointer. It
   // cannot itself accept another callback or return a record pointer.
@@ -50,8 +54,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
       return admitted_call_pointer(in, parameter);
     if (parameter == va_list_parameter) return direct_declaration && !fn.variadic;
     if (supported_type(in, parameter, false, record_parameters)) return true;
-    if (direct_declaration && in.types.is<ast::TEnum>(parameter) && lookup_enum_integer &&
-        (*lookup_enum_integer)(parameter)) return true;
+    if (direct_enum(parameter)) return true;
     // A declaration may take a direct pointer to an otherwise supported C
     // prototype (N3096 §§6.7.6.1, 6.7.6.3). Body parameters and signatures
     // nested more deeply remain outside this slice.
@@ -101,8 +104,8 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   const auto incoming = in_.types.get<ast::TFunction>(canonical);
   const auto params = in_.seqs.elements(incoming.params);
   const auto enumeration = [&](ast::QualType p) { return in_.types.is<ast::TEnum>(p); };
-  const bool enum_formal = std::ranges::any_of(params, enumeration);
-  if (enum_formal && declaration.definition) return failure(unsupported_enum_prototype_definition);
+  const bool enum_component = enumeration(incoming.ret) || std::ranges::any_of(params, enumeration);
+  if (enum_component && declaration.definition) return failure(unsupported_enum_prototype_definition);
   if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_, va_list_parameter))
     return failure(unsupported_type);
   const auto storage = declaration.storage;
@@ -110,13 +113,16 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     return failure(unsupported_storage);
 
   const auto remember = [&](State& state) {
-    if (!enum_formal) return;
-    if (!state.group.first_enum_formal) {
-      state.group.first_enum_formal = declaration.prototype;
-      state.enum_sites.resize(params.size());
+    if (!enum_component) return;
+    if (!state.group.first_enum_component) {
+      state.group.first_enum_component = declaration.prototype;
+      state.enum_sites.resize(params.size() + 1);
     }
-    for (std::size_t i = 0; i < params.size(); ++i)
-      if (enumeration(params[i]) && !state.enum_sites[i]) state.enum_sites[i] = declaration.prototype;
+    const auto note = [&](std::size_t index, ast::QualType type) {
+      if (enumeration(type) && !state.enum_sites[index]) state.enum_sites[index] = declaration.prototype;
+    };
+    note(0, incoming.ret);
+    for (std::size_t i = 0; i < params.size(); ++i) note(i + 1, params[i]);
   };
   const auto prior = groups_.find(declaration.name);
   const auto inherited = prior == groups_.end() ? ast::Linkage::external : prior->second.group.linkage;
@@ -135,35 +141,42 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     if (visible != canonical) {
       auto composite = in_.types.get<ast::TFunction>(visible);
       const auto old = in_.seqs.elements(composite.params);
-      if (!lookup_enum_integer || composite.ret != incoming.ret || composite.noexcept_ != incoming.noexcept_ ||
+      if (!lookup_enum_integer || composite.noexcept_ != incoming.noexcept_ ||
           composite.variadic != incoming.variadic || composite.cv != incoming.cv || composite.ref != incoming.ref ||
           composite.linkage != incoming.linkage || old.size() != params.size())
         return failure(incompatible_type, group.first);
-      const auto first = in_.seqs.elements(in_.types.get<ast::TFunction>(in_.canonical(group.first.type)).params);
+      const auto original = in_.types.get<ast::TFunction>(in_.canonical(group.first.type));
+      const auto first = in_.seqs.elements(original.params);
       std::vector<ast::QualType> merged(old.begin(), old.end());
       std::optional<PrototypeSite> conflict;
-      for (std::size_t i = 0; i < params.size(); ++i) {
-        if (old[i] == params[i] || (enumeration(old[i]) && (*lookup_enum_integer)(old[i]) == params[i])) continue;
-        const auto integer = enumeration(params[i]) ? (*lookup_enum_integer)(params[i]) : std::nullopt;
-        if (integer == old[i]) {
-          merged[i] = params[i];
-          continue;
+      // N3096 §§6.2.5/25, 6.2.7/3. Apply the same recursive
+      // composition to the result (slot zero) and adjusted parameters.
+      const auto combine = [&](std::size_t index, ast::QualType initial, ast::QualType& current,
+                               ast::QualType next) {
+        if (current == next || (enumeration(current) && (*lookup_enum_integer)(current) == next)) return true;
+        const auto integer = enumeration(next) ? (*lookup_enum_integer)(next) : std::nullopt;
+        if (integer == current) {
+          current = next;
+          return true;
         }
-        // Only a distinct incoming enum can conflict with the visible
-        // type while remaining compatible with the first integer.
-        if (first[i] == old[i] || integer != first[i])
-          return failure(incompatible_type, group.first);
-        const auto& site = *enum_sites[i];
+        // A distinct enum can agree with the first integer but
+        // conflict with an intervening enum at this same position.
+        if (initial == current || integer != initial) return false;
+        const auto& site = *enum_sites[index];
         if (!conflict || site.at.offset < conflict->at.offset) conflict = site;
-      }
+        return true;
+      };
+      if (!combine(0, original.ret, composite.ret, incoming.ret)) return failure(incompatible_type, group.first);
+      for (std::size_t i = 0; i < params.size(); ++i)
+        if (!combine(i + 1, first[i], merged[i], params[i])) return failure(incompatible_type, group.first);
       if (conflict) return failure(incompatible_type, conflict);
       composite.params = in_.intern_seq(std::span<const ast::QualType>(merged));
       visible = in_.intern_type(composite);
     }
-    if (enum_formal && group.definition) return failure(unsupported_enum_prototype_definition, group.definition);
-    if (group.first_enum_formal && declaration.definition)
-      return failure(unsupported_enum_prototype_definition, group.first_enum_formal);
-    if (enum_formal && first_use)
+    if (enum_component && group.definition) return failure(unsupported_enum_prototype_definition, group.definition);
+    if (group.first_enum_component && declaration.definition)
+      return failure(unsupported_enum_prototype_definition, group.first_enum_component);
+    if (enum_component && first_use)
       return failure(unsupported_enum_prototype_after_use, PrototypeSite{group.first.type, *first_use});
     if (declaration.gnu_purity && group.first_gnu_purity &&
         declaration.gnu_purity->kind != group.first_gnu_purity->kind) {
