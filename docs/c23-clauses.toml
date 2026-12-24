@@ -338,6 +338,8 @@ tests = [
   "expressions/record-typedef-local/duplicate.reject.c",
   "expressions/record-typedef-local/hiding.accept.c",
   "expressions/record-typedef-local/parameter.reject.c",
+  "expressions/uint-initializer-call/hidden.reject.c",
+  "expressions/uint-initializer-call/wide.run.c",
   "expressions/uint-local-int-body/duplicate.reject.c",
   "expressions/uint-local-int-body/later-enum.reject.c",
   "expressions/uint-local-int-body/later-local.reject.c",
@@ -1154,6 +1156,7 @@ tests = [
   "expressions/assignment-values/converted-chain.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
   "expressions/integer-casts/unsigned-precedence.run.c",
+  "expressions/uint-initializer-call/wide.run.c",
   "expressions/uint-local-int-body/elements.run.c",
   "expressions/uint-local-int-body/order.run.c",
   "expressions/uint-local-int-body/words.run.c",
@@ -1999,6 +2002,10 @@ tests = [
   "expressions/fixed-string-arguments/missing-fixed-argument.reject.c",
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
   "expressions/generic/generic-call-effects.run.c",
+  "expressions/uint-initializer-call/extra.reject.c",
+  "expressions/uint-initializer-call/hidden.reject.c",
+  "expressions/uint-initializer-call/short.reject.c",
+  "expressions/uint-initializer-call/words.run.c",
   "first-native/empty-parameter-list.reject.c",
   "first-native/scalar-call.run.c",
   "gnu-noreturn/integer.run.c",
@@ -2761,6 +2768,8 @@ title = "Bitwise exclusive OR operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/uint-initializer-call/wide.run.c",
+  "expressions/uint-initializer-call/words.run.c",
   "procedural/crc32.run.c",
 ]
 
@@ -2785,6 +2794,7 @@ tests = [
   "expressions/pointer-return-guards/int-result.run.c",
   "expressions/pointer-return-guards/short-circuit.run.c",
   "expressions/pointer-return-guards/skipped-void.reject.c",
+  "expressions/uint-initializer-call/words.run.c",
   "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
   "link-equality/guarded.run.c",
@@ -5722,6 +5732,8 @@ tests = [
   "expressions/static-uint-array/parameter.reject.c",
   "expressions/static-uint-array/static-uint-array.run.c",
   "expressions/static-uint-array/values.run.c",
+  "expressions/uint-initializer-call/wide.run.c",
+  "expressions/uint-initializer-call/words.run.c",
   "expressions/uint-local-int-body/elements.run.c",
   "expressions/uint-local-int-body/order.run.c",
   "expressions/uint-local-int-body/words.run.c",
