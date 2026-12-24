@@ -810,6 +810,57 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
 
     return automatic_initializer(name, type, *range);
   };
+  // N3096 §6.7.10. Normalize a flat, positional structure list in
+  // declaration order. Only effect-free scalar clauses are admitted.
+  const auto record_initializer = [&](ast::NameId name, const LocalStructBinding& record, u32& pos)
+      -> std::expected<Initializer, IntReturnBodyError> {
+    const auto init = ++pos;  // Skip '='.
+    if (kind(init) != l_brace) return failure(unsupported_local_initializer, init);
+    ++pos;
+    if (record.members.size() > remaining_elements) return failure(unsupported_local_initializer, init);
+    remaining_elements -= u32(record.members.size());
+    std::vector<ast::Child> elements;
+    elements.reserve(record.members.size());
+    for (const auto& member : record.members) {
+      const auto type = in.canonical(member.type);
+      const bool pointer = ast::is_pointer(in, type);
+      const bool callback = pointer && ast::is_function(in, ast::pointee_of(in, type));
+      if (member.bit_width || ast::cv_of(type) != ast::Cv::none ||
+          !(admitted_scalar_object(in, type) || callback || record_pointer(in, type)))
+        return failure(unsupported_local_initializer, pos);
+      if (kind(pos) == r_brace) {
+        // Omitted clauses have no source token of their own. Charge
+        // each synthesized node and anchor it to the closing brace.
+        if (!remaining_expansion_nodes) return failure(body_too_large, init);
+        --remaining_expansion_nodes;
+        const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+        elements.push_back({builder.add(ast::ValueInit{info}, 1), pos - init});
+        continue;
+      }
+      const auto range = scalar_initializer_range(tokens, pos);
+      if (!range) return failure(unsupported_local_initializer, range.error());
+      if (!range->empty_braces()) {
+        auto token = range->begin;
+        if (kind(token) == plus || kind(token) == minus) ++token;
+        const bool literal = kind(token) == int_lit;
+        const bool single = token == range->begin;
+        if (token + 1 != range->end ||
+            !(literal || (single && ((pointer && kind(token) == kw_nullptr) ||
+                                    (callback && kind(token) == identifier)))))
+          return failure(unsupported_local_initializer, pos);
+      }
+      const auto field = automatic_initializer(name, type, *range);
+      if (!field) return std::unexpected(field.error());
+      elements.push_back({field->node, field->at - init});
+      pos = range->next;
+      if (kind(pos) == comma) ++pos;
+      else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
+    }
+    if (kind(pos) != r_brace) return failure(excess_record_initializer, pos);
+    ++pos;
+    const ast::ExprInfo info{record.type, ast::ValueCategory::prvalue, 0};
+    return Initializer{record.type, builder.add(ast::InitList{info, builder.list(elements)}, pos - init), init};
+  };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
     BuiltinSpecifiers specs;
@@ -980,7 +1031,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return error;
       }
       ++pos;
-      if (tagged && kind(pos) != semi && kind(pos) != comma &&
+      const bool record_list = tagged && type == base && kind(pos) == equal && kind(pos + 1) == l_brace;
+      if (tagged && !record_list && kind(pos) != semi && kind(pos) != comma &&
           !(kind(pos) == equal && record_pointer(in, type)))
         return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies
@@ -1010,7 +1062,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (scope.nested) scope.previous.emplace_back(name, prior);
       if (!array) slots.insert_or_assign(name, Binding{name_token, index});
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
-      const auto init = array ? array_initializer(index, name_token, pos, is_static, alias_bound)
+      const auto init = record_list ? record_initializer(name, *tagged, pos)
+                      : array ? array_initializer(index, name_token, pos, is_static, alias_bound)
                               : scalar_initializer(name, type, pos, is_static);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);

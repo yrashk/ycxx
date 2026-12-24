@@ -335,6 +335,106 @@ void automatic_record_stores() {
   }
 }
 
+// #4561. N3096 §§6.2.4, 6.3.2.1, 6.5.16.1 and 6.7.10.
+void automatic_record_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/meter/layout.h";
+  const std::string root = "#include \"layout.h\"\n"
+      "int idle(int);\n"
+      "int run(void) { struct Meter a = {idle, 7}; struct Meter b = {}; return a.runs; }\n";
+  const std::string initial = "typedef int (*Hook)(int); struct Meter { Hook next; int runs; unsigned int sum; };\n";
+  const std::string larger = "typedef int (*Hook)(int); struct Meter { Hook next; int runs; unsigned int sum; int more; };\n";
+  const std::string wrong = "typedef int (*Hook)(int, int); struct Meter { Hook next; int runs; unsigned int sum; };\n";
+  const auto inspect = [](pl::Session& s, unsigned count) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto idle = std::ranges::find(unit.entities, std::string_view("idle"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || idle == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 2 || locals[0].type != locals[1].type || !in.types.is<ast::TClass>(locals[0].type))
+      return false;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
+    for (unsigned i = 0; i != 2; ++i) {
+      if ((locals[i].flags & ast::local_flag::indeterminate) || !tree.is<ast::LocalVar>(locals[i].decl)) return false;
+      const auto init = tree.get<ast::LocalVar>(locals[i].decl).init;
+      if (!tree.is<ast::InitList>(init.id)) return false;
+      const auto list = tree.get<ast::InitList>(init.id);
+      const auto elems = tree.children(list.elems);
+      if (list.info.type != locals[i].type || elems.size() != count) return false;
+      for (unsigned j = 0; j < count; ++j) {
+        const auto child = elems[j];
+        if (i == 0 && j == 0) {
+          if (child.at != 1 || !tree.is<ast::ImplicitConversion>(child.id)) return false;
+          const auto decay = tree.get<ast::ImplicitConversion>(child.id);
+          const auto pointer = in.canonical(decay.info.type);
+          if (decay.conversion != ast::ConversionKind::function_to_pointer || !ast::is_pointer(in, pointer) ||
+              !tree.is<ast::DeclRef>(decay.operand.id)) return false;
+          const auto ref = tree.get<ast::DeclRef>(decay.operand.id);
+          if (ref.entity != idle->id || in.canonical(ref.info.type) != ast::pointee_of(in, pointer)) return false;
+        } else if (i == 0 && j == 1) {
+          if (child.at != 3 || !tree.is<ast::Literal>(child.id) || tree.get<ast::Literal>(child.id).info.type != integer)
+            return false;
+        } else {
+          if (!tree.is<ast::ValueInit>(child.id)) return false;
+          const auto type = in.canonical(tree.get<ast::ValueInit>(child.id).info.type);
+          if (j == 0) {
+            if (!ast::is_pointer(in, type) || !in.types.is<ast::TFunction>(ast::pointee_of(in, type))) return false;
+          } else if (type != (j == 2 ? word : integer)) return false;
+        }
+      }
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& nodes = generated.body->nodes;
+    return std::ranges::count(nodes, ir::Op::func_addr, &ir::Node::op) == 1 &&
+           std::ranges::count(nodes, ir::Op::call, &ir::Node::op) == 0 &&
+           std::ranges::count(nodes, ir::Op::obj__begin, &ir::Node::op) == 2 &&
+           std::ranges::count(nodes, ir::Op::obj__end, &ir::Node::op) == 2;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, "/meter/use.c", root, "use.o", {}, config);
+      for (auto text : {&initial, &larger, &wrong, &larger, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, "/meter/use.c", root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &wrong)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.rfind("idle"), "callback mismatch at its initializer use");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, text == &larger ? 4 : 3),
+                  "automatic lists retain callback decay, typed omitted fields and distinct object lifetimes");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "automatic record layout and callback edits agree cold and resident through repair");
+      }
+    }
+  }
+  pl::Session s;
+  for (auto null : {"0", "nullptr"}) {
+    const auto text = initial + std::format("int f(void) {{ struct Meter a = {{{}, 7, 8U}}; return a.runs; }}", null);
+    source(s, "meter.c", text);
+    check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object, text);
+  }
+  const auto excess = initial + "int f(void) { struct Meter a = {0, 7, 8U, 99}; return a.runs; }";
+  source(s, "meter.c", excess);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == excess.find("99"), "reject the first excess initializer at its expression");
+}
+
 void automatic_record_limits() {
   constexpr auto file = "/c23-jobs/budget.c";
   const std::string types = "struct Block { long words[65536]; }; struct Pad { char bytes[524287]; }; "
@@ -362,17 +462,16 @@ void automatic_record_limits() {
   reject("struct Lane; int f(void) { struct Lane *p, incomplete, *q; return 0; }", "incomplete");
   reject("struct Job; int f(void) { struct Job before; return 0; } struct Job { int id; };", "before");
   reject("union Job; int f(void) { struct Job wrong; return 0; }", "Job wrong");
-  // Valid C forms deferred beyond #4465. The unsupported operation
-  // must be the one diagnosed, even after the local has been bound.
   const std::string local = "struct Job { int id; }; int f(void) { struct Job item";
-  for (std::string_view suffix : {" = {3}; return 0; }", "[2]; return 0; }"}) {
-    const auto text = local + std::string(suffix);
-    const auto start = local.size();
-    source(session, file, text);
-    const auto& bad = session.get<pl::TuFront>(tu);
-    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset >= start &&
-          bad.messages.front().offset < text.find(';', start) && !session.get<pl::Tu>({tu}).object, text);
-  }
+  source(session, file, local + " = {3}; return item.id; }");
+  check(!session.get<pl::TuFront>(tu).has_errors() && session.get<pl::Tu>({tu}).object,
+        "a positional initializer now supplies the automatic int field");
+  // Arrays of automatic records remain outside #4561.
+  const auto array = local + "[2]; return 0; }";
+  source(session, file, array);
+  const auto& bad = session.get<pl::TuFront>(tu);
+  check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().offset >= local.size() &&
+        bad.messages.front().offset < array.find(';', local.size()) && !session.get<pl::Tu>({tu}).object, array);
   const std::string duplicate = "struct Job { int id; }; int f(void) { struct Job one; struct Job one; return 0; }";
   reject(duplicate, "one;");
   const auto& front = session.get<pl::TuFront>(tu);
@@ -6058,6 +6157,7 @@ int main(int argc, char** argv) {
     automatic_record_storage();
     automatic_record_addresses();
     automatic_record_stores();
+    automatic_record_initializers();
     automatic_record_limits();
     record_pointer_locals();
     named_record_pointer_formals();

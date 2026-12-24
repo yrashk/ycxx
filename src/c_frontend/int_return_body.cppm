@@ -8,6 +8,7 @@ import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
 export import ycxx.c23.int_expression;
 import ycxx.pp;
+import ycxx.sema;
 
 export namespace ycxx::c23 {
 
@@ -23,6 +24,7 @@ enum class IntReturnBodyProblem {
   local_struct_storage_limit,
   missing_local_initializer,
   unsupported_local_initializer,
+  excess_record_initializer,
   expected_array_designator_index,
   expected_array_designator_close,
   expected_array_designator_equal,
@@ -88,12 +90,25 @@ enum class IntReturnBodyProblem {
   unsupported_compound_assignment_operand,
 };
 
+struct ImplicitTag {
+  ast::EntityId entity;
+  ast::u32 token;
+};
+
+// Keep the shared semantic field and add the C declaration sites.
+struct RecordMember : sema::FieldRec {
+  ast::u32 name_token;
+  std::optional<ImplicitTag> introduced_tag;
+  std::optional<ast::u32> inline_record{};  // Index into the enclosing record's inline_records.
+};
+
 // Snapshot the tag at the declaration. A later definition cannot
 // complete an earlier local object (N3096 §§6.7, 6.7.2.3).
 struct LocalStructBinding {
   ast::QualType type;
   ast::u64 size;
   ast::u64 align;  // Zero for an incomplete tag.
+  std::span<const RecordMember> members{};
 };
 // An ordinary typedef has already passed block-scope lookup. A tag
 // instead uses the separate tag namespace at the written token.
