@@ -19,13 +19,15 @@ constexpr pl::TuId tu{0};
 constexpr std::string_view header_path = "/c23-gnu-printf-format/contract.h";
 const std::string plain = "extern int report(const char *primary, const char *secondary, ...);\n";
 
-void source(pl::Session& session, const ast::Target& target, ast::Compatibility mode, const std::string& header) {
+void source(pl::Session& session, const ast::Target& target, ast::Compatibility mode, const std::string& header,
+            bool body_only = false) {
   pp::Config config;
   config.standard = ycxx::lex::SourceStandard::c23;
   config.target = &target;
   config.compatibility = mode;
+  const std::string body = "int retained_body(void) { return 42; }\n";
   session.set_source(tu, "/c23-gnu-printf-format/consumer.c",
-      "#include \"contract.h\"\n" + plain + "int retained_body(void) { return 42; }\n", "consumer.o", {}, config);
+      body_only ? body : "#include \"contract.h\"\n" + plain + body, "consumer.o", {}, config);
   session.db().set<pp::FileContent>(pp::path_id(header_path), header);
 }
 
@@ -72,8 +74,18 @@ void test_format(const ast::Target& target, std::string_view selector) {
     source(warm, target, mode, plain);
     const auto baseline_type = signature(warm);
     const auto baseline_object = warm.get<pl::Tu>({tu}).object;
-    check(baseline_type && baseline_object && baseline_object->symbols.size() == 1 &&
-          baseline_object->symbols.front().name_view() == "retained_body" && !trace_value(warm).contains("GNU format"),
+    // AArch64 can include an unnamed local alongside the function. Compare
+    // against the same body without prototypes, including all target locals.
+    pl::Session control;
+    source(control, target, mode, "", true);
+    const auto& body = control.get<pl::Tu>({tu}).object;
+    check(baseline_type && baseline_object && body &&
+          std::ranges::count_if(body->symbols, [](const auto& symbol) {
+            return symbol.name_view() == "retained_body" && symbol.defined() &&
+                   symbol.bind == ycxx::obj::binding::global;
+          }) == 1 && std::ranges::equal(baseline_object->symbols, body->symbols, [](const auto& a, const auto& b) {
+            return a.name_view() == b.name_view() && a.bind == b.bind && a.defined() == b.defined();
+          }) && !trace_value(warm).contains("GNU format"),
           "the plain declarations add no symbols to the ordinary native body");
 
     warm.db().set<pp::FileContent>(pp::path_id(header_path), first);

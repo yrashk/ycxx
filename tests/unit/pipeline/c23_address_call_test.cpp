@@ -504,11 +504,30 @@ void automatic_record_initializers() {
     }
     const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
     if (!generated.body || !ir::verify(*generated.body)) return false;
-    const auto& nodes = generated.body->nodes;
-    return std::ranges::count(nodes, ir::Op::func_addr, &ir::Node::op) == 1 &&
-           std::ranges::count(nodes, ir::Op::call, &ir::Node::op) == 0 &&
-           std::ranges::count(nodes, ir::Op::obj__begin, &ir::Node::op) == 2 &&
-           std::ranges::count(nodes, ir::Op::obj__end, &ir::Node::op) == 2;
+    const auto& graph = *generated.body;
+    if (std::ranges::count(graph.nodes, ir::Op::func_addr, &ir::Node::op) != 1 ||
+        std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 0) return false;
+    // Field initializers also begin subobject lifetimes. Track the two
+    // records by their allocation results, excluding field addresses.
+    std::vector<ir::ValueId> roots;
+    const auto nodes = graph.nodes_of(ir::BlockId{0});
+    for (auto n : nodes) {
+      if (graph.node(n).op != ir::Op::alloc) continue;
+      const auto imms = graph.imms_of(n);
+      if (!imms.empty() && imms.front() == std::to_underlying(locals[0].type))
+        roots.push_back(graph.results_of(n).back());
+    }
+    if (roots.size() != 2 || roots[0] == roots[1]) return false;
+    for (auto root_address : roots) {
+      std::vector<ir::Op> lifetime;
+      for (auto n : nodes) {
+        const auto op = graph.node(n).op;
+        if (op != ir::Op::obj__begin && op != ir::Op::obj__end && op != ir::Op::dealloc) continue;
+        if (graph.operands_of(n)[1] == root_address) lifetime.push_back(op);
+      }
+      if (lifetime != std::vector{ir::Op::obj__begin, ir::Op::obj__end, ir::Op::dealloc}) return false;
+    }
+    return true;
   };
   for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
@@ -1625,7 +1644,8 @@ void fixed_array_member_lvalues() {
       config.compatibility = mode;
       pl::Session warm;
       warm.set_source(tu, file, root, "use.o", {}, config);
-      std::optional<ast::Fp128> original;
+      ast::Fp128 original{};
+      bool have_original = false;
       for (auto text : {&initial, &moved, &wider, &missing, &initial}) {
         pl::Session cold;
         cold.set_source(tu, file, root, "use.o", {}, config);
@@ -1640,8 +1660,11 @@ void fixed_array_member_lvalues() {
             continue;
           }
           const auto id = inspect(*session, *target, *text, text == &wider ? 5 : 3);
-          if (!original) original = id;
-          check(native.object && native.errors.empty() && id && original && (id != original) == (text == &wider),
+          if (id && !have_original) {
+            original = *id;
+            have_original = true;
+          }
+          check(native.object && native.errors.empty() && id && have_original && (*id != original) == (text == &wider),
                 "array lvalues retain their base, qualification and source site; only the extent changes field identity");
         }
         check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
@@ -4708,7 +4731,7 @@ void callback_member_null_comparisons() {
       for (const auto expression : {"!(state->open)[0]", "!(state->open)()"}) {
         const auto postfix = comparison_source(expression);
         install(resident, postfix);
-        rejects(postfix, "state->", "invalid or unsupported C expression");
+        rejects(postfix, "open", "C scalar member read requires a nonvolatile int", 5, 13);
       }
       const auto nonzero = comparison_source("state->open == 1");
       install(resident, nonzero);
