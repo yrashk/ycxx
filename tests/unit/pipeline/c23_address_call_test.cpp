@@ -3545,6 +3545,110 @@ void record_link_equality() {
   }
 }
 
+// #4586. N3096 §§6.5.2.1, 6.5.3.2 and 6.5.9. No element load is
+// required, including when the address denotes one past the local array.
+void indexed_address_equality() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/compare/links.c";
+  constexpr auto header = "/compare/layout.h";
+  const std::string indexed = "#include \"layout.h\"\n"
+      "int same(struct Node *node, const struct Node *p, int i) { return node->next == &p[i++]; }\n";
+  const auto root = indexed +
+      "int past(struct Node *node) { struct Node items[3] = {}; return &items[3] != node->next; }\n";
+  const std::string initial = "struct Node { int key; struct Node *next; };\n";
+  const std::string moved = "struct Node { struct Node *next; char pad[17]; };\n";
+  const std::string wrong = "struct Peer; struct Node { struct Peer *next; int key; };\n";
+  const auto inspect = [&](pl::Session& s, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != (cpp ? 1u : 2u)) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < unit.functions.size(); ++i) {
+      const auto& fn = unit.functions[i];
+      if (!cpp) {
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
+        const auto value = tree.get<ast::Return>(stmts.back().id).value;
+        if (!tree.is<ast::ImplicitConversion>(value.id)) return false;
+        const auto result = tree.get<ast::ImplicitConversion>(value.id);
+        if (result.conversion != ast::ConversionKind::integral || result.info.type != ast::builtin(in, ast::Builtin::int_) ||
+            !tree.is<ast::Binary>(result.operand.id)) return false;
+        const auto cmp = tree.get<ast::Binary>(result.operand.id);
+        const auto operand = i ? cmp.lhs : cmp.rhs;
+        const auto at = fn.body_offset + stmts.back().at + value.at + result.operand.at + operand.at;
+        if (cmp.op != (i ? ast::BinaryOp::ne : ast::BinaryOp::eq) || !tree.is<ast::Unary>(operand.id) ||
+            s.byte_offset(tu, {fn.item, at}) != root.find(i ? "&items" : "&p[")) return false;
+        const auto address = tree.get<ast::Unary>(operand.id);
+        if (address.op != ast::UnaryOp::address_of || !tree.is<ast::Unary>(address.operand.id)) return false;
+        const auto element = tree.get<ast::Unary>(address.operand.id);
+        if (element.op != ast::UnaryOp::deref || element.info.category != ast::ValueCategory::lvalue ||
+            ast::cv_of(element.info.type) != (i ? ast::Cv::none : ast::Cv::const_) ||
+            address.info.type != ast::pointer_to(in, element.info.type) ||
+            !tree.is<ast::Binary>(element.operand.id)) return false;
+        const auto add = tree.get<ast::Binary>(element.operand.id);
+        if (add.op != ast::BinaryOp::add || add.rhs.at != 2 || add.info.type != address.info.type) return false;
+        if (i == 0 && (!tree.is<ast::Unary>(add.rhs.id) ||
+                       tree.get<ast::Unary>(add.rhs.id).op != ast::UnaryOp::post_inc)) return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      if (std::ranges::count(graph.nodes, ir::Op::ptr_add, &ir::Node::op) != 1 ||
+          std::ranges::count(graph.nodes, ir::Op::add, &ir::Node::op) != (i ? 0 : 1)) return false;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(n).op != ir::Op::load) continue;
+        const auto ptr = graph.value(graph.operands_of(n)[1]);
+        if (!ptr.param && graph.node(ir::NodeId(ptr.def)).op == ir::Op::ptr_add) return false;
+      }
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "links.o", {}, config);
+      for (auto layout : {&initial, &moved, &wrong, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "links.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &wrong)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("&p["), "incompatible link at the indexed address");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, false),
+                  "both equality orders preserve the element type and evaluate the index once without an element read");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "indexed comparison edits and repair agree with cold output");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/compare/links.cpp", indexed, "links.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), initial);
+      check(inspect(cpp, true), "C++ likewise evaluates the updated index once and computes the address only");
+    }
+  }
+  pl::Session s;
+  const auto reject = [&](const std::string& text, std::string_view marker) {
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(marker), text);
+  };
+  reject("struct Peer; struct Node { struct Peer *next; }; "
+         "int f(struct Node *node, struct Peer *p) { return node->next == &p[1]; }", "[");
+  reject(initial + "int f(struct Node *node, struct Node *p) { return node->next == &p[node]; }", "node]");
+}
+
 // #3882. N3096 §§6.3.2.3/3 and 6.5.9. Only the predicate changes.
 // An incomplete nominal pointee is sufficient for a null comparison.
 void record_null_guards() {
@@ -7534,6 +7638,7 @@ int main(int argc, char** argv) {
     record_pointer_negation();
     record_null_guards();
     record_link_equality();
+    indexed_address_equality();
     record_cursor_edits();
     record_link_truth();
     integer_member_reads();
