@@ -1573,9 +1573,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (definition) {
       if (grouped_name) return failure(name_token - 1, unsupported_declarator);
       for (const auto& parameter : prototype->parameters) {
+        // N3096 §§6.7.8/3, 6.9.1/9–11. The existing incoming slot
+        // needs a single structure pointer regardless of tag spelling.
         if (parameter.record_typedef &&
-            named_record_kind(ast::pointee_of(in, parameter.object_type)) != kw_struct) {
-          // The body lookup and forwarding path still requires a tag (#3917).
+            !struct_referent(ast::pointee_of(in, parameter.object_type), true)) {
           const auto [token, prior] = *parameter.record_typedef;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_parameter_type, prior},
                          ast::Loc{source_item, prior});

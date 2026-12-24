@@ -3474,8 +3474,56 @@ void tagless_record_typedef_pointer_parameters(const ast::Target& target) {
     reject(deeper, unsupported_parameter_declarator, "*value", deeper.find("T;"));
     constexpr std::string_view array = "typedef struct { int n; } T; int f(T *array[2]);";
     reject(array, unsupported_parameter_declarator, "[", array.find("T;"));
-    constexpr std::string_view definition = "typedef struct { int n; } T; int f(T *value) { return 0; }";
-    reject(definition, unsupported_parameter_type, "T *", definition.find("T;"));
+    // #3917. N3096 §§6.2.7, 6.7.6.3 and 6.9.1. Adapt 62c3ca72a
+    // to the current alias anchors. The two-star definition above stays deferred.
+    constexpr std::string_view definition =
+        "typedef struct { int row; } Cell;\n"
+        "typedef Cell CellView;\n"
+        "int present(const Cell *, const CellView *);\n"
+        "int present(const CellView *const first, const Cell *second) {\n"
+        "  return first == nullptr || second == 0;\n"
+        "}\n";
+    const auto defined_input = pp::preprocess(session, definition, path);
+    const auto defined = analyze(defined_input.region);
+    check(defined_input.diags.empty() && defined && defined->records.size() == 2 &&
+          defined->functions.size() == 2 && defined->functions.back().definition &&
+          defined->record_parameter_typedefs.size() == 4,
+          "bind a definition with direct one-star aliases of the same complete record");
+    if (defined && defined->records.size() == 2 && defined->functions.size() == 2 &&
+        defined->functions.back().definition && defined->record_parameter_typedefs.size() == 4) {
+      const auto& declaration = defined->functions.front();
+      const auto& fn = defined->functions.back();
+      const auto expected_pointee =
+          in.qualified(defined->records.front().type, ast::Cv::const_);
+      const auto expected_pointer = ast::pointer_to(in, expected_pointee);
+      const auto expected =
+          ast::function_type(in, ast::builtin(in, ast::Builtin::int_), std::array{expected_pointer, expected_pointer},
+                             {.linkage = ast::LangLinkage::c});
+      check(fn.declaration.type == expected && declaration.declaration.type == expected &&
+            fn.group.identity == declaration.group.identity,
+            "discard only the outer qualifier when grouping the definition with its prototype");
+      const auto locals = in.seqs.elements(fn.definition->body.locals);
+      check(locals.size() == 2 && fn.written_parameters.size() == 2 &&
+            in.canonical(locals[0].type) == ast::with_cv(expected_pointer, ast::Cv::const_) &&
+            in.canonical(locals[1].type) == expected_pointer &&
+            ast::cv_of(fn.written_parameters.front().object_type) == ast::Cv::const_ &&
+            in.names.spelling(locals[0].name) == "first" && in.names.spelling(locals[1].name) == "second",
+            "retain the qualified first pointer object and written parameter order in the definition");
+      const auto& uses = defined->record_parameter_typedefs;
+      const auto& original = defined->records.front();
+      const auto& synonym = defined->records.back();
+      const auto& region = defined_input.region;
+      check(original.alias != ast::EntityId::none && synonym.alias != ast::EntityId::none &&
+            original.alias != synonym.alias && uses[0].declaration_token == original.alias_token &&
+            uses[1].declaration_token == synonym.alias_token &&
+            region.site(uses[0].use_token).offset == definition.find("Cell *,") &&
+            region.site(uses[1].use_token).offset == definition.find("CellView *)") &&
+            uses[2].declaration_token == synonym.alias_token &&
+            uses[3].declaration_token == original.alias_token &&
+            region.site(uses[2].use_token).offset == definition.find("CellView *const") &&
+            region.site(uses[3].use_token).offset == definition.find("Cell *second"),
+            "find the written synonym and original typedef separately from the function definition");
+    }
     constexpr std::string_view conflict =
         "typedef struct { int n; } First; typedef struct { int n; } Second; "
         "int inspect(First *); int inspect(Second *);";

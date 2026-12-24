@@ -79,8 +79,8 @@ class Editor:
         self.send({'id': self.next_id, 'method': method, 'params': params})
         return self.next_id
 
-    def open(self, path, text, version=1):
-        self.notify('textDocument/didOpen', {'textDocument': {'uri': path.as_uri(), 'languageId': 'cpp', 'version': version,
+    def open(self, path, text, version=1, *, language_id='cpp'):
+        self.notify('textDocument/didOpen', {'textDocument': {'uri': path.as_uri(), 'languageId': language_id, 'version': version,
                                                               'text': text}})
 
     def change(self, path, text, version):
