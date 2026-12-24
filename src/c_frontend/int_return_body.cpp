@@ -205,11 +205,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto function = in.types.get<ast::TFunction>(function_type);
   const auto params = in.seqs.elements(function.params);
   const bool returns_void = ast::is_void(in, function.ret);
+  const bool returns_record_pointer = record_pointer(in, function.ret);
   if (function.linkage != ast::LangLinkage::c || function.variadic ||
       params.size() != prototype.parameters.size() ||
-      (!returns_void && !admitted_integer_value(in, ast::without_cv(function.ret)) &&
+      (!returns_void && !returns_record_pointer && !admitted_integer_value(in, ast::without_cv(function.ret)) &&
        !admitted_call_pointer(in, function.ret)))
     return failure(unsupported_function_type, 0);
+  if (returns_record_pointer && kind(1) != kw_return) return failure(unsupported_statement, 1);
   std::vector<ast::LocalRec> locals;
   locals.reserve(params.size());
   // Keep the ordered ABI slots independent of the
@@ -227,7 +229,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // 6.7.6.3/14, N3220 §§6.3.2.1/2, 6.7.7.4/14). Stores check the slot type.
   for (const auto& param : prototype.parameters) {
     const auto type = in.canonical(param.object_type);
-    const bool forwardable = param.name && admits_record_forwarding(in, function.ret) &&
+    const bool forwardable = param.name && (returns_record_pointer || admits_record_forwarding(in, function.ret)) &&
                              record_pointer(in, type) && sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     if (!forwardable && !admitted_scalar_object(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
@@ -1033,7 +1035,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto return_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
     // A void return cannot carry even a void expression (N3096 §6.8.6.4/1).
     if (returns_void && kind(at + 1) != semi) return failure(value_in_void_return, at + 1);
-    if (!returns_void && kind(at + 1) == semi) return failure(missing_return_value, at + 1);
+    if (!returns_void && kind(at + 1) == semi)
+      return failure(returns_record_pointer ? missing_record_pointer_return_value : missing_return_value, at + 1);
     const auto end_at = expression_end(at + 1);
     if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
     return success(end_at);
@@ -1041,6 +1044,33 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
     if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
+    if (returns_record_pointer) {
+      // N3096 §§6.3.2.1/2, 6.8.6.4/3. Read exactly one incoming
+      // object. Only its outer qualification disappears in the read.
+      if (kind(expression_at) != identifier) return failure(unsupported_record_pointer_return_operand, expression_at);
+      if (expression_at + 1 != semicolon_at) return failure(unsupported_record_pointer_return_operand, expression_at + 1);
+      if (kind(semicolon_at + 1) != r_brace) return failure(unsupported_statement, semicolon_at + 1);
+      const auto name = name_at(expression_at);
+      const auto slot = find_local(name);
+      if (!slot) {
+        const bool known = file_object(name) || lookup(name) || visible_typedef(begin + expression_at) ||
+                           (lookup_enumerator && (*lookup_enumerator)(name, begin + expression_at));
+        return failure(known ? unsupported_record_pointer_return_operand : undeclared_record_pointer_return_operand,
+                       expression_at);
+      }
+      const auto object = locals[*slot].type;
+      if (!record_pointer(in, object)) return failure(unsupported_record_pointer_return_operand, expression_at);
+      if (ast::without_cv(object) != function.ret) {
+        const auto from = ast::pointee_of(in, object);
+        const auto to = ast::pointee_of(in, function.ret);
+        if (ast::without_cv(from) == ast::without_cv(to) && ast::cv_of(from) == ast::Cv::none &&
+            ast::cv_of(to) == ast::Cv::const_)
+          return failure(unsupported_record_pointer_return_qualification, expression_at);
+        return failure(incompatible_record_pointer_return_operand, expression_at);
+      }
+      const auto value = convert_int_expression(builder, int_local_designator(builder, object, *slot), function.ret);
+      return success(builder.add(ast::Return{{value, 1}}, semicolon_at + 1 - at));
+    }
     if (kind(expression_at) == star && expression_at + 1 == semicolon_at)
       return failure(missing_indirection_operand, semicolon_at);
     // Return converts as for assignment (N3096 §6.8.6.4/3, N3220 §6.8.7.5/3).

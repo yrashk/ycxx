@@ -14948,6 +14948,12 @@ int main() {
       "int ((f))(void);", "(", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_declarator;
       }, 1);
+  // #3919. Tagless result definitions reach the operand guard.
+  reject.operator()<c23::IntReturnBodyError, true>(
+      "typedef struct { int field; } T; T *give(void) { return nullptr; }", "nullptr", {}, [](auto error) {
+        const auto* problem = std::get_if<c23::IntReturnBodyProblem>(&error.problem);
+        return problem && *problem == c23::IntReturnBodyProblem::unsupported_record_pointer_return_operand;
+      });
   // #3662. Only a single pointer to an already visible named struct alias.
   reject.operator()<c23::FunctionDeclarationError, true>(
       "typedef struct Tag T; T *give(void) { return nullptr; }", "give", {}, [](auto error) {

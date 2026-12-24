@@ -1572,6 +1572,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
     if (definition) {
       if (grouped_name) return failure(name_token - 1, unsupported_declarator);
+      // Check the written pointer before signature adjustment. A
+      // prederived typedef and an explicit star name the same result.
+      if (record_pointer(in, return_type)) {
+        const auto written = in.canonical(return_type);
+        const auto leaf = in.canonical(ast::pointee_of(in, written));
+        if (!return_record_typedef || named_record_kind(leaf) || !struct_referent(leaf, true) ||
+            ast::cv_of(written) != ast::Cv::none || !sema::Sema::cv_within(ast::cv_of(leaf), ast::Cv::const_))
+          return failure(name_token, FunctionDeclarationError{FunctionDeclarationProblem::unsupported_type,
+                         {prototype->function_type, {source_item, name_token}}, {}});
+      }
       for (const auto& parameter : prototype->parameters) {
         // N3096 §§6.7.8/3, 6.9.1/9–11. The existing incoming slot
         // needs a single structure pointer regardless of tag spelling.
@@ -2150,7 +2160,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
     // separately from the nominal result or pointee type.
     std::optional<PrototypeTypedefUse> return_record_typedef;
-    if (record_alias && !is_typedef && !return_struct_tag) {
+    if ((record_alias || record_pointer(in, **type)) && !is_typedef && !return_struct_tag) {
       if (!alias_specifier) return failure(begin, unsupported_record_use);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
       return_record_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
@@ -2779,6 +2789,13 @@ std::string describe(const TranslationUnitFailure& failure) {
       case local_struct_storage_limit: return "C automatic struct storage exceeds the 1 MiB function limit";
       case duplicate_local_name: return "duplicate name in the same C block";
       case self_initializer: return "reading a C object in its own initializer is unsupported";
+      case missing_record_pointer_return_value: return "expected a pointer parameter after C return";
+      case unsupported_record_pointer_return_operand:
+        return "C record pointer return currently needs a bare named pointer parameter";
+      case undeclared_record_pointer_return_operand: return "use of an undeclared name in C record pointer return";
+      case incompatible_record_pointer_return_operand: return "incompatible pointer type in C record pointer return";
+      case unsupported_record_pointer_return_qualification:
+        return "adding pointee qualification in a C record pointer return is unsupported";
       case missing_return_value: return "a return statement in a non-void C function requires a value";
       case value_in_void_return: return "a void C function cannot return a value";
       case missing_local_initializer: return "expected an initializer for this C local";
