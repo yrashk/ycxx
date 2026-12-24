@@ -4834,6 +4834,239 @@ void narrow_abi() {
   }
 }
 
+// #4016. N3096 §§6.5, 6.5.2.2, 6.5.12 and 6.7.10. Adapt the
+// independent 12d4b7242 typed call and repair checks to current C support.
+void unsigned_int_initializer_calls() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-uint-init/calls.c";
+  const std::string types = "typedef unsigned int Word;\nenum { Flag = 64 };\n";
+  const std::string prototype = "unsigned int word_provider(int, int, int);\n";
+  const std::string original = types + prototype +
+      "int inspect(int first, int second, int mode) {\n"
+      "    Word flags = Flag | word_provider(second, first, mode);\n"
+      "    if (flags >> 31) return 23;\n"
+      "    return 3;\n}\n";
+  auto edited = "\n" + original;
+  edited.replace(edited.find("second, first, mode"), std::string_view("second, first, mode").size(),
+                 "first, second, mode");
+
+  const auto inspect = [&](pl::Session& session, std::string_view text, bool swapped) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entry = std::ranges::find(unit.entities, std::string_view("inspect"), &pl::Entity::name);
+    const auto provider = std::ranges::find(unit.entities, std::string_view("word_provider"), &pl::Entity::name);
+    if (entry == unit.entities.end() || provider == unit.entities.end()) return false;
+    const auto fn = std::ranges::find(unit.functions, entry->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    if (fn == unit.functions.end() || !in.ast.is<ast::Compound>(fn->body.tree)) return false;
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(fn->body.tree).stmts);
+    if (statements.size() != 3 || !in.ast.is<ast::DeclStmt>(statements[0].id)) return false;
+    const auto decls = in.ast.children(in.ast.get<ast::DeclStmt>(statements[0].id).decls);
+    const auto locals = in.seqs.elements(fn->body.locals);
+    if (locals.size() != 4 || decls.size() != 1 || !in.ast.is<ast::LocalVar>(decls[0].id)) return false;
+    const auto uint_type = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    const auto var = in.ast.get<ast::LocalVar>(decls[0].id);
+    if (var.local != 3 || locals[3].decl != decls[0].id || in.canonical(locals[3].type) != uint_type ||
+        !in.ast.is<ast::Binary>(var.init.id)) return false;
+    const auto combined = in.ast.get<ast::Binary>(var.init.id);
+    if (combined.op != ast::BinaryOp::bit_or || in.canonical(combined.info.type) != uint_type ||
+        !in.ast.is<ast::ImplicitConversion>(combined.lhs.id) || !in.ast.is<ast::Call>(combined.rhs.id)) return false;
+    const auto mask = in.ast.get<ast::ImplicitConversion>(combined.lhs.id);
+    if (mask.conversion != ast::ConversionKind::integral || in.canonical(mask.info.type) != uint_type ||
+        !in.ast.is<ast::Literal>(mask.operand.id)) return false;
+    const auto flag = in.ast.get<ast::Literal>(mask.operand.id);
+    if (in.canonical(flag.info.type) != int_type || flag.value != ast::int_value(in, ast::x86_64_linux, int_type, 64))
+      return false;
+    const auto call = in.ast.get<ast::Call>(combined.rhs.id);
+    const auto args = in.ast.children(call.args);
+    if (call.function != provider->id || in.canonical(call.info.type) != uint_type ||
+        call.info.category != ast::ValueCategory::prvalue || args.size() != 3) return false;
+    const auto at = [&](ast::u32 child) { return session.byte_offset(tu, {fn->item, fn->body_offset + child}); };
+    const auto init_at = statements[0].at + decls[0].at + var.init.at;
+    const auto call_at = init_at + combined.rhs.at;
+    const auto written_callee = text.rfind("word_provider(");
+    if (at(init_at) != text.find("Flag |") || at(call_at) != written_callee ||
+        at(call_at + in.ast.width(combined.rhs.id) - 1) != text.find(')', written_callee)) return false;
+    const auto order = swapped ? std::array{0u, 1u, 2u} : std::array{1u, 0u, 2u};
+    constexpr std::array<std::string_view, 3> names{"first", "second", "mode"};
+    for (std::size_t i = 0; i < args.size(); ++i) {
+      if (!in.ast.is<ast::ImplicitConversion>(args[i].id) ||
+          at(call_at + args[i].at) != text.find(names[order[i]], written_callee)) return false;
+      const auto read = in.ast.get<ast::ImplicitConversion>(args[i].id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != int_type ||
+          !in.ast.is<ast::LocalRef>(read.operand.id) || in.ast.get<ast::LocalRef>(read.operand.id).local != order[i])
+        return false;
+    }
+    const auto definition = session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(written_callee)});
+    if (!definition || definition->path != file || definition->offset != text.find("word_provider(")) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, entry->id});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    const auto invoke = std::ranges::find(body.nodes, ir::Op::call, &ir::Node::op);
+    if (invoke == body.nodes.end() || std::ranges::count(body.nodes, ir::Op::call, &ir::Node::op) != 1) return false;
+    const auto node = ir::NodeId(static_cast<std::uint32_t>(invoke - body.nodes.begin()));
+    const auto operands = body.operands_of(node);
+    const auto results = body.results_of(node);
+    const auto imms = body.imms_of(node);
+    if (imms.empty() || imms.front() != std::to_underlying(provider->id) || operands.size() != 4 || results.size() != 2 ||
+        body.value(operands.front()).type != ir::Ty::state() || body.value(results.front()).type != ir::Ty::state() ||
+        body.value(results.back()).type != ir::Ty::of(uint_type)) return false;
+    for (const auto value : {operands[1], operands[2], operands[3]}) {
+      if (body.value(value).type != ir::Ty::of(int_type)) return false;
+    }
+    for (std::uint32_t i = 0; i < body.nodes.size(); ++i) {
+      const auto consumer = ir::NodeId(i);
+      const auto inputs = body.operands_of(consumer);
+      const auto outputs = body.results_of(consumer);
+      if (inputs.size() == 2 && outputs.size() == 1 && std::ranges::find(inputs, results.back()) != inputs.end() &&
+          body.value(inputs[0]).type == ir::Ty::of(uint_type) && body.value(inputs[1]).type == ir::Ty::of(uint_type) &&
+          body.value(outputs[0]).type == ir::Ty::of(uint_type)) return true;
+    }
+    return false;
+  };
+
+  pl::Session warm;
+  source(warm, file, original);
+  const auto first = object_bytes(warm);
+  check(first && inspect(warm, original, false),
+        "retain the unsigned call and mask, signed argument slots, definition location and verified typed L1");
+  source(warm, file, edited);
+  pl::Session cold;
+  source(cold, file, edited);
+  const auto after = object_bytes(warm);
+  check(after && after != first && after == object_bytes(cold) && inspect(warm, edited, true) && inspect(cold, edited, true),
+        "the reordered call and shifted source sites agree between the resident and cold objects");
+
+  // The implicit int enumerators occur both in the mask and as a
+  // fixed argument. The return conversion alone widens the stored word.
+  const auto wide = std::string("typedef unsigned int Word;\nenum { Flag = 64, ForcedHigh = 9 };\n") + prototype +
+      "unsigned long widen_word(void) {\n"
+      "  Word flags = Flag | (word_provider(5, 11, ForcedHigh) ^ 2U);\n"
+      "  return flags;\n}\n";
+  const auto inspect_wide = [&](std::string_view text, unsigned mode) {
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = warm.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
+    if (slots.size() != 1 || in.canonical(slots[0].type) != word || !tree.is<ast::LocalVar>(slots[0].decl) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto init = tree.get<ast::LocalVar>(slots[0].decl).init;
+    if (!tree.is<ast::Binary>(init.id)) return false;
+    const auto combine = tree.get<ast::Binary>(init.id);
+    if (combine.op != ast::BinaryOp::bit_or || in.canonical(combine.info.type) != word ||
+        !tree.is<ast::ImplicitConversion>(combine.lhs.id) || !tree.is<ast::Paren>(combine.rhs.id)) return false;
+    const auto mask = tree.get<ast::ImplicitConversion>(combine.lhs.id);
+    const auto literal = [&](ast::NodeId id, unsigned value) {
+      return tree.is<ast::Literal>(id) && tree.get<ast::Literal>(id).info.type == integer &&
+             tree.get<ast::Literal>(id).value == ast::int_value(in, ast::x86_64_linux, integer, value);
+    };
+    const auto group = tree.get<ast::Paren>(combine.rhs.id);
+    if (mask.conversion != ast::ConversionKind::integral || mask.info.type != word ||
+        !literal(mask.operand.id, 64) || !tree.is<ast::Binary>(group.operand.id)) return false;
+    const auto toggle = tree.get<ast::Binary>(group.operand.id);
+    if (toggle.op != ast::BinaryOp::bit_xor || toggle.info.type != word || !tree.is<ast::Call>(toggle.lhs.id))
+      return false;
+    const auto call = tree.get<ast::Call>(toggle.lhs.id);
+    const auto args = tree.children(call.args);
+    if (call.info.type != word || args.size() != 3 || !literal(args[0].id, 5) ||
+        !literal(args[1].id, 11) || !literal(args[2].id, mode)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::Return>(stmts.back().id)) return false;
+    const auto result = tree.get<ast::Return>(stmts.back().id).value;
+    if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+    const auto widen = tree.get<ast::ImplicitConversion>(result.id);
+    if (widen.conversion != ast::ConversionKind::integral ||
+        widen.info.type != ast::builtin(in, ast::Builtin::unsigned_long)) return false;
+    for (const auto spelling : {"Flag", "ForcedHigh", "word_provider"}) {
+      const auto def = warm.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(text.rfind(spelling))});
+      if (!def || def->path != file || def->offset != text.find(spelling)) return false;
+    }
+    const auto& ir_fn = warm.get<pl::FunctionIr>({tu, fn.entity});
+    return ir_fn.body && ir::verify(*ir_fn.body) &&
+           std::ranges::count(ir_fn.body->nodes, ir::Op::call, &ir::Node::op) == 1;
+  };
+  source(warm, file, wide);
+  const auto before_mode = object_bytes(warm);
+  check(before_mode && inspect_wide(wide, 9), "resolve both initializer enumerators in an unsigned long result body");
+  auto shifted = "\n" + wide;
+  shifted.replace(shifted.find("9 }"), 1, "7");
+  source(warm, file, shifted);
+  source(cold, file, shifted);
+  const auto next_mode = object_bytes(warm);
+  check(next_mode && next_mode != before_mode && next_mode == object_bytes(cold) && inspect_wide(shifted, 7),
+        "a changed enumerator updates the actual call argument and both source references");
+
+  // Current support also includes wider returns, unsigned formals and
+  // nested calls. A nontrivial sibling must retain C argument sequencing.
+  for (const auto program : {
+           "unsigned int make(unsigned int); int test(int x) { Word flags = make(1U); return 0; }",
+           "unsigned long make(int); int test(int x) { Word flags = make(x); return 0; }",
+           "unsigned int make(int); int test(int x) { Word a = Flag | make(x), b = a; if (b) return 1; return 0; }"}) {
+    source(warm, file, types + program);
+    check(object_bytes(warm).has_value(), program);
+  }
+  source(warm, file, types + "unsigned int make(int,int); int inner(int); "
+         "int test(int x) { Word a = make(x, inner(x)); return 0; }");
+  const auto nested = [&] {
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = warm.interners();
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 2 || !in.ast.is<ast::LocalVar>(slots.back().decl)) return false;
+    const auto init = in.ast.get<ast::LocalVar>(slots.back().decl).init;
+    if (!in.ast.is<ast::UnsequencedCall>(init.id)) return false;
+    const auto outer = in.ast.get<ast::UnsequencedCall>(init.id);
+    const auto args = in.ast.children(outer.args);
+    return outer.info.type == ast::builtin(in, ast::Builtin::unsigned_int) && args.size() == 2 &&
+           in.ast.is<ast::Call>(args[1].id);
+  };
+  check(object_bytes(warm) && nested(), "retain the nested initializer call without ordering its sibling argument");
+
+  const auto reject = [&](std::string_view program, std::string_view anchor, std::string_view message,
+                          bool previous = false) {
+    const auto text = types + std::string(program);
+    source(warm, file, text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    const auto matching = front.has_errors() && front.messages.size() == 1 &&
+        front.messages.front().text == message && front.messages.front().offset == text.rfind(anchor) && !object_bytes(warm);
+    check(matching, program);
+    if (previous && matching) {
+      const auto& notes = front.messages.front().notes;
+      check(notes.size() == 1 && notes.front().source && notes.front().source->file == file &&
+            notes.front().source->first.line == 3 && notes.front().source->first.column == 21,
+            "a used internal function reports its earlier prototype as well as its initializer call");
+    }
+  };
+  constexpr auto unsupported_call = "invalid or unsupported C function call";
+  reject("unsigned int make(int, int); int test(int x) { Word flags = Flag | make(x); return 0; }",
+         ");", "incorrect number of C function arguments");
+  reject("unsigned int make(int); int test(int x) { Word flags = Flag | make(x, 2); return 0; }",
+         "2)", "incorrect number of C function arguments");
+  reject("unsigned int make(int); int test(int make) { Word flags = Flag | make(1); return 0; }",
+         "make(1)", unsupported_call);
+  reject("unsigned int make(int, ...); int test(int x) { Word flags = make(x); return 0; }",
+         "make(x)", unsupported_call);
+  reject("int test(int x) { Word flags = missing(x); return 0; }", "missing", "call to an undeclared C function");
+  reject("unsigned int make(int); int test(int x) { Word flags = make(x; return 0; }", "; return", unsupported_call);
+  reject("unsigned int make(int,int); int test(int x) { Word flags = make(x,,x); return 0; }", ",x)", unsupported_call);
+  reject("static unsigned int make(int); int test(int x) { Word a = make(x), b = make(x, 2); return 0; }",
+         "2)", "incorrect number of C function arguments");
+  reject("static unsigned int make(int); int test(int x) { Word flags = Flag | make(x); return 0; }",
+         "make(x)", "used internal C function needs a definition in this translation unit", true);
+  reject("static unsigned int make(int); int test(int x) { Word flags = make(x, 2); return 0; }",
+         "2)", "incorrect number of C function arguments");
+
+  source(warm, file, original);
+  check(first && object_bytes(warm) == first && inspect(warm, original, false),
+        "repair restores the original body, typed call and object after rejected initializers");
+}
+
 // #4013. N3096 §§6.2.1, 6.3.1.3 and 6.7.10. Retain the independent
 // 5359889de declaration-list checks and distinguish the two Bias uses.
 void unsigned_int_declarations_in_int_bodies() {
@@ -5416,6 +5649,7 @@ int main(int argc, char** argv) {
     conditional_void_calls();
     conditional_byte_load();
     integer_casts();
+    unsigned_int_initializer_calls();
     unsigned_int_declarations_in_int_bodies();
     narrow_locals();
     resident_wide_forwarding();
