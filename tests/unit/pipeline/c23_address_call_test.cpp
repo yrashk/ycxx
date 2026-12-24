@@ -1411,7 +1411,8 @@ void fixed_array_member_lvalues() {
       config.compatibility = mode;
       pl::Session warm;
       warm.set_source(tu, file, root, "use.o", {}, config);
-      std::optional<ast::Fp128> original;
+      ast::Fp128 original{};
+      bool have_original = false;
       for (auto text : {&initial, &moved, &wider, &missing, &initial}) {
         pl::Session cold;
         cold.set_source(tu, file, root, "use.o", {}, config);
@@ -1426,8 +1427,11 @@ void fixed_array_member_lvalues() {
             continue;
           }
           const auto id = inspect(*session, *target, *text, text == &wider ? 5 : 3);
-          if (!original) original = id;
-          check(native.object && native.errors.empty() && id && original && (id != original) == (text == &wider),
+          if (id && !have_original) {
+            original = *id;
+            have_original = true;
+          }
+          check(native.object && native.errors.empty() && id && have_original && (*id != original) == (text == &wider),
                 "array lvalues retain their base, qualification and source site; only the extent changes field identity");
         }
         check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
@@ -4277,7 +4281,7 @@ void callback_member_null_comparisons() {
       for (const auto expression : {"!(state->open)[0]", "!(state->open)()"}) {
         const auto postfix = comparison_source(expression);
         install(resident, postfix);
-        rejects(postfix, "state->", "invalid or unsupported C expression");
+        rejects(postfix, "open", "C scalar member read requires a nonvolatile int", 5, 13);
       }
       const auto nonzero = comparison_source("state->open == 1");
       install(resident, nonzero);
