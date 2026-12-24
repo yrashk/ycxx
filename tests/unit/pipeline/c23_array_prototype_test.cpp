@@ -798,10 +798,16 @@ void tagless_pointer_result_identity_and_navigation(const ast::Target& target, a
         reference_at(resident, original, 5, 3) && symbol_free(resident),
         "the declaration preserves const-volatile record pointee and the written synonym's source without ABI work");
 
-  set_header(resident, types + std::string(alias));
-  check(prototype(resident) == initial &&
-        !resident.get<pl::TuFront>(c).source_declaration_trace.contains("prototype result record typedef") &&
-        symbol_free(resident), "the preformed alias alone keeps the signature with no direct result reference");
+  // #3919. The preformed pointer has its own written result alias (a19a16ead).
+  const auto alias_only = types + std::string(alias);
+  set_header(resident, alias_only);
+  const auto alias_target = definition(resident, c, header, alias_only.rfind("BatchView") + 2);
+  const auto& alias_front = resident.get<pl::TuFront>(c);
+  check(prototype(resident) == initial && alias_target && alias_target->path == header &&
+        alias_target->offset == alias_only.find("BatchView;") &&
+        alias_front.source_declaration_trace.contains(std::format(
+            "C prototype result record typedef BatchView at {}:5:8 declared at {}:4:31\n", header, header)) &&
+        symbol_free(resident), "the preformed result keeps the signature and resolves its own written typedef");
   set_header(resident, reversed);
   pl::Session cold;
   setup(cold);

@@ -1335,6 +1335,154 @@ void record_null_guards() {
   }
 }
 
+// #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
+// to the current pointer slots, direct result references and return path.
+void tagless_pointer_results() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-tagless-result/select.c";
+  constexpr auto header = "/c23-tagless-result/aliases.h";
+  const std::string types =
+      "typedef struct { int weight; } Load;\n"
+      "typedef struct { int weight; } SeparateLoad;\n"
+      "typedef Load ReadResult;\n"
+      "typedef Load *LoadRef;\n"
+      "typedef const Load *Borrowed;\n";
+  constexpr auto include = "#include \"aliases.h\"\n";
+  const std::string initial = std::string(include) +
+      "Borrowed pick(Borrowed first, Borrowed second);\n"
+      "const ReadResult *pick(Borrowed first, Borrowed const second) {\n"
+      "  return second;\n"
+      "}\n";
+  auto changed = initial;
+  changed.replace(changed.find("return second;"), std::string_view("return second;").size(), "return first;");
+
+  const auto inspect = [&](pl::Session& session, std::string_view text, std::uint32_t selected) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entity = std::ranges::find(unit.entities, std::string_view("pick"), &pl::Entity::name);
+    if (entity == unit.entities.end()) return false;
+    const auto fn = std::ranges::find(unit.functions, entity->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto signature = in.canonical(entity->type);
+    if (fn == unit.functions.end() || !in.types.is<ast::TFunction>(signature) ||
+        !tree.is<ast::Compound>(fn->body.tree)) return false;
+    const auto function_type = in.types.get<ast::TFunction>(signature);
+    const auto formals = in.seqs.elements(function_type.params);
+    const auto pointer = in.canonical(function_type.ret);
+    if (formals.size() != 2 || formals[0] != pointer || formals[1] != pointer || !ast::is_pointer(in, pointer) ||
+        ast::cv_of(pointer) != ast::Cv::none || function_type.linkage != ast::LangLinkage::c) return false;
+    const auto pointee = in.canonical(ast::pointee_of(in, pointer));
+    if (!in.types.is<ast::TClass>(pointee) || ast::cv_of(pointee) != ast::Cv::const_) return false;
+    const auto locals = in.seqs.elements(fn->body.locals);
+    if (locals.size() != 2 || in.canonical(locals[0].type) != pointer ||
+        in.canonical(locals[1].type) != ast::with_cv(pointer, ast::Cv::const_)) return false;
+
+    const auto statements = tree.children(tree.get<ast::Compound>(fn->body.tree).stmts);
+    if (statements.size() != 1 || !tree.is<ast::Return>(statements[0].id)) return false;
+    const auto result = tree.get<ast::Return>(statements[0].id).value;
+    if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(result.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+        !tree.is<ast::LocalRef>(read.operand.id)) return false;
+    const auto local = tree.get<ast::LocalRef>(read.operand.id);
+    const auto operand = fn->body_offset + statements[0].at + result.at + read.operand.at;
+    if (local.local != selected || in.canonical(local.info.type) != in.canonical(locals[selected].type) ||
+        local.info.category != ast::ValueCategory::lvalue ||
+        session.byte_offset(tu, {fn->item, operand}) != text.find("return ") + 7) return false;
+    const auto result_alias = static_cast<std::uint32_t>(text.find("ReadResult"));
+    const auto resolved = session.get<pl::DefinitionAt>({tu, pp::path_id(file), result_alias});
+    if (!resolved || resolved->path != header || resolved->offset != types.find("ReadResult")) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, entity->id});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    const ir::BlockId entry{0};
+    const auto params = body.params_of(entry);
+    if (params.size() != 3) return false; // state and two pointer values
+    std::array<std::optional<ir::ValueId>, 2> slots;
+    for (const auto node : body.nodes_of(entry)) {
+      if (body.node(node).op != ir::Op::store) continue;
+      const auto ops = body.operands_of(node);
+      if (ops.size() != 3) return false;
+      for (std::size_t i = 0; i < slots.size(); ++i) {
+        if (ops[2] != params[i + 1]) continue;
+        if (slots[i]) return false;
+        slots[i] = ops[1];
+      }
+    }
+    if (!slots[0] || !slots[1] || slots[0] == slots[1]) return false;
+    const auto end = body.terminator(entry);
+    const auto operands = body.operands_of(end);
+    if (body.node(end).op != ir::Op::ret || operands.size() != 2) return false;
+    const auto result_value = body.value(operands.back());
+    if (result_value.param) return false;
+    const auto load = ir::NodeId(result_value.def);
+    const auto load_operands = body.operands_of(load);
+    return body.node(load).op == ir::Op::load && load_operands.size() == 2 &&
+        load_operands[1] == *slots[selected];
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto open = [&](pl::Session& session, std::string text) {
+        session.db().set<pp::FileContent>(pp::path_id(header), types);
+        session.set_source(tu, file, std::move(text), "selected.o", {}, config);
+      };
+      pl::Session warm;
+      open(warm, initial);
+      const auto original = warm.get<pl::Tu>({tu}).object;
+      check(original && inspect(warm, initial, 1),
+            "the direct result returns the second incoming pointer with its original pointee CV and typedef site");
+      open(warm, changed);
+      pl::Session cold;
+      open(cold, changed);
+      const auto edited = warm.get<pl::Tu>({tu}).object;
+      check(original && edited && edited != original && edited == cold.get<pl::Tu>({tu}).object &&
+            inspect(warm, changed, 0) && inspect(cold, changed, 0),
+            "changing the selected formal reads the other pointer slot identically cold and resident");
+
+      const auto rejected = [&](std::string_view definition, std::string_view token, std::string_view message) {
+        const auto text = std::string(include) + std::string(definition);
+        open(warm, text);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        return !warm.get<pl::Tu>({tu}).object && front.has_errors() && front.messages.size() == 1 &&
+            front.messages.front().text == message &&
+            front.messages.front().offset == text.rfind(token);
+      };
+      constexpr auto incompatible = "incompatible pointer type in C record pointer return";
+      check(rejected("LoadRef pick(Borrowed value) { return value; }\n", "value", incompatible) &&
+            rejected("LoadRef pick(SeparateLoad *value) { return value; }\n", "value", incompatible),
+            "discarded pointee const and distinct nominal referents diagnose the returned operand");
+      check(rejected("Borrowed pick(LoadRef value) { return value; }\n", "value",
+                     "adding pointee qualification in a C record pointer return is unsupported"),
+            "a valid qualification addition remains deferred at the operand");
+      constexpr auto bare = "C record pointer return currently needs a bare named pointer parameter";
+      check(rejected("LoadRef pick(LoadRef value) { return nullptr; }\n", "nullptr", bare) &&
+            rejected("LoadRef pick(LoadRef value) { return (value); }\n", "(value)", bare) &&
+            rejected("LoadRef pick(LoadRef value) { return value + 1; }\n", "+", bare) &&
+            rejected("LoadRef source(LoadRef); LoadRef pick(LoadRef value) { return source(value); }\n",
+                     "(value)", bare),
+            "literal, grouped, arithmetic, and call pointer expressions keep their separate body gates");
+      check(rejected("enum { known = 1 }; LoadRef pick(LoadRef value) { return known; }\n", "known", bare),
+            "a visible enumerator is not an undeclared name or a pointer parameter");
+      check(rejected("LoadRef pick(LoadRef value) { return missing; }\n", "missing",
+                     "use of an undeclared name in C record pointer return") &&
+            rejected("LoadRef pick(LoadRef value) { return; }\n", ";",
+                     "expected a pointer parameter after C return"),
+            "an undeclared or missing return operand diagnoses its written site");
+
+      open(warm, initial);
+      check(original && warm.get<pl::Tu>({tu}).object == original && inspect(warm, initial, 1),
+            "repair restores the original returned slot, source site and native object");
+    }
+  }
+}
+
 // #3916, #4020 and #4022. N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.3, 6.5.16.1 and 6.8.3.
 // Adapt fe0f72b9e, 346bac8c9 and d9f4ad8c5 with the ELF target guard from af2728631.
 void null_pointer_member_stores() {
@@ -4376,6 +4524,7 @@ int main(int argc, char** argv) {
     integer_member_reads();
     record_link_initializers();
     callback_member_null_comparisons();
+    tagless_pointer_results();
     null_pointer_member_stores();
     integer_member_store_sequences();
     guarded_member_stores();
