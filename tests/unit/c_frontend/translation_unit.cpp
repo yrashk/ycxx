@@ -3466,6 +3466,40 @@ void record_typedef_value_parameters(const ast::Target& target) {
       }
     }
 
+    // #4606. N3096 §§6.2.1, 6.2.3, 6.7.2.3 and 6.7.6.3. A
+    // parameter hides an ordinary name but cannot hide a tag.
+    constexpr std::string_view mixed =
+        "struct Known; typedef struct Known Value;\n"
+        "int f(struct Known value); int f(const Value);\n"
+        "int g(Value); struct Known { int id; }; int g(volatile struct Known);\n"
+        "int h(int Known, struct Known argument);\n";
+    const auto tokens = pp::preprocess(session, mixed, path);
+    const auto declarations = analyze(tokens.region);
+    const auto same_signature = [&] {
+      if (!tokens.diags.empty() || !declarations || declarations->records.empty() ||
+          declarations->functions.size() != 5 || declarations->record_parameter_typedefs.size() != 2) return false;
+      const auto record = declarations->records.front().type;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto single = ast::function_type(in, integer, std::array{record}, {.linkage = ast::LangLinkage::c});
+      const auto pair = ast::function_type(in, integer, std::array{integer, record}, {.linkage = ast::LangLinkage::c});
+      const auto& functions = declarations->functions;
+      for (unsigned i = 0; i < 5; ++i) {
+        const auto& fn = functions[i];
+        if (fn.definition || fn.declaration.type != (i == 4 ? pair : single) ||
+            fn.written_parameters.size() != (i == 4 ? 2u : 1u)) return false;
+        if (i == 1 || i == 2) continue;
+        const auto& written = fn.written_parameters.back();
+        const auto use = i == 0 ? "Known value" : i == 3 ? "Known)" : "Known argument";
+        if (!written.struct_tag || written.record_typedef || bool(written.name) != (i != 3) ||
+            written.object_type != (i == 3 ? in.qualified(record, ast::Cv::volatile_) : record) ||
+            tokens.region.site(written.struct_tag->use_token).offset != mixed.find(use) ||
+            tokens.region.site(written.struct_tag->declaration_token).offset != mixed.find("Known;")) return false;
+      }
+      return functions[0].group.identity == functions[1].group.identity &&
+             functions[2].group.identity == functions[3].group.identity;
+    };
+    check(same_signature(), "tag and alias value parameters adjust identically in both orders across completion");
+
     using enum c23::PrototypeProblem;
     const auto reject = [&](std::string_view text, c23::PrototypeProblem reason, std::string_view use,
                             std::optional<std::string_view> prior) {
@@ -3477,6 +3511,11 @@ void record_typedef_value_parameters(const ast::Target& target) {
             result.error().previous.has_value() == prior.has_value() &&
             (!prior || input.region.site(result.error().previous->offset).offset == text.find(*prior)), text);
     };
+    reject("struct Known; int f(struct Known value) { return 0; }",
+           unsupported_record_value_parameter_definition, "Known", "Known");
+    reject("struct Known; struct Known { int x; }; int f(const struct Known value) { return 0; }",
+           unsupported_record_value_parameter_definition, "Known", "Known");
+    reject("struct Known; typedef int (*Fn)(struct Known);", unsupported_parameter_declarator, ")", "Known");
     reject("typedef struct H { int x; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
            unsupported_record_value_parameter_definition, "Alias", "Alias");
     reject("typedef struct H { int x; } Alias; int f(int (*callback)(Alias));",
@@ -15258,8 +15297,8 @@ int main() {
       "int f(struct Late *value); struct Late { int value; };", "Late", {}, [](auto error) {
         return error.problem == c23::PrototypeProblem::unknown_parameter_struct_tag;
       });
-  reject.operator()<c23::PrototypeError>("struct Known; int f(struct Known value);", "value", 7, [](auto error) {
-    return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
+  reject.operator()<c23::PrototypeError>("int f(struct Late value); struct Late;", "Late", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unknown_parameter_struct_tag;
   });
   reject.operator()<c23::PrototypeError>("struct Known; int f(struct Known ***value);", "*", 7, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
