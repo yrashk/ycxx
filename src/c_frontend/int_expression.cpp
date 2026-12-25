@@ -602,6 +602,23 @@ private:
            admitted_call_pointer(in_, type);
   }
 
+  // N3096 §§6.5.2.2–3. Recognize a whole designator, leaving
+  // member lookup, loads and conversions to the ordinary call path.
+  // Only a direct link argument can traverse embedded records.
+  bool whole_field_argument(bool nested) const {
+    if (end_ - pos_ < 4 || kind() != Tk::identifier) return false;
+    const auto& tokens = region_.tokens;
+    const auto op = tokens[pos_ + 1].kind;
+    if (op != Tk::arrow && !(nested && op == Tk::period)) return false;
+    for (auto field = pos_ + 2; end_ - field >= 2; field += 2) {
+      if (tokens[field].kind != Tk::identifier) return false;
+      const auto after = tokens[field + 1].kind;
+      if (after == Tk::comma || after == Tk::r_paren) return true;
+      if (!nested || after != Tk::period) return false;
+    }
+    return false;
+  }
+
   // Return the first token after a supported argument. Parsing and
   // parameter conversion still go through the ordinary call path.
   std::optional<u32> callback_argument(ast::QualType param) const {
@@ -690,13 +707,9 @@ private:
         const auto at = pos_;
         // N3096 §§6.3.2.1, 6.5.2.2–3. Keep a whole field argument
         // as a designator until the ordinary parameter conversion below.
-        const bool field = end_ - at >= 4 && kind() == Tk::identifier &&
-            region_.tokens[at + 2].kind == Tk::identifier &&
-            (region_.tokens[at + 3].kind == Tk::comma || region_.tokens[at + 3].kind == Tk::r_paren);
-        const bool arrow = field && region_.tokens[at + 1].kind == Tk::arrow;
-        const bool context = arrow && fn.ret == int_type && context_pointer(param);
-        const bool link = field && !member && (arrow || region_.tokens[at + 1].kind == Tk::period) &&
-                          record_pointer(in_, param) && admits_record_forwarding(in_, fn.ret);
+        const bool context = fn.ret == int_type && context_pointer(param) && whole_field_argument(false);
+        const bool link = !member && record_pointer(in_, param) && admits_record_forwarding(in_, fn.ret) &&
+                          whole_field_argument(true);
         if (member && !context) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
@@ -1299,8 +1312,8 @@ private:
     // list must still be a function pointer, even in an integer return.
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
     // designator without loading its value or choosing a union arm.
-    const bool payload = (use == FieldUse::scalar || guard) && kind() == Tk::period &&
-                         in_.types.is<ast::TClass>(type);
+    const bool payload = (use == FieldUse::scalar || use == FieldUse::link_value || guard) &&
+                         kind() == Tk::period && in_.types.is<ast::TClass>(type);
     const bool scalar = (use == FieldUse::scalar && !payload) ||
                         (guard && readable_integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
@@ -1311,7 +1324,8 @@ private:
       if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
         return reject(invalid_update_target);
     } else if (payload) {
-      if (member->field.bit_width || sema::Types::is_volatile(type)) return reject(unsupported_scalar_member_type);
+      if (member->field.bit_width || sema::Types::is_volatile(type))
+        return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_scalar_member_type);
     } else if (array) {
       if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
         return reject(unsupported_scalar_member_type);
