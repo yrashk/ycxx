@@ -589,6 +589,19 @@ limits = "The native preprocessor uses introduction order and has no Clang PCM r
 evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/2877"]
 
 [[divergence]]
+id = "macro-expansion-on-header-import-line"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.import]/1, #3912"
+prior = "Process the whole control line before introducing the header-unit macros in all modes."
+spec = "Introduce header-unit macro definitions immediately after the control line's terminating newline."
+gcc = "Use the pinned macro import point for the measured header import suffix."
+clang = "Rescan the expanded suffix after introducing the header-unit macros. Keep replacements made before the import. A named import uses the existing macro state."
+gcc_observed = "GCC 16.2 preserves an initially unknown macro in the header import suffix and expands it on the next line."
+clang_observed = "Clang 23.1.6 expands the imported macro in the suffix and on the next line. If the control line already expanded a local definition, the suffix keeps that value."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/3912"]
+
+[[divergence]]
 id = "global-module-fragment-header-import"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
