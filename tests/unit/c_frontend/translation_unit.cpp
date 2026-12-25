@@ -3234,8 +3234,17 @@ void record_typedef_parameters(const ast::Target& target) {
     constexpr std::string_view nested_pointer =
         "typedef struct Node Node; typedef Node *Ref; int f(int (*cb)(Ref));";
     reject(nested_pointer, unsupported_callback_signature, nested_pointer.rfind("Ref"));
-    constexpr std::string_view by_value = "typedef struct H { int x; } Alias; int f(Alias value);";
-    reject(by_value, unsupported_parameter_declarator, by_value.rfind("value"), by_value.find("Alias"));
+    constexpr std::string_view by_value =
+        "typedef struct H { int x; } Alias; extern int f(void *cookie, const char *mode, Alias value);";
+    const auto by_value_input = pp::preprocess(session, by_value, path);
+    const auto by_value_unit = analyze(by_value_input.region);
+    check(by_value_input.diags.empty() && by_value_unit && by_value_unit->functions.size() == 1 &&
+          by_value_unit->functions.front().written_parameters.size() == 3 &&
+          by_value_unit->functions.front().written_parameters.back().record_typedef &&
+          by_value_unit->record_parameter_typedefs.size() == 1 &&
+          by_value_input.region.site(by_value_unit->record_parameter_typedefs.front().use_token).offset ==
+              by_value.rfind("Alias"),
+          "a named definition typedef can appear by value on a direct prototype");
     // #4028. N3096 §§6.2.3, 6.2.7, 6.7 and 6.9.1. Adapt 076415622
     // to the existing #3656 forwarding body and typed argument conversion.
     constexpr std::string_view hidden_definition =
@@ -3343,7 +3352,7 @@ void record_typedef_parameters(const ast::Target& target) {
            extra_star_definition.find("Alias"));
     constexpr std::string_view by_value_definition =
         "typedef struct H { int member; } Alias; int f(Alias value) { return 0; }";
-    reject(by_value_definition, unsupported_parameter_declarator, by_value_definition.rfind("value"),
+    reject(by_value_definition, unsupported_record_value_parameter_definition, by_value_definition.rfind("Alias"),
            by_value_definition.find("Alias"));
     constexpr std::string_view array = "typedef struct H Alias; int f(Alias *values[]);";
     reject(array, unsupported_parameter_declarator, array.find('['), array.find("Alias"));
@@ -3395,6 +3404,97 @@ void record_typedef_parameters(const ast::Target& target) {
             defined_input.region.locs[use.use_token].expansion != 0,
             "the macro-expanded formal names the written typedef at the use site");
     }
+  }
+}
+
+// #3830. N3096 §§6.7.6.3 and 6.7.8. Adapt the independent tests from 4c634df4b.
+void record_typedef_value_parameters(const ast::Target& target) {
+  constexpr auto path = "/c23-unit/record-typedef-value-parameters.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "typedef struct Handle Argument;\n"
+      "int inspect(Argument);\n"
+      "struct Handle { int payload; };\n"
+      "typedef Argument View;\n"
+      "#define PARAM View\n"
+      "int inspect(const PARAM input);\n"
+      "int inspect(volatile Argument payload);\n";
+  HeaderHost host;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = mode;
+    config.target = &target;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
+    };
+    const auto input = pp::preprocess(session, source, path);
+    const auto parsed = analyze(input.region);
+    check(input.diags.empty() && parsed && parsed->functions.size() == 3 && parsed->records.size() == 3 &&
+          parsed->record_parameter_typedefs.size() == 3,
+          "reuse an opaque record parameter and its synonyms across completion");
+    if (parsed && parsed->functions.size() == 3 && parsed->records.size() == 3 &&
+        parsed->record_parameter_typedefs.size() == 3) {
+      const auto nominal = parsed->records.front().type;
+      const auto common_type = ast::function_type(in, ast::builtin(in, ast::Builtin::int_),
+                                                 std::array{nominal}, {.linkage = ast::LangLinkage::c});
+      const auto& group = parsed->functions.front().group;
+      constexpr std::array qualifiers{ast::Cv::none, ast::Cv::const_, ast::Cv::volatile_};
+      constexpr std::array uses{"Argument)", "PARAM input", "Argument payload"};
+      for (std::size_t i = 0; i < uses.size(); ++i) {
+        const auto& function = parsed->functions[i];
+        const auto& reference = parsed->record_parameter_typedefs[i];
+        const auto& alias = parsed->records[i == 1 ? 2 : 1];
+        check(function.declaration.type == common_type && function.group.identity == group.identity &&
+              function.written_parameters.size() == 1 && !function.definition && alias.alias != ast::EntityId::none &&
+              reference.declaration_token == alias.alias_token &&
+              input.region.site(reference.use_token).offset == source.find(uses[i]),
+              "preserve the group, C signature and source spelling of each declaration");
+        if (function.written_parameters.size() == 1) {
+          const auto& parameter = function.written_parameters.front();
+          check(bool(parameter.name) == (i != 0) && parameter.record_typedef &&
+                parameter.record_typedef->use_token == reference.use_token &&
+                parameter.record_typedef->declaration_token == alias.alias_token &&
+                in.types.is<ast::STypedef>(parameter.object_type) &&
+                in.types.get<ast::STypedef>(parameter.object_type).alias == alias.alias &&
+                in.canonical(parameter.object_type) == in.qualified(nominal, qualifiers[i]),
+                "keep the written alias, parameter naming and top-level qualifiers before adjustment");
+        }
+      }
+    }
+
+    using enum c23::PrototypeProblem;
+    const auto reject = [&](std::string_view text, c23::PrototypeProblem reason, std::string_view use,
+                            std::optional<std::string_view> prior) {
+      const auto input = pp::preprocess(session, text, path);
+      const auto result = analyze(input.region);
+      const auto* problem = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
+      check(input.diags.empty() && problem && problem->problem == reason &&
+            input.region.site(result.error().at.offset).offset == text.rfind(use) &&
+            result.error().previous.has_value() == prior.has_value() &&
+            (!prior || input.region.site(result.error().previous->offset).offset == text.find(*prior)), text);
+    };
+    reject("typedef struct H { int x; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
+           unsupported_record_value_parameter_definition, "Alias", "Alias");
+    reject("typedef struct H { int x; } Alias; int f(int (*callback)(Alias));",
+           unsupported_callback_signature, "Alias", std::nullopt);
+    reject("typedef struct H { int x; } Alias; typedef int Fn(Alias);",
+           unsupported_parameter_declarator, ")", "Alias");
+
+    constexpr std::string_view conflict =
+        "typedef struct A { int n; } First; typedef struct B { int n; } Second; "
+        "int inspect(First); int inspect(Second);";
+    const auto conflict_input = pp::preprocess(session, conflict, path);
+    const auto incompatible = analyze(conflict_input.region);
+    const auto* error = incompatible ? nullptr : std::get_if<c23::FunctionDeclarationError>(&incompatible.error().failure);
+    check(conflict_input.diags.empty() && error && error->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+          incompatible.error().previous &&
+          conflict_input.region.site(incompatible.error().at.offset).offset == conflict.rfind("inspect") &&
+          conflict_input.region.site(incompatible.error().previous->offset).offset == conflict.find("inspect"),
+          "diagnose incompatible nominal record parameters at both declarations");
   }
 }
 
@@ -12639,6 +12739,7 @@ int main() {
   gnu_noreturn_prototypes();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     record_typedef_parameters(*target);
+    record_typedef_value_parameters(*target);
     tagless_record_typedef_pointer_parameters(*target);
     record_null_comparisons(*target);
     file_scope_record_value_prototypes(*target);

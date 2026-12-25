@@ -74,6 +74,7 @@ enum class PrototypeProblem {
   restricted_callback_pointer,
   unsupported_callback_signature,
   unsupported_callback_parameter_definition,
+  unsupported_record_value_parameter_definition,
   invalid_array_element_type,
   unsupported_array_bound,
   invalid_array_bound,
