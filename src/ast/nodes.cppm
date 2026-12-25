@@ -120,10 +120,12 @@ struct Assign {
   QualType computation;
 };
 
-// C assignment to a nonvolatile scalar outside a bit-field (N3096 §6.5.16,
+// Unsequenced C assignment outside a bit-field (N3096 §6.5.16,
 // N3220 §6.5.17). The operand conversions and computation type follow Assign.
 // A compound reads the destination as part of its left operand. The store
 // follows both value computations and supplies the unqualified prvalue.
+// For a discarded trivial_class_copy, rhs is the converted record
+// source. The result never designates lhs, even for an exact self-copy.
 struct ScalarAssign {
   ExprInfo info{};
   [[=unsequenced]] Child lhs;

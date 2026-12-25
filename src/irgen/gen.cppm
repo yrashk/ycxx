@@ -4428,8 +4428,23 @@ class Gen {
   // Evaluates an expression for its side effects ([expr.context]).
   void discard(At a) {
     if (a.id == NodeId::none) return;
-    // A discarded three-way comparison: only its operands' evaluations remain.
     const At written = strip_parens(a);
+    if (is<ast::ScalarAssign>(written)) {
+      const auto s = get<ast::ScalarAssign>(written);
+      if (s.op == ast::AssignOp::trivial_class_copy) {
+        // N3096 §§6.5.16, 6.5.16.1. The result is discarded, so
+        // copy directly, including when the two places coincide.
+        Position here(*this, written.offset);
+        Place dst, src;
+        unsequenced(std::array{child(written, s.lhs), child(written, s.rhs)}, [&](std::size_t i, At operand) {
+          if (i == 0) dst = lvalue(operand);
+          else src = class_source(operand);
+        });
+        copy(dst, src);
+        return;
+      }
+    }
+    // A discarded three-way comparison: only its operands' evaluations remain.
     if (is<ast::ThreeWay>(written)) {
       const auto tw = get<ast::ThreeWay>(written);
       unsequenced(std::array{child(written, tw.lhs), child(written, tw.rhs)},
@@ -7559,6 +7574,7 @@ class Gen {
 
   ValueId scalar_assign(At a) {
     const auto s = get<ast::ScalarAssign>(a);
+    if (s.op == ast::AssignOp::trivial_class_copy) unsupported(a, "as a scalar assignment result");
     const bool compound = s.op != ast::AssignOp::assign;
     const At rhs = child(a, s.rhs);
     Place destination;
