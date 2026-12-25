@@ -288,6 +288,46 @@ func {@sh} {
   expect_failure(sh.go({i(1), i(32)}), Reason::shift_count, "1 << 32");
   expect_failure(sh.go({i(1), i(-1)}), Reason::shift_count, "1 << -1");
 
+  Run strict_shift(R"(
+func {@strict_shift} {
+^0(%0: !state, %1: {int}, %2: {long}):
+  %3: {int} = shl nsw nonnegative_lhs %1, %2
+  ret %0, %3
+}
+)");
+  expect_value(strict_shift.go({i(17), i(1)}), 34, "positive signed left shift");
+  expect_failure(strict_shift.go({i(-1), i(0)}), Reason::negative_left_shift, "negative left operand with zero count");
+  expect_failure(strict_shift.go({i(-2), i(1)}), Reason::negative_left_shift, "negative left operand without overflow");
+  expect_failure(strict_shift.go({i(1), i(31)}), Reason::signed_overflow, "positive result outside signed range");
+  expect_failure(strict_shift.go({i(1), i(4294967296)}), Reason::shift_count, "wide count with zero low bits");
+
+  // Probe L1 widths directly. A narrow sign bit need not arrive sign-extended,
+  // and a count with a zero low limb can still exceed the entire result width.
+  Run narrow(R"(
+func {@narrow} {
+^0(%0: !state, %1: {sbyte}, %2: {wide}):
+  %3: {sbyte} = shl nonnegative_lhs %1, %2
+  ret %0, %3
+}
+)", {}, [](World& w) {
+    w.type("sbyte", ast::builtin(w.in, ast::Builtin::signed_char));
+    w.type("wide", ast::builtin(w.in, ast::Builtin::unsigned_int128));
+  });
+  expect_value(narrow.go({i(1), i(6)}), 64, "positive narrow operand");
+  expect_failure(narrow.go({i(128), i(0)}), Reason::negative_left_shift, "raw negative narrow operand");
+  expect_failure(narrow.go({i(1), i(8)}), Reason::shift_count, "width of the left operand bounds the count");
+  expect_failure(narrow.go({i(1), interp::Value::wide({0, 1})}), Reason::shift_count, "count in high limb");
+
+  Run narrow_count(R"(
+func {@narrow_count} {
+^0(%0: !state, %1: {int}, %2: {sbyte}):
+  %3: {int} = ashr %1, %2
+  ret %0, %3
+}
+)", {}, [](World& w) { w.type("sbyte", ast::builtin(w.in, ast::Builtin::signed_char)); });
+  expect_value(narrow_count.go({i(1024), i(10)}), 1, "count can exceed its own bit width");
+  expect_failure(narrow_count.go({i(1024), i(-1)}), Reason::shift_count, "negative narrow count");
+
   Run lsh(R"(
 func {@lsh} {
 ^0(%0: !state, %1: {uint}, %2: {int}):

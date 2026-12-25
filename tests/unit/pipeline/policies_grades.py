@@ -207,7 +207,9 @@ with tempfile.TemporaryDirectory() as directory:
         "send(n); return send(n);", "for (unsigned i = 0u; i < 2u; ++i) send(n); return n;")),
            error="cannot establish a finite usage bound")
     syntax(write("bad_set.cpp", declaration.replace("BOUND", "fx::set<Send, fx::at_most<Send, 1>>")
-                 .replace("BODY", "return send(n);")), error="conflicting usage grades for the same effect tag")
+                 .replace("BODY", "return send(n);")), error="effect set gives 'Send' conflicting per-call limits")
+    syntax(write("same_limit.cpp", declaration.replace("BOUND", "fx::set<fx::at_most<Send, 1>, fx::at_most<Send, 1>>")
+                 .replace("BODY", "return send(n);")))
 
     rules_source = """\
         #include "grades.hpp"

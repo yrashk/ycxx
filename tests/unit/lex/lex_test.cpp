@@ -121,11 +121,10 @@ void identifiers_and_keywords() {
   check(kinds(k.region) == std::vector{Tk::kw_int, Tk::kw_contract_assert, Tk::kw_co_await, Tk::kw_char8_t,
                                        Tk::identifier, Tk::identifier, Tk::identifier},
         "keywords; identifiers with special meaning stay identifiers");
-  for (std::size_t i = 0; i < lex::tk_count; ++i) {
+  for (auto i = std::to_underlying(Tk::kw_alignas); i <= std::to_underlying(Tk::kw___extension__); ++i) {
     Tk kind = Tk(i);
-    if (!lex::name(kind).starts_with("kw_")) continue;
     auto one = pp::preprocess(lex::spelling(kind));
-    check(kinds(one.region) == std::vector{kind}, "every keyword");
+    check(kinds(one.region) == std::vector{kind}, "every C++ keyword");
   }
   auto alt = pp::preprocess("and and_eq bitand bitor compl not not_eq or or_eq xor xor_eq");
   check(kinds(alt.region) == std::vector{Tk::ampamp, Tk::ampequal, Tk::amp, Tk::pipe, Tk::tilde, Tk::exclaim,
@@ -133,6 +132,35 @@ void identifiers_and_keywords() {
         "alternative tokens");
   check(std::ranges::all_of(alt.region.tokens | std::views::take(11), [](Tok t) { return t.has(tok_flag::alt); }),
         "alternative tokens are flagged");
+}
+
+void c23_keywords() {
+  // N3220 §6.4.1: common keywords, C-only keywords, and alternate spellings.
+  check(lex::c_keyword("int") == Tk::kw_int && lex::c_keyword("constexpr") == Tk::kw_constexpr,
+        "shared C23 and C++ keywords");
+  check(lex::c_keyword("restrict") == Tk::kw_restrict && lex::c_keyword("typeof") == Tk::kw_typeof &&
+            lex::c_keyword("typeof_unqual") == Tk::kw_typeof_unqual &&
+            lex::c_keyword("_Atomic") == Tk::kw__Atomic && lex::c_keyword("_Generic") == Tk::kw__Generic &&
+            lex::c_keyword("_Imaginary") == Tk::kw__Imaginary,
+        "C23 keyword kinds");
+  check(lex::c_keyword("_Alignas") == Tk::kw_alignas && lex::c_keyword("_Alignof") == Tk::kw_alignof &&
+            lex::c_keyword("_Bool") == Tk::kw_bool && lex::c_keyword("_Static_assert") == Tk::kw_static_assert &&
+            lex::c_keyword("_Thread_local") == Tk::kw_thread_local,
+        "C23 alternate keyword spellings");
+  for (std::string_view identifier : {"and", "asm", "char8_t", "class", "import", "module", "template", "Typeof"})
+    check(!lex::c_keyword(identifier), "available C23 identifier");
+  check(lex::c_keyword("__asm__") == Tk::kw_asm && lex::c_keyword("__typeof__") == Tk::kw___typeof &&
+            lex::c_keyword("__restrict") == Tk::kw___restrict,
+        "documented GNU spellings in C23");
+  check(!lex::c_keyword("_Float32") && !lex::c_keyword("_Float64") &&
+            lex::keyword("_Float32") == Tk::kw__Float32 && lex::keyword("_Float64") == Tk::kw__Float64,
+        "reserve extended floating spellings in C++ and allow libc typedefs in C");
+  for (auto i = std::to_underlying(Tk::kw_restrict); i <= std::to_underlying(Tk::kw__Noreturn); ++i) {
+    const auto kind = Tk(i);
+    check(lex::is_keyword(kind) && lex::c_keyword(lex::spelling(kind)) == kind, "C-only keyword spelling and kind");
+    auto one = pp::preprocess(lex::spelling(kind));
+    check(clean(one) && kinds(one.region) == std::vector{Tk::identifier}, "C-only keywords stay C++ identifiers");
+  }
 }
 
 void punctuators() {
@@ -167,6 +195,170 @@ void punctuators() {
   for (std::string_view s : {"@", "$", "`", "\\"}) {
     check(diags(pp::preprocess(s)) == std::vector{LexDiag::stray_basic_character}, "stray basic character");
   }
+}
+
+void preprocessing_token_dialects() {
+  using lex::SourceLanguage;
+  struct Expected {
+    Tk kind;
+    std::string_view text;
+    bool alt = false;
+  };
+  const auto verify = [](SourceLanguage language, std::string_view text, std::initializer_list<Expected> expected,
+                         std::initializer_list<lex::LexDiagnostic> expected_diagnostics = {}) {
+    std::vector<lex::LexDiagnostic> diagnostics;
+    lex::Source source(text, diagnostics);
+    lex::Tables tables;
+    lex::Lexer lexer(source, tables, diagnostics, language);
+    std::size_t next = 0;
+    for (const auto& [kind, spelling, alt] : expected) {
+      auto token = lexer.next();
+      const auto begin = text.find(spelling, next);
+      check(begin != text.npos && token.begin == begin && token.end == begin + spelling.size(), "token extent");
+      check(token.tok.kind == kind && token.tok.has(tok_flag::alt) == alt, "language-specific token and flags");
+      next = token.end;
+    }
+    check(lexer.next().tok.kind == Tk::eof && std::ranges::equal(diagnostics, expected_diagnostics),
+          "token stream and diagnostics are complete");
+  };
+
+  // N3220 §6.4.2.1: C++ alternative operator words are ordinary C identifiers.
+  constexpr std::string_view words = "and and_eq bitand bitor compl not not_eq or or_eq xor xor_eq";
+  verify(SourceLanguage::c, words,
+         {{Tk::identifier, "and"}, {Tk::identifier, "and_eq"}, {Tk::identifier, "bitand"},
+          {Tk::identifier, "bitor"}, {Tk::identifier, "compl"}, {Tk::identifier, "not"},
+          {Tk::identifier, "not_eq"}, {Tk::identifier, "or"}, {Tk::identifier, "or_eq"},
+          {Tk::identifier, "xor"}, {Tk::identifier, "xor_eq"}});
+  verify(SourceLanguage::cxx, words,
+         {{Tk::ampamp, "and", true}, {Tk::ampequal, "and_eq", true}, {Tk::amp, "bitand", true},
+          {Tk::pipe, "bitor", true}, {Tk::tilde, "compl", true}, {Tk::exclaim, "not", true},
+          {Tk::exclaimequal, "not_eq", true}, {Tk::pipepipe, "or", true}, {Tk::pipeequal, "or_eq", true},
+          {Tk::caret, "xor", true}, {Tk::caretequal, "xor_eq", true}});
+
+  // N3220 §§6.4.4.5 and 6.4.5: encoding prefixes are shared, while these C++ forms split in C.
+  constexpr std::string_view quoted = "R\"(x)\" \"y\"_z 'a'_b u8\"w\" L'c'";
+  verify(SourceLanguage::c, quoted,
+         {{Tk::identifier, "R"}, {Tk::string_lit, "\"(x)\""},
+          {Tk::string_lit, "\"y\""}, {Tk::identifier, "_z"}, {Tk::char_lit, "'a'"}, {Tk::identifier, "_b"},
+          {Tk::string_lit, "u8\"w\""}, {Tk::char_lit, "L'c'"}});
+  verify(SourceLanguage::cxx, quoted,
+         {{Tk::string_lit, "R\"(x)\""}, {Tk::string_lit, "\"y\"_z"},
+          {Tk::char_lit, "'a'_b"}, {Tk::string_lit, "u8\"w\""}, {Tk::char_lit, "L'c'"}});
+
+  // N3220 §§6.4 and 6.4.6: C keeps :: and digraphs and uses ordinary maximal munch for <::.
+  constexpr std::string_view operators = "<=> .* ->* ^^ [: :] <::x :: <: :> %:%:";
+  verify(SourceLanguage::c, operators,
+         {{Tk::lessequal, "<="}, {Tk::greater, ">"}, {Tk::period, "."}, {Tk::star, "*"},
+          {Tk::arrow, "->"}, {Tk::star, "*"}, {Tk::caret, "^"}, {Tk::caret, "^"},
+          {Tk::l_square, "["}, {Tk::colon, ":"}, {Tk::colon, ":"}, {Tk::r_square, "]"},
+          {Tk::l_square, "<:", true}, {Tk::colon, ":"}, {Tk::identifier, "x"}, {Tk::coloncolon, "::"},
+          {Tk::l_square, "<:", true}, {Tk::r_square, ":>", true}, {Tk::hashhash, "%:%:", true}});
+  verify(SourceLanguage::cxx, operators,
+         {{Tk::spaceship, "<=>"}, {Tk::periodstar, ".*"}, {Tk::arrowstar, "->*"}, {Tk::caretcaret, "^^"},
+          {Tk::l_splice, "[:"}, {Tk::r_splice, ":]"}, {Tk::less, "<"}, {Tk::coloncolon, "::"},
+          {Tk::identifier, "x"}, {Tk::coloncolon, "::"}, {Tk::l_square, "<:", true},
+          {Tk::r_square, ":>", true}, {Tk::hashhash, "%:%:", true}});
+
+  for (const auto language : {SourceLanguage::c, SourceLanguage::cxx}) {
+    verify(language, "<::: <::> <% %> x %: y",
+           {{Tk::l_square, "<:", true}, {Tk::coloncolon, "::"}, {Tk::l_square, "<:", true},
+            {Tk::r_square, ":>", true}, {Tk::l_brace, "<%", true}, {Tk::r_brace, "%>", true},
+            {Tk::identifier, "x"}, {Tk::hash, "%:", true}, {Tk::identifier, "y"}});
+  }
+
+  // N3220 §6.4.8: these remain whole preprocessing numbers, regardless of token validity.
+  verify(SourceLanguage::c, "1'xyz 3wb .7e+3", {{Tk::pp_number, "1'xyz"}, {Tk::pp_number, "3wb"},
+                                              {Tk::pp_number, ".7e+3"}});
+
+  // N3096 §6.4.2.1: C uses XID_Start and XID_Continue for source characters and UCNs.
+  // C++ [lex.name] also admits its mathematical compatibility characters.
+  constexpr bool (*identifier_start)(char32_t) = lex::unicode::is_identifier_start;
+  constexpr bool (*identifier_continue)(char32_t) = lex::unicode::is_identifier_continue;
+  static_assert(identifier_start(U'\u2202') && identifier_continue(U'\u00b2'));
+  constexpr std::string_view math = "\u2202x x\u00b2 2\u00b2 \\u2202x";
+  verify(SourceLanguage::cxx, math,
+         {{Tk::identifier, "\u2202x"}, {Tk::identifier, "x\u00b2"}, {Tk::pp_number, "2\u00b2"},
+          {Tk::identifier, "\\u2202x"}});
+  verify(SourceLanguage::c, math,
+         {{Tk::pp_other, "\u2202"}, {Tk::identifier, "x"}, {Tk::identifier, "x"}, {Tk::pp_other, "\u00b2"},
+          {Tk::pp_number, "2"}, {Tk::pp_other, "\u00b2"}, {Tk::pp_other, "\\u2202"}, {Tk::identifier, "x"}},
+         {{0, LexDiag::stray_character, {0x2202, 0}}, {6, LexDiag::stray_character, {0xb2, 0}},
+          {10, LexDiag::stray_character, {0xb2, 0}}, {13, LexDiag::stray_character, {0x2202, 0}}});
+  verify(SourceLanguage::c, "\u1c89x x\u00b7y \\u1c89\\u00b7x \u00b7y",
+         {{Tk::identifier, "\u1c89x"}, {Tk::identifier, "x\u00b7y"}, {Tk::identifier, "\\u1c89\\u00b7x"},
+          {Tk::pp_other, "\u00b7"}, {Tk::identifier, "y"}},
+         {{24, LexDiag::stray_character, {0xb7, 0}}});
+}
+
+void identifier_escape_languages() {
+  using lex::SourceLanguage;
+  struct Expected {
+    Tk kind;
+    std::string_view spelling;
+    std::string_view normalized = {};
+  };
+  const auto verify = [](SourceLanguage language, std::string_view physical,
+                         std::initializer_list<Expected> tokens,
+                         std::optional<std::size_t> splice_at = std::nullopt) {
+    std::vector<lex::LexDiagnostic> diagnostics;
+    lex::Source source(physical, diagnostics, false, lex::LineSplicing::adjacent);
+    lex::Tables names;
+    lex::Lexer lexer(source, names, diagnostics, language);
+    const auto byte = [&](std::size_t logical) {
+      return logical + (splice_at && logical >= *splice_at ? 3 : 0);
+    };
+    std::size_t next = 0;
+    for (const auto& [kind, spelling, normalized] : tokens) {
+      const auto token = lexer.next();
+      const auto begin = source.text().find(spelling, next);
+      check(begin != source.text().npos && token.begin == begin && token.end == begin + spelling.size() &&
+                source.physical(token.begin) == byte(begin) &&
+                source.physical(token.end - 1) == byte(begin + spelling.size() - 1), spelling);
+      check(token.tok.kind == kind, spelling);
+      if (!normalized.empty())
+        check(token.tok.kind == Tk::identifier && token.tok.payload < names.names.size() &&
+                  names.names[token.tok.payload] == normalized, normalized);
+      next = token.end;
+    }
+    check(lexer.next().tok.kind == Tk::eof && diagnostics.empty(),
+          "phase 3 preserves the full token stream and leaves live-token diagnostics to later processing");
+  };
+
+  // N3096 and N3220 §6.4.3, and C++ [lex.universal.char].
+  for (const auto language : {SourceLanguage::c, SourceLanguage::cxx}) {
+    verify(language, R"(\u0430_lane caf\U000000E9)",
+           {{Tk::identifier, R"(\u0430_lane)", "\u0430_lane"},
+            {Tk::identifier, R"(caf\U000000E9)", "caf\u00e9"}});
+    verify(language, "caf\\U0000\\\r\n00E9",
+           {{Tk::identifier, R"(caf\U000000E9)", "caf\u00e9"}}, std::string_view(R"(caf\U0000)").size());
+  }
+
+  verify(SourceLanguage::cxx, R"(\u{0430}_lane lane\u{0430})",
+         {{Tk::identifier, R"(\u{0430}_lane)", "\u0430_lane"},
+          {Tk::identifier, R"(lane\u{0430})", "lane\u0430"}});
+  verify(SourceLanguage::c, R"(\u{0430}_lane lane\u{0430})",
+         {{Tk::pp_other, "\\"}, {Tk::identifier, "u", "u"}, {Tk::l_brace, "{"},
+          {Tk::pp_number, "0430"}, {Tk::r_brace, "}"}, {Tk::identifier, "_lane", "_lane"},
+          {Tk::identifier, "lane", "lane"}, {Tk::pp_other, "\\"}, {Tk::identifier, "u", "u"},
+          {Tk::l_brace, "{"}, {Tk::pp_number, "0430"}, {Tk::r_brace, "}"}});
+
+  verify(SourceLanguage::cxx, R"(\N{LATIN SMALL LETTER E WITH ACUTE}_lane caf\N{LATIN SMALL LETTER E WITH ACUTE})",
+         {{Tk::identifier, R"(\N{LATIN SMALL LETTER E WITH ACUTE}_lane)", "\u00e9_lane"},
+          {Tk::identifier, R"(caf\N{LATIN SMALL LETTER E WITH ACUTE})", "caf\u00e9"}});
+  verify(SourceLanguage::c, R"(\N{LATIN SMALL LETTER E WITH ACUTE}_lane caf\N{LATIN SMALL LETTER E WITH ACUTE})",
+         {{Tk::pp_other, "\\"}, {Tk::identifier, "N", "N"}, {Tk::l_brace, "{"},
+          {Tk::identifier, "LATIN"}, {Tk::identifier, "SMALL"}, {Tk::identifier, "LETTER"},
+          {Tk::identifier, "E"}, {Tk::identifier, "WITH"}, {Tk::identifier, "ACUTE"},
+          {Tk::r_brace, "}"}, {Tk::identifier, "_lane", "_lane"}, {Tk::identifier, "caf", "caf"},
+          {Tk::pp_other, "\\"}, {Tk::identifier, "N", "N"}, {Tk::l_brace, "{"},
+          {Tk::identifier, "LATIN"}, {Tk::identifier, "SMALL"}, {Tk::identifier, "LETTER"},
+          {Tk::identifier, "E"}, {Tk::identifier, "WITH"}, {Tk::identifier, "ACUTE"}, {Tk::r_brace, "}"}});
+
+  verify(SourceLanguage::cxx, "\\u\\\r\n{0430}_lane",
+         {{Tk::identifier, R"(\u{0430}_lane)", "\u0430_lane"}}, 2);
+  verify(SourceLanguage::c, "\\u\\\r\n{0430}_lane",
+         {{Tk::pp_other, "\\"}, {Tk::identifier, "u", "u"}, {Tk::l_brace, "{"},
+          {Tk::pp_number, "0430"}, {Tk::r_brace, "}"}, {Tk::identifier, "_lane", "_lane"}}, 2);
 }
 
 void integer_literals() {
@@ -250,6 +442,119 @@ void floating_literals() {
   check(u.region.tokens[3].kind == Tk::float_lit && u.region.names[lit(u, 3).ud_suffix] == "e", "1.2e is 1.2 with e");
 }
 
+void number_classifier_languages() {
+  using lex::FloatSuffix;
+  using lex::IntSuffix;
+  using lex::SourceLanguage;
+  struct Classified {
+    Tk kind;
+    lex::Literal literal;
+    std::string suffix;
+    std::vector<lex::LexDiagnostic> diagnostics;
+    bool operator==(const Classified&) const = default;
+  };
+  const auto classify = [](std::string_view spelling, std::optional<SourceLanguage> language) {
+    lex::Literal literal;
+    literal.spelling = spelling;
+    lex::Tables names;
+    std::vector<lex::LexDiagnostic> diagnostics;
+    const auto report = [&](lex::u32 byte, LexDiag kind, lex::u64 a, lex::u64 b) {
+      diagnostics.push_back({byte, kind, {a, b}});
+    };
+    using LegacyClassifier = Tk (*)(lex::Literal&, lex::Tables&, decltype(report)&);
+    const LegacyClassifier legacy = lex::classify_number<decltype(report)&>;
+    const auto kind = language ? lex::classify_number(literal, names, report, *language)
+                               : legacy(literal, names, report);
+    const auto suffix = literal.ud_suffix == lex::no_name ? std::string{} : names.names.at(literal.ud_suffix);
+    return Classified{kind, std::move(literal), suffix, std::move(diagnostics)};
+  };
+  const auto c = [&](std::string_view spelling) { return classify(spelling, SourceLanguage::c); };
+  const auto cxx = [&](std::string_view spelling) {
+    auto original = classify(spelling, std::nullopt);
+    check(original == classify(spelling, SourceLanguage::cxx), spelling);
+    return original;
+  };
+  const auto c_integer = [&](std::string_view spelling, unsigned base, lex::u64 value, IntSuffix suffix) {
+    const auto result = c(spelling);
+    check(result.kind == Tk::int_lit && !result.literal.bad && !result.literal.overflow &&
+              result.diagnostics.empty() && result.literal.spelling == spelling &&
+              result.literal.ud_suffix == lex::no_name && result.literal.base == base &&
+              result.literal.value == value && result.literal.int_suffix == suffix, spelling);
+  };
+  const auto c_error = [&](std::string_view spelling, Tk kind, LexDiag diagnostic, unsigned byte) {
+    const auto result = c(spelling);
+    check(result.kind == kind && result.literal.bad && result.literal.spelling == spelling &&
+              result.literal.ud_suffix == lex::no_name && result.diagnostics.size() == 1 &&
+              result.diagnostics.front().kind == diagnostic && result.diagnostics.front().offset == byte, spelling);
+  };
+
+  // N3096 §6.4.4.1 and N3220 §6.4.4.2, including digit separators and suffix order.
+  c_integer("0", 8, 0, IntSuffix::none);
+  c_integer("0b10'01u", 2, 9, IntSuffix::u);
+  c_integer("014LU", 8, 12, IntSuffix::ul);
+  c_integer("1'024LL", 10, 1024, IntSuffix::ll);
+  c_integer("0xF'0ULL", 16, 240, IntSuffix::ull);
+  for (std::string_view spelling : {"37wb", "37WB"})
+    c_integer(spelling, 10, 37, IntSuffix::wb);
+  for (std::string_view spelling : {"37uwb", "37Uwb", "37uWB", "37UWB", "37wbu", "37wbU", "37WBu", "37WBU"})
+    c_integer(spelling, 10, 37, IntSuffix::uwb);
+  c_integer("0b10'01wb", 2, 9, IntSuffix::wb);
+  c_integer("0xffff'ffff'ffff'ffffuWB", 16, std::numeric_limits<lex::u64>::max(), IntSuffix::uwb);
+  c_error("18446744073709551616wb", Tk::int_lit, LexDiag::bit_precise_literal_range, 0);
+  c_error("0x1'0000'0000'0000'0000WBU", Tk::int_lit, LexDiag::bit_precise_literal_range, 0);
+  for (std::string_view spelling : {"1wB", "1Wb", "1uwB", "1WbU", "1wbL", "1WBll", "1wb_more",
+                                   "1uuWB", "1z", "1Zu", "1_km", "1lL", "0o17"})
+    c_error(spelling, Tk::int_lit, LexDiag::invalid_number, 1);
+  c_error("1'2uWb", Tk::int_lit, LexDiag::invalid_number, 3);
+  c_integer("0xffffffffffffffffwb", 16, std::numeric_limits<lex::u64>::max(), IntSuffix::wb);
+
+  // N3096 §6.4.4.2 and N3220 §6.4.4.3 keep ordinary decimal and hex constants.
+  const auto c_float = [&](std::string_view spelling, unsigned base, FloatSuffix suffix, double value) {
+    const auto result = c(spelling);
+    const auto number = suffix == FloatSuffix::f
+        ? static_cast<double>(std::bit_cast<float>(static_cast<std::uint32_t>(result.literal.value)))
+        : std::bit_cast<double>(result.literal.value);
+    check(result.kind == Tk::float_lit && !result.literal.bad && result.diagnostics.empty() &&
+              result.literal.spelling == spelling && result.literal.ud_suffix == lex::no_name &&
+              result.literal.base == base && result.literal.float_suffix == suffix && number == value, spelling);
+  };
+  c_float("1.25", 10, FloatSuffix::none, 1.25);
+  c_float("1.25F", 10, FloatSuffix::f, 1.25);
+  c_float("1.25L", 10, FloatSuffix::l, 1.25);
+  c_float("0x1.fp2f", 16, FloatSuffix::f, 7.75);
+  c_float("0x1p-2", 16, FloatSuffix::none, 0.25);
+
+  // Decimal and Annex H forms have recognized syntax even when their types are unavailable.
+  constexpr auto unavailable = LexDiag::unsupported_c23_number_suffix;
+  for (std::string_view spelling : {"1.0df", "1.0DF", "1.0dd", "1.0DD", "1.0dl", "1.0DL",
+                                   "1.0f16", "1.0F32x", "1.0f128", "1.0f4294967296",
+                                   "1.0d96", "1.0D256", "1.0d64x"})
+    c_error(spelling, Tk::float_lit, unavailable, 3);
+  c_error("0x1.fp2f32", Tk::float_lit, unavailable, 7);
+  for (std::string_view spelling : {"1.0dF", "1.0Df", "1.0fL", "1.0f32X", "1.0f129", "1.0bf16", "1.0_tag"})
+    c_error(spelling, Tk::float_lit, LexDiag::invalid_number, 3);
+  c_error("0x1p0df", Tk::float_lit, LexDiag::invalid_number, 5);
+  c_error("0x1p0d64", Tk::float_lit, LexDiag::invalid_number, 5);
+
+  const auto z = cxx("37z");
+  const auto uz = cxx("37Uz");
+  check(z.kind == Tk::int_lit && z.diagnostics.empty() && z.literal.int_suffix == IntSuffix::z &&
+            uz.kind == Tk::int_lit && uz.diagnostics.empty() && uz.literal.int_suffix == IntSuffix::uz &&
+            z.literal.value == 37 && uz.literal.value == 37, "the original C++ API retains both size suffixes");
+  for (const auto& [spelling, expected] : {std::pair{"37_km", "_km"}, std::pair{"37wb", "wb"},
+                                            std::pair{"1.0_tag", "_tag"}}) {
+    const auto result = cxx(spelling);
+    check(!result.literal.bad && result.diagnostics.empty() && result.suffix == expected, spelling);
+  }
+  for (const auto& [spelling, suffix] : {std::pair{"1.5f16", FloatSuffix::f16}, std::pair{"1.5f32", FloatSuffix::f32},
+                                          std::pair{"1.5F64", FloatSuffix::f64}, std::pair{"1.5f128", FloatSuffix::f128},
+                                          std::pair{"1.5BF16", FloatSuffix::bf16}}) {
+    const auto result = cxx(spelling);
+    check(result.kind == Tk::float_lit && !result.literal.bad && result.diagnostics.empty() &&
+              result.literal.float_suffix == suffix && result.literal.ud_suffix == lex::no_name, spelling);
+  }
+}
+
 void character_literals() {
   auto v = [](std::string_view s) {
     auto p = pp::preprocess(s);
@@ -294,6 +599,46 @@ void character_literals() {
   check(lit(m).multichar && lit(m).value == 0x6162, "multicharacter value");
   check(has(pp::preprocess("u'ab'"), LexDiag::multichar_with_prefix), "multichar with prefix");
   check(has(pp::preprocess("'a\u00e9'"), LexDiag::multichar_not_single_unit), "multichar with é");
+}
+
+// N3096 §§6.4.3, 6.4.4.4, 6.4.5 and [lex.ccon], [lex.string].
+// Decode the same spellings in both languages, including a continued token.
+void string_escape_languages() {
+  using lex::SourceLanguage;
+  using Error = std::tuple<std::size_t, std::uint32_t, LexDiag>;
+  const auto decode = [](std::string_view first, std::string_view second, bool c) {
+    lex::Literal a, b;
+    a.spelling = first;
+    b.spelling = second;
+    std::array run{&a, &b};
+    std::vector<Error> errors;
+    auto report = [&](std::size_t token, std::uint32_t offset, LexDiag kind, auto, auto) {
+      errors.emplace_back(token, offset, kind);
+    };
+    if (c) lex::concatenate_strings(run, report, SourceLanguage::c);
+    else lex::concatenate_strings(run, report);
+    return std::pair{std::move(a), std::move(errors)};
+  };
+  for (const auto& [spelling, kind] : std::array{
+           std::pair{R"("a\x{41}")", LexDiag::empty_escape},
+           std::pair{R"("a\o{101}")", LexDiag::unknown_escape},
+           std::pair{R"("a\u{41}")", LexDiag::ucn_incomplete},
+           std::pair{R"("a\N{LATIN CAPITAL LETTER A}")", LexDiag::ucn_incomplete}}) {
+    for (std::size_t i : {0u, 1u}) {
+      const auto first = i == 0 ? spelling : R"("b")";
+      const auto second = i == 1 ? spelling : R"("b")";
+      const auto [bad, errors] = decode(first, second, true);
+      check(bad.bad && bad.units.empty() && errors == std::vector{Error{i, 2, kind}}, spelling);
+      const auto [good, diagnostics] = decode(first, second, false);
+      check(!good.bad && diagnostics.empty() && good.units == units(i == 0 ? "aAb" : "baA"), spelling);
+    }
+  }
+  const auto [escaped, errors] = decode(R"("\\x{41}\\o{101}")", R"("\\u{41}\\N{LATIN CAPITAL LETTER A}")", true);
+  check(!escaped.bad && errors.empty() && escaped.units == units(R"(\x{41}\o{101}\u{41}\N{LATIN CAPITAL LETTER A})"),
+        "escaped backslashes introduce no additional escape sequence");
+  const auto [fixed, diagnostics] = decode(R"("\u00E9\x41")", R"("B\101\U0001F600")", true);
+  check(!fixed.bad && diagnostics.empty() && fixed.units == units("\u00E9ABA\U0001F600"),
+        "C fixed-width UCNs and numeric escapes stop at the spelling boundary");
 }
 
 void string_literals() {
@@ -465,10 +810,15 @@ int main() {
   phases_1_and_2();
   comments();
   identifiers_and_keywords();
+  c23_keywords();
   punctuators();
+  preprocessing_token_dialects();
+  identifier_escape_languages();
   integer_literals();
   floating_literals();
+  number_classifier_languages();
   character_literals();
+  string_escape_languages();
   string_literals();
   directives();
   locations_and_flags();

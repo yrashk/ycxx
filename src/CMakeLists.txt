@@ -5,6 +5,8 @@
 add_subdirectory(execution)
 add_subdirectory(memory)
 add_subdirectory(hash)
+add_subdirectory(annotations)
+add_subdirectory(json)
 add_subdirectory(fp)
 add_subdirectory(cm)
 add_subdirectory(stack)
@@ -23,8 +25,10 @@ add_subdirectory(obj)
 add_subdirectory(link)
 add_subdirectory(sema)
 add_subdirectory(parse)
+add_subdirectory(c_frontend)
 add_subdirectory(target/aarch64)
 add_subdirectory(target/x86_64)
+add_subdirectory(target/wasm)
 add_subdirectory(pipeline)
 add_subdirectory(project_build)
 add_subdirectory(lsp)
@@ -32,8 +36,12 @@ add_subdirectory(client)
 add_subdirectory(daemon)
 
 
+add_library(ycxx::annotations ALIAS ycxxc_annotations)
+set_target_properties(ycxxc_annotations PROPERTIES EXPORT_NAME annotations)
 add_library(ycxx::engine ALIAS ycxxc_engine)
 set_target_properties(ycxxc_engine PROPERTIES EXPORT_NAME engine)
+add_library(ycxx::json ALIAS ycxxc_json)
+set_target_properties(ycxxc_json PROPERTIES EXPORT_NAME json)
 add_library(ycxx::preprocessor ALIAS ycxxc_pp)
 set_target_properties(ycxxc_pp PROPERTIES EXPORT_NAME preprocessor)
 add_library(ycxx::frontend ALIAS ycxxc_parse)
@@ -70,6 +78,7 @@ target_sources(ycxxc_lib PUBLIC FILE_SET CXX_MODULES
     driver/driver.cppm
     driver/archive.cppm
     driver/rewrite.cppm
+    driver/runtime.cppm
     client/client.cppm)
 target_link_libraries(ycxxc_lib PUBLIC ycxxc_options ycxxc_daemon ycxxc_obj)
 add_dependencies(ycxxc_lib ycxxc_version)

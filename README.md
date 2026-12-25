@@ -1,6 +1,6 @@
 # ycxx
 
-**An independent, resident C++26 compiler.** [ycxx.org](https://ycxx.org) · its standard library: [libycxx.org](https://libycxx.org)
+**An independent, resident C++26 compiler with [experimental C23 support](docs/guide/c23.md).** [ycxx.org](https://ycxx.org) · its standard library: [libycxx.org](https://libycxx.org)
 
 ycxx is being built to compile C++26 from source to linked executables by itself: preprocessor,
 front end, constant evaluator, code generator, object writer and linker. It is designed not to
@@ -26,6 +26,7 @@ executable passes its self-check.
 **Pre-0.1.** See [STATUS.md](STATUS.md) for what works today. CI publishes the
 [C++26 feature map](https://github.com/yrashk/ycxx/issues/282) with measured case totals.
 The [interactive map](https://ycxx.org/features/) shows the named results behind each feature.
+See [C23 test results](https://ycxx.org/c23/) for the separate C measurements.
 
 <p align="center">
 <a href="https://github.com/yrashk/ycxx/issues/282">
@@ -40,14 +41,17 @@ The [interactive map](https://ycxx.org/features/) shows the named results behind
 
 - **The C++26 working draft as the specification.** Core language ([lex] through [except]),
   preprocessing ([cpp]) and the resolutions of the Core Working Group's issues list.
+- **Native C23** under ISO/IEC 9899:2024, sharing semantic operations and native code
+  generation with C++26. [C23 roadmap](https://github.com/yrashk/ycxx/issues/3414)
 - **Resident and incremental.** A query-based engine with recorded dependencies, early cutoff
   and futures: an edit costs work proportional to what it changes, not to the size of the
   translation units that include it. Template instantiations, parsed headers and module
   interfaces are shared across translation units.
 - **Highly parallel, still deterministic.** Output (objects, diagnostics, their order) is
   bit-identical regardless of thread count or scheduling.
-- **The whole loop in one program.** No external assembler, linker or archiver. Targets in order:
-  AArch64 Mach-O (macOS), x86-64 ELF (Linux), then AArch64 ELF.
+- **The whole loop in one program.** No external assembler, linker or archiver. Targets:
+  AArch64 Mach-O (macOS), x86-64 ELF (Linux), AArch64 ELF (Linux), and WebAssembly
+  (`wasm32` and `wasm64`, freestanding and WASI Preview 1).
 - **Optimization by search, measured against the competition.** Optimized forms are memoized
   and improved while the compiler is idle. The optimizer uses equality saturation, solver-backed
   instruction selection, register allocation and scheduling, and cost models measured on real
@@ -68,15 +72,17 @@ contracts enabled) and libycxx, and uses as much of C++20–26 as that compiler 
 
 ## How it is written
 
-ycxx is implemented by AI agents (Claude, directed by the author) from the C++ working draft,
-the CWG issues list, WG21 papers, the Itanium C++ ABI, the target architectures' and object
-formats' published specifications (Arm and Intel architecture manuals, AAPCS64, the System V
-psABI, ELF, Mach-O, DWARF) and cppreference.com. During development the agents have no access to
-the sources of other C++ compilers, assemblers or linkers (Clang/LLVM, GCC/binutils, MSVC, EDG,
-lld, mold, ld64, Zig's compiler) and do not read their generated code. Compilers are used as
-black-box oracles: their outputs and accept/reject behaviour are compared with ycxx's. Their
-conformance test suites may be run unmodified as external oracles, and their *test* files read
-to triage failures. Nothing from them is copied into this repository.
+ycxx is implemented by AI coding agents directed by the author. It uses whichever frontier agents
+deliver results; so far these are Claude (Opus, Fable), Codex (Sol, Astra) and Gemini (Nano,
+Carbon). The agents work from the C++ working draft, the CWG issues list, WG21 papers, the Itanium
+C++ ABI, the target architectures' and object formats' published specifications (Arm and Intel
+architecture manuals, AAPCS64, the System V psABI, ELF, Mach-O, DWARF, WebAssembly 3.0 and WASI
+Preview 1) and cppreference.com. During
+development the agents have no access to the sources of other C++ compilers, assemblers or linkers
+(Clang/LLVM, GCC/binutils, MSVC, EDG, lld, mold, ld64, Zig's compiler) and do not read their
+generated code. Compilers are used as black-box oracles: their outputs and accept/reject behaviour
+are compared with ycxx's. Their conformance test suites may be run unmodified as external oracles,
+and their *test* files read to triage failures. Nothing from them is copied into this repository.
 
 This is not a clean-room claim in the legal sense. The models the agents run on were trained on
 public code that very likely includes those compilers, so no separation from them can be shown,

@@ -8,8 +8,10 @@ reasoning; do not leave decisions only in issue threads.
 
 1. **Language:** the C++26 working draft, pinned to a commit of the draft's published LaTeX
    sources, plus the CWG issue resolutions that implementations are expected to follow. Annex C
-   compatibility and Annex D deprecated features are implemented. C is compiled only to the
-   extent that system headers need it inside C++.
+   compatibility and Annex D deprecated features are implemented. Native C targets ISO/IEC
+   9899:2024. Its language-specific analysis uses the existing semantic representation and the
+   same resident and native pipeline as C++. The [C23 design](docs/design/c23.md) specifies the
+   boundary and reference drafts. Support advances in reviewed slices under #3414.
 2. **Extensions:** only those system headers and libycxx need, each listed in
    `docs/EXTENSIONS.md` with the headers that require it (GNU attributes, `asm` labels,
    availability and nullability annotations, the builtins libycxx probes for). An extension is
@@ -27,6 +29,12 @@ reasoning; do not leave decisions only in issue threads.
      is complete, because ycxx.org's playground (#1990) runs Linux arm64 binaries in the browser.
      It proceeds in slices (#1991): the host and the front-end target, then freestanding static
      executables, then hosted links. Work on x86-64 ELF continues alongside.
+   - *Exception (2026-12-05, the maintainer's decision):* [WebAssembly targets](docs/design/wasm-target.md)
+     (`wasm32-unknown-unknown`, `wasm32-wasip1` / `wasm32-wasi`, `wasm64-unknown-unknown`, and
+     `wasm64-wasip1` / `wasm64-wasi`, #2548) proceed in four slices alongside native ELF and
+     Mach-O work: design and front-end targets (#2549), the standard relocatable object format
+     and native static linker, L2 pointer-width generalization and freestanding code generation,
+     and hosted WASI integration with libycxx.
    - The first Linux x86-64 [dynamic link](docs/design/linux-dynamic-executable.md) uses
      explicit shared objects, the target interpreter and a fixed-address executable. Native
      direct function imports use eager GOT relocations. Provider discovery uses GNU hash when
@@ -121,6 +129,8 @@ reasoning; do not leave decisions only in issue threads.
      whose header matrix and driver suite pass at least as much with it as without, in a unit
      with exceptions, with the same value in every `-fcompat` mode (the flip rule, #2050). x86-64
      and AArch64 Linux have it; arm64 Darwin waits for its landing pads (#1930).
+     `__cpp_rtti` `199711L` and `__GXX_RTTI` `1` follow the same rule in a unit with RTTI, on
+     every target (#3748).
    - *Reason:* a header that tests for a compiler or a feature must get the truth about ycxx.
    - *Rejected:* mimicking Clang (its extensions would all be owed at once), and defining every
      feature-test macro now (libycxx would enable code sema cannot compile).
@@ -178,7 +188,9 @@ reasoning; do not leave decisions only in issue threads.
 1. **Allowed sources:** the working draft and its LaTeX sources, the CWG and LWG issues lists,
    WG21 papers, cppreference.com, the Itanium C++ ABI, AAPCS64 and Apple's arm64 ABI notes, the
    System V psABI, the Arm ARM and Intel SDM, the ELF, Mach-O and DWARF specifications, POSIX,
-   and libycxx (our own). For OpenMP support, use the published
+   and libycxx (our own). For C23, use ISO/IEC 9899:2024, the public WG14 drafts and clarification
+   papers identified in the [C23 design](docs/design/c23.md), and the published target ABIs.
+   For OpenMP support, use the published
    [OpenMP 6.1 specification](https://www.openmp.org/spec-html/6.1/openmp.html) and OpenMP ARB
    examples for interpretation and expected behavior. Write ycxx's lowering, runtime and
    tests independently.
@@ -536,6 +548,17 @@ specified by the accepted [optimization design](docs/design/optimization.md) (#3
     places them against its current source snapshot. The CLI, editor, and trace consume the same
     placed diagnostics. Terminal presentation and warning selection belong to the request.
 
+13. **Shared C and C++ semantic operations.** Reuse the existing operation when its contract
+    holds. Normalize inputs after language-specific analysis where needed. Generalize with explicit
+    parameters when a small difference fits the same contract. Introduce a new primitive only
+    when the existing contract cannot express the required semantics. Revisit existing C paths
+    and replace equivalent operations with the ones already used by C++. Keep materially different
+    rules in language-specific analysis and preserve their effects in shared representations.
+    Check both frontends and record any language-dependent inputs in query keys or as
+    dependencies validated before reuse. One implementation keeps equivalent operations in sync
+    and lets each frontend enforce its own rules. See the
+    [C23 design](docs/design/c23.md#sharing-semantic-operations) (#3966).
+
 ## 5. Development process
 
 libycxx's process (`deps/libycxx/DECISIONS.md` §6) applies, adapted:
@@ -702,9 +725,9 @@ project must survive any session ending.
         line certifying the origin in `CONTRIBUTING.md`.
       - **The protected paths are the trust core** and the independent authors' tests:
         `.github/`, `tools/trust/`, the test driver and policy checks, the rule files, the
-        ratchet's ledgers and `tests/own/` (§5.3). An outside PR touching them is refused in
-        every tier. An outside test enters as a failing example in the issue, which the test
-        author rewrites from the draft.
+        ratchet's ledgers, `tests/own/` (§5.3) and `tests/wg14/`. An outside PR touching them is
+        refused in every tier. An outside test enters as a failing example in the issue, which
+        the test author rewrites from the draft.
       - **PRs for issues labelled `outside: one review`** merge after one independent review
         and green CI.
       - **PRs for other issues** merge after two independent reviews from different model

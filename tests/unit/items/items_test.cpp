@@ -436,7 +436,7 @@ void local_classes() {
                  "struct K { static constexpr auto v = [] { struct In { int q; } r{}; return r; }(); };\n");
   check(s.size() == 2, "two top-level items");
   const Item& f = s.top(0);
-  check(f.kind == ItemKind::function && f.members.size() == 4, "f owns its four local class-specifiers");
+  check(f.kind == ItemKind::function && f.members.size() == 6, "f owns its six local class- and enum-specifiers");
   const Item& a = s[f.members[0]];
   check(a.kind == ItemKind::class_def && a.local_owner == s.items.top[0] && a.parent == s.items.top[0] &&
             names(a) == v({"A"}) && tokens(s, a.begin, a.end) == "struct A { int x ; ~ A ( ) { struct In { int y ; } ; } }",
@@ -450,8 +450,15 @@ void local_classes() {
   const Item& unnamed = s[f.members[2]];
   check(unnamed.local_owner == s.items.top[0] && names(unnamed).empty() && tokens(s, unnamed.begin, unnamed.end) == "struct { int e ; }",
         "an unnamed local class");
-  if (f.members.size() == 4) {
-    const Item& local_union = s[f.members[3]];
+  if (f.members.size() == 6) {
+    // Scoped enumerations in a block are items of their own too (#1442).
+    const Item& scoped = s[f.members[3]];
+    const Item& scoped_struct = s[f.members[4]];
+    check(scoped.kind == ItemKind::enum_def && scoped.local_owner == s.items.top[0] &&
+              tokens(s, scoped.begin, scoped.end) == "enum class E { a }" &&
+              scoped_struct.kind == ItemKind::enum_def && tokens(s, scoped_struct.begin, scoped_struct.end) == "enum struct F { b }",
+          "block-scope scoped enumerations");
+    const Item& local_union = s[f.members[5]];
     check(local_union.kind == ItemKind::class_def && local_union.anonymous_union_variable &&
               local_union.local_owner == s.items.top[0] && local_union.parent == s.items.top[0] &&
               tokens(s, local_union.begin, local_union.end) == "union { int i ; float g ; }",
@@ -478,8 +485,65 @@ void local_classes() {
         "local items' ids include their owner's");
 }
 
+void bitint_items() {
+  auto ns = split("typedef _BitInt(16) my_bi16;\n"
+                  "_BitInt(16) g_bi{};\n"
+                  "unsigned _BitInt(32) fn(_BitInt(16) x) { return 0; }\n");
+  check(ns.size() == 3, "_BitInt namespace-scope declarations stay three items");
+  check(ns.top(0).kind == ItemKind::declaration && names(ns.top(0)) == v({"my_bi16"}),
+        "typedef _BitInt(16) records my_bi16");
+  check(ns.top(1).kind == ItemKind::declaration && names(ns.top(1)) == v({"g_bi"}),
+        "_BitInt(16) g_bi{} is a variable declaration, not a function");
+  check(ns.top(2).kind == ItemKind::function && names(ns.top(2)) == v({"fn"}),
+        "function returning unsigned _BitInt(32) keeps its name");
+
+  auto cls = split("struct S {\n"
+                   "  _BitInt(16) a : 5;\n"
+                   "  int f() { return 1; }\n"
+                   "  _BitInt(16) m{};\n"
+                   "  int g();\n"
+                   "};\n");
+  check(cls.size() == 1 && cls.top(0).kind == ItemKind::class_def, "struct with _BitInt members");
+  const auto& mems = cls.top(0).members;
+  check(mems.size() == 4, "all four members separated cleanly");
+  check(cls[mems[0]].kind == ItemKind::declaration && names(cls[mems[0]]) == v({"a"}),
+        "_BitInt(16) bit-field does not eat the next member's body");
+  check(cls[mems[1]].kind == ItemKind::function && names(cls[mems[1]]) == v({"f"}),
+        "method after _BitInt bit-field remains intact");
+  check(cls[mems[2]].kind == ItemKind::declaration && names(cls[mems[2]]) == v({"m"}),
+        "_BitInt(16) brace-initialized member stays a declaration");
+  check(cls[mems[3]].kind == ItemKind::declaration && names(cls[mems[3]]) == v({"g"}),
+        "member after _BitInt brace-init remains intact");
+}
+
+void attributed_special_members() {
+  auto cls = split("struct S {\n"
+                   "  using T = int;\n"
+                   "  S(int x) [[gnu::cold]];\n"
+                   "  ~S() [[gnu::cold]];\n"
+                   "  operator int() [[gnu::pure]];\n"
+                   "  T (m)(int y) { return y + 1; }\n"
+                   "  T (arr)[3] = {1, 2, 3};\n"
+                   "};\n");
+  check(cls.size() == 1 && cls.top(0).kind == ItemKind::class_def, "struct with attributed special members");
+  const auto& mems = cls.top(0).members;
+  check(mems.size() == 6, "all six members separated cleanly");
+  check(names(cls[mems[1]]) == v({"S"}) && (cls[mems[1]].names[0].flags & nf::definition) == 0,
+        "S(int x) [[gnu::cold]] keeps name S and is not a definition");
+  check(names(cls[mems[2]]) == v({"~S"}) && (cls[mems[2]].names[0].flags & nf::definition) == 0,
+        "~S() [[gnu::cold]] keeps name ~S and is not a definition");
+  check(names(cls[mems[3]]) == v({"operator int"}) && (cls[mems[3]].names[0].flags & nf::definition) == 0,
+        "operator int() [[gnu::pure]] keeps name operator int and is not a definition");
+  check(cls[mems[4]].kind == ItemKind::function && names(cls[mems[4]]) == v({"m"}),
+        "T (m)(int y) { ... } records member function name m");
+  check(cls[mems[5]].kind == ItemKind::declaration && names(cls[mems[5]]) == v({"arr"}),
+        "T (arr)[3] records member array name arr");
+}
+
 int main() {
   local_classes();
+  bitint_items();
+  attributed_special_members();
   alpha();
   nesting();
   classes();

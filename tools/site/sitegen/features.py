@@ -51,13 +51,13 @@ def map_data(fm):
             for f in fm['features']}
 
 
-def map_figure(fm):
-    data = json.dumps(map_data(fm), separators=(',', ':')).replace('</', '<\\/')
+def map_figure(fm, *, data=None, label='C++26 feature map', destination='feature'):
+    data = json.dumps(map_data(fm) if data is None else data, separators=(',', ':')).replace('</', '<\\/')
     state = fm['inventory']['state']
     return ('<figure class="tm-fig"><figcaption class="tm-cap">'
-            '<span>Hover or focus a tile for details. Select it to open the feature.</span>'
+            f'<span>Hover or focus a tile for details. Select it to open the {escape(destination)}.</span>'
             '<span class="tm-scroll">Scroll sideways to see the whole map.</span></figcaption>'
-            f'<div class="tm" tabindex="0" role="region" aria-label="Scrollable C++26 feature map" data-state="{state}">'
+            f'<div class="tm" tabindex="0" role="region" aria-label="Scrollable {escape(label)}" data-state="{state}">'
             f'{fm["site_map"]}<script type="application/json">{data}</script></div></figure>')
 
 
@@ -102,26 +102,27 @@ def index(fm, root):
     job_count = f' from {jobs} driver tests' if jobs != inventory['distinct_tests'] else ''
     named = inventory.get('unattributed_named_checks', 0)
     attribution = f' · {named} named checks without feature attribution' if named else ''
-    return f'''<div class="label">Features</div>
-<h1>Every C++ language feature, and how far ycxx has come</h1>
-<p class="lede">{n} features of the pinned C++26 draft at the grain a user names them, ranked older and more used
-first, with their status on <code>main</code>: {counts["done"]} done, {counts["partial"]} partial, {counts["missing"]} missing.
-The impact-weighted map score is {cov["weighted"]:.1%}, with a range of {cov["low"]:.1%} to
-{cov["high"]:.1%} depending on the unmeasured partial features.</p>
-<p class="note">{data_state} for <code>{escape(fm["host"])}</code> at <code>{escape(inventory["commit"][:12])}</code> ·
-<a href="{root}features/cases/">{inventory["distinct_tests"]} distinct cases</a>{job_count}{attribution} ·
-{inventory["draft_skipped"]} draft examples skipped in extraction.</p>
-{map_figure(fm)}
+    bounds = (f' The score ranges from {cov["low"]:.1%} to {cov["high"]:.1%} depending on unmeasured partial features.'
+              if cov["low"] != cov["high"] else '')
+    return f'''<div class="label">Language support</div>
+<h1>C++26 feature map</h1>
+<p class="lede">ycxx tracks {n} features of the C++26 working draft. Coverage weighted by use is <strong>{cov["weighted"]:.1%}</strong>.{bounds}</p>
 <div class="fb" id="fb">
-  <aside class="fb-filters">
-    <div><label for="fq" class="h">Search</label><input type="search" id="fq" placeholder="lambda, constexpr, [temp.deduct], #165"></div>
+  <div class="map-controls" hidden>
+    <input type="search" id="fq" aria-label="Search features" placeholder="Search by feature, clause or issue">
+    <div class="view-mode" role="group" aria-label="Display results">
+      <button type="button" aria-pressed="true">Map</button><button type="button" aria-pressed="false">List</button>
+    </div>
+  </div>
+  <aside class="fb-filters" hidden>
     <div><span class="h">Status</span><div class="chips">{status_chips}</div></div>
     <div><span class="h">First standard</span><div class="chips">{std_chips}</div></div>
     <div><label for="fg" class="h">Chapter</label><select id="fg"><option value="">All chapters ({n})</option>{group_opts}</select></div>
     <div><label for="fs" class="h">Order</label><select id="fs"><option value="rank">Priority rank</option><option value="uses">Uses in real code</option><option value="cov">Coverage, lowest first</option><option value="name">Name</option></select></div>
   </aside>
+  <div class="map-count"><span id="fsum" aria-live="polite">{n} features</span><button type="button" hidden>Reset filters</button></div>
+  {map_figure(fm)}
   <div class="fb-list">
-    <div class="fb-sum" id="fsum" aria-live="polite">{n} features</div>
     <div class="fr fr-head" aria-hidden="true"><span>rank</span><span>status</span><span>feature · clauses · issues</span><span>since</span><span>uses</span></div>
     <div id="frows">
 {rows(fm, groups, root)}
@@ -129,7 +130,11 @@ The impact-weighted map score is {cov["weighted"]:.1%}, with a range of {cov["lo
   </div>
 </div>
 <section>
-<div class="sec-head"><span class="no">How to read it</span></div>
+<div class="sec-head"><h2>How to read the map</h2></div>
+<p class="note">{data_state} for <code>{escape(fm["host"])}</code> at <code>{escape(inventory["commit"][:12])}</code> ·
+<a href="{root}features/cases/">{inventory["distinct_tests"]} distinct cases</a>{job_count}{attribution} ·
+{inventory["draft_skipped"]} draft examples skipped in extraction.</p>
+
 <ul class="compact">
 <li><b>Rank</b>: older and more used first, <code>score = usage + age</code>; the work list follows it (DECISIONS §6.9).</li>
 <li><b>Uses</b>: matches of the feature's detector over {fm["corpus_lines"]:,} lines of {len(fm["corpus"])} projects (libycxx, ycxx and the real-world projects libycxx tests against). <i>core</i>: every program uses it.</li>
@@ -263,8 +268,8 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
             else ('every program uses it' if f['core'] else 'not measured (no reliable detector)'))
     line = toml_lines.get(f['id'])
     edit = f'{REPO_URL}/blob/main/tools/feature-map/features.toml' + (f'#L{line}' if line else '')
-    probe = (f'<figure class="code"><figcaption>Smoke probe for the feature. '
-             f'CI compiles and runs it with ycxx on every push.</figcaption><pre><code>{cpp(f["probe"].strip())}</code></pre></figure>'
+    probe = (f'<figure class="code"><figcaption>Example program · '
+             f'Tested on every push</figcaption><pre><code>{cpp(f["probe"].strip())}</code></pre></figure>'
              if f['probe'] else '<p class="note">No probe program yet.</p>')
     pn = ''.join([
         f'<a href="{root}features/{prev_["id"]}/">← #{prev_["rank"]} {inline(prev_["name"], False)}</a>' if prev_ else '<span></span>',
@@ -273,8 +278,9 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
 <h1>{inline(f["name"])}</h1>
 <p class="lede"><span class="pill {f["status"]}">{f["status"]}</span> &nbsp;Priority rank #{f["rank"]} of {len(fm["features"])} · since {f["std"]}</p>
 {f'<p>{inline(f["note"])}</p>' if f['note'] else ''}
-<dl class="facts">
-  <div><dt>Status on main</dt><dd><span class="pill {f["status"]}">{f["status"]}</span></dd></div>
+{probe}
+<h2 class="evidence">Implementation details</h2>
+<dl class="facts feature-facts">
   <div><dt>Clauses</dt><dd><ul class="plain">{cl}</ul></dd></div>
   <div><dt>Draft examples</dt><dd>{ex}</dd></div>
   {case_facts}
@@ -282,7 +288,6 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
   <div><dt>Feature-test macro</dt><dd>{f'<code>{escape(f["ftm"])}</code>' if f['ftm'] else '<span class="muted">none</span>'}</dd></div>
   <div><dt>Issues</dt><dd><ul class="plain">{iss}</ul></dd></div>
 </dl>
-{probe}
 <p class="note"><a href="{edit}">Edit this row</a> in <code>tools/feature-map/features.toml</code> · <a href="index.md">as Markdown</a></p>
 <nav class="pn" aria-label="By rank">{pn}</nav>'''
     md = '\n'.join([

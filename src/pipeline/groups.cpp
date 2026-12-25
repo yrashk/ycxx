@@ -5,6 +5,9 @@ module ycxx.pipeline;
 
 import std;
 import ycxx.ast;
+import ycxx.c23.function_declarations;
+import ycxx.c23.int_return_body;
+import ycxx.c23.translation_unit;
 import ycxx.engine;
 import ycxx.hash;
 import ycxx.items;
@@ -14,6 +17,8 @@ import ycxx.pp;
 import ycxx.sema;
 import :back;
 import :front;
+import :module_interface;
+import :module_providers;
 import :policy_registry;
 
 namespace ycxx::pipeline {
@@ -53,9 +58,61 @@ struct GroupResult {
   std::set<EntityId> uncertain_layouts;  // includes entities with no shape in this group
   std::map<EntityId, DynamicLayout> dynamic_layouts;
   std::vector<PeerLayout> peer_layouts;
+  std::vector<parse::Program::ModuleExport> module_exports;
+  std::vector<parse::Program::ModuleExport> module_bindings;
+  std::set<EntityId> unprojectable_module_functions;
+  std::set<EntityId> primary_function_definitions;
+  std::set<EntityId> primary_interface_bindings;
+  bool unsupported_export = false;
+  bool unsupported_module_binding = false;
+  bool unsupported_implicit_artifact_binding = false;
   bool depth_at_end = false;  // its depth-limit message, if any, came from its END worklist
   std::optional<UnitPart> part;
 };
+
+bool projectable_module_function(sema::World& world, const ast::DeclSema& declaration) {
+  const auto type = world.types.rec(declaration.type);
+  auto builtin = [&](ast::QualType t) { return world.types.builtin_of(t).has_value(); };
+  constexpr auto unavailable = sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_ |
+                               sema::decl_flag::template_ | sema::decl_flag::specialization | sema::decl_flag::member |
+                               sema::decl_flag::deleted | sema::decl_flag::lang_c;
+  return !(declaration.flags & unavailable) && type.kind == sema::TypeKind::function && builtin(type.inner) &&
+         std::ranges::all_of(type.params, builtin) && !world.ins.seqs.size(declaration.attributes) &&
+         std::ranges::none_of(world.ins.seqs.elements(declaration.params), [](const ast::ParamSema& parameter) {
+           return parameter.default_arg != ast::NodeId::none;
+         });
+}
+
+bool collect_module_binding(parse::Program& program, std::uint32_t item, ast::DeclSema declaration,
+                            std::vector<parse::Program::ModuleExport>& bindings) {
+  auto& world = program.world();
+  const auto& entity = world.entities.rec(declaration.entity);
+  declaration.flags &= ~sema::decl_flag::definition;
+  auto scope = entity.scope;
+  const bool inline_namespace = declaration.kind == ast::DeclKind::namespace_ &&
+      program.is_inline_namespace(program.namespace_path(declaration.entity), item + 1);
+  bindings.push_back({program.namespace_path(scope), entity.name, declaration, inline_namespace});
+  while (scope != EntityId::none) {
+    const auto& enclosing = world.entities.rec(scope);
+    if (enclosing.kind != sema::EntityKind::namespace_) return false;
+    const auto ns =
+        module_binding_declaration(world, scope, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_);
+    bindings.push_back({program.namespace_path(enclosing.scope), enclosing.name, ns,
+                        program.is_inline_namespace(program.namespace_path(scope), item + 1)});
+    scope = enclosing.scope;
+  }
+  return true;
+}
+
+void collect_module_export(parse::Program& program, std::uint32_t item, ast::DeclSema declaration, GroupResult& out) {
+  const auto kind = declaration.kind;
+  const auto& entity = program.world().entities.rec(declaration.entity);
+  const bool supported = kind == ast::DeclKind::function
+      ? declaration.linkage == ast::Linkage::external && entity.named_module
+      : kind == ast::DeclKind::namespace_ && program.items().items[item].kind == items::ItemKind::namespace_def;
+  if (!supported || !collect_module_binding(program, item, declaration, out.module_exports))
+    out.unsupported_export = true;
+}
 // What a group's analysis read of its unit, checked before the analysis is reused (#947): its
 // own items; each item it read and that item's content; each by-name question and its answer;
 // the order of every item it read or was answered; and the facts every group reads (namespaces,
@@ -302,6 +359,533 @@ class GroupFacts {
   std::map<std::uint32_t, Fp128> contents_;
 };
 
+struct ResolvedSourceImport {
+  std::string name;
+  const std::vector<parse::Program::ModuleExport>* exports;
+  std::string artifact_path{};
+  std::string error{};
+  std::optional<Fp128> fingerprint{};
+  std::vector<std::string> dependency_paths{};
+};
+
+engine::query_task<ResolvedSourceImport> artifact_import(
+    engine::Ctx& cx, ast::SeqId<ast::NameId> mappings, const ModuleResolution& providers, std::size_t source_count,
+    std::size_t provider, pp::FileId importer, const pp::Config& config, bool implicit) {
+  auto& in = *universe().in;
+  const auto artifacts = in.seqs.elements(mappings);
+  const auto& source = cx.fetch<pp::SourceOf>(importer);
+  const auto target = in.names.intern(ast::format_target_spec(config.target_spec()));
+  const auto key_for = [&](std::size_t unit, bool implicit_edge) {
+    const auto index = (unit - source_count) * 2;
+    const auto path = in.names.spelling(artifacts[index + 1]);
+    return std::pair{path, ArtifactExportKey{artifacts[index], pp::path_id(path), target, config.compatibility,
+        world_id(*config.target), config.exceptions_enabled, config.rtti_enabled, pp::is_generated_path(source, path),
+        implicit_edge}};
+  };
+  const auto [path, key] = key_for(provider, implicit);
+  const auto& root = co_await cx.fetch<ModuleArtifactExports>(key);
+  ResolvedSourceImport result{std::string(in.names.spelling(key.module)), nullptr, std::string(path), root.error};
+  if (!root.exports) co_return result;
+  result.exports = &*root.exports;
+  result.fingerprint = root.fingerprint;
+  if (root.dependencies.empty()) co_return result;
+
+  struct Frame {
+    std::string_view name;
+    const ModuleArtifactExports::Value* artifact;
+    std::size_t next = 0;
+  };
+  std::vector<Frame> stack{{result.name, &root}};
+  std::set<std::string_view> active{result.name};
+  std::map<std::string_view, Fp128> complete;
+  const auto fail = [&](std::string error) {
+    result.exports = nullptr;
+    result.error = std::move(error);
+    return std::move(result);
+  };
+  const auto fingerprint_matches = [&](const ModuleArtifactDependency& expected, Fp128 actual) {
+    return config.compatibility == ast::Compatibility::clang || expected.declaration_fingerprint == actual;
+  };
+
+  while (!stack.empty()) {
+    auto& frame = stack.back();
+    if (frame.next == frame.artifact->dependencies.size()) {
+      complete.emplace(frame.name, *frame.artifact->fingerprint);
+      active.erase(frame.name);
+      stack.pop_back();
+      continue;
+    }
+    const auto& dependency = frame.artifact->dependencies[frame.next++];
+    if (active.contains(dependency.module))
+      co_return fail(std::format("compiled module dependency '{}' forms a cyclic interface dependency", dependency.module));
+    if (const auto done = complete.find(dependency.module); done != complete.end()) {
+      if (!fingerprint_matches(dependency, done->second))
+        co_return fail(std::format("compiled module dependency '{}' has a different declaration fingerprint", dependency.module));
+      continue;
+    }
+    const auto choice = providers.declarations.find(dependency.module);
+    if (choice == providers.declarations.end())
+      co_return fail(std::format("no configured compiled module dependency '{}'", dependency.module));
+    if (choice->second.size() != 1)
+      co_return fail(std::format("ambiguous configured providers for module '{}'", dependency.module));
+    const auto unit = choice->second.front().unit;
+    if (unit < source_count)
+      co_return fail(std::format("module dependency '{}' requires a compiled interface", dependency.module));
+    const auto [dependency_path, dependency_key] = key_for(unit, false);
+    const auto& loaded = co_await cx.fetch<ModuleArtifactExports>(dependency_key);
+    if (!loaded.exports)
+      co_return fail(std::format("compiled module dependency '{}': {}: {}", dependency.module, dependency_path, loaded.error));
+    if (!fingerprint_matches(dependency, *loaded.fingerprint))
+      co_return fail(std::format("compiled module dependency '{}' has a different declaration fingerprint", dependency.module));
+    result.dependency_paths.emplace_back(dependency_path);
+    active.insert(dependency.module);
+    stack.push_back({dependency.module, &loaded});
+  }
+  co_return result;
+}
+
+std::optional<ast::NameId> accept_imported_namespaces(
+    const std::vector<parse::Program::ModuleExport>& exports, const parse::Program::Index& index,
+    std::uint32_t item, sema::World& world, std::map<std::string, bool>& known) {
+  std::map<std::string, bool> incoming;
+  for (const auto& entry : exports) {
+    if (entry.declaration.kind != ast::DeclKind::namespace_) continue;
+    const std::string name(world.ins.names.spelling(entry.name));
+    const std::string path = entry.scope.empty() ? name : entry.scope + "::" + name;
+    const auto [same_import, inserted] = incoming.try_emplace(path, entry.inline_namespace);
+    const auto prior_import = known.find(path);
+    if (!inserted && same_import->second != entry.inline_namespace)
+      return world.ins.names.intern(path);
+    if (prior_import != known.end()) {
+      if (prior_import->second != entry.inline_namespace) return world.ins.names.intern(path);
+      continue;
+    }
+    if (const auto first = index.first_definitions.find(path);
+        first != index.first_definitions.end() && first->second < item) {
+      const auto children = index.inline_namespaces.find(entry.scope);
+      const bool was_inline = children != index.inline_namespaces.end() &&
+          std::ranges::any_of(children->second, [&](const auto& child) {
+            return child.item < item && child.path == path;
+          });
+      if (was_inline != entry.inline_namespace) return world.ins.names.intern(path);
+    }
+  }
+  known.merge(incoming);
+  return std::nullopt;
+}
+
+using NamedImportEdges = std::set<std::pair<ModuleDirectiveKind, std::string>>;
+
+engine::query_task<NamedImportEdges> cyclic_named_imports(engine::Ctx& cx, const ModuleInputs& sources,
+                                                         pp::FileId importer) {
+  const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
+  if (providers.cycles.empty()) co_return NamedImportEdges{};
+  const auto& graph = co_await cx.fetch<ModuleGraph>(sources);
+  const auto units = universe().in->seqs.elements(sources.sources);
+  NamedImportEdges result;
+  for (const auto& edge : providers.imports) {
+    const auto [unit, directive] = edge.importer;
+    if (edge.implicit || edge.providers.size() != 1 ||
+        cx.fetch<TuSourceIn>(TuId{units[unit]}).file != std::to_underlying(importer))
+      continue;
+    const auto& dependency = graph[unit].directives[directive];
+    if (dependency.second.contains(':')) continue;
+    const auto canonical_unit = graph[unit].same_unit_as.value_or(unit);
+    const auto provider = edge.providers.front().unit;
+    if (std::ranges::any_of(providers.cycles, [&](const auto& component) {
+          return std::ranges::binary_search(component, canonical_unit) &&
+                 std::ranges::binary_search(component, provider);
+        }))
+      result.insert(dependency);
+  }
+  co_return result;
+}
+
+engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx& cx, const ModuleInputs& sources,
+                                                                   pp::FileId importer, const pp::Config& config,
+                                                                   bool implicit, bool primary) {
+  const auto units = universe().in->seqs.elements(sources.sources);
+  const auto& graph = co_await cx.fetch<ModuleGraph>(sources);
+  const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
+  const auto& configured = co_await cx.fetch<ConfiguredModuleUnits>(sources);
+  std::set<std::size_t> cyclic;
+  for (const auto& component : providers.cycles) cyclic.insert(component.begin(), component.end());
+  std::vector<ResolvedSourceImport> resolved;
+  std::set<std::string_view> seen;
+  for (const auto& edge : providers.imports) {
+    const auto [unit, directive] = edge.importer;
+    if (cx.fetch<TuSourceIn>(TuId{units[unit]}).file != std::to_underlying(importer)) continue;
+    const auto& [kind, name] = graph[unit].directives[directive];
+    const bool written = kind == ModuleDirectiveKind::import || (primary && kind == ModuleDirectiveKind::exported_import);
+    if (edge.implicit != implicit || (!implicit && !written) ||
+        name.contains(':') || !seen.insert(name).second) continue;
+    if (edge.providers.size() != 1) {
+      if (std::ranges::any_of(edge.providers, [&](const ModuleProviderSite& site) { return site.unit >= units.size(); }))
+        resolved.push_back({name, nullptr, {}, std::format("ambiguous configured providers for module '{}'", name)});
+      continue;
+    }
+    const auto provider = edge.providers.front().unit;
+    if (provider >= units.size()) {
+      if (kind == ModuleDirectiveKind::exported_import) continue;
+      resolved.push_back(co_await artifact_import(cx, sources.artifacts, providers, units.size(), provider, importer,
+                                                  config, implicit));
+      continue;
+    }
+    const auto& provider_graph = graph[provider];
+    // Only configured primary interfaces and primary-to-primary edges are supported here.
+    // Never ask a provider in a cyclic component for its semantic interface.
+    if (!provider_graph.complete || provider_graph.directives.empty() || cyclic.contains(provider) ||
+        provider_graph.directives.front().first != ModuleDirectiveKind::interface_unit ||
+        !std::ranges::all_of(provider_graph.directives | std::views::drop(1), [](const auto& directive) {
+          const auto& [kind, name] = directive;
+          return !name.contains(':') &&
+                 (kind == ModuleDirectiveKind::import || kind == ModuleDirectiveKind::exported_import);
+        }))
+      continue;
+    const TuId id = configured[provider];
+    const auto& provider_config = cx.fetch<pp::SourceOf>(tu_file(cx, id)).config;
+    if (provider_config.target->triple != config.target->triple || provider_config.compatibility != config.compatibility)
+      continue;
+    if (implicit) {
+      const auto& bindings = co_await cx.fetch<PrimaryModuleBindings>(id);
+      if (bindings) resolved.push_back({name, &*bindings});
+    } else {
+      const auto& exports = co_await cx.fetch<PrimaryModuleExports>(id);
+      if (exports) {
+        // The written import consumes the same declaration projection as an artifact.
+        const auto& interface = co_await cx.fetch<CompiledModuleInterface>(id);
+        std::optional<Fp128> fingerprint;
+        if (interface) fingerprint = module_declaration_fingerprint(interface->declarations);
+        resolved.push_back({name, &*exports, {}, {}, fingerprint});
+      }
+    }
+  }
+  co_return resolved;
+}
+
+namespace {
+
+// Shape widths are dense in field order when any named field is a
+// bit-field. Leave ordinary records without a width vector.
+void publish_bit_widths(ClassShape& shape, const auto& fields) {
+  if (std::ranges::any_of(fields, [](const sema::FieldRec& field) { return field.bit_width != 0; }))
+    for (const sema::FieldRec& field : fields) shape.bit_widths.push_back(field.bit_width);
+}
+
+SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const pp::Region& region,
+                            const items::Items& items, pp::FileId file, std::string_view name) {
+  SemaResult out;
+  out.unit.name = name;
+  ast::Interners& in = world.ins;
+  const Fp128 owner = fingerprint(file);
+  const auto unit_item = in.items.add<ast::ItemId>(owner);
+  const auto item_at = [&](std::uint32_t tok) -> const items::Item* {
+    const auto end = std::ranges::upper_bound(items.top, tok, {}, [&](std::uint32_t i) { return items.items[i].begin; });
+    if (end == items.top.begin()) return nullptr;
+    const auto& item = items.items[*std::prev(end)];
+    return tok < item.end ? &item : nullptr;
+  };
+  const auto item_id = [&](const items::Item& item) { return in.items.add<ast::ItemId>(item.id); };
+  // N3096 §6.2.2/3. Internal linkage belongs to the TU, even for
+  // declarations from a shared header. Attribute edits can change
+  // the source item without changing the entity (#3645). Publication
+  // below records the actual location for this revision.
+  const auto bind_file = [&](sema::EntityKind kind, ast::NameId spelling, ast::QualType type, ast::Linkage linkage) {
+    return world.entities.entity({.kind = kind, .name = spelling, .type = type,
+                                  .lang = ast::LangLinkage::c, .linkage = linkage,
+                                  .first = {unit_item, ast::DeclOrd{}}});
+  };
+  const auto bind = [&](ast::NameId spelling, const c23::FunctionDeclarationGroup& group) {
+    return bind_file(sema::EntityKind::function, spelling, world.types.canonical(group.first.type), group.linkage);
+  };
+  const auto bind_object = [&](ast::NameId spelling, ast::QualType type, ast::Linkage linkage) {
+    return bind_file(sema::EntityKind::variable, spelling, type, linkage);
+  };
+  const auto error = [&](std::uint32_t token, std::string_view text,
+                         std::optional<ast::Loc> previous = std::nullopt,
+                         std::string_view note = "previous declaration is here") {
+    SemaMessage message{true, std::string(text), token};
+    message.details.code = "c23.semantic";
+    if (previous) {
+      if (const auto* item = item_at(previous->offset)) {
+        const engine::Loc at{std::to_underlying(item_id(*item)), previous->offset - item->begin};
+        message.details.notes.push_back({std::string(note), engine::DiagnosticRange{at, 1}});
+      }
+    }
+    out.messages.push_back(std::move(message));
+  };
+  if (region.first_visibility_pragma || region.has_clang_attribute_pragma || !region.possibly_packed.empty()) {
+    error(region.first_visibility_pragma.value_or(0), "unsupported pragma in C translation unit");
+    return out;
+  }
+  std::pmr::monotonic_buffer_resource arena;
+  const bool hosted = !source.config.freestanding;
+  const auto bind_entity = [&](sema::EntityRec record) {
+    return world.entities.entity(std::move(record));
+  };
+  const auto warn = [&](std::uint32_t token, lex::Warning warning, std::string_view text) {
+    SemaMessage message{false, std::string(text), token, warning};
+    message.details.code = "c23.semantic";
+    out.messages.push_back(std::move(message));
+  };
+  auto analyzed = c23::analyze_translation_unit(in, world.target, source.config.compatibility, owner,
+      unit_item, region, &arena, c23::BindFileFunction(bind), hosted, c23::BindFileIntObject(bind_object),
+      c23::BindEntity(bind_entity), warn, world.builtin_va_list());
+  if (!analyzed) {
+    const auto& problem = analyzed.error();
+    const auto* declaration = std::get_if<c23::FunctionDeclarationError>(&problem.failure);
+    const auto* body = std::get_if<c23::IntReturnBodyError>(&problem.failure);
+    const auto* reason = body ? std::get_if<c23::IntReturnBodyProblem>(&body->problem) : nullptr;
+    if (reason && *reason == c23::IntReturnBodyProblem::duplicate_case)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "previous case label is here");
+    else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::conflicting_gnu_purity)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier GNU function attribute is here");
+    else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::conflicting_asm_label)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier C function asm label is here");
+    else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::asm_label_after_use)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier C function use or definition is here");
+    else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::unsupported_enum_prototype_after_use)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier C function use is here");
+    else
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous);
+    return out;
+  }
+  out.static_assertions = std::move(analyzed->static_assertions);
+  out.assertion_enumerators = std::move(analyzed->assertion_enumerators);
+  out.member_bound_enumerators = std::move(analyzed->member_bound_enumerators);
+  out.body_enumerators = std::move(analyzed->body_enumerators);
+  out.member_record_types = std::move(analyzed->member_record_types);
+  out.member_enum_tags = std::move(analyzed->member_enum_tags);
+  out.local_struct_tags = std::move(analyzed->local_struct_tags);
+  for (const auto& [owner_name, array] : analyzed->prototype_arrays)
+    out.prototype_arrays.push_back({owner_name, array.open, array.close, array.bound_token, array.bound_parameter});
+  for (const auto& reference : analyzed->function_member_typedefs)
+    out.function_member_typedefs.push_back({reference.use_token, reference.declaration_token});
+  for (const auto& reference : analyzed->record_parameter_typedefs)
+    out.record_parameter_typedefs.push_back({reference.use_token, reference.declaration_token});
+  for (const auto& reference : analyzed->local_record_typedefs)
+    out.local_record_typedefs.push_back({reference.use_token, reference.declaration_token});
+  const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {
+    if (const auto* item = item_at(token)) return ast::Loc{item_id(*item), token - item->begin};
+    error(token, "C declaration could not be mapped to its source item");
+    return std::nullopt;
+  };
+  const auto declare_at = [&](EntityId entity, std::uint32_t token) {
+    const auto at = anchor(token);
+    if (at) out.declared.emplace_back(entity, *at);
+    return at.has_value();
+  };
+  // Publish types at their source positions among objects and functions.
+  // Fields and layout belong to this revision, not the nominal entity.
+  auto alias = analyzed->standalone_aliases.begin();
+  auto record = analyzed->records.begin();
+  // The first declaration owns the shape, even if a fixed enum body
+  // follows intervening declarations. Merge those bodies in token order
+  // so a later definition cannot move enumerators ahead of other items.
+  std::vector<std::pair<std::uint32_t, const c23::FileScopeEnum*>> definitions;
+  for (const auto& entry : analyzed->enums)
+    if (entry.definition_token) definitions.emplace_back(*entry.definition_token, &entry);
+  std::ranges::sort(definitions, {}, [](const auto& body) { return body.first; });
+  auto next_body = definitions.begin();
+  const auto publish_members = [&](const c23::FileScopeEnum& entry) {
+    for (std::size_t index = 0; index < entry.sources.size(); ++index) {
+      const auto& site = entry.sources[index];
+      if (!declare_at(entry.record.enumerators[index].entity, site.token)) return false;
+      if (entry.record.fixed)
+        out.fixed_enumerators.push_back({*entry.tag_token, *entry.definition_token, site.token, site.type,
+                                         site.value, site.initializer});
+    }
+    return true;
+  };
+  const auto publish_bodies_before = [&](std::uint32_t end) {
+    while (next_body != definitions.end() && next_body->first < end) {
+      if (!publish_members(*next_body->second)) return false;
+      ++next_body;
+    }
+    return true;
+  };
+  auto enumeration = analyzed->enums.begin();
+  const auto publish_enums_before = [&](std::uint32_t end) {
+    while (enumeration != analyzed->enums.end() && enumeration->enum_token < end) {
+      if (!publish_bodies_before(enumeration->enum_token)) return false;
+      const auto entity = in.types.get<ast::TEnum>(enumeration->type).entity;
+      if (!declare_at(entity, enumeration->tag_token.value_or(enumeration->enum_token))) return false;
+      if (!enumeration->definition_token && !publish_members(*enumeration)) return false;
+      out.shapes.enums.push_back({entity, *enumeration->record.underlying});
+      out.enum_definition_tokens.push_back(enumeration->enum_token);
+      ++enumeration;
+    }
+    return publish_bodies_before(end);
+  };
+  const auto publish_aliases_before = [&](std::uint32_t end) {
+    while (alias != analyzed->standalone_aliases.end() && alias->first_token < end) {
+      if (!publish_enums_before(alias->first_token)) return false;
+      if (!declare_at(alias->entity, alias->first_token)) return false;
+      ++alias;
+    }
+    return publish_enums_before(end);
+  };
+  // Anchor each inline definition before its declarator, and publish
+  // its complete shape before the enclosing by-value field needs it.
+  const auto publish_record = [&](this auto&& publish, const c23::FileScopeRecord& definition) -> bool {
+    ClassShape shape;
+    shape.entity = in.types.get<ast::TClass>(definition.type).entity;
+    shape.union_ = definition.union_;
+    publish_bit_widths(shape, definition.members);
+    if (definition.declaration_token && !declare_at(shape.entity, *definition.declaration_token)) return false;
+    for (const auto& member : definition.members) {
+      if (const auto& tag = member.introduced_tag; tag && !declare_at(tag->entity, tag->token)) return false;
+      if (member.inline_record && !publish(definition.inline_records[*member.inline_record])) return false;
+      if (!declare_at(member.entity, member.name_token)) return false;
+      shape.fields.push_back(member.type);
+      shape.field_names.push_back(member.name);
+    }
+    if (definition.alias != ast::EntityId::none && !declare_at(definition.alias, definition.alias_token)) return false;
+    if (!definition.members.empty()) out.shapes.classes.push_back(std::move(shape));
+    return true;
+  };
+  const auto publish_types_before = [&](std::uint32_t end) {
+    while (record != analyzed->records.end() && record->struct_token < end) {
+      if (!publish_aliases_before(record->struct_token)) return false;
+      if (!publish_record(*record)) return false;
+      ++record;
+    }
+    return publish_aliases_before(end);
+  };
+  std::vector<std::pair<std::uint32_t, Variable>> object_definitions;
+  const auto publish_int_object = [&](const c23::FileScopeIntObject& object) {
+    if (!publish_types_before(object.first_token)) return false;
+    // An explicit initializer overrides end-of-TU zero initialization.
+    const auto definition_token = object.initializer ? std::optional{object.initializer->definition_token}
+                                                     : object.first_tentative;
+    // Hosted startup calls a function named main (N3096 §5.1.2.2.1/1).
+    const auto spelling = in.names.spelling(object.name);
+    if (definition_token && spelling == "main" && hosted) {
+      error(*definition_token, "unsupported hosted C object definition of 'main'; startup requires a function");
+      return false;
+    }
+    const auto first = anchor(object.first_token);
+    if (!first) return false;
+    const auto entity = object.entity;
+    // Variable identity excludes type. Use this TU's current type for
+    // both its declaration and the defining storage.
+    const auto type = in.canonical(object.type);
+    out.declared.emplace_back(entity, *first);
+    out.unit.entities.push_back({.id = entity, .name = std::string(spelling), .type = type,
+                                 .lang = ast::LangLinkage::c, .linkage = object.linkage, .at = *first});
+    if (definition_token) {
+      const auto definition = anchor(*definition_token);
+      if (!definition) return false;
+      const auto init = object.initializer ? object.initializer->value : ast::ConstId::none;
+      object_definitions.emplace_back(*definition_token,
+                                      Variable{.entity = entity, .type = type, .init = init, .at = *definition});
+    }
+    return true;
+  };
+  std::map<EntityId, std::size_t> declared;
+  auto object = analyzed->objects.begin();
+  for (const auto& function : analyzed->functions) {
+    while (object != analyzed->objects.end() && object->first_token < function.begin)
+      if (!publish_int_object(*object++)) return out;
+    if (!publish_types_before(function.begin)) return out;
+    const auto& declaration = function.declaration;
+    const auto* item = item_at(function.begin);
+    // N3096 §6.7. A prototype can share its item with other
+    // declarators. A definition still occupies the entire item.
+    if (!item || item->end < function.end ||
+        (function.definition && (item->begin != function.begin || item->end != function.end))) {
+      error(function.begin, "C declaration could not be mapped to its source item");
+      return out;
+    }
+    const auto id = item_id(*item);
+    const auto spelling = in.names.spelling(function.name);
+    if (!function.gnu_const_tokens.empty() || !function.gnu_pure_tokens.empty() ||
+        !function.gnu_warn_unused_result_tokens.empty() || !function.gnu_noreturn_tokens.empty() ||
+        !function.gnu_malloc_tokens.empty() || !function.gnu_formats.empty()) {
+      // Include neighboring suffix attributes in their written order.
+      auto& sites = out.prototype_attributes;
+      const auto first = sites.size();
+      for (const auto* tokens : {&function.gnu_const_tokens, &function.gnu_pure_tokens,
+                                 &function.gnu_warn_unused_result_tokens, &function.gnu_nothrow_tokens,
+                                 &function.gnu_noreturn_tokens, &function.gnu_nonnull_tokens, &function.gnu_malloc_tokens})
+        for (const auto token : *tokens) sites.push_back({function.name, token});
+      for (const auto& format : function.gnu_formats)
+        sites.push_back({function.name, format.attribute_token,
+            PrototypeAttributeSite::Format{format.selector_token, format.string_index_token,
+                format.first_to_check_token, format.string_index, format.first_to_check}});
+      std::ranges::sort(std::span(sites).subspan(first), {}, &PrototypeAttributeSite::token);
+    }
+    // Multiple declarators can share one result specifier.
+    if (const auto& alias = function.return_enum_typedef;
+        alias && (out.enum_result_typedefs.empty() || out.enum_result_typedefs.back().use != alias->use_token))
+      out.enum_result_typedefs.push_back({alias->use_token, alias->declaration_token});
+    if (const auto& alias = function.return_record_typedef;
+        alias &&
+        (out.record_result_typedefs.empty() || out.record_result_typedefs.back().use != alias->use_token))
+      out.record_result_typedefs.push_back({alias->use_token, alias->declaration_token});
+    const auto [position, fresh] = declared.emplace(declaration.entity, out.unit.entities.size());
+    if (fresh) {
+      const ast::Loc at{id, function.group.first.at.offset - item->begin};
+      out.declared.emplace_back(declaration.entity, at);
+      out.unit.entities.push_back({.id = declaration.entity, .name = std::string(spelling), .type = declaration.type,
+                                   .is_function = true, .lang = ast::LangLinkage::c, .linkage = declaration.linkage, .at = at});
+    }
+    if (function.written_asm_label && function.written_asm_label == function.group.asm_label) {
+      // A compatible redeclaration can supply the first label before use.
+      const auto& label = *function.written_asm_label;
+      auto& symbol = out.unit.entities[position->second];
+      symbol.asm_label = in.names.spelling(label.spelling);
+      symbol.asm_label_at = ast::Loc{id, label.at.offset - item->begin};
+      out.unit.has_raw_linkage_names = true;
+    }
+    if (function.enum_prototype_group) {
+      // Preserve every written type and publish the final composite
+      // independently of the stable linkage identity.
+      const auto& visible = function.group.visible;
+      out.unit.entities[position->second].type = visible.type;
+      out.enum_prototype_types.push_back({function.name, visible.at.offset, declaration.type, visible.type});
+      for (const auto& parameter : function.written_parameters)
+        if (const auto& alias = parameter.enum_typedef)
+          out.enum_parameter_typedefs.push_back({alias->use_token, alias->declaration_token});
+    }
+    if (!function.definition) continue;
+    const auto& definition = *function.definition;
+    const auto offset = definition.begin - item->begin;
+    if (spelling == "main" && declaration.linkage == ast::Linkage::external) {
+      const auto type = in.types.get<ast::TFunction>(in.canonical(declaration.type));
+      if (!c23::supported_main_signature(in, type, hosted)) {
+        error(function.group.definition->at.offset, hosted
+            ? "hosted C entry requires 'int main(void)' or 'int main(int, char **)'"
+            : "unsupported C entry signature; use 'int main(void)'");
+        return out;
+      }
+      out.unit.main = declaration.entity;
+    } else if (spelling == "main" && hosted) {
+      error(function.group.definition->at.offset, "hosted C 'main' must have external linkage");
+      return out;
+    }
+    out.bodies.push_back({id, offset, definition.body.tree});
+    out.unit.functions.push_back({declaration.entity, declaration, definition.body, id, offset});
+    for (const auto& [index, token] : definition.static_locals) {
+      const auto slot = in.seqs.at(definition.body.locals, index);
+      const auto storage = in.ast.get<ast::StaticVar>(slot.decl);
+      const ast::Loc at{id, token - item->begin};
+      publish_static_local_storage(world, out.unit, declaration.entity, slot, storage, at);
+      out.declared.emplace_back(slot.entity, at);
+    }
+  }
+  for (; object != analyzed->objects.end(); ++object)
+    if (!publish_int_object(*object)) return out;
+  if (!publish_types_before(region.tokens.size())) return out;
+  // A declaration-only extern does not set native definition order.
+  std::ranges::sort(object_definitions, {}, &std::pair<std::uint32_t, Variable>::first);
+  out.unit.variables.reserve(out.unit.variables.size() + object_definitions.size());
+  for (auto& definition : object_definitions) out.unit.variables.push_back(std::move(definition.second));
+  return out;
+}
+
+}  // namespace
+
 engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   const TuSource& src = cx.fetch<TuSourceIn>(tu);
   contract_assert(src.file.has_value());  // a unit given as definitions has no front end
@@ -313,6 +897,13 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   SemaResult out;
   // Whether the lexer or preprocessor reported an error, not where: `TuFront` places them.
   out.lex_errors = co_await cx.fetch<LexErrors>(file);
+  if (lex::source_language(unit_source.config.standard) == lex::SourceLanguage::c) {
+    if (out.lex_errors) co_return out;
+    // Nested conditional expressions can report the inner operator first.
+    auto analyzed = analyze_c23_unit(world, unit_source, region, items, file, src.name);
+    std::ranges::stable_sort(analyzed.messages, {}, &SemaMessage::token);
+    co_return analyzed;
+  }
   const bool target_is_linux = unit_source.config.target->triple == ast::x86_64_linux.triple;
   // What one Program says of the items [first, end): where each entity is first declared and the
   // bodies, for an editor's position requests (#170), whether or not the unit has errors; only what
@@ -321,6 +912,72 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   std::set<std::uint32_t> declared_seen;
   std::set<EntityId> shaped, enumerated;
   const auto index = parse::Program::make_index(world, region, items);
+  const bool implicit = index->module_declaration != items::none && !index->interface_unit &&
+                        index->module_partition.empty();
+  const bool ordinary = index->module_declaration == items::none && index->global_fragment == items::none;
+  const bool primary = index->interface_unit && index->module_partition.empty();
+  std::vector<parse::Program::SourceImport> imports;
+  std::vector<std::span<const parse::Program::ModuleExport>> reexports;
+  std::vector<SourceModuleInitializer> initializers;
+  if (src.module_inputs) {
+    const auto cyclic = co_await cyclic_named_imports(cx, *src.module_inputs, file);
+    std::vector<ResolvedSourceImport> resolved;
+    if (implicit || ordinary || primary)
+      resolved = co_await source_imports(cx, *src.module_inputs, file, unit_source.config, implicit, primary);
+    std::set<std::string> seen;
+    std::map<std::string, bool> imported_namespaces;
+    for (const auto k : items.top) {
+      if (items.items[k].kind != items::ItemKind::module_directive) continue;
+      const auto directive = items::module_directive(region, items.items[k].declaration_begin());
+      if (!directive) continue;
+      if (directive->kind == items::ModuleDirectiveKind::import) {
+        const auto kind = directive->exported ? ModuleDirectiveKind::exported_import : ModuleDirectiveKind::import;
+        if (cyclic.contains({kind, directive->name})) {
+          imports.push_back({k, {}, true});
+          continue;
+        }
+      }
+      if ((!primary && directive->exported) ||
+          (primary && (k <= index->module_declaration || k > index->first_non_import ||
+                       directive->name == index->module_name)) ||
+          (implicit ? k != index->module_declaration : directive->kind != items::ModuleDirectiveKind::import))
+        continue;
+      const auto found = std::ranges::find(resolved, directive->name, &ResolvedSourceImport::name);
+      if (found == resolved.end()) continue;
+      if (directive->exported && !found->artifact_path.empty()) continue;
+      const bool first = seen.insert(directive->name).second;
+      if (first && found->exports) {
+        if (auto conflict = accept_imported_namespaces(*found->exports, *index, k, world, imported_namespaces)) {
+          imports.push_back({k, {}, false, conflict});
+          continue;
+        }
+        imports.push_back({k, *found->exports});
+        initializers.push_back({directive->name, index->ids[k]});
+        if (!found->artifact_path.empty()) {
+          out.module_dependencies.push_back(found->artifact_path);
+          out.module_dependencies.append_range(found->dependency_paths);
+        }
+        if (found->fingerprint) {
+          out.module_requirements.push_back({directive->name, *found->fingerprint, false});
+          if (primary && !found->artifact_path.empty())
+            out.primary_module_artifact_imports.push_back({found->name, *found->fingerprint});
+        }
+      } else {
+        imports.push_back({k, {}});
+        if (first)
+          out.messages.push_back({true, found->artifact_path.empty() ? found->error
+                                  : std::format("{}: {}", found->artifact_path, found->error),
+                                  items.items[k].declaration_begin()});
+      }
+      // An export can follow an ordinary import of the same interface. Its bindings
+      // are already visible here, and become visible to our importers at the export.
+      if (directive->exported && found->exports) reexports.emplace_back(*found->exports);
+    }
+  }
+  if (primary) {
+    out.primary_module_exports.emplace();
+    out.primary_module_bindings.emplace();
+  }
   // Classes whose layout keeps the unit's virtual tables from being emitted, applied to the unit
   // once it is made.
   auto collect = [&](parse::Program& program, std::uint32_t first, std::uint32_t end, const std::set<EntityId>& uncertain) {
@@ -330,8 +987,22 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       const items::Item& it = items.items[k];
       const ast::ItemSema* analysed = program.analysed_item(k);
       if (!analysed) continue;
+      const bool primary_purview = index->module_partition.empty() && program.is_module_interface(k);
+      const bool module_export = primary_purview && program.exported(k);
       const ast::ItemSema& is = *analysed;
       const std::vector<ast::DeclSema> decls = world.ins.seqs.elements(is.decls);
+      const bool interface_scope = primary_purview && !program.in_class(k) && it.local_owner == items::none &&
+                                   !parse::Program::unnamed(program.ns_of(k));
+      // Using-directives and using-declarations publish their bindings through
+      // the program, with no directly declared entity in the item.
+      if (it.kind == items::ItemKind::declaration) {
+        const bool has_declaration = std::ranges::any_of(decls, [](const ast::DeclSema& d) { return d.entity != EntityId::none; });
+        if (module_export && !has_declaration) r.unsupported_export = true;
+        if (interface_scope &&
+            ((!has_declaration && region.tokens[it.declaration_begin()].kind != lex::Tk::kw_static_assert) ||
+             std::ranges::any_of(it.names, [](const auto& name) { return name.flags & items::name_flag::unknown; })))
+          r.unsupported_implicit_artifact_binding = true;
+      }
       std::vector<std::uint32_t> at(decls.size(), 0);
       if (is.tree != ast::NodeId::none && world.ins.ast.is<ast::DeclGroup>(is.tree))
         for (ast::Child c : world.ins.ast.children(world.ins.ast.get<ast::DeclGroup>(is.tree).declarators)) {
@@ -345,12 +1016,28 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
           if (const auto policy = policy_alias(world, decls[i].type))
             r.policy_aliases.push_back({*policy, {program.id(k), at[i]}});
         if (decls[i].entity == EntityId::none) continue;
+        if (interface_scope && decls[i].linkage != ast::Linkage::internal) {
+          if (decls[i].kind == ast::DeclKind::namespace_ && it.kind != items::ItemKind::namespace_def)
+            r.unsupported_implicit_artifact_binding = true;  // a namespace alias has its own binding
+          else
+            r.primary_interface_bindings.insert(decls[i].entity);
+        }
+        if (primary_purview && decls[i].kind == ast::DeclKind::function) {
+          if (!projectable_module_function(world, decls[i])) r.unprojectable_module_functions.insert(decls[i].entity);
+          if (decls[i].flags & sema::decl_flag::definition) r.primary_function_definitions.insert(decls[i].entity);
+          // A friend first declared in a class has no ordinary namespace binding.
+          if (decls[i].linkage == ast::Linkage::module && !program.in_class(k) &&
+              !collect_module_binding(program, k, decls[i], r.module_bindings))
+            r.unsupported_module_binding = true;
+        }
+        if (module_export) collect_module_export(program, k, decls[i], r);
         for (const auto& annotation : world.ins.seqs.elements(decls[i].annotations)) {
           const ast::Loc location{program.id(k), annotation.offset};
           if (const auto policy = policy_alias(world, annotation.type); policy && policy->active)
-            r.policy_aliases.push_back({*policy, location});
+            r.policy_aliases.push_back({*policy, location, annotation.width});
           else if (is_policy_annotation(world, annotation.type))
-            r.policy_annotations.push_back({decls[i].entity, decls[i].type, annotation.type, annotation.value, location});
+            r.policy_annotations.push_back({decls[i].entity, decls[i].type, annotation.type, annotation.value,
+                                            location, annotation.width});
         }
       }
       if (const ast::BodySema* body = program.analysed_body(k); body && body->tree != ast::NodeId::none && it.has_body())
@@ -425,8 +1112,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         shape.has_mutable_field |= f.mutable_;
       }
       shape.unnamed_bit_fields = record.unnamed_bit_fields;
-      if (std::ranges::any_of(fields, [](const sema::FieldRec& f) { return f.bit_width != 0; }))
-        for (const sema::FieldRec& f : fields) shape.bit_widths.push_back(f.bit_width);
+      publish_bit_widths(shape, fields);
       if (std::ranges::any_of(fields, [](const sema::FieldRec& f) { return f.wide_bit_width != 0; }))
         for (const sema::FieldRec& f : fields)
           shape.wide_bit_fields.push_back({f.wide_bit_width,
@@ -530,6 +1216,11 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   using MessageKey = std::tuple<std::uint32_t, std::uint32_t, bool, std::string, Fp128>;
   using PriorMessage = std::pair<std::size_t, DemandSites>;  // result index and strength of its written evidence
   std::map<MessageKey, PriorMessage> said;
+  std::set<EntityId> exported_entities;
+  std::set<EntityId> unprojectable_module_functions;
+  std::set<EntityId> primary_function_definitions;
+  std::set<EntityId> primary_interface_bindings;
+  bool unsupported_implicit_artifact_binding = false;
   auto merge = [&](const GroupResult& r, bool keep_depth = true) {
     std::map<MessageKey, PriorMessage> here;
     for (const GroupMessage& m : r.messages) {
@@ -554,6 +1245,18 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     out.bodies.insert(out.bodies.end(), r.bodies.begin(), r.bodies.end());
     out.policy_aliases.append_range(r.policy_aliases);
     out.policy_annotations.append_range(r.policy_annotations);
+    unprojectable_module_functions.insert(r.unprojectable_module_functions.begin(), r.unprojectable_module_functions.end());
+    primary_function_definitions.insert(r.primary_function_definitions.begin(), r.primary_function_definitions.end());
+    primary_interface_bindings.insert(r.primary_interface_bindings.begin(), r.primary_interface_bindings.end());
+    unsupported_implicit_artifact_binding |= r.unsupported_implicit_artifact_binding;
+    if (r.unsupported_export) out.primary_module_exports.reset();
+    if (out.primary_module_exports)
+      for (const auto& entry : r.module_exports)
+        if (exported_entities.insert(entry.declaration.entity).second)
+          out.primary_module_exports->push_back(entry);
+    if (r.unsupported_module_binding) out.primary_module_bindings.reset();
+    if (out.primary_module_bindings)
+      out.primary_module_bindings->append_range(r.module_bindings);
     for (const ClassShape& c : r.classes)
       if (shaped.insert(c.entity).second) out.shapes.classes.push_back(c);
     for (const EnumShape& e : r.enums)
@@ -599,8 +1302,9 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // A group's analysis is reused when what it read gives the same answers (`GroupTrace`). Token
   // ranges held for pragmas are positions: a unit with them analyses every group again.
   GroupCache* cache = &group_cache(&universe());
-  const bool traceable = cache && region.possibly_packed.empty() && !region.first_visibility_pragma &&
-                         !region.has_clang_attribute_pragma;
+  const bool traceable = cache && !src.module_inputs && region.possibly_packed.empty() && !region.first_visibility_pragma &&
+                         !region.has_clang_attribute_pragma && index->module_declaration == items::none &&
+                         index->global_fragment == items::none;
   const Fp128 unit_key = Hasher().uint(unit_source.path.size()).bytes(unit_source.path).uint(unit_source.cwd.size())
                              .bytes(unit_source.cwd).fp(unit_source.config.fingerprint()).finish();
   GroupFacts facts(*index, items, region);
@@ -626,7 +1330,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   co_await cx.parallel_for(misses.size(), [&](std::size_t miss) {
     const std::size_t i = misses[miss];
     const auto [first, end] = groups[i];
-    parse::Program program(world, region, items, unit_source.config, index);
+    parse::Program program(world, region, items, unit_source.config, index, imports);
     std::vector<std::uint8_t> reads;
     std::set<parse::Program::NameProbe> probes;
     if (traceable) {
@@ -695,7 +1399,46 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   if (!out.has_errors()) {
     std::vector<UnitPart> parts;
     for (GroupResult& r : results) parts.push_back(std::move(*r.part));
-    out.unit = finish_unit(parts, world, src.name, region.files.at(0), uncertain_layouts, *index);
+    out.unit = finish_unit(parts, world, src.name, region.files.at(0), uncertain_layouts, *index, initializers);
+    if (out.primary_module_exports)
+      for (const auto& entries : reexports)
+        for (const auto& entry : entries)
+          if (exported_entities.insert(entry.declaration.entity).second)
+            out.primary_module_exports->push_back(entry);
+    if (out.primary_module_exports &&
+        (std::ranges::any_of(unprojectable_module_functions, [&](EntityId entity) { return exported_entities.contains(entity); }) ||
+         std::ranges::any_of(out.unit.entities, [&](const Entity& symbol) {
+           return exported_entities.contains(symbol.id) && (!symbol.asm_label.empty() || !symbol.export_name.empty() ||
+                                                           !symbol.import_name.empty() || !symbol.import_module.empty());
+         })))
+      out.primary_module_exports.reset();
+    if (out.primary_module_bindings && out.primary_module_exports) {
+      auto& bindings = *out.primary_module_bindings;
+      // Same-module importers also see the primary's ordinary imported units.
+      for (const auto& import : imports) bindings.append_range(import.exports);
+      std::set<EntityId> seen;
+      std::erase_if(bindings, [&](const auto& entry) {
+        return exported_entities.contains(entry.declaration.entity) || !seen.insert(entry.declaration.entity).second;
+      });
+      if (std::ranges::any_of(bindings, [&](const auto& entry) {
+            return unprojectable_module_functions.contains(entry.declaration.entity);
+          }) || std::ranges::any_of(out.unit.entities, [&](const Entity& symbol) {
+            return seen.contains(symbol.id) && (!symbol.asm_label.empty() || !symbol.export_name.empty() ||
+                                                !symbol.import_name.empty() || !symbol.import_module.empty());
+          }))
+        out.primary_module_bindings.reset();
+      else {
+        bindings.append_range(*out.primary_module_exports);
+        // A reachable definition may follow the declaration selected for this binding.
+        for (auto& entry : bindings)
+          if (primary_function_definitions.contains(entry.declaration.entity))
+            entry.declaration.flags |= sema::decl_flag::definition;
+      }
+    } else {
+      out.primary_module_bindings.reset();
+    }
+    out.primary_module_exports_cover_bindings = out.primary_module_bindings && !unsupported_implicit_artifact_binding &&
+        std::ranges::all_of(primary_interface_bindings, [&](EntityId entity) { return exported_entities.contains(entity); });
     if (!out.unit.virtual_emission_blocked && blocked_peer) {
       out.unit.virtual_emission_blocked = true;
       out.unit.virtual_declaration = blocked_peer->layout.virtual_declaration;
@@ -722,6 +1465,10 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         if (out.unit.virtual_emission_blocked) break;
       }
     }
+  }
+  if (out.has_errors()) {
+    out.primary_module_exports.reset();
+    out.primary_module_bindings.reset();
   }
   co_return out;
 }

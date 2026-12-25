@@ -35,6 +35,8 @@ a person or an agent), report.md, report.tsv and report.json. docs/TESTING.md ha
   tools/test --openmp-vv DIR     report on host cases in the pinned OpenMP VV suite
   tools/test --target aarch64-unknown-linux-gnu --sysroot DIR --emulator 'qemu-aarch64 -L DIR' core
                                  the suites for another target, its programs run by an emulator
+  tools/test --target wasm32-wasip1 --sysroot DIR --emulator wasmtime own/smoke
+  tools/test --target wasm64-wasip1 --emulator wasmtime own/smoke
 
 stages, in order:
   policy         the driver's self-test, then tools/check-policy if it exists
@@ -43,7 +45,7 @@ stages, in order:
   unit           CTest unit suite (ctest -L unit)
   failed         tests that failed in the last run of this branch (of main for a new branch)
   affected       tests affected by the change since --base
-  core           the core oracles: tests/draft and tests/own
+  core           the core oracles: tests/draft, tests/own and tests/wg14
   daemon         CTest daemon suite (ctest -L daemon: compatibility, compare, project_build)
   wider          differential and incremental suites: tests/diff, tests/incremental
   rest           every other suite
@@ -78,7 +80,7 @@ def parse_args(argv):
     p.add_argument('--sysroot', default=os.environ.get('YCXX_TEST_SYSROOT'),
                    help='the target\'s root file system (ycxx and Clang get --sysroot=)')
     p.add_argument('--emulator', default=os.environ.get('YCXX_TEST_EMULATOR', ''),
-                   help='the command that runs a cross target\'s programs, such as \'qemu-aarch64 -L SYSROOT\'')
+                   help='the command that runs a cross target\'s programs, such as \'qemu-aarch64 -L SYSROOT\' or \'wasmtime\'')
     p.add_argument('--oracle', default='clang', choices=toolchain.ORACLES, help='default oracle of -E tests')
     p.add_argument('--require-oracles', action='store_true', help='a missing oracle is an error, not UNSUPPORTED')
     p.add_argument('--no-unsupported', action='store_true',
@@ -102,6 +104,8 @@ def parse_args(argv):
                    help='select an exact suite-relative OpenMP case path (repeatable)')
     p.add_argument('--openmp-compat', choices=('spec', 'gcc', 'clang'),
                    help='select ycxx compatibility mode for external OpenMP cases (default: spec)')
+    p.add_argument('--openmp-thread-limit', type=int, metavar='N',
+                   help='use an explicit worker cap for ycxx and the external OpenMP oracles')
     p.add_argument('--openmp-vv-host-probes', action='store_true',
                    help='include VV host cases with an offload logging probe, with offload disabled')
     p.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4)
@@ -237,7 +241,7 @@ def summary_error(code, output):
     return ''
 
 
-def run_tests(ui, args, stage, tests, ctx, results, shown_failures, interrupted, max_failures=0):
+def run_tests(ui, args, stage, tests, contexts, results, shown_failures, interrupted, max_failures=0):
     """Runs tests in parallel; returns False on any bad result. Fills results[id]."""
     total, done, counts = len(tests), 0, {}
     t0 = time.monotonic()
@@ -252,15 +256,16 @@ def run_tests(ui, args, stage, tests, ctx, results, shown_failures, interrupted,
         futs = {}
         for t in tests:
             named_results = {}
-            f = pool.submit(lambda t=t, named_results=named_results:
+            report_details = {}
+            f = pool.submit(lambda t=t, named_results=named_results, report_details=report_details:
                             (running.__setitem__(t.id, time.monotonic()),
-                             kinds.execute(t, ctx, named_results=named_results))[1])
-            futs[f] = t, named_results
+                             kinds.execute(t, contexts[t.standard], named_results=named_results, report_details=report_details))[1])
+            futs[f] = t, named_results, report_details
         pending = set(futs)
         while pending:
             finished, pending = cf.wait(pending, timeout=0.2, return_when=cf.FIRST_COMPLETED)
             for f in finished:
-                t, named_results = futs[f]
+                t, named_results, report_details = futs[f]
                 started = running.pop(t.id, time.monotonic())
                 secs = time.monotonic() - started
                 try:
@@ -273,7 +278,9 @@ def run_tests(ui, args, stage, tests, ctx, results, shown_failures, interrupted,
                     steps = steps[:3] + [f'+{len(steps) - 3} more steps']
                 err = summary_error(code, output)
                 results[t.id] = {'name': t.id, 'code': code, 'secs': round(secs, 3), 'steps': steps,
-                                 'error': err, 'output': output, 'stage': stage, 'kind': t.kind, 'link': ''}
+                                 'error': err, 'output': output, 'stage': stage, 'kind': t.kind, 'link': '',
+                                 'standard': t.standard,
+                                 **report_details}
                 if named_results:
                     results[t.id]['checks'] = named_results
                 good = code in accepted(args)
@@ -357,15 +364,16 @@ def _is_known_xfail(test, cut, host):
 
 
 def _report_compiler(ui, meta, compiler, cut):
-    label = compiler.name + (' (under test)' if compiler is cut else '')
+    compiler_key = compiler.name if compiler.standard == 'c++26' else f'{compiler.name} ({compiler.standard})'
+    label = compiler_key + (' (under test)' if compiler is cut else '')
     if compiler.available:
-        meta[compiler.name] = f'{compiler.exe}: {compiler.version}'
-        detail = meta[compiler.name]
+        meta[compiler_key] = f'{compiler.exe}: {compiler.version}'
+        detail = meta[compiler_key]
         if compiler.name == 'ycxx':
             detail += '; features: ' + (' '.join(sorted(compiler.features)) or 'none yet')
         ui.info(label, detail)
     else:
-        meta[compiler.name] = f'not found ({compiler.why_missing})'
+        meta[compiler_key] = f'not found ({compiler.why_missing})'
         ui.warn(label, f'not found: {compiler.why_missing}')
 
 
@@ -413,13 +421,18 @@ def _main(argv):
     if args.openmp_vv_host_probes and not args.openmp_vv:
         ui.fail('OpenMP oracles', '--openmp-vv-host-probes requires --openmp-vv')
         return EXIT_USAGE
-    if (args.openmp_baseline or args.openmp_case or args.openmp_compat) and not (args.openmp_arb or args.openmp_vv):
+    openmp_report_options = (args.openmp_baseline, args.openmp_case, args.openmp_compat,
+                             args.openmp_thread_limit is not None)
+    if any(openmp_report_options) and not (args.openmp_arb or args.openmp_vv):
         ui.fail('OpenMP oracles', 'OpenMP report options require --openmp-arb or --openmp-vv')
         return EXIT_USAGE
     if args.openmp_arb or args.openmp_vv:
         from . import openmp_oracles
         suite = 'arb' if args.openmp_arb else 'vv'
         label = f'OpenMP {suite.upper()}'
+        if args.openmp_thread_limit is not None and not 1 <= args.openmp_thread_limit <= 2**31 - 1:
+            ui.fail(label, '--openmp-thread-limit must be a positive 32-bit integer')
+            return EXIT_USAGE
         if args.what or args.quick or args.fast or args.tier or args.target or args.sysroot or args.emulator:
             ui.fail(label, 'run the host oracle report separately from test stages and cross targets')
             return EXIT_USAGE
@@ -437,7 +450,7 @@ def _main(argv):
                 regressed = openmp_oracles.run(args.openmp_arb or args.openmp_vv, REPO, compilers, ui,
                                               args.jobs, args.timeout, args.list, suite, args.require_oracles,
                                               args.openmp_baseline, args.openmp_case, args.openmp_compat or 'spec',
-                                              args.openmp_vv_host_probes)
+                                              args.openmp_vv_host_probes, args.openmp_thread_limit)
             finally:
                 if daemon:
                     daemon.close(compilers['ycxx'].exe)
@@ -494,9 +507,10 @@ def _main(argv):
     sync = REPO / 'tools' / 'sync-submodules'
     if sync.exists() and subprocess.run([str(sync)]).returncode != 0:
         return EXIT_FAIL
-    emulator = tuple(shlex.split(args.emulator))
+    raw_emulator = tuple(shlex.split(args.emulator))
     try:
         host = toolchain.target_host(args.target)
+        emulator = toolchain.normalize_emulator(raw_emulator, host)
         compilers = toolchain.discover(REPO, args.target, args.sysroot, emulator)
     except ValueError as e:
         print(f'tools/test: {e}', file=sys.stderr)
@@ -579,18 +593,28 @@ def _main(argv):
             'compiler under test': args.cxx}
     if args.target:
         meta['target'] = f'{args.target} ({host})' + (f', run by {shlex.join(emulator)}' if emulator else '')
-    for compiler in compilers.values():
-        _report_compiler(ui, meta, compiler, cut)
-    if args.require_oracles and not all(compilers[o].available for o in toolchain.ORACLES):
-        print('tools/test: --require-oracles: an oracle is missing', file=sys.stderr)
-        return EXIT_USAGE
-    if args.cxx != 'ycxx' and not cut.available:
-        print(f'tools/test: the compiler under test, {args.cxx}, is not found ({cut.why_missing})', file=sys.stderr)
-        return EXIT_USAGE
-    if args.cxx == 'ycxx' and cut.features and not cut.available and 'build' not in stages:
-        print(f'tools/test: tests/features/ycxx.txt lists features but ycxx is not built ({cut.why_missing})',
-              file=sys.stderr)
-        return EXIT_USAGE
+    standards = sorted({t.standard for ts in plan.values() for t in ts} or {'c++26'})
+    contexts = {}
+    work = REPO / 'build' / 'test-work' / (f'{args.cxx}-{host}' if cross else args.cxx)
+    for standard in standards:
+        selected = compilers if standard == 'c++26' else toolchain.discover(
+            REPO, args.target, args.sysroot, emulator, standard=standard)
+        selected_cut = selected[args.cxx]
+        for compiler in selected.values():
+            _report_compiler(ui, meta, compiler, selected_cut)
+        if args.require_oracles and not all(selected[o].available for o in toolchain.ORACLES):
+            print(f'tools/test: --require-oracles: an oracle is missing for {standard}', file=sys.stderr)
+            return EXIT_USAGE
+        if args.cxx != 'ycxx' and not selected_cut.available:
+            print(f'tools/test: the compiler under test, {args.cxx}, is not found for {standard} '
+                  f'({selected_cut.why_missing})', file=sys.stderr)
+            return EXIT_USAGE
+        if (args.cxx == 'ycxx' and selected_cut.features and not selected_cut.available
+                and 'build' not in stages):
+            print(f'tools/test: tests/features/ycxx.txt lists {standard} features but ycxx is not built '
+                  f'({selected_cut.why_missing})', file=sys.stderr)
+            return EXIT_USAGE
+        contexts[standard] = kinds.Ctx(REPO, selected_cut, selected, args.oracle, work, args.timeout, host, emulator)
     if shard:
         meta['shard'] = f'{shard[0]}/{shard[1]}'
     ui.info('state', f'{args.state}' + (' (no failures recorded for this branch: using main\'s)' if st.inherited else ''))
@@ -601,8 +625,6 @@ def _main(argv):
         (Path(args.state) / 'last-run.json').unlink(missing_ok=True)
     logs = REPO / 'build' / 'test-logs'
     logs.mkdir(parents=True, exist_ok=True)
-    ctx = kinds.Ctx(REPO, cut, compilers, args.oracle, REPO / 'build' / 'test-work' / (f'{args.cxx}-{host}' if cross else args.cxx),
-                    args.timeout, host, emulator)
     records, results, shown, interrupted = [], {}, [0], [False]
     failed_stage = None
     private_daemon = _PrivateDaemon(REPO) if (use_private_daemon and args.cxx == 'ycxx') else None
@@ -625,15 +647,16 @@ def _main(argv):
                     ui.section('build')
                     ok = build_stage(ui, logs, records, args.jobs)
                     # A warm build can replace ycxx while keeping the executable path.
-                    ycxx = compilers['ycxx']
-                    fresh = toolchain.discover(REPO, args.target, args.sysroot, emulator)['ycxx']
-                    identity = fresh.exe, fresh.version, fresh.why_missing
-                    if identity != (ycxx.exe, ycxx.version, ycxx.why_missing):
-                        ycxx.exe, ycxx.version, ycxx.why_missing = identity
-                        _report_compiler(ui, meta, ycxx, cut)
-                    if ok and ycxx is cut and ycxx.features and not ycxx.available:
-                        ui.fail('ycxx not found after the build', ycxx.why_missing)
-                        ok = False
+                    for standard, ctx in contexts.items():
+                        ycxx = ctx.compilers['ycxx']
+                        fresh = toolchain.discover(REPO, args.target, args.sysroot, emulator, standard=standard)['ycxx']
+                        identity = fresh.exe, fresh.version, fresh.why_missing
+                        if identity != (ycxx.exe, ycxx.version, ycxx.why_missing):
+                            ycxx.exe, ycxx.version, ycxx.why_missing = identity
+                            _report_compiler(ui, meta, ycxx, ctx.cut)
+                        if ok and ycxx is ctx.cut and ycxx.features and not ycxx.available:
+                            ui.fail('ycxx not found after the build', ycxx.why_missing)
+                            ok = False
                 elif s == 'affected-unit':
                     labels = state.affected_ctest_labels(changed)
                     ui.section(f'affected-unit CTests ({", ".join(labels) or "none"})')
@@ -650,7 +673,7 @@ def _main(argv):
                 else:
                     ts = plan[s]
                     ui.section(f'{s}: {len(ts)} tests' + (f' ({notes[s]})' if s in notes else ''))
-                    ok = run_tests(ui, args, s, ts, ctx, results, shown, interrupted, max_failures=max_failures) if ts else True
+                    ok = run_tests(ui, args, s, ts, contexts, results, shown, interrupted, max_failures=max_failures) if ts else True
                     bad = sum(1 for t in ts if t.id in results and results[t.id]['code'] not in accepted(args))
                     records.append({'name': s, 'status': 'interrupted' if interrupted[0] else 'ok' if ok else 'FAIL',
                                     'secs': time.monotonic() - t0,
@@ -662,7 +685,7 @@ def _main(argv):
                 failed_stage = failed_stage or s
     finally:
         if private_daemon:
-            private_daemon.close(cut.exe)
+            private_daemon.close(next(iter(contexts.values())).cut.exe)
 
     # The state: only what finished before any Ctrl-C (a test cut short proves nothing).
     if not args.no_state and results:
