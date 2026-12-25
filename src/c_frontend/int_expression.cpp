@@ -27,7 +27,8 @@ std::expected<ast::u64, ArrayBoundProblem> fixed_array_count(
   return size.lo;
 }
 
-ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk closing) {
+static ast::u32 expression_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk closing,
+                               bool comma_separates) {
   using enum lex::Tk;
   // Only an outer comma separates declarators or elements. A conditional's
   // middle operand may itself contain a comma (N3096 §6.5.15).
@@ -35,13 +36,17 @@ ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk
   for (; pos < tokens.size(); ++pos) {
     const auto token = tokens[pos].kind;
     if (token == semi || token == eof || token == r_brace) break;
-    if (!depth && (token == closing || (token == comma && !questions))) break;
+    if (!depth && (token == closing || (comma_separates && token == comma && !questions))) break;
     if (!depth && token == question) ++questions;
     if (!depth && questions && token == colon) --questions;
     if (token == l_paren || token == l_square) ++depth;
     if (depth && (token == r_paren || token == r_square)) --depth;
   }
   return pos;
+}
+
+ast::u32 initializer_end(std::span<const lex::Tok> tokens, ast::u32 pos, lex::Tk closing) {
+  return expression_end(tokens, pos, closing, true);
 }
 
 std::expected<ScalarInitializerRange, ast::u32> scalar_initializer_range(
@@ -542,6 +547,14 @@ private:
     if (cursor == end_ || region_.tokens[cursor].kind != Tk::identifier) return std::nullopt;
     auto groups = cursor - pos_ - unsigned(address);
     ++cursor;
+    // N3096 §§6.5.2.1, 6.5.3.2, 6.5.9. For &name[index] look
+    // through one subscript before checking operand precedence. Leave
+    // index analysis and evaluation to the ordinary postfix path.
+    if (address && cursor == site + 2 && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square) {
+      const auto close = expression_end(std::span(region_.tokens).first(end_), cursor + 1, Tk::r_square, false);
+      if (close == end_ || region_.tokens[close].kind != Tk::r_square) return std::nullopt;
+      cursor = close + 1;
+    }
     // Equality and truth tests can follow a bounded arrow chain.
     // Equality permits a typed null, (Alias)0. A cast's
     // opening parenthesis belongs to the type, not to a group.
@@ -1737,7 +1750,9 @@ private:
         if (next != Tk::l_square && next != Tk::l_paren && !step(next)) address_name_ = name->token;
         // N3096 §§6.5.2.2, 6.5.3.2. A whole &name operand may group
         // the name. Keep casts, offsets and postfix uses out of this path.
-        if (saved_site == begin && at == begin + 1 &&
+        // For &p[i] the address site remains the ampersand, as in
+        // a call argument. It designates the element, never the slot p.
+        if (saved_site == begin && at == begin + 1 && next != Tk::l_square &&
             (comparison_site_ == begin || next == Tk::comma || next == Tk::r_paren || next == Tk::eof))
           record_operand_site_ = name->token;
       }
