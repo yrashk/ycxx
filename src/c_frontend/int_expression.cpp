@@ -1329,7 +1329,11 @@ private:
     if (kind() != Tk::identifier) return failure(expected_assignment_member);
     const auto member_at = pos_++;
     if (arrow && use == FieldUse::store && kind() == Tk::arrow) use = FieldUse::link;
-    if (use == FieldUse::store && !sema::assignment_operator(kind())) return failure(expected_member_assignment_operator);
+    // N3096 §§6.5.2.3, 6.5.16.1. A dot continues the designator.
+    // Only the last field receives the store, including in a union.
+    if (use == FieldUse::store && kind() != Tk::period &&
+        (!sema::assignment_operator(kind()) || (nested && !arrow && kind() != Tk::equal)))
+      return failure(expected_member_assignment_operator);
     const auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
     const auto member = calls_->lookup_member->find(record, name, nested && !arrow);
@@ -1351,8 +1355,8 @@ private:
                          builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
     // designator without loading its value or choosing a union arm.
-    const bool payload = (use == FieldUse::scalar || use == FieldUse::link_value || guard) &&
-                         kind() == Tk::period && in_.types.is<ast::TClass>(type);
+    const bool payload = kind() == Tk::period && in_.types.is<ast::TClass>(type) &&
+                         (use == FieldUse::scalar || use == FieldUse::link_value || use == FieldUse::store || guard);
     const bool scalar = (use == FieldUse::scalar && !payload) ||
                         (guard && integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
@@ -1363,8 +1367,10 @@ private:
       if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
         return reject(invalid_update_target);
     } else if (payload) {
-      if (member->field.bit_width || sema::Types::is_volatile(type))
+      if (member->field.bit_width || sema::Types::is_volatile(type)) {
+        if (use == FieldUse::store) return reject(unsupported_assignment_member_type);
         return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_scalar_member_type);
+      }
     } else if (array) {
       if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
         return reject(unsupported_scalar_member_type);

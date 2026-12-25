@@ -2188,6 +2188,135 @@ void nested_union_reads() {
   }
 }
 
+// #4590. N3096 §§6.2.6.1, 6.5.2.3 and 6.5.16.1. Assign only the
+// selected scalar. In particular, the second link must not clear the first.
+void nested_payload_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/payload-store/expr.h";
+  constexpr auto file = "/payload-store/build.c";
+  const std::string root = "#include \"expr.h\"\n"
+      "int build(void) { struct Expr x, y, sum;\n"
+      "  sum.value.operands.left = &x; sum.value.operands.right = &y;\n"
+      "  sum.value.number = -2; return 0; }\n"
+      "int replace(struct Expr *p) { p->value.number = 7; return 0; }\n";
+  const std::string pair = "struct Expr; struct Pair { struct Expr *left; struct Expr *right; };\n";
+  const std::string outer = "struct Expr { int tag; union Value value; };\n";
+  const auto initial = pair + "union Value { int number; struct Pair operands; };\n" + outer;
+  const std::string moved = "struct Expr; struct Pair { struct Expr *right; struct Expr *left; };\n"
+      "union Value { struct Pair operands; int number; };\n"
+      "struct Expr { char pad[17]; int tag; union Value value; };\n";
+  const auto missing = pair + "union Value { int number; struct Pair other; };\n" + outer;
+  const auto locked = pair + "union Value { int number; const struct Pair operands; };\n" + outer;
+  const auto inspect = [&](pl::Session& s, const std::string& text, bool cpp) {
+    const auto& front = s.get<pl::TuFront>(tu);
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const bool reordered = text == moved;
+    for (unsigned i = 0; i != 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      unsigned stores = 0;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(n).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto address = graph.value(graph.operands_of(n)[1]);
+        if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::ptr_member) continue;
+        if (op != ir::Op::store) return false;
+        ++stores;
+      }
+      if (stores != (i ? 1u : 3u) ||
+          (!cpp && std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) != (i ? 1 : 0)))
+        return false;
+      if (cpp) continue;
+      const auto locals = in.seqs.elements(fn.body.locals);
+      if (!tree.is<ast::Compound>(fn.body.tree) || locals.size() != (i ? 1u : 3u)) return false;
+      unsigned index = 0;
+      for (auto stmt : tree.children(tree.get<ast::Compound>(fn.body.tree).stmts)) {
+        if (!tree.is<ast::ExprStmt>(stmt.id)) continue;
+        const auto expr = tree.get<ast::ExprStmt>(stmt.id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+          return false;
+        const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+        const bool link = !i && index < 2;
+        const auto type = link ? ast::pointer_to(in, locals[2].type) : ast::builtin(in, ast::Builtin::int_);
+        if (store.op != ast::AssignOp::assign || store.info.category != ast::ValueCategory::prvalue ||
+            in.canonical(store.info.type) != type || !tree.is<ast::Member>(store.lhs.id) ||
+            in.canonical(tree.get<ast::Member>(store.lhs.id).info.type) != type) return false;
+        auto id = store.lhs.id;
+        const auto step = [&](std::string_view spelling, unsigned ordinal, bool arrow) {
+          if (!tree.is<ast::Member>(id)) return false;
+          const auto field = tree.get<ast::Member>(id);
+          id = field.object.id;
+          return field.arrow == arrow && field.field == ordinal && field.info.category == ast::ValueCategory::lvalue &&
+                 std::ranges::any_of(front.declared, [&](const auto& decl) {
+                   return decl.first == field.member && s.byte_offset(tu, decl.second) == text.find(spelling);
+                 });
+        };
+        if (link) {
+          if (!step(index ? "right;" : "left;", reordered ? 1 - index : index, false) ||
+              !step("operands;", reordered ? 0 : 1, false) || !tree.is<ast::Unary>(store.rhs.id)) return false;
+          const auto address = tree.get<ast::Unary>(store.rhs.id);
+          if (address.op != ast::UnaryOp::address_of || !tree.is<ast::LocalRef>(address.operand.id) ||
+              tree.get<ast::LocalRef>(address.operand.id).local != index) return false;
+        } else if (!step("number;", reordered ? 1 : 0, false)) return false;
+        if (!step("value;", reordered ? 2 : 1, i != 0)) return false;
+        ++index;
+      }
+      if (index != stores) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "build.o", {}, config);
+      for (auto text : {&initial, &moved, &missing, &locked, &moved, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "build.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &initial || text == &moved)
+            check(!front.has_errors() && native.object && inspect(*s, *text, false),
+                  "qualified nested designators address each leaf without reading intermediate aggregates");
+          else
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find(text == &missing ? "operands" : "left"),
+                  "unknown intermediate and readonly payload point to the invalid component");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "nested payload edits and repair agree with cold output");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/payload-store/build.cpp", root, "build.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), initial);
+      check(inspect(cpp, initial, true), "C++ trivial union assignments also target the selected scalar fields");
+    }
+  }
+  pl::Session s;
+  for (auto field : {"volatile int left;", "int left : 3;"}) {
+    const auto text = "struct Pair { " + std::string(field) + " }; union Value { struct Pair operands; };\n" + outer +
+                      "int f(struct Expr *p) { p->value.operands.left = 0; return 0; }";
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind("left"), text);
+  }
+}
+
 // #4581. N3096 §§6.3.2.1, 6.3.2.3 and 6.5.2.2–3.
 // The caller supplies an expression with the operands member active.
 void nested_link_arguments() {
@@ -7806,6 +7935,7 @@ int main(int argc, char** argv) {
     record_link_truth();
     integer_member_reads();
     nested_union_reads();
+    nested_payload_stores();
     nested_link_arguments();
     enum_field_promotions();
     short_member_reads();

@@ -863,6 +863,7 @@ tests = [
   "character-casts/copy.run.c",
   "character-casts/qualified.run.c",
   "character-casts/reload.run.c",
+  "expressions/nested-payload-stores/store.run.c",
 ]
 
 [[clauses]]
@@ -949,6 +950,7 @@ tests = [
   "expressions/link-address-arguments/nominal.reject.c",
   "expressions/link-value-arguments/nominal.reject.c",
   "expressions/nested-link-arguments/nominal.reject.c",
+  "expressions/nested-payload-stores/distinct.reject.c",
   "expressions/nested-structure-links/distinct.reject.c",
   "expressions/record-result-locals/distinct.reject.c",
   "expressions/record-typedef-local/incompatible.reject.c",
@@ -2233,6 +2235,9 @@ tests = [
   "expressions/member-updates/receiver.reject.c",
   "expressions/nested-link-arguments/forward.run.c",
   "expressions/nested-link-arguments/missing.reject.c",
+  "expressions/nested-payload-stores/const.reject.c",
+  "expressions/nested-payload-stores/missing.reject.c",
+  "expressions/nested-payload-stores/store.run.c",
   "expressions/nested-union-reads/inner.reject.c",
   "expressions/nested-union-reads/read.run.c",
   "expressions/nested-union-reads/union.reject.c",
@@ -3062,6 +3067,7 @@ tests = [
   "expressions/field-compound/dot.run.c",
   "expressions/incoming-link-store/const-slot.reject.c",
   "expressions/integer-enumerator-stores/store.run.c",
+  "expressions/nested-payload-stores/const.reject.c",
   "expressions/short-field-stores/const.reject.c",
   "expressions/short-field-stores/field.reject.c",
   "link-truth/const-slot.reject.c",
@@ -3208,6 +3214,8 @@ tests = [
   "expressions/link-address-arguments/depth.reject.c",
   "expressions/link-value-arguments/discard.reject.c",
   "expressions/nested-link-arguments/discard.reject.c",
+  "expressions/nested-payload-stores/distinct.reject.c",
+  "expressions/nested-payload-stores/store.run.c",
   "expressions/nested-structure-links/distinct.reject.c",
   "expressions/nested-structure-links/walk.run.c",
   "expressions/record-result-locals/discard.reject.c",
