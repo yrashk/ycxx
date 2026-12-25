@@ -646,8 +646,9 @@ def case_source(ex, part, *, translation_unit=False):
     return source.rstrip() + '\n'
 
 
-def pp_expect(output):
-    return [f'// PP-EXPECT: {line}'.rstrip() for line in output.splitlines() or ['']]
+def pp_expect(output, compiler=None):
+    directive = f'PP-EXPECT[{compiler}]' if compiler else 'PP-EXPECT'
+    return [f'// {directive}: {line}'.rstrip() for line in output.splitlines() or ['']]
 
 
 def case_artifacts(ex, case):
@@ -659,8 +660,10 @@ def case_artifacts(ex, case):
     flags = list(case.get('flags', []))
     translation_units = case.get('translation_units')
     if translation_units is not None:
-        if parts or 'units' in case or kind not in ('syntax', 'run'):
-            raise ValueError(f'{ex.id}: translation units need a syntax or run test without parts or units')
+        if parts or 'units' in case or kind not in ('syntax', 'run', 'pp'):
+            raise ValueError(f'{ex.id}: translation units need a syntax, run or preprocessing test without parts or units')
+        if kind == 'pp' and not case.get('modules'):
+            raise ValueError(f'{ex.id}: ordered preprocessing requires modules')
         selected = [i for unit in translation_units for i in unit.get('blocks', [])]
         if not selected or sorted(selected) != list(range(1, len(ex.blocks) + 1)):
             raise ValueError(f'{ex.id}: an ordered translation-unit test must cover each block exactly once')
@@ -695,6 +698,25 @@ def case_artifacts(ex, case):
                     raise ValueError(f'{ex.id}: conflicting helper {name}')
                 files[name] = case_source(ex, unit, translation_unit=True)
             directives.append(f'// DRAFT-UNIT: {name}' + (f' {role}' if role else ''))
+            if 'imports' in unit:
+                dependencies = unit['imports']
+                if (kind != 'pp' or not isinstance(dependencies, list) or not dependencies
+                        or any(type(i) is not int or not 1 <= i < n for i in dependencies)
+                        or len(set(dependencies)) != len(dependencies)):
+                    raise ValueError(f'{ex.id}: imports must list unique earlier unit indices in an ordered preprocessing test')
+                providers = ' '.join(unit_names[i - 1] for i in dependencies)
+                directives.append(f'// DRAFT-PP-IMPORTS: {name} {providers}')
+            if 'output' in unit:
+                if kind != 'pp':
+                    raise ValueError(f'{ex.id}: per-unit output needs an ordered preprocessing test')
+                checks = pp_expect(unit['output'])
+                for compiler, output in unit.get('oracle_output', {}).items():
+                    if compiler not in toolchain.ORACLES:
+                        raise ValueError(f'{ex.id}: unknown preprocessing oracle {compiler!r}')
+                    checks.extend(pp_expect(output, compiler))
+                files[name] += '\n'.join(checks) + '\n'
+            elif 'oracle_output' in unit:
+                raise ValueError(f'{ex.id}: oracle_output needs the default preprocessing output')
             oracle_sources = unit.get('oracle_diagnostics_from', {})
             if not isinstance(oracle_sources, dict) or oracle_sources.keys() - {'gcc', 'clang'}:
                 raise ValueError(f'{ex.id}: oracle_diagnostics_from must map GCC or Clang to earlier units')
@@ -729,7 +751,7 @@ def case_artifacts(ex, case):
     if kind == 'syntax':
         kind = 'reject' if any('//! error' in s for s in (source, *files.values())) else 'accept'
     elif kind == 'pp':
-        if not parts:
+        if not parts and translation_units is None:
             directives.extend(pp_expect(case['output']))
         if case.get('modules'):
             directives.append('// PP-MODULES:')

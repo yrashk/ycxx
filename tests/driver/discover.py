@@ -22,9 +22,9 @@ NOT_SUITES = {'driver', 'features', 'bootstrap'}  # bootstrap: #4's toolchain sm
 C23_ROOTS = (Path('own', 'c23'), Path('wg14', 'c23'))
 
 DIRECTIVE = re.compile(r'^\s*//\s*(REQUIRES|XFAIL|FLAGS|TIMEOUT|EXIT|STDOUT|CHECKS|STDOUT-CHECKS|PP-COMPARE|'
-                       r'PP-EXPECT|PP-MODULES|CHECK-XFAIL|EXIT-CHECK|'
-                       r'DRAFT-PART|DRAFT-UNIT|DRAFT-DIAGNOSTICS|ORACLE|DIFF|ACTION|MAIN|TIER|PEER|PEER-WITH|PARITY):(.*)$')
-PP_EXPECT = re.compile(r'^\s*//\s*PP-EXPECT:')
+                       r'PP-EXPECT(?:\[(?:clang|gcc)\])?|PP-MODULES|CHECK-XFAIL|EXIT-CHECK|'
+                       r'DRAFT-PART|DRAFT-UNIT|DRAFT-DIAGNOSTICS|DRAFT-PP-IMPORTS|ORACLE|DIFF|ACTION|MAIN|TIER|PEER|PEER-WITH|PARITY):(.*)$')
+PP_EXPECT = re.compile(r'^\s*//\s*PP-EXPECT(?:\[(?:clang|gcc)\])?:')
 # An expected error: `//! error` on its line, `//! error@+1` / `@-2` relative, `@12` absolute,
 # and an optional column, `//! error@+1:5`. `//! error[gcc]` applies only to GCC.
 # `//! warning` expects a warning the same way.
