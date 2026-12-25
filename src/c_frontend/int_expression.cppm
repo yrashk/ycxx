@@ -187,7 +187,7 @@ struct StructMember {
 };
 struct LookupStructMember {
   std::function_ref<bool(ast::QualType)> complete;
-  std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId)> find;
+  std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
 };
 
 // A visible int enumerator is a value, with a separate source binding.

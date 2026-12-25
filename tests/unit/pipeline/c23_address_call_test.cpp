@@ -1951,6 +1951,124 @@ void integer_member_reads() {
   }
 }
 
+// #4576. N3096 §§6.2.6.1, 6.3.2.1, 6.5.2.3 and 6.7.2.1.
+// Independent entry points read only the payload selected by their caller.
+void nested_union_reads() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/payload/shape.h";
+  const std::string root = "#include \"shape.h\"\n"
+      "int direct(const struct Expr *e) { return e->value.number; }\n"
+      "int nested(const struct Expr *e) { return e->value.operands.number; }\n";
+  const std::string inner = "struct Pair { char pad; int number; };\n";
+  const std::string middle = "union Value { int number; struct Pair operands; };\n";
+  const std::string outer = "struct Expr { char tag; union Value value; };\n";
+  const auto initial = inner + middle + outer;
+  const std::string moved =
+      "struct Pair { int number; char pad[9]; };\n"
+      "union Value { struct Pair operands; int number; };\n"
+      "struct Expr { int a; int b; union Value value; };\n";
+  const auto no_outer = inner + middle + "struct Expr { char tag; union Value old; };\n";
+  const auto no_middle = inner + "union Value { int number; struct Pair old; };\n" + outer;
+  const auto no_inner = "struct Pair { char pad; int old; };\n" + middle + outer;
+  const auto inspect = [&](pl::Session& s, const std::string& text) {
+    const auto& front = s.get<pl::TuFront>(tu);
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const bool reordered = text == moved;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+      const auto value = tree.get<ast::Return>(stmts.front().id).value;
+      if (!tree.is<ast::ImplicitConversion>(value.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(value.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer) return false;
+      auto id = read.operand.id;
+      const auto step = [&](unsigned ordinal, bool arrow, bool scalar, std::size_t declaration) {
+        if (!tree.is<ast::Member>(id)) return false;
+        const auto field = tree.get<ast::Member>(id);
+        id = field.object.id;
+        const auto type = in.canonical(field.info.type);
+        return field.arrow == arrow && field.field == ordinal && field.info.category == ast::ValueCategory::lvalue &&
+               ast::cv_of(type) == ast::Cv::const_ &&
+               (scalar ? type == ast::with_cv(integer, ast::Cv::const_) : in.types.is<ast::TClass>(type)) &&
+               std::ranges::any_of(front.declared, [&](const auto& decl) {
+                 return decl.first == field.member && s.byte_offset(tu, decl.second) == declaration;
+               });
+      };
+      // The terminal spelling is identical, but the declaring types differ.
+      if (i == 0) {
+        if (!step(reordered ? 1 : 0, false, true, text.rfind("number;"))) return false;
+      } else {
+        if (!step(reordered ? 0 : 1, false, true, text.find("number;")) ||
+            !step(reordered ? 0 : 1, false, false, text.find("operands;"))) return false;
+      }
+      if (!step(reordered ? 2 : 1, true, false, text.find("value;")) || !tree.is<ast::ImplicitConversion>(id))
+        return false;
+      const auto receiver = tree.get<ast::ImplicitConversion>(id);
+      if (receiver.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+          !tree.is<ast::LocalRef>(receiver.operand.id) || tree.get<ast::LocalRef>(receiver.operand.id).local != 0)
+        return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      unsigned reads = 0, scalars = 0;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(n).op != ir::Op::load) continue;
+        ++reads;
+        if (graph.value(graph.results_of(n).back()).type == ir::Ty::of(integer)) ++scalars;
+      }
+      if (reads != 2 || scalars != 1) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, "/payload/use.c", root, "use.o", {}, config);
+      for (auto layout : {&initial, &moved, &no_outer, &no_middle, &no_inner, &moved, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, "/payload/use.c", root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &initial || layout == &moved) {
+            check(!front.has_errors() && native.object && inspect(*s, *layout),
+                  "const member paths retain separate declarations and load only the receiver and selected int");
+          } else {
+            const auto at = layout == &no_outer ? root.find("value") :
+                            layout == &no_middle ? root.find("operands") : root.rfind("number");
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == at && front.messages.front().text.contains("no such C record member"),
+                  "each missing component diagnoses its own identifier in the member path");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "union and payload relocation, lookup failure and repair match cold emission");
+      }
+    }
+  }
+  pl::Session s;
+  for (auto field : {"volatile int number;", "int number : 4;"}) {
+    const auto text = "struct Pair { char pad; " + std::string(field) + " };\n" + middle + outer +
+                      "int nested(struct Expr *e) { return e->value.operands.number; }";
+    source(s, "payload.c", text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind("number"), text);
+  }
+}
+
 // #4555. N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.3, 6.7.2.2 and 6.8.4.2.
 void enum_field_promotions() {
   namespace ast = ycxx::ast;
@@ -4455,7 +4573,7 @@ void pointer_member_arguments() {
         rejects(first_context, "context", "C context argument discards pointed-to qualifiers", true);
         put_layout(warm, layout);
         if (!named) {
-          rejects(program("table->visit(table->missing, code, table->alternate)"), "missing", "no such C struct member");
+          rejects(program("table->visit(table->missing, code, table->alternate)"), "missing", "no such C record member");
           rejects(program("table->visit(nullptr, code, table->alternate)"), "nullptr",
                   "invalid or unsupported C function call");
         } else {
@@ -4845,7 +4963,7 @@ void callback_member_calls() {
       rejects(program("table->selected(table->marker, Accent, left)"), "table->marker", unsupported);
       install(warm, program("table->selected(right, Accent, left) + 1"));
       check(object(warm).has_value(), "use an arrow-selected callback result in arithmetic");
-      rejects(program("table->missing(right, Accent, left)"), "missing", "no such C struct member");
+      rejects(program("table->missing(right, Accent, left)"), "missing", "no such C record member");
       constexpr auto bad_member = "C callback access requires a nonvolatile function pointer member";
       rejects(program("table->marker(right, Accent, left)"), "marker", bad_member, "marker;");
       rejects(program("table->unstable(right, Accent, left)"), "unstable", bad_member, "unstable;");
@@ -5063,7 +5181,7 @@ void callback_member_null_comparisons() {
       set_header(resident, definitions);
       const auto missing = comparison_source("state->missing == 0");
       install(resident, missing);
-      rejects(missing, "missing", "no such C struct member");
+      rejects(missing, "missing", "no such C record member");
       const auto wrong_cast = comparison_source("state->open == (Release)0");
       install(resident, wrong_cast);
       rejects(wrong_cast, "Release", "incompatible C function pointer types", 5, 13);
@@ -5092,7 +5210,7 @@ void callback_member_null_comparisons() {
       rejects(typed_nonzero, "3", "C callback null cast currently requires a zero integer literal");
       const auto absent_guard = comparison_source("!state->missing");
       install(resident, absent_guard);
-      rejects(absent_guard, "missing", "no such C struct member");
+      rejects(absent_guard, "missing", "no such C record member");
       // #4493 and #4498. Integer fields also support equality and negation.
       // Preserve the independent restrictions for callback fields.
       constexpr auto comparison_field =
@@ -6868,6 +6986,7 @@ int main(int argc, char** argv) {
     record_cursor_edits();
     record_link_truth();
     integer_member_reads();
+    nested_union_reads();
     enum_field_promotions();
     short_member_reads();
     record_subscript_initializers();

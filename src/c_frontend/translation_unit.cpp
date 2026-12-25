@@ -1211,12 +1211,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return ast::is_function(in, type) || types.is_class(type) || types.is_enum(type);
   };
   // N3096 §§6.2.3, 6.5.2.3. Resolve only a currently visible complete
-  // structure. Its member namespace already indexes the published
+  // record. Its member namespace already indexes the published
   // fields, including fields preceding the requested one in layout order.
-  const auto structure = [&](ast::QualType record) -> const CompleteRecord* {
+  const auto visible_record = [&](ast::QualType record, bool allow_union = false) -> const CompleteRecord* {
     if (!types.is_class(record)) return nullptr;
     const auto found = completed.find(types.class_of(record));
-    if (found == completed.end() || found->second.union_) return nullptr;
+    if (found == completed.end() || (!allow_union && found->second.union_)) return nullptr;
     // An inline definition indexes its parent's children, not the file
     // list. Only a file-scope definition can supply this receiver.
     const auto index = found->second.index;
@@ -1224,11 +1224,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return nullptr;
     return &found->second;
   };
-  const auto complete_struct = [&](ast::QualType record) { return structure(record) != nullptr; };
-  const auto lookup_member = [&](ast::QualType record, ast::NameId name)
+  const auto complete_struct = [&](ast::QualType record) { return visible_record(record) != nullptr; };
+  const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool nested)
       -> std::expected<StructMember, IntExpressionProblem> {
     using enum IntExpressionProblem;
-    const auto* visible = structure(record);
+    const auto* visible = visible_record(record, nested);
     if (!visible) return std::unexpected(unsupported_member_assignment_base);
     const auto& definition = *visible;
     const auto index = definition.ordinals.find(name);
@@ -1717,7 +1717,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto tag = prototype_struct(token);
         if (!tag) return std::nullopt;
         result.local_struct_tags.emplace_back(token, tag->declaration_token);
-        const auto* definition = structure(tag->type);
+        const auto* definition = visible_record(tag->type);
         if (!definition) return LocalStructBinding{tag->type, 0, 0};
         const auto& placement = definition->placement;
         return LocalStructBinding{tag->type, placement.size, placement.align,
@@ -2905,7 +2905,7 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";
       case unsupported_callback_member_base:
         return "C callback access requires a visible complete structure object or a pointer to one";
-      case unknown_callback_member: return "no such C struct member";
+      case unknown_callback_member: return "no such C record member";
       case unsupported_callback_member_type: return "C callback access requires a nonvolatile function pointer member";
       case unsupported_callback_null_cast:
         return "C typed callback null needs a visible unqualified function pointer typedef";

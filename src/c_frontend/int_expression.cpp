@@ -1246,7 +1246,8 @@ private:
   Expression field_member(IntExpression receiver, u32 begin, u32& depth, FieldUse use) {
     using enum IntExpressionProblem;
     const bool guard = use == FieldUse::callback || use == FieldUse::comparison;
-    const auto base = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>() ? pos_ : begin;
+    const bool nested = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>();
+    const auto base = nested ? pos_ : begin;
     const auto bad_base = member_base_problem(use);
     const bool arrow = kind() == Tk::arrow;
     if (!calls_ || !calls_->lookup_member) return failure_at(base, bad_base);
@@ -1263,7 +1264,7 @@ private:
     if (use == FieldUse::store && !sema::assignment_operator(kind())) return failure(expected_member_assignment_operator);
     const auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
-    const auto member = calls_->lookup_member->find(record, name);
+    const auto member = calls_->lookup_member->find(record, name, nested && !arrow);
     if (!member) {
       if (member.error() != unknown_assignment_member) return failure_at(base, bad_base);
       return failure_at(member_at, use == FieldUse::store || use == FieldUse::link ? unknown_assignment_member : unknown_callback_member);
@@ -1282,7 +1283,12 @@ private:
                                   builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
     // N3096 §§6.3.2.1, 6.5.2.3. A field before an explicit argument
     // list must still be a function pointer, even in an integer return.
-    const bool scalar = use == FieldUse::scalar || (guard && readable_integer && kind() != Tk::l_paren);
+    // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
+    // designator without loading its value or choosing a union arm.
+    const bool payload = (use == FieldUse::scalar || guard) && kind() == Tk::period &&
+                         in_.types.is<ast::TClass>(type);
+    const bool scalar = (use == FieldUse::scalar && !payload) ||
+                        (guard && readable_integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
     // element of a field lvalue. Never treat an array as a callee.
     const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context) &&
@@ -1290,6 +1296,8 @@ private:
     if (use == FieldUse::update) {
       if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
         return reject(invalid_update_target);
+    } else if (payload) {
+      if (member->field.bit_width || sema::Types::is_volatile(type)) return reject(unsupported_scalar_member_type);
     } else if (array) {
       if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
         return reject(unsupported_scalar_member_type);
@@ -1365,8 +1373,13 @@ private:
     record_operand_site_ = saved;
     if (!value && use == FieldUse::link_value) return value;
     if (!value) return failure_at(begin, member_base_problem(use));
+    return field_suffix(value, begin, depth, use);
+  }
+
+  Expression field_suffix(Expression value, u32 begin, u32& depth, FieldUse use) {
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
+      if (value && kind() == Tk::period && in_.types.is<ast::TClass>(value->type)) continue;
       if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update) break;
       if ((use == FieldUse::comparison || use == FieldUse::callback) && kind() != Tk::arrow) break;
     }
@@ -1453,7 +1466,7 @@ private:
         if (kind() == Tk::period) {
           const bool store = discarded_root_ == begin && end_ - pos_ > 2 &&
                              region_.tokens[pos_ + 2].kind == Tk::equal;
-          return field_member(*left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
+          return field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
         }
         if (begin && record_operand_site_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::amp)
           return left;
