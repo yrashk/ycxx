@@ -1297,6 +1297,14 @@ private:
     return ast::is_pointer(in_, type) && ast::is_function(in_, ast::pointee_of(in_, type));
   }
 
+  // N3096 §§6.3.1.1, 6.5.16.2. Keep the narrow field designator.
+  // ScalarAssign promotes its old value and converts back at the store.
+  bool short_field_addition(ast::QualType type, u32 begin, Tk op) const {
+    if (discarded_root_ != begin || op != Tk::plusequal) return false;
+    const auto builtin = ast::builtin_of(in_, type);
+    return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
+  }
+
   enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
@@ -1391,7 +1399,8 @@ private:
       if (!record_pointer(in_, type) || sema::Types::is_volatile(type))
         return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_assignment_member_type);
     } else {
-      if (kind() != Tk::equal && builtin != ast::Builtin::int_) return failure(expected_member_assignment_operator);
+      if (kind() != Tk::equal && builtin != ast::Builtin::int_ && !short_field_addition(type, begin, kind()))
+        return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       const bool character_pointer = ast::is_pointer(in_, type) &&
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
@@ -1541,7 +1550,7 @@ private:
         // whole-record value from the scalar expression reader.
         if (kind() == Tk::period) {
           const bool store = discarded_root_ == begin && end_ - pos_ > 2 &&
-                             region_.tokens[pos_ + 2].kind == Tk::equal;
+                             sema::assignment_operator(region_.tokens[pos_ + 2].kind);
           return field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
         }
         if ((discarded_root_ == begin && kind() == Tk::equal) ||
@@ -2015,7 +2024,9 @@ private:
                                record_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
       // Its usual arithmetic conversions and store also apply to members.
-      const bool field_compound = op != A::assign && type == ast::builtin(in_, ast::Builtin::int_);
+      const bool field_compound = op != A::assign &&
+          (type == ast::builtin(in_, ast::Builtin::int_) ||
+           (member && ast::cv_of(type) == ast::Cv::none && short_field_addition(type, start, kind())));
       if ((value->member_declaration && !field_store && !field_compound) ||
           (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))

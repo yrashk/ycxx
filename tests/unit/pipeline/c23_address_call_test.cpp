@@ -2818,7 +2818,7 @@ void short_member_reads() {
     }
   }
   pl::Session s;
-  for (auto stmt : {"p->key++;", "p->key += 1;"}) {
+  for (auto stmt : {"p->key++;", "p->key -= 1;"}) {
     const auto text = high + "int f(struct Row *p) { " + stmt + " return 0; }";
     source(s, file, text);
     check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, text);
@@ -2940,6 +2940,143 @@ void short_member_stores() {
         front.messages.front().offset == bad.rfind("key") &&
         front.messages.front().text == "C assignment requires a modifiable struct member",
         "const from the indexed receiver prevents a short store");
+}
+
+// #4592. N3096 §§6.3.1.1, 6.3.1.8 and 6.5.16.2. The index
+// advances once even if the source and destination select the same field.
+void short_member_additions() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/half/add.c";
+  constexpr auto header = "/half/row.h";
+  const std::string root = "#include \"row.h\"\n"
+      "int add(struct Row *p, int i) { p[i++].key += p[1].key; p->key += 3U; return i; }\n";
+  const std::string first = "struct Row { short key; short neighbor; };\n";
+  const std::string moved = "struct Row { int guard; unsigned short key; short neighbor; };\n";
+  const std::string locked = "struct Row { const short key; };\n";
+  const auto inspect = [](pl::Session& s, bool uns, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    const auto narrow = ast::builtin(in, uns ? ast::Builtin::unsigned_short : ast::Builtin::short_);
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 3) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      if (!tree.is<ast::ExprStmt>(stmts[i].id)) return false;
+      auto expr = tree.get<ast::ExprStmt>(stmts[i].id).expr;
+      const auto matches = [&](const auto& update) {
+        if (update.op != ast::AssignOp::add || update.info.type != narrow ||
+            update.info.category != (cpp ? ast::ValueCategory::lvalue : ast::ValueCategory::prvalue) ||
+            update.computation != ast::builtin(in, i ? ast::Builtin::unsigned_int : ast::Builtin::int_) ||
+            !tree.is<ast::Member>(update.lhs.id)) return false;
+        const auto member = tree.get<ast::Member>(update.lhs.id);
+        return member.info.type == narrow && member.info.category == ast::ValueCategory::lvalue &&
+               member.field == (uns ? 1u : 0u) && member.arrow == (i != 0);
+      };
+      if (cpp) {
+        if (!tree.is<ast::Assign>(expr.id) || !matches(tree.get<ast::Assign>(expr.id))) return false;
+      } else {
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id) ||
+            !matches(tree.get<ast::ScalarAssign>(discard.operand.id))) return false;
+      }
+    }
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (!generated.body || !ir::verify(*generated.body) || !lowered.body) return false;
+    const auto& graph = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::ptr_add) != 2 || count(ir::Op::ptr_member) != 3 ||
+        (cpp ? count(ir::Op::useq__begin) != 0 : count(ir::Op::useq__begin) == 0)) return false;
+    unsigned increments = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op != ir::Op::store) continue;
+      const auto value = graph.value(graph.operands_of(node).back());
+      if (!value.param && value.type == ir::Ty::of(ast::builtin(in, ast::Builtin::int_)) &&
+          graph.node(ir::NodeId(value.def)).op == ir::Op::add) ++increments;
+    }
+    if (increments != 1) return false;
+    unsigned writes = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op != ir::Op::ptr_member) continue;
+      const auto address = graph.results_of(node).front();
+      unsigned reads = 0, stores = 0;
+      for (auto use : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(use).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto args = graph.operands_of(use);
+        if (args[1] != address) continue;
+        if (op == ir::Op::load) ++reads;
+        else {
+          if (reads != 1 || graph.value(args.back()).type != ir::Ty::of(narrow)) return false;
+          ++stores;
+        }
+      }
+      if (reads != 1 || stores > 1) return false;
+      writes += stores;
+    }
+    const auto& body = lowered.body->f;
+    unsigned extensions = 0, truncations = 0;
+    for (ast::u32 i = 0; i < body.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      const auto op = body.node(id).op;
+      if (op == (uns ? l2::Op::zext : l2::Op::sext) && body.type(body.operands_of(id).front()) == l2::Type::i16 &&
+          body.type(body.result(id)) == l2::Type::i32) ++extensions;
+      if (op != l2::Op::store) continue;
+      const auto value = body.operands_of(id).back();
+      if (body.type(value) != l2::Type::i16) continue;
+      if (body.value(value).param || body.nodes[body.value(value).def].op != l2::Op::trunc) return false;
+      ++truncations;
+    }
+    return writes == 2 && extensions == 3 && truncations == 2;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "add.o", {}, config);
+      for (auto layout : {&first, &moved, &locked, &moved, &first}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "add.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &locked)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("key"), "readonly indexed += at member");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout == &moved, false),
+                  "C short += reads each field once, promotes, adds and narrows at the original address");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "short addition edits and repair agree with cold output");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/half/add.cpp", root, "add.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), moved);
+      check(inspect(cpp, true, true), "C++ shares halfword computations but sequences the right operand first");
+    }
+  }
+  pl::Session s;
+  for (auto layout : {&first, &moved}) {
+    source(s, file, *layout + "int f(void) { struct Row r; r.key = 2; r.key += 4; return r.key; }");
+    check(s.get<pl::Tu>({tu}).object.has_value(), "discarded direct short member addition");
+  }
+  source(s, file, "struct Row { volatile short key; }; int f(struct Row *p) { p[0].key += 1; return 0; }");
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, "volatile short += remains deferred");
+  source(s, file, first + "int f(struct Row *p) { p[0].key += p; return 0; }");
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, "short += rejects a pointer operand");
 }
 
 // #4549. N3096 §§6.5.2.1, 6.5.2.3, 6.5.3.2 and 6.5.6.
@@ -8112,6 +8249,7 @@ int main(int argc, char** argv) {
     enum_field_promotions();
     short_member_reads();
     short_member_stores();
+    short_member_additions();
     record_subscript_initializers();
     indexed_record_copy();
     indexed_record_stores();
