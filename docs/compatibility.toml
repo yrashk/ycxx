@@ -30,9 +30,135 @@ unverified = "The available evidence does not establish whether ycxx matches thi
 unavailable = "The case requires a language feature that ycxx has yet to implement. See limits."
 
 [modes]
-spec = "Pinned C++26 draft, applicable defect resolutions, and published target ABI."
+spec = "ISO/IEC 9899:2024 for C, the pinned C++26 draft for C++, applicable defect resolutions, and published target ABI."
 gcc = "GCC 16.2 for the behavior recorded here."
 clang = "Upstream Clang 23.1 for the behavior recorded here."
+
+[[divergence]]
+id = "c23-gnu-printf-format-prototype"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "GNU format in GCC Common Attributes and Clang Attribute Reference (#3813, #3867)"
+probe = "Under strict C23, compare direct trailing printf declarations with a valid variadic ordinal or zero and an admitted va_list. Probe format index zero, a signed char pointee, and a nonzero index on a nonvariadic declaration. Use -Wformat separately to observe peer call diagnostics."
+spec = "Validate the ordinary char pointer parameter index and the first variadic argument. Accept zero for the supported trailing va_list form on a nonvariadic declaration on SysV AMD64 and AArch64 Linux. Retain the typed fact and its sites in the prototype trace."
+gcc = "Supports the common declaration subset. Out-of-subset warning parity remains pending."
+clang = "Supports the common declaration subset. Other accepted parameter types and nonvariadic positive indices remain pending."
+gcc_observed = "GCC 16.2.0 accepts both glibc forms, warns for zero or out-of-range string selection, and rejects a signed char pointer or a positive index on a nonvariadic function. It also accepts zero without va_list."
+clang_observed = "Clang 23.1.6 accepts both glibc forms, rejects zero or out-of-range string selection, and accepts a signed char pointer or a positive index on a nonvariadic function. The latter emits -Wgcc-compat. It also accepts zero without va_list."
+limits = "Other selectors, extended index expressions, broader zero forms, definition placement and call-site format diagnostics are pending. The attribute does not affect C function types or optimization."
+evidence = ["tests/own/c23/declarations/gnu-printf-format", "tests/unit/c_frontend/gnu_printf_format.cpp", "tests/unit/pipeline/c23_gnu_printf_format_test.cpp"]
+
+[[divergence]]
+id = "c23-gnu-scanf-format-prototype"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "GNU format in GCC Common Attributes and Clang Attribute Reference; formatted input declarations in N3096/N3220 §7.23.6 (#3819, #3867)"
+probe = "In C23, examine the scanf and __scanf__ selectors on variadic direct prototypes and glibc's vfscanf, vscanf and vsscanf shapes. Compare a past-end format index, a pointer to const int and an incorrect first variadic index."
+spec = "Use the common typed format declaration fact. Validate the adjusted pointer to ordinary char and the first variadic index, or accept zero on a nonvariadic prototype with a trailing va_list on SysV AMD64 and AArch64 Linux. Retain the written selector and ordinal sites."
+gcc = "Admit the shared scanf declaration subset. A past-end format index is diagnosed as an error. GCC warning parity and broader ordinal-zero forms are pending."
+clang = "Admit the shared scanf declaration subset. Broader ordinal-zero forms and nonzero indices on nonvariadic declarations are pending."
+gcc_observed = "GCC 16.2.0 accepts both scanf spellings and rejects a pointer to const int and a wrong first variadic index. It warns for a past-end format index and rejects that case under -Werror=attributes. It accepts gnu_scanf and the studied zero forms without a trailing va_list."
+clang_observed = "Clang 23.1.6 accepts both scanf spellings and rejects a pointer to const int, a wrong first variadic index and a past-end format index. It accepts gnu_scanf and the studied zero forms without a trailing va_list. It accepts the studied positive index on a nonvariadic declaration with a GCC-compatibility warning."
+limits = "GNU trailing direct prototypes only. An external prototype can carry a GNU asm label before the format attribute (#3784). Additional archetypes and call-site format warnings are pending. The declaration leaves C function types and lowering unchanged."
+evidence = ["tests/own/c23/declarations/gnu-scanf-format", "tests/unit/c_frontend/gnu_printf_format.cpp", "tests/unit/pipeline/c23_gnu_printf_format_test.cpp"]
+
+[[divergence]]
+id = "c23-repeated-structure-nested-tag"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §§6.2.7/1, 6.7.2.3/1,4,9 and N3220 §§6.2.7/1, 6.7.3.4/1,4,9 (#3530, #4405)"
+probe = "Give Unit and Lot the same int field, then define struct Pack twice, first with a struct Unit member and then with a struct Lot member. Also compare two definitions of struct Map with a double pointer to different incomplete tags (#3759), and two definitions of Route whose callback parameters point to different incomplete tags (#4476)."
+spec = "Reject the second definition. The corresponding members have distinct types."
+gcc = "Reject the second definition and retain the first location."
+clang = "YCXX currently rejects the conflicting definition in this profile too."
+gcc_observed = "GCC 16.2.0 rejects the second definition in all three probes under -std=c23 -pedantic-errors on Linux x86-64."
+clang_observed = "Clang 23.1.6 accepts all three pairs with the same options on Linux x86-64. It also accepts the double pointer and callback parameter mismatches on Linux AArch64 and Darwin arm64."
+limits = "Selecting the observable member type and layout for Clang compatibility requires the member access and ABI checks tracked in #4405."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp", "tests/own/c23/record-pointer-chain/distinct.reject.c", "tests/own/c23/grouped-members/nominal.reject.c"]
+
+[[divergence]]
+id = "c23-gnu-noreturn-direct-prototype"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU noreturn in the GCC Common Function Attributes manual. ISO/IEC 9899:2024 governs the distinct standard attribute (see WG14 N3096 §6.7.12.6 and N3220 §6.7.13.7). #3780, #3781"
+probe = "Compile direct C prototypes with GNU noreturn and __noreturn__, with a bare name, empty parentheses or a nonempty argument. Repeat the declaration plainly and call it. For a function whose body calls _Exit, compare a trailing attribute on the definition with one on a later prototype. Compare assignment of an ordinary function address to typeof(&stop) when stop has GNU noreturn."
+spec = "Retain the zero-argument GNU attribute and its locations on direct prototypes before a definition. Keep the same C function type, flags and linkage on plain redeclarations."
+gcc = "Accept the common prototype syntax and retain the original function type. Other placements and return-flow analysis remain pending."
+clang = "Accept the common prototype syntax. The GNU attributed pointer type and its compatibility checks remain pending under #3780."
+gcc_observed = "GCC 16.2.0 accepts the zero-argument prototype forms and a later direct call and diagnoses a nonempty argument. In strict C23 it accepts a prototype carrying the annotation after the definition and rejects the suffix on the definition itself. It accepts assigning an ordinary function address to typeof(&stop)."
+clang_observed = "Clang 23.1.6 accepts the zero-argument prototype forms and a later direct call and diagnoses a nonempty argument. In strict C23 it accepts a prototype carrying the annotation after the definition and accepts the suffix on the definition itself with -Wgcc-compat. It rejects assigning an ordinary function address to typeof(&stop)."
+limits = "Trailing GNU syntax on direct prototypes before a definition. Suffixes on or following definitions and the distinct standard [[noreturn]] and _Noreturn forms are tracked under #3420 and #3421."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp"]
+
+[[divergence]]
+id = "c23-gnu-always-inline-prefix"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU always_inline function attribute; #133, #3645"
+probe = "Compile an explicitly inline internal C definition with a GNU always_inline prefix and an external caller under -std=c23 -pedantic-errors -O0. Compare ordinary and recursive callees and inspect the emitted definitions."
+spec = "Retain the written GNU attribute on one admitted prefix and use the ordinary inlining policy."
+gcc = "Accept the documented prefix subset and retain the attribute. Forced inlining and failures to inline remain pending."
+clang = "Accept the documented prefix subset and retain the attribute. Forced nonrecursive inlining and the different treatment of recursion remain pending."
+gcc_observed = "GCC 16.2.0 emits a local helper for an unannotated inline definition and omits it for the ordinary annotated controls at -O0. It diagnoses a failure to inline the recursive call."
+clang_observed = "Clang 23.1.6 similarly omits the ordinary annotated helper at -O0. It accepts the recursive control and emits a local helper."
+limits = "One argument-free prefix group on an explicitly inline, effective-internal direct definition. Other positions and optimizer effects are outside the syntax slice."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp"]
+
+[[divergence]]
+id = "c23-gnu-nonnull-prototype-ordinals"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "GNU nonnull in the GCC Common Function Attributes and Clang Attribute Reference; #3559"
+probe = "Under -std=c23 -pedantic-errors, compile prototypes with explicit nonnull ordinals, including zero, negative, noninteger, out of range, a scalar slot and a slot beyond fixed parameters in a variadic declaration. Compare trailing and late annotation on definitions."
+spec = "Retain explicit integer-literal ordinals selecting fixed pointer parameters in a direct function prototype. Reject unsupported forms with their source location. GNU nonnull is an extension."
+gcc = "The common bounded prototype subset is supported. Warning severity and the acceptance of out-of-subset arguments remain pending."
+clang = "The common bounded prototype subset is supported. Ignored-attribute warnings, variadic ordinal acceptance and definition compatibility remain pending."
+gcc_observed = "GCC 16.2.0 warns for zero, negative, noninteger, out-of-range, nonpointer and variadic-only ordinals, accepts an omitted or empty list on a scalar-only prototype silently, accepts a first annotation after a plain definition silently, and rejects the trailing definition position."
+clang_observed = "Clang 23.1.6 errors on zero, negative, noninteger and out-of-range ordinals, warns on nonpointer and default-all forms with no pointer arguments, accepts variadic-only ordinals, warns with -Wgcc-compat on a trailing definition attribute, and warns with -Wignored-attributes on a first annotation after a definition."
+limits = "Default-all lists, general integer constant expressions, positions after or on a definition, argument diagnostics at calls and nonnull assumptions in generated code are deferred."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp"]
+
+[[divergence]]
+id = "c23-repeated-prototype-restrict"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §§6.7.3/6, 6.7.6.3/14; N3220 §§6.7.4.1/6, 6.7.7.4/14; #3554"
+probe = "Compile `int read_values(int *restrict restrict);` under strict C23."
+spec = "Accept the repeated qualifier on this pointer parameter and adjust away the outer qualifier in the function type."
+gcc = "Accept the repeated qualifier without a warning."
+clang = "Accept the repeated qualifier. The duplicate-declaration-specifier warning is pending."
+gcc_observed = "GCC 16.2.0 accepts under -std=c23 -pedantic-errors without a warning."
+clang_observed = "Clang 23.1.6 accepts under -std=c23 -pedantic-errors and warns with -Wduplicate-decl-specifier."
+limits = "The current C implementation handles the outermost qualifier on direct prototypes. Nested qualified types and the definition's object and aliasing semantics are tracked in #3423."
+evidence = ["tests/unit/c_frontend/direct_prototype.cpp"]
+
+[[divergence]]
+id = "c23-repeated-internal-inline"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §6.7.4/5,7 and N3220 §6.7.5/5,7; #3610"
+probe = "Compile `inline static inline int local_value(void);` under strict C23."
+spec = "Treat repeated inline specifiers as one and retain their written token sites."
+gcc = "Accept repeated inline without a warning."
+clang = "Accept repeated inline. The duplicate-declaration-specifier warning is pending."
+gcc_observed = "GCC 16.2.0 accepts repeated inline under -std=c23 -pedantic-errors without a warning on Linux x86-64 and AArch64."
+clang_observed = "Clang 23.1.6 accepts repeated inline under -std=c23 -pedantic-errors and warns with -Wduplicate-decl-specifier on Linux x86-64 and AArch64."
+limits = "Effective internal linkage only. External inline remains in #3420."
+evidence = ["tests/own/c23/internal-inline/repeated.run.c", "tests/unit/c_frontend/translation_unit.cpp"]
+
+[[divergence]]
+id = "c23-ordinary-integer-shift-constant-expression"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "WG14 N3096 §§6.5.7 and 6.6, WG14 N3220 §6.5.8, #3505, #3574 and #4115"
+probe = "On x86-64 Linux, compile static_assert((E) || 1) with -std=c23 -pedantic-errors -fsyntax-only for each evaluated shift E. Also compile int x = E; with -std=c23 -pedantic-errors -c for 1 << 31, 3 << 30, 4 << 30, -1 << 2 and 1 << 32."
+spec = "A signed left shift in a C integer constant expression requires a nonnegative left operand and a product representable in the signed result type."
+gcc = "Require signed representability, as in spec mode."
+clang = "Permit a nonnegative signed left operand when the product fits the corresponding unsigned type. Interpret the result at the original signed width."
+gcc_observed = "GCC 16.2.0 rejects 1 << 31, 2 << 30, 3 << 30, 1LL << 63 and 3LL << 62. It rejects all five initializer probes."
+clang_observed = "Clang 23.1.6 accepts all five. Both peers reject 4 << 30, 4LL << 62, -1 << 1, 1 << -1 and 1U << 4294967296ULL. For initializers Clang accepts 1 << 31 and 3 << 30 and rejects the other three."
+limits = "Applies to supported integer expressions in file-scope C static assertions and ordinary integer initializers. Runtime shifts and C++ constant expressions retain their existing rules."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_static_assertion_test.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp", "tests/own/c23/expressions/shifts/wide-count-in-ice.reject.c"]
 
 [[divergence]]
 id = "global-module-fragment-text"
@@ -80,6 +206,25 @@ evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/
 example = '''
 #define HEADER(name) <name.h>
 import HEADER(unit);
+'''
+
+[[divergence]]
+id = "header-unit-macro-parameter-position"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.import]/6, [cpp.replace.general], #3992"
+spec = "Compare the spelled parameters and replacement tokens when a macro would be replaced or redefined."
+gcc = "Diagnose the covered parameter-spelling differences at replacement."
+clang = "At expansion, compare every pair of active definitions and accept matching token spellings or references to corresponding parameter positions. Preserve token separation and check written redefinitions by spelling."
+clang_observed = "Clang 23.1.6 expands the tested renamed and unused parameters quietly, including token pasting, stringizing and __VA_OPT__. Equal token spellings can expand differently when they refer to different positions or name a nonparameter. Changing both the spelling and the position, changing the body and changing token separation still warn. A disagreeing pair warns in every tested import order, including when one definition is local and precedes the imports. Written redefinitions still diagnose."
+limits = "Covers ordinary function-like macros and standard variadics. Ambiguous PCM selection and comparison of GNU named variadic definitions remain tracked under #320."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/3992"]
+example = '''
+// left.h defines SAMPLE(x, ...) as x __VA_OPT__(+ __VA_ARGS__).
+// right.h uses y in the corresponding parameter position.
+import "left.h";
+import "right.h";
+int observed = SAMPLE(40, 2);
 '''
 
 [[divergence]]
@@ -178,6 +323,19 @@ int main() { return value() != 42; }
 '''
 
 [[divergence]]
+id = "module-ordinary-compiled-dependency-replacement"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[module.import]/7, #3874"
+spec = "The native artifact format verifies the configured ordinary dependency's declaration fingerprint. A body edit retains the declaration fingerprint."
+gcc = "An old facade is accepted after a body-only edit and diagnosed after a dependency signature edit."
+clang = "With a configured dependency map, syntax checking accepts the old facade after both edits. The old facade object still references the prior overload after a signature edit."
+gcc_observed = "GCC 16.2 preserves the leaf artifact bytes for the body edit. A signature edit yields a leaf CRC mismatch."
+clang_observed = "Clang 23.1.6 changes the leaf PCM for the body edit and accepts the old facade. Its explicit module map and prebuilt search path both accept the stale facade for syntax checking after the signature edit."
+limits = "This covers supported ordinary primary-to-primary imports and function exports. Re-exported declarations and persisted aliases remain in #3874."
+evidence = ["tests/daemon/module_interface_dependency.py", "https://github.com/yrashk/ycxx/issues/3874#issuecomment-7658654432"]
+
+[[divergence]]
 id = "module-import-empty-initializer-reference"
 status = "partial"
 mode_status = { spec = "supported", gcc = "unavailable", clang = "unavailable" }
@@ -229,6 +387,131 @@ int value() { return 42; }
 '''
 
 [[divergence]]
+id = "module-implementation-partition-reexport"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[module.import], module.import-1, #319, #2372"
+prior = "The draft inventory skipped this ordered example after the initial oracle comparison."
+spec = "Reject re-export of a module implementation partition."
+gcc = "Accept the re-export after building the implementation partition."
+gcc_observed = "GCC 16.2.0 with -fmodules accepts the re-export on x86-64 Linux."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 with a precompiled implementation partition diagnoses the export import declaration on x86-64 Linux."
+limits = "Named partition loading and semantic validation of a re-export are pending under #319."
+evidence = ["tests/draft/module/module.import-1.reject.cpp"]
+
+[[divergence]]
+id = "c23-fixed-enumerator-negative"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §§5.1.1.3/1, 6.3.1.3/2, 6.7.2.2/3,11,15 and N3220 §§5.1.1.3/1, 6.3.1.3/2, 6.7.3.3/3,12,16 (#3838)"
+probe = "Initialize an enumerator with -1 in an enum with fixed unsigned char or bool base. Compare the explicit (unsigned char)-1 control."
+spec = "Diagnose the unrepresentable value of the initializer expression. The explicit unsigned char conversion yields a representable value."
+gcc = "Reject both unconverted negatives. Accept the unsigned char cast."
+clang = "YCXX currently diagnoses both negatives. Matching Clang acceptance remains pending."
+gcc_observed = "GCC 16.2 rejects both unconverted negatives at the expression and accepts the explicit unsigned char conversion on Linux x86-64."
+clang_observed = "Clang 23.1.6 accepts both unconverted negatives even with -Wconversion on Linux x86-64, Linux AArch64 and Darwin arm64. It rejects 256 for unsigned char and 2 for bool."
+limits = "Named file-scope fixed enum definitions. Conversion to an enum with a bool base is a separate question (#3840)."
+evidence = ["tests/own/c23/fixed-enum-definitions/negative.reject.c", "tests/own/c23/fixed-enum-definitions/bool-negative.reject.c", "tests/own/c23/fixed-enum-definitions/cast.accept.c", "https://github.com/yrashk/ycxx/issues/3838"]
+
+[[divergence]]
+id = "c23-direct-enum-prototype-composite"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §§6.2.7/1–4, 6.7/4, 6.7.2.2/12, 6.7.6.3/14. N3220 §§6.2.7/1–5, 6.7.1/5, 6.7.3.3/13, 6.7.7.4/14. #3852"
+probe = "Redeclare a direct C function with a bare enum typedef or its compatible integer formal in either order. A generic selection on the function address distinguishes the peer composite category. Test all six orders of two distinct tagless enums and the same compatible integer."
+spec = "Compare every adjusted source declaration and select the enum at a compatible mixed formal in the visible composite. This is YCXX's enum-preserving policy for the bounded slice pending reconciliation with the published text."
+gcc = "Keep the enum formal in a mixed composite and diagnose all two-enum chains."
+clang = "YCXX currently uses the specification-mode compatibility and composition rules. Matching the observed peer category and acceptance requires a separate compatibility decision."
+gcc_observed = "GCC 16.2.0 accepts all four individual enum and compatible integer pairs and diagnoses all six distinct-enum chains on x86-64 Linux. The two generic composite executables return 1, indicating the enum category independent of order."
+clang_observed = "Clang 23.1.6 accepts the same individual pairs and four chains. It rejects the two orders starting with the distinct enums. Both generic composite executables return 42, indicating the compatible integer category."
+limits = "Nondefining direct C prototypes with completed file-scope nonfixed tagless enum typedef formals. The generic selection is peer evidence about the category. The scope excludes native calls, definitions, callback signatures and general or cross-translation-unit composite rules."
+evidence = ["tests/own/c23/enum-prototype-formals/integer-bridge.reject.c", "tests/own/c23/enum-prototype-formals/multi-slot-merge.accept.c", "tests/own/c23/enum-prototype-formals/signed-reverse.accept.c", "tests/own/c23/enum-prototype-formals/unsigned-forward.accept.c", "https://github.com/yrashk/ycxx/issues/3852"]
+
+[[divergence]]
+id = "c23-direct-enum-result-composite"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "pending" }
+reference = "Both drafts §6.2.5/25. N3096 §§6.2.7/1–4, 6.7/4, 6.7.2.2/12, 6.7.6.3/4,14. N3220 §§6.2.7/1–5, 6.7.1/5, 6.7.3.3/13, 6.7.7.4/4,14. #3870"
+probe = "Redeclare a direct C prototype returning a tagless enum or its compatible integer in either order. Use an unevaluated generic selection on the result to distinguish composite types. Test all six permutations of two distinct enum results and their common signed integer."
+spec = "Compare all prior adjusted signatures and keep the enum at each compatible mixed component, including the result. This is the bounded YCXX choice pending reconciliation with the published text."
+gcc = "Keep the enum result in both orders and reject every compatibility bridge between distinct enum results."
+clang = "YCXX uses the same rule as specification mode. Matching the measured peer category and acceptance remains pending."
+gcc_observed = "Pinned GCC 16.2.0 on x86-64 Linux accepts the signed and unsigned compatible result pairs in both orders, retains the enum category and diagnoses all six signed bridges."
+clang_observed = "Pinned Clang 23.1.6 accepts those compatible pairs, selects the integer category, and accepts four signed bridges. It rejects the two permutations starting with the distinct enums. The measured behavior agrees on x86-64 Linux, AArch64 Linux and arm64 Darwin."
+limits = "Previously completed nonfixed tagless enum typedefs or synonyms as unqualified results of unused direct C prototypes. Calls, definitions, qualified result types, nested prototypes and cross-TU reconciliation are separate."
+evidence = ["tests/own/c23/enum-prototype-results/integer-bridge.reject.c", "tests/own/c23/enum-prototype-results/signed-integer-first.accept.c", "https://github.com/yrashk/ycxx/issues/3870"]
+
+[[divergence]]
+id = "c23-repeated-struct-enum-member-type"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §§6.2.7/1, 6.7.2.2/12, 6.7.2.3/1,9; N3220 §§6.2.7/1, 6.7.3.3/13, 6.7.3.4/1,9; #3855"
+probe = "Repeat a definition of a named C struct in the same scope. Spell the qualified field with a synonym of the same tagless enum. Independently substitute a distinct tagless enum of the same representation, or replace a qualified enum with its qualified compatible integer."
+spec = "Accept the same nominal enum through a synonym with the same qualifications. Diagnose the distinct enum or compatible integer in a repeated definition and point to the earlier definition."
+gcc = "Apply the same-type check to the corresponding members in these two definitions."
+clang = "YCXX currently applies the specification's same-type rule. Matching the measured peer acceptance of the two changed field types is pending."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux accepts the same-enum synonym and rejects the distinct enum and compatible-integer repeats with an earlier-definition note in strict C23."
+clang_observed = "Clang 23.1.6 accepts all three repeats in strict C23 on x86-64 Linux, AArch64 Linux and arm64 Darwin. It distinguishes the two same-representation enum pointer types in an independent generic selection."
+limits = "Single ordinary named members of complete structs, using a previously completed file-scope nonfixed tagless enum typedef or synonym. The scope is same-tag definitions in the same scope. Qualified enum pointer compatibility in generic selections, cross-TU compatibility and enum-valued function roles have separate requirements."
+evidence = ["tests/own/c23/enum-typedef-fields/repeat-distinct-enum.reject.c", "tests/own/c23/enum-typedef-fields/repeat-compatible-integer.reject.c", "tests/own/c23/enum-typedef-fields/signed-unsigned-fields.accept.c", "https://github.com/yrashk/ycxx/issues/3855"]
+
+[[divergence]]
+id = "c23-mixed-source-standard-option"
+status = "recorded"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "C23 design, input and language selection, #3416"
+probe = "Compile one.c and two.C with -c, -std=c23 and the diagnostic flags below. Repeat with -std=c++26 and with both standards in each order."
+spec = "Apply each standard to the sources of its language. A source-bearing invocation must contain a match for each explicit standard family."
+gcc = "Warn on each source of the wrong language, even if both families have explicit standards. -w suppresses the warning and -Werror promotes it. An unaffected source can still emit its object."
+clang = "Reject each source incompatible with the last explicit -std. An unaffected source can still emit its object."
+gcc_observed = "GCC 16.2.0 emitted both objects for -std=c23, only one.o with -Werror, and both with -w and -Werror in either order. -pedantic-errors did not promote the warning. With both standard families and -Werror neither source emitted an object."
+clang_observed = "Clang 23.1.6 diagnosed the incompatible operand with or without each of -w, -Werror and -pedantic-errors. With both standard families, the source matching the last flag was the only one to emit an object."
+limits = "C source selection reaches the existing preprocessing diagnostic. Native C preprocessing and object emission require #3418 and #3419."
+
+[[divergence]]
+id = "c23-optional-floating-suffixes"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "WG14 N3096 §6.4.4.2, N3220 §6.4.4.3, Annex H.5.2 and H.7, #3485"
+probe = "Compile 1.0df, 1.0f32, 0x1p0f32 and 0x1p0df in strict C23."
+spec = "The C numeric classifier recognizes decimal and Annex H suffixes for unavailable types and rejects decimal suffixes on hexadecimal constants."
+gcc = "The classifier uses the same policy. The tested GCC floating types require type and value support."
+clang = "The classifier uses the same policy."
+gcc_observed = "GCC 16.2.0 accepts the first three constants and rejects the hexadecimal constant with a decimal suffix."
+clang_observed = "Clang 23.1.6 rejects all four tested suffixes in C23."
+limits = "C23 text preprocessing uses the C suffix classifier for conditional numbers. Optional floating types remain tracked in #3423."
+evidence = ["https://github.com/yrashk/ycxx/issues/3485"]
+
+[[divergence]]
+id = "c23-signed-bit-precise-pp-range"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "WG14 N3096 §6.10.1/13, N3220 §6.10.2/13, #3604"
+probe = "Preprocess a C23 condition comparing 0xffffffffffffffffwb to -1 with -Wsign-conversion."
+spec = "Use intmax_t for a signed bit-precise condition literal and diagnose values outside its supported range. Use uintmax_t for the unsigned form."
+gcc = "Use the same range check as spec."
+clang = "Use the same range check as spec."
+gcc_observed = "GCC 16.2.0 finds equality and emits no diagnostic."
+clang_observed = "Clang 23.1.6 finds equality and warns about converting -1 to an unsigned value."
+limits = "The conditional evaluator is bounded to 64-bit representations. The lexer issues a separate diagnostic for magnitudes wider than its 64-bit value field."
+evidence = ["tests/daemon/c23_conditional_suffix.py", "https://github.com/yrashk/ycxx/issues/3604"]
+
+[[divergence]]
+id = "c23-function-pointer-typedef-return-cv"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §§6.7.6.3/4,14, 6.7.8/3; N3220 §§6.7.7.4/4,14, 6.7.9/3; #3590"
+probe = "Compile `typedef const int (*Metric)(int); typedef int (*Metric)(int);` under strict C23."
+spec = "Apply the existing direct C prototype normalization to the return type in each pointer typedef."
+gcc = "Ignore top-level qualification on the result of the function type and accept the repeated typedef."
+clang = "Retain top-level result qualification in the function type and diagnose the incompatible typedef."
+gcc_observed = "GCC 16.2.0 accepts both declarations in -std=c23 -pedantic-errors on Linux x86-64 and AArch64."
+clang_observed = "Clang 23.1.6 reports conflicting typedefs at the second name with a prior source note on Linux x86-64, AArch64 and arm64 Darwin."
+limits = "This is the supported direct function-pointer typedef shape. CV on the grouped pointer and result pointee is determined separately."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_typedef_chain_test.cpp"]
+
+[[divergence]]
 id = "iterating-expansion-statements"
 status = "partial"
 mode_status = { spec = "partial", gcc = "partial", clang = "supported" }
@@ -262,6 +545,34 @@ spec = "Use the closing line for replacement tokens and the written line for mac
 gcc = "Use the opening line for replacement tokens and the written line for macro arguments."
 clang = "Same as spec."
 evidence = ["tests/daemon/compatibility.py", "tests/own/pp/function-multiline.pp.cpp"]
+
+[[divergence]]
+id = "c23-identifier-ucn-newer-spellings"
+status = "recorded"
+mode_status = { spec = "pending", gcc = "pending", clang = "pending" }
+reference = "N3096 and N3220 §§5.1.1.2, 6.4 and 6.4.3/1; #3892"
+probe = "Preprocess and syntax-check C identifiers written with a delimited or named escape. Compare a fixed-width UCN and conditional exclusion under strict C23, GNU C23 and C++26."
+spec = "Apply the fixed-width C23 identifier UCN grammar. Preserve a backslash preprocessing token for other spellings and diagnose a surviving token during conversion."
+gcc = "Apply the same grammar in C23 mode. GNU C23 acceptance is a separate observed extension."
+clang = "The initial slice uses the specification grammar. Clang's ordinary C23 acceptance and pedantic diagnostic timing remain pending."
+gcc_observed = "Pinned GCC 16.2.0 preserves the raw live spellings in preprocessing, rejects them during C23 syntax checking and accepts them in GNU C23. It accepts the excluded lines under strict C23."
+clang_observed = "Pinned Clang 23.1.6 accepts both forms in ordinary C23. Under -pedantic-errors it diagnoses both forms at identifier start and the tested delimited continuation, but accepts the named escape for LATIN SMALL LETTER E WITH ACUTE after caf. It also diagnoses a delimited escape in excluded text."
+limits = "Identifier escapes outside literals. Native verification and published-edition reconciliation remain pending."
+evidence = ["tests/unit/lex/lex_test.cpp", "https://github.com/yrashk/ycxx/issues/3892"]
+
+[[divergence]]
+id = "c23-whitespace-before-spliced-newline"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "ISO/IEC 9899:2024 and WG14 N3220 §5.1.1.2 phase 2, #3441 and #4061"
+probe = "Preprocess int value = 3, a backslash, space, newline, and +4; with -std=c23 -pedantic-errors -E -P."
+spec = "Splice an immediate backslash-newline pair. A space before the newline prevents splicing."
+gcc = "Splice across whitespace as an extension."
+clang = "Splice across whitespace as an extension."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux emits int value = 3+4; and warns."
+clang_observed = "Clang 23.1.6 on x86-64 Linux emits int value = 3+4; with -Wbackslash-newline-escape."
+limits = "This applies to C text preprocessing. Peer warning severity and location remain tracked in #3418."
+evidence = ["tests/unit/lex/source_splicing_test.cpp", "tests/unit/pp/source_standard_test.cpp"]
 
 [[divergence]]
 id = "imported-macro-conflict"
@@ -457,7 +768,7 @@ spec = "Use the unresolved-name production, with the qualification written at ea
 gcc = "Use the unqualified name and converted arguments, including defaults and J...E packs."
 clang = "Use the written argument list and unresolved-name qualifier of the first occurrence of the same dependent class specialization in the translation unit. A different enclosing class template or a different written argument list retains its own first spelling."
 gcc_observed = "Emits the unqualified template name with converted default arguments for bare, nested, explicitly global and alias-qualified references."
-clang_observed = "Emits the written namespace alias in an alias-only unit. When the canonical dependent type first appears with the actual namespace qualification, its spelling supplies the symbol for a later alias-qualified declaration. Both spellings still redeclare the same function template."
+clang_observed = "Emits the written namespace alias in an alias-only unit. When the canonical dependent type first appears with the actual namespace qualification, its spelling supplies the symbol for a later alias-qualified declaration. Both spellings still redeclare the same function template. Clang 23.1.8 (8bd1f7f0e771) also reuses the first qualification for a later bare reference in the same class specialization. A mixed-spelling caller then fails to link with the pinned 23.1.6 form. A separate caller translation unit for the bare reference links with either version (#4077)."
 limits = "Covers namespace variable template-ids in dependent class template arguments, including bare, global, nested and alias qualifiers, omitted defaults, and simple operations on the argument."
 probe = 'namespace Outer { namespace Inner { template<class T> constexpr bool value = true; } } namespace Alias = Outer::Inner; template<bool> struct Box {}; template<class T> void f(Box<Alias::value<T>>) {}'
 evidence = ["tests/daemon/compatibility.py", "tests/own/abi/dependent-template-args.run.cpp", "Black-box GCC 16.2 and Clang 23.1.6 symbol probes with namespace aliases, earlier declarations and uninstantiated template bodies on ELF and Mach-O"]
@@ -501,6 +812,7 @@ prior = "Resolve the namespace alias and keep the written argument list and glob
 spec = "Compare the dependent expressions as written for redeclaration. Functionally equivalent declarations that are not equivalent can make the program ill-formed with no diagnostic required."
 gcc = "Treat the tested namespace alias, unqualified spelling, leading global qualification and explicit default argument as the same dependent class specialization. Repeating the definition diagnoses redefinition."
 clang = "Treat the tested namespace aliases and leading global qualification as the same dependent class specialization. Unqualified versus qualified spelling, or an explicit versus omitted default argument, permits separate declarations as in the probes."
+clang_observed = "Clang 23.1.8 (8bd1f7f0e771) diagnoses the bare and qualified pair as a redefinition, unlike the pinned 23.1.6. Explicit defaults remain distinct (#4077)."
 probe = 'template<class T> void f(Box<Alias::arg<T>>); template<class T> void f(Box<Ns::Inner::arg<T>>);'
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 and Clang 23.1.6 two-definition probes on ELF and Mach-O"]
 
@@ -884,13 +1196,40 @@ status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[cpp.predefined]/1 and [lex.name]/3 (reserved names), #1914"
 prior = "No _GNU_SOURCE on any target, so glibc hid strfromd, strfromf and strfroml from libycxx's <cstdlib>."
-spec = "Predefine _GNU_SOURCE as 1 for Linux and WebAssembly targets, hosted or freestanding, and not for Darwin. The draft leaves reserved names to the implementation, and glibc, WASI, and libycxx need the macro."
+spec = "Predefine _GNU_SOURCE as 1 in C++ for Linux and WebAssembly targets, hosted or freestanding. Leave it undefined for Darwin and in the C23 generator. The draft leaves reserved names to the implementation, and glibc, WASI, and libycxx need the C++ macro."
 gcc = "Same as spec."
 clang = "Same as spec."
 gcc_observed = "GCC 16.2 on Linux x86-64 defines _GNU_SOURCE 1 for C++, including with -ffreestanding and -nostdinc, and not for C. -U_GNU_SOURCE removes it, and a later #define _GNU_SOURCE 1 is accepted silently."
 clang_observed = "Clang 23.1 with --target=x86_64-pc-linux-gnu, aarch64-linux-gnu, wasm32-unknown-unknown, wasm32-wasip1, wasm64-unknown-unknown, or wasm64-wasip1 defines _GNU_SOURCE 1 for C++, including with -ffreestanding, and not for C. With --target=arm64-apple-macos it leaves it undefined."
 probe = 'echo | g++ -std=c++26 -dM -E -x c++ - | grep _GNU_SOURCE'
-evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target-wasm32.pp.cpp", "tests/own/pp/predefined-target-wasm32-wasip1.pp.cpp", "tests/own/pp/predefined-target-wasm64.pp.cpp", "tests/own/pp/predefined-target-wasm64-wasip1.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
+evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target-wasm32.pp.cpp", "tests/own/pp/predefined-target-wasm32-wasip1.pp.cpp", "tests/own/pp/predefined-target-wasm64.pp.cpp", "tests/own/pp/predefined-target-wasm64-wasip1.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp", "tests/unit/pp/predefined_test.cpp"]
+
+[[divergence]]
+id = "c23-darwin-target-os-predefinitions"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "unverified", clang = "supported" }
+reference = "ISO/IEC 9899:2024 and WG14 N3220 §6.10.10.1/2, #3440"
+probe = "On arm64-apple-macosx14.0, dump macros with -std=c23 -pedantic-errors -x c -dM -E and check enum { TARGET_OS_MAC = 7 }; without headers."
+spec = "The C23 generator leaves the unreserved TARGET_OS_* names available to source. It retains reserved Darwin target macros."
+gcc = "Use the standard macro namespace for this target pending a pinned GCC Darwin observation."
+clang = "Define the Darwin TARGET_OS_* family, including TARGET_OS_MAC and TARGET_OS_OSX with value 1."
+clang_observed = "Clang 23.1.6 emits the family and rejects the enum after expanding TARGET_OS_MAC."
+limits = "This entry covers the direct macro generator. C preprocessing and resident dispatch belong to #3418 and #3417."
+evidence = ["tests/unit/pp/predefined_test.cpp"]
+
+[[divergence]]
+id = "c23-unavailable-numeric-extension-predefines"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "WG14 N3096 §6.10.9 and N3220 §6.10.10, #3440, #3423 and #3537"
+probe = "List predefined macros for an empty C23 input on Linux and, with Clang, Darwin and WASI."
+spec = "The C23 generator omits capability predefines for unavailable extended arithmetic and atomic operations. It retains standard type limits and the C atomics opt-out."
+gcc = "The positive extension macros remain pending until C has the required facility."
+clang = "The positive extension macros remain pending until C has the required facility."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux reports __BITINT_MAXWIDTH__ 65535, __SIZEOF_INT128__ 16, __GCC_ATOMIC_INT_LOCK_FREE 2, and the _Float16, _Float32 and _Float64 format macros."
+clang_observed = "Clang 23.1.6 reports __BITINT_MAXWIDTH__ 8388608 on x86-64 and 128 on AArch64 and wasm32/64 WASI. Those targets report __SIZEOF_INT128__ 16 and __GCC_ATOMIC_INT_LOCK_FREE 2. Both WASI targets also define __FLOAT128__."
+limits = "This entry covers the direct macro generator. General C bit-precise integer support extends beyond the literal-width record layouts in #3537."
+evidence = ["tests/unit/pp/predefined_test.cpp"]
 
 [[divergence]]
 id = "gnu-named-variadic-macro"
@@ -984,15 +1323,155 @@ limits = "Whether the stack is unwound before std::terminate is implementation-d
 evidence = ["tests/own/block-try-catch/class-handler-noexcept.run.cpp", "tests/own/block-try-catch/noexcept-escape.run.cpp"]
 
 [[divergence]]
+id = "embed-explicit-resource-directories"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "WG14 N3096 §6.10.3.1/8–9, N3220 §6.10.4.1/8–9, #473 and #3418"
+probe = "Use quoted and angled #embed and __has_embed with ordered --embed-dir=DIR, a disjoint include directory, a non-cwd includer, and competing resources in those directories."
+spec = "For explicit resource options, search the includer's directory for quoted names and then the ordered resource directories. Angled names search the resource directories. Absolute names resolve directly. Use --embed-dir=. to include the working directory."
+gcc = "Same as spec for explicit resource search."
+clang = "Quoted names also search the effective working directory immediately after the includer's directory. An empty explicit resource directory means the working directory."
+gcc_observed = "GCC 16.2.0 accepts the equals form and rejects an empty or space-separated option. Header include options do not supply resource paths."
+clang_observed = "Clang 23.1.6 accepts the equals form and an empty value. It rejects the space-separated option and searches the working directory for quoted resources before any explicit directory."
+limits = "Without --embed-dir, YCXX retains its include-based resource search. Both peers use a separate resource search without the flag. C frontend token production remains guarded."
+evidence = ["https://github.com/yrashk/ycxx/issues/473"]
+
+[[divergence]]
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "[lex.phases], docs/TESTING.md"
+reference = "[lex.phases], [cpp.line], C23 N3096 §6.10.5 and N3220 §6.10.6 (line control), #4058, docs/TESTING.md"
 prior = "Clang-style whitespace and line markers for -E."
-spec = "Use the established -E renderer."
+spec = "Use the established -E renderer. Generated numeric line markers use the same source-name quoting in C and C++. Escape quotes, backslashes, control bytes and invalid UTF-8. Keep printable UTF-8 and the raw source name used for lookup and diagnostics."
 gcc = "Same renderer, with mode-specific token values."
 clang = "Same as spec."
-evidence = ["tests/own/pp/function-multiline.pp.cpp"]
+gcc_observed = 'GCC 16.2.0 escapes quotes, backslashes and LF as \", \\ and \n. It emits the tested TAB, CR, ESC, DEL and high bytes verbatim.'
+clang_observed = 'Clang 23.1.6 shares the quote, backslash and LF escapes, emits \t for TAB and emits three-digit octal escapes for the tested CR, ESC, DEL and high bytes, including printable UTF-8.'
+evidence = ["tests/own/pp/function-multiline.pp.cpp", "tests/unit/pp/pp_test.cpp", "tests/daemon/compare.py"]
+
+[[divergence]]
+id = "c23-native-builtin-probes"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "unavailable", clang = "unavailable" }
+reference = "DECISIONS §1.5; #3563, #3423 and #3418"
+probe = "Preprocess the same __has_builtin(__atomic_load_n) and __has_builtin(__builtin_offsetof) probes in C23 and C++26."
+spec = "Answer 0 in C for compiler builtins the C frontend cannot analyze."
+gcc = "Same as spec until the C frontend implements the probed builtins."
+clang = "Same as spec until the C frontend implements the probed builtins."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux gives 1 for both probes in C23 and compiles a direct __atomic_load_n call."
+clang_observed = "Clang 23.1.6 on x86-64 Linux gives 1 for both probes in C23 and compiles a direct __atomic_load_n call."
+limits = "C compiler builtin analysis is pending. The existing C++ answers use the target and builtin tables."
+evidence = ["tests/unit/pp/pp_test.cpp"]
+
+[[divergence]]
+id = "c23-attribute-probe-opening-parenthesis"
+status = "supported"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "WG14 N3096 §6.10.1/9,11,13; #3573"
+probe = "Define OPEN as `(` and test `#if __has_c_attribute OPEN unknown)` in strict C23. Separately test a macro that contributes the closing parenthesis."
+spec = "Expand macros before checking the attribute probe's delimiters and operand."
+gcc = "Accept a macro supplying either parenthesis."
+clang = "Require the opening parenthesis before replacement. Accept a macro supplying the closing parenthesis."
+gcc_observed = "GCC 16.2.0 accepts both probes."
+clang_observed = "Clang 23.1.6 diagnoses the missing written opening parenthesis and accepts the macro supplying the closing parenthesis."
+limits = "This entry covers C23 operand syntax. Standard and scoped C attribute implementation remains pending."
+evidence = ["tests/unit/pp/pp_test.cpp"]
+
+[[divergence]]
+id = "c23-cpp-attribute-operator"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "WG14 N3096 §6.10.1 and N3220 §6.10.2, #4065"
+probe = "Guard a conditional __has_cpp_attribute(gnu::may_alias) with #ifdef or defined. Compare an unguarded call and a bare name in an embed prefix."
+spec = "Leave __has_cpp_attribute undefined in C. The C23 attribute probe is __has_c_attribute."
+gcc = "Expose the conditional operator in C and report zero for gnu::may_alias until C implements that attribute."
+clang = "Leave __has_cpp_attribute undefined in C."
+gcc_observed = "GCC 16.2.0 defines the operator and answers true for gnu::may_alias in C23 and C++26. A bare operator in a C23 embed prefix requires parentheses."
+clang_observed = "Clang 23.1.6 leaves the operator undefined in C23 and preserves the bare identifier in an embed prefix. It answers true for gnu::may_alias in C++26."
+limits = "GCC also evaluates a call in a C23 embed prefix. YCXX does not yet expand that extension. C++ attribute support stays separate."
+evidence = ["tests/daemon/c23_cpp_attribute_probe.py", "https://github.com/yrashk/ycxx/issues/4065"]
+
+[[divergence]]
+id = "c23-pragma-utf-encoding"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "N3096 §6.10.10p1 and N3220 §6.10.11p1, #3801"
+probe = "Preprocess _Pragma with ordinary, L, u8, u and U literals in C23. Check a repeated include with a once pragma and an escaped quoted payload."
+spec = "Remove the entire encoding prefix and destringize the operand before applying the pragma."
+gcc = "Use the standard C behavior in this profile as well."
+clang = "Use the standard C behavior."
+gcc_observed = "GCC 16.2.0 accepts the ordinary and L controls and diagnoses the u8, u and U forms. The generated preprocessing text retains part of the opening literal delimiter in each UTF form."
+clang_observed = "Clang 23.1.6 accepts all five forms and carries out the once pragma and the quoted payload controls in each form."
+limits = "GCC parity is partial for this case because YCXX accepts the valid UTF forms. The pinned experiment establishes the difference in behavior. This change is limited to C token destringization."
+evidence = ["tests/unit/pp/pp_test.cpp"]
+
+[[divergence]]
+id = "c23-complete-tentative-array-bound"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "ISO/IEC 9899:2024; N3096 §§6.2.7p3–4, 6.7.6.2p6, 6.9.2p2 and p5; N3220 §§6.2.7p3 and p5, 6.7.7.3p6, 6.9.3p2 and p5; AMD64 System V psABI e1ce098 §3.1.2; #3789"
+probe = "On x86-64 Linux, compile int rows[]; extern int rows[N]; for N = 3, 4 and 32 in strict C23. Confirm sizeof(rows) in the source and read the ELF size with -fcommon and -fno-common. Reverse the declarations and try a later complete tentative definition."
+spec = "Use the completed composite array type for its tentative definition. An extern-only declaration allocates no storage. Keep the AMD64 ABI alignment for the global object and the element alignment for its type."
+gcc = "Use the shared composite-type and storage rule."
+clang = "Use the shared composite-type and storage rule. Deliberately omit the peer's warning and one-element allocation for a tentative unknown-bound declaration followed only by a complete extern declaration."
+gcc_observed = "GCC 16.2.0 reports the complete source type and emits 12, 16 or 128 bytes for the three bounds under both options."
+clang_observed = "Clang 23.1.6 accepts the complete source type, warns that the tentative array is assumed to have one element, and emits four bytes under both options for the first declaration order. Reverse order and the tested later tentative declarations emit the full extent."
+limits = "One direct file-scope plain-int declarator with a positive literal or omitted bound. Initializers, evaluated array expressions, and the common-symbol option are separate features. The storage distinction does not change the C composite type."
+evidence = ["tests/daemon/c23_native_peers.py", "tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp", "tests/own/c23/declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c", "tests/own/c23/declarations/fixed-tentative-array/conflicting-fixed-bounds-after-omitted-extern.reject.c"]
+
+[[divergence]]
+id = "c23-object-macro-whitespace"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §6.10.4p3, N3220 §6.10.5p3, #3778"
+probe = "Preprocess an object-like definition such as #define BRIGHT+2 with C23 default warning options, -pedantic-errors, and -w. Repeat with a line splice before +2 and with a comment between the name and replacement."
+spec = "Warn at the first replacement token and keep the macro usable. Promote the warning with -pedantic-errors or -Werror."
+gcc = "Use the same severity and point to the macro name."
+clang = "Use the same severity and point to the first replacement token."
+gcc_observed = "GCC 16.2.0 warns by default at the macro name, promotes with -pedantic-errors and -Werror, and honors -w. It retains the definition when preprocessing continues."
+clang_observed = "Clang 23.1.6 warns by default at the first replacement token, promotes with -pedantic-errors and -Werror, and honors -w. It retains the definition when preprocessing continues."
+evidence = ["tests/unit/pp/pp_test.cpp", "tests/daemon/c23_macro_spacing.py"]
+
+[[divergence]]
+id = "c23-evaluated-pp-comma"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "WG14 N3096 §§6.6/3, 6.10.1/13, 6.10.3.2/3 and #3754"
+probe = "Compare parenthesized commas and commas in the middle operand of ?: in #if, #elif and embed limits. Also test #if 0, 1 and #if (0, 1 / 0)."
+spec = "Diagnose an evaluated comma operator. Parse an unevaluated comma without diagnosing it."
+gcc = "For an evaluated comma in parentheses or in the middle operand of ?: with a valid right operand, accept silently by default and with -Werror alone. Warn with -Wpedantic and reject with -pedantic-errors, -Werror=pedantic, or -Wpedantic -Werror. -pedantic-errors overrides earlier group suppression or demotion. Later explicit group suppression or demotion applies."
+clang = "Use the same default, warning, and error choices. An explicit -Wno-pedantic or -Wno-error=pedantic takes precedence over -pedantic-errors in either order."
+gcc_observed = "GCC 16.2.0 matches these choices for the tested parenthesized and conditional-middle commas. It accepts unevaluated controls with -pedantic-errors and hides the reached diagnostic under -w even when promoted. Tested #embed and __has_embed limits follow the same default and strict behavior. GCC also accepts #if 0, 1 silently by default, warns with -Wpedantic and rejects with -pedantic-errors. For #if (0, 1 / 0), it diagnoses division by zero and also diagnoses the comma under either pedantic flag."
+clang_observed = "Clang 23.1.6 agrees on default and strict behavior for the tested parenthesized and conditional-middle commas. It rejects #if 0, 1 by default and under both pedantic flags. It reports only division by zero for #if (0, 1 / 0) under all three tested settings. It retains earlier group suppression or demotion when followed by -pedantic-errors. A plain -Wpedantic after -Wno-pedantic leaves the reached check silent in the two-flag control, while -Wpedantic -Wno-pedantic -Wpedantic warns."
+limits = "YCXX rejects #if 0, 1 in every profile. The ungrouped GCC extension and GCC's additional comma diagnostic during division-by-zero recovery are deferred in #3754. Clang's context-sensitive precedence for re-enabling the group with -Wpedantic or -pedantic after -Wno-pedantic is also deferred. The C++ condition path retains its existing behavior. YCXX locates the written comma or its expansion."
+evidence = ["tests/unit/pp/pp_test.cpp", "tests/daemon/c23_pp_comma_warnings.py"]
+
+[[divergence]]
+id = "c23-preprocessor-number-character-boundary"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "WG14 N3096 and N3220 §6.4.8p1, #4059 and #4061"
+probe = "With P defined as 1, preprocess a use of P immediately followed by an ordinary character constant. Vary the first character among a letter, a digit, an escape and punctuation, and add a control with written whitespace."
+spec = "Keep written whitespace and insert a separator when re-lexing the joined spellings would extend the preprocessing number."
+gcc = "Use the spec output. An escape or punctuation can stay adjacent when the token boundary survives."
+clang = "Use the spec output. Separate a letter or digit from the preceding number to preserve both tokens."
+gcc_observed = "GCC 16.2.0 inserts a space for all four tested character spellings under C23 -E -P."
+clang_observed = "Clang 23.1.6 omits the space for all four adjacent spellings under C23 -E -P, and retains written whitespace."
+limits = "Both peers preprocess the original sources successfully. This difference concerns the spelling of the phase-4 text rendered by the -E path."
+evidence = ["tests/own/c23/preprocess/phase3/number-character-boundary.pp.c", "tests/daemon/c23_number_char_boundary.py"]
+
+[[divergence]]
+id = "file-macro-source-name-escaping"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.predefined], C23 N3096 §6.10.9 and N3220 §6.10.10, #4063"
+probe = "Preprocess a source expanding __FILE__ with quotes, backslashes, controls, printable UTF-8 or invalid UTF-8 in its name."
+spec = "Render __FILE__ with the same quoting as generated line markers. The literal represents the original presumed filename bytes. Preserve ordinary printable spelling and escape quotes, backslashes, control bytes and invalid UTF-8."
+gcc = "Use the same source-name quoting."
+clang = "Use the same source-name quoting."
+gcc_observed = 'GCC 16.2.0 escapes quotes, backslashes and LF. The tested CR-containing path fails during expansion. The tested TAB, ESC, DEL and high bytes remain literal.'
+clang_observed = 'Clang 23.1.6 escapes quotes, backslashes and LF, and represents the tested CR as \n. The tested TAB, ESC, DEL and high bytes remain literal.'
+evidence = ["https://github.com/yrashk/ycxx/issues/4063"]
 
 [[divergence]]
 id = "integer-constant-macro-spelling"
@@ -1049,6 +1528,20 @@ spec = "Encode the converted pointer type before the address expression."
 gcc = "Encode the address expression without a conversion prefix."
 clang = "Same as spec."
 evidence = ["docs/design/function-template-arguments.md", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "driver-pedantic-spelling"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GCC and Clang driver pedantic options. #3666"
+probe = "Compare -pedantic and -Wpedantic with C23 and C++26 syntax, a GNU named variadic macro, -Wno-pedantic in either order, -Werror, -w, and -pedantic-errors."
+spec = "Accept -pedantic through the same warning selector as -Wpedantic. An evaluated comma in a C conditional directive remains an error in specification mode."
+gcc = "Accept the spelling through the same selector, including the C evaluated comma warning (#3754). The peer's extension warnings remain outside this option change."
+clang = "Accept the spelling through the same selector, including the C evaluated comma warning (#3754). The peer's extension warnings and the precedence of its separate -pedantic flag remain outside this option change."
+gcc_observed = "GCC 16.2.0 gives identical exit status and diagnostics for both spellings in all measured cases."
+clang_observed = "Clang 23.1.6 warns for a named GNU variadic macro with -Wno-pedantic -Wpedantic and is silent with -Wno-pedantic -pedantic in both languages. The other measured pairs agree."
+limits = "The separate -pedantic-errors promotion and other warning controls retain their existing behavior."
+evidence = ["tests/daemon/diagnostics.py", "tests/daemon/c23_pp_comma_warnings.py"]
 
 [[divergence]]
 id = "multichar-warning-group"
@@ -1746,6 +2239,20 @@ clang = "Recognize clang::offset in both forms."
 evidence = ["tests/own/pp/embed-offset.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "c23-embed-parameter-spelling"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "WG14 N3096 §6.10/4–5 and §6.10.3.1/11–12, N3220 §6.10.1/4–5 and §6.10.4.1/11–12, #3513 and #3517"
+probe = "Preprocess #embed and __has_embed with ordinary and double-underscore standard parameters, macro-generated operands, and scoped or unqualified offset."
+spec = "Recognize limit, prefix, suffix, if_empty and their double-underscore equivalents after ordinary macro replacement. An unqualified offset directive diagnoses an unsupported parameter and its probe reports NOT_FOUND."
+gcc = "Use the same standard C parameter rules and recognize gnu::offset. The namespace and member also accept the double-underscore spellings."
+clang = "Use the same standard C parameter rules and recognize clang::offset."
+gcc_observed = "GCC 16.2.0 expands macros inside balanced operands, accepts the tested alternate standard spellings and rejects unqualified offset in a directive. The unqualified probe reports NOT_FOUND, and gnu::offset selects the remaining bytes."
+clang_observed = "Clang 23.1.6 agrees on standard spellings, macro expansion and unqualified offset. Its scoped extension is clang::offset."
+limits = "This covers C text preprocessing. C frontend token production remains guarded."
+evidence = ["https://github.com/yrashk/ycxx/issues/3513", "https://github.com/yrashk/ycxx/issues/3517"]
+
+[[divergence]]
 id = "constexpr-immediate-function-reference"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -1992,7 +2499,7 @@ prior = "Preserve distinct C function types on declarators. Erase the type's C l
 spec = "Keep C and C++ function types distinct, including typedefs, redeclarations, and overloads. Use FY for a C function type in a mangled signature. A name declared with C language linkage keeps its unmangled symbol."
 gcc = "Treat function types with otherwise identical C and C++ signatures as one type and use F in mangled signatures. Keep name linkage, including inherited C linkage and diagnostics for explicitly conflicting redeclarations."
 clang = "Same as GCC."
-evidence = ["src/ast/types.cppm", "tests/draft/dcl/dcl.link-2.accept.cpp", "tests/draft/DISAGREEMENTS.md", "tests/daemon/compatibility.py"]
+evidence = ["src/ast/types.cppm", "tests/draft/dcl/dcl.link-2.accept.cpp", "tests/own/callback-linkage/data.accept.cpp", "tests/draft/DISAGREEMENTS.md", "tests/daemon/compatibility.py"]
 probe = 'extern "C" typedef int C(); using Cxx = int(); static_assert(!__is_same(C, Cxx));'
 
 [[divergence]]
@@ -3232,6 +3739,20 @@ Row ok[(1ULL << 29) - 1];
 Row large[(1ULL << 31) - 1];
 '''
 evidence = ["tests/daemon/compatibility.py", "tests/own/decls/array-extent-overflow.reject.cpp", "tests/own/decls/array-extent-in-range.accept.cpp"]
+
+[[divergence]]
+id = "c23-fixed-array-typedef-byte-limit"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "ISO/IEC 9899:2024, N3096 §§5.2.4.1, 6.7.6.2 and 6.7.8; N3220 §§5.2.5.2, 6.7.7.3 and 6.7.9; #3889"
+probe = "Compare `typedef unsigned char Row[(1ULL << 61) - 1];` with the same direct C typedef at `1ULL << 61`. Check element-size overflow separately."
+spec = "Use the target's ptrdiff_t maximum as the implementation limit and diagnose any larger total byte extent."
+gcc = "Use the same total byte limit as specification mode."
+clang = "Cap total array bytes at the lesser of the target's ptrdiff_t maximum and `2^61 - 1`."
+gcc_observed = "Pinned GCC 16.2.0 accepts the `2^61` unsigned char extent in strict C23 on Linux x86-64."
+clang_observed = "Pinned Clang 23.1.6 rejects the `2^61` unsigned char extent in strict C23 on Linux x86-64, Linux AArch64 and arm64 Darwin."
+limits = "Initial C scope is a single fixed direct file-scope ordinary integer array typedef."
+evidence = ["tests/unit/pipeline/c23_static_assertion_test.cpp", "https://github.com/yrashk/ycxx/issues/3889"]
 
 [[divergence]]
 id = "record-object-size-limit"
@@ -4969,3 +5490,140 @@ gcc_observed = "GCC 16.2 diagnoses incompatible definitions of a namespace in tw
 clang_observed = "Clang 23.1.6 keeps only the inline provider's member visible in its enclosing namespace, and reports ambiguity when the importer explicitly names the conflicting namespace. A preceding non-inline textual definition does not acquire enclosing-namespace visibility through the conflicting import."
 limits = "Clang-compatible lookup for conflicting definitions is tracked in #3961. The current native BMI format omits inline namespace metadata."
 evidence = ["tests/daemon/project_primary_reexports.py", "https://github.com/yrashk/ycxx/issues/3960", "https://github.com/yrashk/ycxx/issues/3961"]
+
+[[divergence]]
+id = "c23-direct-scalar-return-cv"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "WG14 N3096 §6.7.6.3/4,14, N3220 §6.7.7.4/4,14, #3420"
+probe = "Redeclare a function returning int or a callback pointer typedef with and without const on the result in both orders under -std=c23 -pedantic-errors (#3808)."
+spec = "Drop top-level result qualifiers when constructing the C function type. Both declarations are compatible."
+gcc = "Drop top-level result qualifiers."
+clang = "Retain top-level result qualifiers and reject the incompatible redeclaration."
+gcc_observed = "GCC 16.2.0 accepts both orders."
+clang_observed = "Clang 23.1.6 diagnoses conflicting types in both orders."
+limits = "Direct prototypes, including previously declared callback pointer aliases. Nested return declarators remain pending."
+evidence = ["tests/unit/c_frontend/direct_prototype.cpp", "tests/unit/c_frontend/function_declarations.cpp", "tests/unit/pipeline/c23_typedef_chain_test.cpp"]
+
+[[divergence]]
+id = "c23-bool-plus-pointer-assignment"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "WG14 N3096 §6.5.16.2/1,4 and N3220 §6.5.17.3/1,4, #4176"
+probe = "Compile bool f(bool b, int *p) { return b += p; } under -std=c23 -pedantic-errors."
+spec = "Reject the pointer right operand because the left operand has arithmetic type."
+gcc = "Add the promoted Boolean offset to the pointer and convert back to bool."
+clang = "Add the promoted Boolean offset to the pointer and convert back to bool."
+gcc_observed = "GCC 16.2.0 accepts the addition and rejects b -= p."
+clang_observed = "Clang 23.1.6 accepts the addition and rejects b -= p."
+limits = "Supported modifiable bool destinations and pointers to complete integer objects. Pointer arithmetic must remain within the array or one past it."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/daemon/c23_native_peers.py"]
+
+[[divergence]]
+id = "c23-array-conditional-qualification"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §§6.5.15, 6.7.3, #4313 and #4338"
+probe = "Declare int a[2] and const int b[2]. Test the type of left ? &a : &b in both arm orders using _Generic under -std=c23."
+spec = "Preserve the bound and combine array element qualifiers. The result points to an array of two const int elements."
+gcc = "Use the same qualified array pointer as spec."
+clang = "Warn at the question mark and select void *. Suppressing -Wpointer-type-mismatch retains that type. -pedantic-errors promotes the warning unless explicitly suppressed or demoted."
+gcc_observed = "GCC 16.2.0 selects const int (*)[2] without a diagnostic on Linux x86-64."
+clang_observed = "Clang 23.1.6 warns with -Wpointer-type-mismatch and selects void * on Linux x86-64. With -pedantic-errors it rejects the conditional."
+limits = "Fixed arrays of the same shape differing only in const qualification. Pointer associations in _Generic are used only in the peer probe. The choice of type is independent of warning settings. GCC command-line rejection of Clang-specific warning switches is outside this semantic comparison."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_tentative_object_test.cpp", "tests/daemon/c23_native_activation.py", "tests/own/c23/array-address/conditional.run.c"]
+
+[[divergence]]
+id = "c23-plain-int-named-bit-field-layout"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "N3096 §§6.7.2/7, 6.7.2.1/4–5,11 and 6.2.7/1, N3220 §§6.7.3.1, 6.7.3.2, AMD64 psABI e1ce098 §3.1.2 Bit-Field Ranges, AAPCS64 2025Q1, Arm C and C++ Language Mappings: Bit-fields, #3664"
+probe = "Compare plain, explicit signed and explicit unsigned int bit-fields. Use representable values and exact record sizes, member offsets and initialized data masks from peer compilers. Edit width and check compatible repeated declarations."
+spec = "Implementation-defined plain-int bit-fields are unsigned on x86-64 Linux following the pinned AMD64 psABI table and signed on AArch64 Linux and arm64 Darwin. Explicit signedness follows the declaration."
+gcc = "Plain int bit-fields are signed for the measured default GCC configurations."
+clang = "Plain int bit-fields are signed for the measured default Clang configurations."
+gcc_observed = "GCC 16.2.0 Linux x86-64/AArch64 accepts a representable negative plain int:24, matches explicit signed int on a compatible repeated tag and applies natural field allocation."
+clang_observed = "Clang 23.1.6 Linux x86-64/AArch64 and arm64 Darwin agrees in the same strict C23 controls."
+limits = "Only declaration and shared layout of named struct fields with direct plain, signed or unsigned int and one positive in-range integer literal width are covered on the three native targets. Unnamed fields, union bit-fields, other bases, general constant expressions, member operations, by-value ABI and Wasm layout are pending."
+evidence = ["tests/unit/pipeline/c23_tentative_object_test.cpp"]
+
+[[divergence]]
+id = "c23-record-value-prototype-return-cv"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §§6.7.6.3/4,14 and N3220 §§6.7.7.4/4,14 (#3818)"
+probe = "Compare declarations of one C function whose same nominal record result alternates between unqualified and const. Repeat with const inside a written typedef."
+spec = "Apply the existing prototype result normalization to both explicit and typedef-hidden qualifiers."
+gcc = "Drop the top-level result qualification and accept both same-record redeclarations."
+clang = "Retain the top-level result qualification and diagnose the later incompatible declaration with its prior site."
+gcc_observed = "Pinned GCC 16.2.0 accepts both strict C23 redeclaration pairs on x86-64 Linux."
+clang_observed = "Pinned Clang 23.1.6 rejects both strict C23 pairs on x86-64 Linux, AArch64 Linux and arm64 Darwin."
+limits = "Direct nondefining prototypes using an ordinary record typedef. Record calls, definitions and ABI are tracked under #3420 and #3424."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp", "https://github.com/yrashk/ycxx/issues/3818#issuecomment-7650249591"]
+
+[[divergence]]
+id = "c23-gnu-pure-prototype"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU pure in the GCC Common Function Attributes manual. WG14 N3096 §6.7.12 and N3220 §6.7.13.1 distinguish C23 attribute syntax. #3657"
+probe = "Compile direct C prototypes with GNU pure, __pure__, empty parentheses, a nonempty argument, and a qualified GNU name under -std=c23 -pedantic-errors. Check declaration and definition placements with both pinned peers."
+spec = "Retain the written attribute on an admitted trailing non-void prototype before a definition. Diagnose arguments and leave typing, linkage and optimization unchanged."
+gcc = "Supports the shared prototype subset. Peer attribute effects and positions on or after definitions remain pending."
+clang = "Supports the shared prototype subset. Peer attribute effects and ignored-attribute warnings remain pending."
+gcc_observed = "GCC 16.2.0 accepts the two empty spellings and rejects a nonempty argument and a qualified name. It accepts late annotation silently, rejects a trailing definition annotation, and warns for a void result."
+clang_observed = "Clang 23.1.6 accepts the two empty spellings and rejects a nonempty argument and a qualified name. It warns at and after definitions and ignores the attribute with a warning on a void result."
+limits = "GNU trailing prototype syntax only. C23 bracket placement, other GNU placements and inferred memory or purity properties are deferred."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/own/c23/gnu-purity/interleaved-pure.run.c"]
+
+[[divergence]]
+id = "c23-gnu-const-prototype"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU const in GCC Common Attributes and the separate function-type attributes in N3096 §6.7.12.7 (#3805)"
+probe = "Compile non-void C prototypes with GNU const, __const and __const__, with and without empty parentheses. Check placement, conflicting pure declarations and argument diagnostics under strict C23."
+spec = "Retain the canonical GNU const name and its source site on a trailing direct non-void prototype before a definition. Diagnose arguments and combinations with GNU pure."
+gcc = "Admit the bounded shared prototype form and preserve C function types and lowering. Diagnose unsupported const/pure combinations."
+clang = "Admit the bounded shared prototype form and preserve C function types and lowering. Diagnose unsupported const/pure combinations."
+gcc_observed = "GCC 16.2.0 accepts all three spellings and empty arguments, diagnoses a nonempty argument, and warns on void results. It rejects trailing definition placement, accepts a late annotation, and warns while ignoring the second of const and pure."
+clang_observed = "Clang 23.1.6 accepts all three spellings and empty arguments, diagnoses a nonempty argument, and warns on void results, trailing definition placement and late annotation. It warns while ignoring pure when both names occur on one declaration and accepts the tested combination across declarations silently."
+limits = "GNU trailing declarations only. Bracket and prefix placements, compatibility warnings and optimizer use are deferred. The separate C23 unsequenced attribute has no mapping to this declaration fact."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp"]
+
+[[divergence]]
+id = "c23-gnu-warn-unused-result-prototype"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU warn_unused_result in the GCC Common Function Attributes manual; distinct standard C nodiscard in N3096 §6.7.12.2 and N3220 §6.7.13.3 (#3812, #3421)"
+probe = "Compile bare and empty GNU warn_unused_result suffixes on direct C prototypes. Compare void results, nonempty arguments, compatible redeclarations, and already defined functions. Compile an ignored call, an explicit void cast and a used return with -Wunused-result and -Werror=unused-result."
+spec = "Retain both zero-argument GNU spellings on direct non-void prototypes before a definition and report their written sites."
+gcc = "Accept the common prototype subset. Ignored-result warnings, warning switches for those calls and later declaration effects remain pending."
+clang = "Accept the common prototype subset. A string message, ignored-result warnings and ignored-attribute diagnostics for other placements remain pending."
+gcc_observed = "GCC 16.2.0 accepts both zero-argument forms, rejects integer and string arguments, and warns on a void result. It warns for discarded results after a compatible plain redeclaration or a later annotated prototype after definition. An explicit void cast still warns for the GNU attribute."
+clang_observed = "Clang 23.1.6 accepts both zero-argument forms and a string argument, rejects an integer argument, and warns on a void result. It warns that the attribute must precede a definition for the late prototype. An explicit void cast suppresses the GNU ignored-result warning."
+limits = "Shared declaration retention and source traces. Call-site warning behavior and standard C nodiscard are tracked under #3421. Allocation-size attributes are separate."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp"]
+
+[[divergence]]
+id = "c23-gnu-malloc-pointer-prototype"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU malloc in the GCC Common Function Attributes manual (#3757)"
+probe = "Under -std=c23 -pedantic-errors, compile trailing malloc and __malloc__ attributes with and without empty parentheses on direct pointer-result prototypes. Compare an int result and malloc(release, 1)."
+spec = "Retain the written zero-argument GNU attribute on an admitted direct pointer-result prototype. Diagnose deallocator arguments and nonpointer results as unsupported."
+gcc = "Support the common pointer-result prototype subset. Ignoring the attribute with a warning on a nonpointer result and accepting the deallocator form remain pending."
+clang = "Support the common pointer-result prototype subset. Ignored-attribute warnings on a nonpointer result or the deallocator form remain pending."
+gcc_observed = "GCC 16.2.0 accepts the zero-argument pointer-result controls without diagnostics. It ignores malloc on the int-result control and warns with -Wattributes. It accepts malloc(release, 1) without diagnostics."
+clang_observed = "Clang 23.1.6 accepts the zero-argument pointer-result controls without diagnostics. It ignores malloc on the int-result control and separately ignores malloc(release, 1), warning with -Wignored-attributes in both cases."
+limits = "GNU trailing syntax on direct prototypes only. Definition annotations, deallocator and argument-index contracts, and optimizer aliasing semantics are deferred."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_array_prototype_test.cpp"]
+
+[[divergence]]
+id = "c23-direct-function-asm-labels"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GNU Asm Labels; #3784 (common direct C prototype form), #3783 (C peer differences)"
+probe = "Compile direct external C prototypes with adjacent ordinary label literals before GNU attributes. Compare identical labels, a late first label before and after use, differing labels and reversed attribute order under -std=c23 -pedantic-errors."
+spec = "Accept the common prototype form and preserve the chosen native symbol. Diagnose competing labels, labels introduced after use or definition, and labels after attributes."
+gcc = "The common form is supported. GCC 16.2 warns and keeps the first differing label and permits a first label after use. These extensions are pending."
+clang = "The common form is supported. Clang 23.1 rejects differing labels and first labels after use, and accepts a label after a trailing attribute. The latter placement is pending."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_address_call_test.cpp", "tests/own/c23/declarations/gnu-asm-label"]

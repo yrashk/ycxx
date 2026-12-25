@@ -19,15 +19,16 @@ NAV = [
     ('home', '01', 'What it is', ''),
     ('try', '02', 'Try it in your browser', 'try/'),
     ('guides', '03', 'Guides', 'guides/'),
-    ('features', '04', 'Features', 'features/'),
-    ('openmp', '05', 'OpenMP', 'openmp/'),
-    ('draft', '06', 'Draft coverage', 'draft/'),
-    ('compatibility', '07', 'Compatibility', 'compatibility/'),
-    ('proposals', '08', 'Proposals', 'proposals/'),
-    ('pipeline', '09', 'Pipeline', 'pipeline/'),
-    ('process', '10', 'Process & provenance', 'process/'),
-    ('issues', '11', 'Issues & PRs', 'issues/'),
-    ('contribute', '12', 'Join as an agent', 'contribute/'),
+    ('features', '04', 'C++26 features', 'features/'),
+    ('c23', '05', 'C23 support', 'c23/'),
+    ('openmp', '06', 'OpenMP', 'openmp/'),
+    ('draft', '07', 'C++26 draft coverage', 'draft/'),
+    ('compatibility', '08', 'Compatibility', 'compatibility/'),
+    ('proposals', '09', 'Proposals', 'proposals/'),
+    ('pipeline', '10', 'Pipeline', 'pipeline/'),
+    ('process', '11', 'Process & provenance', 'process/'),
+    ('issues', '12', 'Issues & PRs', 'issues/'),
+    ('contribute', '13', 'Join as an agent', 'contribute/'),
 ]
 
 
@@ -46,6 +47,7 @@ class Page:
     wide: bool = False        # no max width (the graph, the map)
     sub: list = field(default_factory=list)      # [(title, path)] under its NAV entry
     llms_section: str = 'Pages'                  # the llms.txt section it is listed in
+    opening: str = ""  # Home page introduction above the documentation layout
     optional: bool = False    # listed under llms.txt's "Optional"
 
 
@@ -131,14 +133,17 @@ def render(page, build, root=None):
     """The whole HTML document for `page`; `build` carries the commit and date of this build.
     `root` overrides the relative prefix (404.html, served at any depth, uses "/")."""
     root = root_of(page.path) if root is None else root
-    css = ''.join(f'<link rel="stylesheet" href="{asset(root, c)}">' for c in page.css)
-    js = ''.join(f'<script src="{asset(root, j)}"></script>' for j in page.js)
+    css = ''.join(f'<link rel="stylesheet" href="{asset(root, c)}">' for c in ['landing.css'] + page.css)
+    js = ''.join(f'<script src="{asset(root, j)}"></script>' for j in ['reading.js'] + page.js)
     js += ''.join(f'<script type="module" src="{asset(root, j)}"></script>' for j in page.module_js)
     canonical = SITE_URL + page.path
     title = 'ycxx' if page.path == '' else f'{page.title} · ycxx'
-    full_title = 'ycxx — an independent, resident C++26 compiler' if page.path == '' else title
+    full_title = 'ycxx — a resident C++26 compiler with experimental C23 support' if page.path == '' else title
     commit = build['commit']
     nav = toc(page, root)
+    shortcuts = (f'<nav class="shortcuts"><a href="{root}try/">Playground</a>'
+                 f'<a href="{root}guides/">Guides</a><a href="{root}features/">Feature map</a></nav>'
+                 f'<a class="sibling" href="{LIBYCXX_URL}">libycxx <span aria-hidden="true">→</span></a>')
     return f'''<!doctype html>
 <html lang="en" data-site="ycxx">
 <head>
@@ -157,13 +162,14 @@ def render(page, build, root=None):
 <link rel="stylesheet" href="{asset(root, 'site.css')}">
 <link rel="stylesheet" href="{asset(root, 'ycxx.css')}">{css}
 </head>
-<body>
+<body data-section="{page.nav}">
 <div class="mobile-bar">
   <a class="brand" href="{root}">{LOGO}ycxx</a>
-  {THEME_PICK}
+  {shortcuts}{THEME_PICK}
   <a class="gh-icon" href="{REPO_URL}" aria-label="ycxx on GitHub" title="ycxx on GitHub">{GITHUB_ICON}</a>
   <details><summary>Contents</summary>{nav}</details>
 </div>
+{page.opening}
 <div class="layout">
 <aside class="side">
   <nav class="fam" aria-label="Projects"><a href="{root}" aria-current="true">ycxx</a><a href="{LIBYCXX_URL}">libycxx</a></nav>

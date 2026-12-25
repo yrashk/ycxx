@@ -9,6 +9,7 @@ Covered:
   (all of them with --all, about two minutes), linked, with -c, -fsyntax-only and -E;
 - the same argument vector from two working directories with different local headers;
 - an edit between two requests (the watcher), with the answer equal to a cold compile;
+- generated preprocessing markers and file macro literals for unusual source names across header edits;
 - fallback: an unusable runtime directory runs in-process with the same output;
 - a daemon killed between requests leaves a stale socket; the next client starts a new one.
 
@@ -92,6 +93,81 @@ def compare(name, reference, daemon):
                 print(f'known divergence ({issue}): {name}: {what}')
                 continue
             fail(f'{name}: {what} differs between in-process and the daemon:\n  in-process: {a!r:.300}\n  daemon:     {b!r:.300}')
+
+
+def compare_preprocess_marker_names(ycxx, scope, cold, daemon):
+    work = scope / 'preprocess-marker-names'
+    work.mkdir()
+    # Both pinned peers preserve ordinary spaces and escape the quote, backslash
+    # and actual newline. The literal backslash before 'n' stays distinct.
+    for name, shown in (('plain space', b'plain space'),
+                        ('quote" slash\\n line\nname', br'quote\" slash\\n line\nname')):
+        directory = work / name
+        directory.mkdir()
+        (directory / 'source.cpp').write_text(
+            'int first = __LINE__;\n#include "payload.h"\nint resumed = __LINE__;\n')
+        operand = f'./{name}/./source.cpp'
+        source_marker = b'./' + shown + b'/./source.cpp'
+        header_marker = b'./' + shown + b'/./payload.h'
+        for header_line in (1, 2, 1):
+            (directory / 'payload.h').write_text('\n' * (header_line - 1) + 'int included = __LINE__;\n')
+            expected = (b'# 1 "%s"\nint first = 1;\n'
+                        b'# %d "%s"\nint included = %d;\n'
+                        b'# 3 "%s"\nint resumed = 3;\n') % (
+                            source_marker, header_line, header_marker, header_line, source_marker)
+            args = ['-E', '-nostdinc', operand]
+            for label, env in (('cold', cold), ('resident', daemon)):
+                got = run(ycxx, args, work, env)
+                if got != (0, expected, b''):
+                    fail(f'{label} preprocessing markers for {operand!r}, header line {header_line}: '
+                         f'{got!r} != {(0, expected, b"")!r}')
+
+
+def compare_file_macro_names(ycxx, scope, cold, daemon):
+    work = scope / 'file-macro-names'
+    work.mkdir()
+
+    def byte_assertions(filename):
+        # Compare decoded char values against the authored name, without using a
+        # second spelling of the generated string to compute the expected bytes.
+        data = os.fsencode(filename)
+        lines = [f'static_assert(sizeof(__FILE__) == {len(data) + 1});']
+        lines += [f'static_assert(static_cast<unsigned char>(__FILE__[{i}]) == {value});'
+                  for i, value in enumerate(data + b'\0')]
+        return '\n'.join(lines) + '\n'
+
+    for name, shown in (
+        ('plain space', b'plain space'),
+        ('quote" slash\\n line\n7 return\r8 tab\t9 esc\x1b7',
+         br'quote\" slash\\n line\n7 return\0158 tab\t9 esc\0337'),
+    ):
+        directory = work / name
+        directory.mkdir()
+        source = directory / 'source.cpp'
+        header = directory / 'payload.h'
+        operand = f'./{name}/./source.cpp'
+        included = f'./{name}/./payload.h'
+        root_literal = b'"./' + shown + b'/./source.cpp"'
+        header_literal = b'"./' + shown + b'/./payload.h"'
+
+        source.write_text('const char *first = __FILE__;\n#include "payload.h"\nconst char *resumed = __FILE__;\n')
+        for line in (1, 3, 1):
+            header.write_text('\n' * (line - 1) + 'const char *included = __FILE__;\n')
+            expected = (b'# 1 %s\nconst char *first = %s;\n'
+                        b'# %d %s\nconst char *included = %s;\n'
+                        b'# 3 %s\nconst char *resumed = %s;\n') % (
+                            root_literal, root_literal, line, header_literal, header_literal, root_literal, root_literal)
+            for label, env in (('cold', cold), ('resident', daemon)):
+                got = run(ycxx, ['-E', '-nostdinc', operand], work, env)
+                if got != (0, expected, b''):
+                    fail(f'{label} __FILE__ for {operand!r}, header line {line}: {got!r} != {(0, expected, b"")!r}')
+
+        source.write_text(byte_assertions(operand) + '#include "payload.h"\n')
+        header.write_text(byte_assertions(included))
+        for label, env in (('cold', cold), ('resident', daemon)):
+            got = run(ycxx, ['-fsyntax-only', '-nostdinc', operand], work, env)
+            if got != (0, b'', b''):
+                fail(f'{label} could not decode the original __FILE__ bytes for {operand!r}: {got!r}')
 
 
 def main():
@@ -217,6 +293,12 @@ def main():
                 fail(f'a class of one name in two programs, {sub}/: the daemon\'s object differs from a cold compile')
 
         same_daemon('two directories')
+
+        compare_preprocess_marker_names(ycxx, scope, cold, daemon)
+        same_daemon('preprocessing marker names')
+
+        compare_file_macro_names(ycxx, scope, cold, daemon)
+        same_daemon('file macro names')
 
         # 3. An edit to a header between two identical requests is seen at once (cookie sync,
         # §5.4), in -E and in the object: the engine session kept for an identical request must

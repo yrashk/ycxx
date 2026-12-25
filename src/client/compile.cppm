@@ -17,6 +17,7 @@ import ycxx.obj.wasm;
 import ycxx.pipeline;
 import ycxx.diagnostics;
 import ycxx.engine;
+import ycxx.lex;
 import ycxx.pp;
 import ycxx.ast.target;
 import ycxx.hash;
@@ -131,6 +132,9 @@ struct Units {
 Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Stop& stop, bool& stopped,
          Units units = {}, engine::Tracer* tracer = nullptr, std::vector<pipeline::Message>* diagnostics = nullptr);
 
+// True for a path that names a translation-unit root without an explicit language option.
+bool is_source_path(std::string_view path);
+
 // The path a request's scope is found from (§2): its first source file, else its first input,
 // else nothing (the working directory). Relative to the request's `cwd`.
 std::optional<std::string> first_input(std::span<const std::string> argv);
@@ -146,9 +150,10 @@ std::optional<Request> check_one(const Request& r, std::string_view source);
 
 // The check of `source` (absolute) with another compiler's command line (`compile_commands.json`'s,
 // daemon design §6.4; `args` without the compiler's name), relative to `cwd`. It keeps supported
-// preprocessing options, language modes and warning controls, as for `check_one`.
-Request check_command(std::span<const std::string> args, std::string cwd, std::string_view source,
-                      std::vector<std::pair<std::string, std::string>> env);
+// preprocessing options, language modes and warning controls, as for `check_one`. Returns nothing
+// when the listed input has no supported source language.
+std::optional<Request> check_command(std::span<const std::string> args, std::string cwd, std::string_view source,
+                                     std::vector<std::pair<std::string, std::string>> env);
 
 // Splits a response file's text into arguments: whitespace separates them, and quotes and
 // backslashes escape as in a shell's words.
@@ -175,10 +180,9 @@ std::optional<pipeline::FileOffset> definition(const Request& r, pp::Host& host,
 namespace ycxx::compile {
 namespace {
 
-// `pedantic` selects no warning: ycxx accepts the extensions it implements (docs/EXTENSIONS.md)
-// silently. Tests pass `-Wno-pedantic` so that the oracles accept them under `-pedantic-errors`.
+// Extension warnings participate in `pedantic` only where their profile behavior is modeled.
 enum class WarningFlag : std::uint8_t {
-  all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
+  all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large, pointer_type_mismatch,
   bit_field_width, overflow, literal_range, unused_variable, unused_label, global_module, pedantic, deprecated, count
 };
 
@@ -189,6 +193,7 @@ struct WarningSelection {
 };
 
 std::optional<WarningSelection> warning_option(std::string_view arg) {
+  if (arg == "-pedantic") arg = "-Wpedantic";
   if (!arg.starts_with("-W")) return std::nullopt;
   arg.remove_prefix(2);
   const bool enabled = !arg.starts_with("no-");
@@ -200,6 +205,7 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
       {"attributes", WarningFlag::attributes}, {"sized-deallocation", WarningFlag::sized_deallocation},
       {"constant-conversion", WarningFlag::constant_conversion},
       {"enum-too-large", WarningFlag::enum_too_large},
+      {"pointer-type-mismatch", WarningFlag::pointer_type_mismatch},
       {"bitfield-width", WarningFlag::bit_field_width},
       {"overflow", WarningFlag::overflow},
       {"literal-range", WarningFlag::literal_range},
@@ -211,7 +217,8 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
     if (arg == name && (!as_error || flag == WarningFlag::enum_too_large || flag == WarningFlag::overflow ||
                         flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width ||
                         flag == WarningFlag::unused_variable || flag == WarningFlag::unused_label ||
-                        flag == WarningFlag::global_module || flag == WarningFlag::deprecated))
+                        flag == WarningFlag::global_module || flag == WarningFlag::pedantic ||
+                        flag == WarningFlag::deprecated || flag == WarningFlag::pointer_type_mismatch))
       return WarningSelection{flag, enabled, as_error};
   return std::nullopt;
 }
@@ -222,13 +229,26 @@ class WarningOptions {
  public:
   void select(WarningSelection selection) {
     const auto index = std::to_underlying(selection.flag);
-    if (selection.as_error) errors_[index] = selection.enabled;
-    if (!selection.as_error || selection.enabled) flags_[index] = selection.enabled;
+    const bool pedantic = selection.flag == WarningFlag::pedantic;
+    if (selection.as_error) {
+      errors_[index] = selection.enabled;
+      if (pedantic) gcc_pedantic_error_ = selection.enabled;
+    }
+    if (!selection.as_error || selection.enabled) {
+      flags_[index] = selection.enabled;
+      if (pedantic) gcc_pedantic_enabled_ = selection.enabled;
+    }
   }
-  void compatibility(ast::Compatibility mode) { multichar_in_all_ = mode != ast::Compatibility::gcc; }
+  void compatibility(ast::Compatibility mode) { compatibility_ = mode; }
   void suppress_warnings() { suppress_warnings_ = true; }
   void warnings_as_errors(bool enabled) { warnings_as_errors_ = enabled; }
-  void pedantic_errors() { pedantic_errors_ = true; }
+  void pedantic_errors() {
+    pedantic_errors_ = true;
+    // GCC's strict flag overrides an earlier group suppression or demotion.
+    // Clang honors an explicit suppression or demotion in either order.
+    gcc_pedantic_enabled_ = true;
+    gcc_pedantic_error_ = true;
+  }
 
   bool is_error(bool error, lex::Warning warning) const {
     if (error) return true;
@@ -237,12 +257,17 @@ class WarningOptions {
     };
     switch (warning) {
       case lex::Warning::enum_too_large: return promoted(WarningFlag::enum_too_large, pedantic_errors_);
+      case lex::Warning::pointer_type_mismatch: return promoted(WarningFlag::pointer_type_mismatch, pedantic_errors_);
       case lex::Warning::bit_field_width: return promoted(WarningFlag::bit_field_width);
       case lex::Warning::overflow: return promoted(WarningFlag::overflow);
       case lex::Warning::literal_range: return promoted(WarningFlag::literal_range);
       case lex::Warning::unused_variable: return promoted(WarningFlag::unused_variable);
       case lex::Warning::unused_label: return promoted(WarningFlag::unused_label);
       case lex::Warning::global_module: return promoted(WarningFlag::global_module);
+      case lex::Warning::c_macro_name_spacing: return pedantic_errors_ || warnings_as_errors_;
+      case lex::Warning::pedantic:
+        return compatibility_ == ast::Compatibility::gcc ? gcc_pedantic_error_.value_or(warnings_as_errors_)
+                                                        : promoted(WarningFlag::pedantic, pedantic_errors_);
       default: return warnings_as_errors_;
     }
   }
@@ -255,11 +280,13 @@ class WarningOptions {
     switch (warning) {
       case lex::Warning::uncontrolled: return true;
       case lex::Warning::multichar:
-        return selected(WarningFlag::multichar).value_or(!multichar_in_all_ || selected(WarningFlag::all).value_or(true));
+        return selected(WarningFlag::multichar).value_or(compatibility_ == ast::Compatibility::gcc ||
+                                                       selected(WarningFlag::all).value_or(true));
       case lex::Warning::attributes: return selected(WarningFlag::attributes).value_or(true);
       case lex::Warning::sized_deallocation:
         return selected(WarningFlag::sized_deallocation).value_or(selected(WarningFlag::extra).value_or(false));
       case lex::Warning::constant_conversion: return selected(WarningFlag::constant_conversion).value_or(true);
+      case lex::Warning::pointer_type_mismatch: return selected(WarningFlag::pointer_type_mismatch).value_or(true);
       case lex::Warning::enum_too_large: return selected(WarningFlag::enum_too_large).value_or(true);
       case lex::Warning::bit_field_width: return selected(WarningFlag::bit_field_width).value_or(true);
       case lex::Warning::overflow: return selected(WarningFlag::overflow).value_or(true);
@@ -269,6 +296,10 @@ class WarningOptions {
       case lex::Warning::unused_label:
         return selected(WarningFlag::unused_label).value_or(selected(WarningFlag::all).value_or(false));
       case lex::Warning::global_module: return selected(WarningFlag::global_module).value_or(true);
+      case lex::Warning::c_macro_name_spacing: return true;
+      case lex::Warning::pedantic:
+        return compatibility_ == ast::Compatibility::gcc ? gcc_pedantic_enabled_
+            : selected(WarningFlag::pedantic).value_or(pedantic_errors_);
     }
     std::unreachable();
   }
@@ -284,10 +315,12 @@ class WarningOptions {
  private:
   std::array<std::optional<bool>, std::to_underlying(WarningFlag::count)> flags_{};
   std::array<std::optional<bool>, std::to_underlying(WarningFlag::count)> errors_{};
+  ast::Compatibility compatibility_ = ast::Compatibility::spec;
+  std::optional<bool> gcc_pedantic_error_;
   bool suppress_warnings_ = false;
   bool warnings_as_errors_ = false;
-  bool multichar_in_all_ = true;
   bool pedantic_errors_ = false;
+  bool gcc_pedantic_enabled_ = false;
 };
 
 class WarningTracer final : public engine::Tracer {
@@ -323,6 +356,18 @@ class WarningTracer final : public engine::Tracer {
   std::optional<engine::TraceEvent> tuning_;
 };
 
+struct SourceInput {
+  std::string path;  // as written on the command line
+  lex::SourceStandard standard;
+  std::string_view foreign_standard = {};
+  bool foreign_standard_is_error = false;
+
+  // The object a `-c` without `-o` writes.
+  std::filesystem::path object_name() const {
+    return std::filesystem::path(path).filename().replace_extension(".o");
+  }
+};
+
 // What the c++-compatible command line asks for.
 struct Options {
   enum class Stop { link, object, syntax, preprocess, interface } stop = Stop::link;
@@ -353,7 +398,7 @@ struct Options {
     std::string spec;
     bool from_l_flag = false;
   };
-  std::vector<std::string> sources;  // translation units
+  std::vector<SourceInput> sources;  // translation units
   std::vector<pipeline::ModuleArtifactInput> module_artifacts;
   std::vector<std::string> objects;  // objects named on the command line
   std::vector<ArchiveInput> archives;
@@ -376,10 +421,27 @@ Options::Query query_option(std::string_view arg) {
   return Options::Query::none;
 }
 
-bool is_source(std::string_view f) {
+std::optional<lex::SourceStandard> source_standard_for_path(std::string_view f) {
+  if (f.ends_with(".c")) return lex::SourceStandard::c23;
   for (std::string_view ext : {".cpp", ".cc", ".cxx", ".c++", ".C", ".cppm", ".ixx"})
-    if (f.ends_with(ext)) return true;
-  return false;
+    if (f.ends_with(ext)) return lex::SourceStandard::cxx26;
+  return std::nullopt;
+}
+
+std::string_view language_option(lex::SourceStandard standard) {
+  return standard == lex::SourceStandard::c23 ? "c" : "c++";
+}
+
+std::optional<lex::SourceStandard> source_standard_for_language(std::string_view language) {
+  if (language == "c") return lex::SourceStandard::c23;
+  if (language == "c++") return lex::SourceStandard::cxx26;
+  return std::nullopt;
+}
+
+std::optional<lex::SourceStandard> source_standard_for_option(std::string_view option) {
+  if (option == "-std=c23" || option == "-std=c2x") return lex::SourceStandard::c23;
+  if (option == "-std=c++26" || option == "-std=c++2c") return lex::SourceStandard::cxx26;
+  return std::nullopt;
 }
 
 bool is_shared_object(std::string_view f) {
@@ -400,6 +462,8 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   Options o;
   o.pp.target = pp::native_target;
   std::vector<std::string_view> other_inputs;
+  std::optional<lex::SourceStandard> override_standard;
+  std::string_view c_standard_option, cxx_standard_option, last_standard_option;
   std::string_view clang_bit_field_warning;
   bool has_explicit_entry = false;
   std::string pending_wl_flag;
@@ -749,9 +813,20 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
       else if (v == "apple") o.pp.call_triviality = ast::CallTriviality::apple;
       else return bad(std::format("invalid value in '{}'", a), "use '-fclass-call-abi=itanium' or '-fclass-call-abi=apple'",
                       "driver.invalid_argument");
+    } else if (a.starts_with("-x")) {
+      constexpr std::string_view help = "use '-x c', '-x c++' or '-x none'";
+      if (a == "-x" && (i + 1 == args.size() || args[i + 1].starts_with('-')))
+        return bad("argument to '-x' is missing", std::string(help), "driver.missing_argument");
+      const auto language = a == "-x" ? args[++i] : a.substr(2);
+      if (language == "none") override_standard.reset();
+      else if (const auto mode = source_standard_for_language(language)) override_standard = mode;
+      else return bad(std::format("unsupported source language '{}'", language), std::string(help), "driver.unsupported_language");
     } else if (a.starts_with("-std=")) {
-      // The language is the C++26 working draft (DECISIONS §1.1).
-      if (a != "-std=c++26" && a != "-std=c++2c") return bad(std::format("unsupported language standard '{}'; ycxx compiles C++26", a.substr(5)));
+      const auto standard = source_standard_for_option(a);
+      if (!standard) return bad(std::format("unsupported language standard '{}'", a.substr(5)),
+                                "use '-std=c23' for C or '-std=c++26' for C++", "driver.unsupported_standard");
+      (standard == lex::SourceStandard::c23 ? c_standard_option : cxx_standard_option) = a;
+      last_standard_option = a;
     }
     // Reflection and contracts are part of C++26.
     else if (a == "-pedantic-errors") o.warnings.pedantic_errors();
@@ -778,9 +853,13 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
       return bad(std::format("unsupported option '{}'", a),
                  a == "-fcheck-policy" ? "use '-fcheck-policies' to enable YCXX policy checks" : "",
                  "driver.unsupported_option");
-    else if (a.ends_with(".o")) add_operand(Kind::object, o.objects, a);
+    else if (const auto standard = override_standard.or_else([&] { return source_standard_for_path(a); })) {
+      if (a == "-")
+        return bad("standard input is not supported as a source operand", {}, "driver.unsupported_input");
+      o.operands.push_back({Kind::source, o.sources.size()});
+      o.sources.push_back({std::string(a), *standard});
+    } else if (a.ends_with(".o")) add_operand(Kind::object, o.objects, a);
     else if (a.ends_with(".a")) add_archive(a, false);
-    else if (is_source(a)) add_operand(Kind::source, o.sources, a);
     else other_inputs.push_back(a);
     return {};
   };
@@ -803,6 +882,9 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
     o.wasm_link.no_entry = false;
   }
   if (!validate_invocation) return o;
+  if (o.pp.compatibility != ast::Compatibility::clang && std::ranges::contains(o.pp.embed_dirs, std::string{}))
+    return bad("'--embed-dir=' requires a directory", "use '--embed-dir=.' to search the working directory",
+               "driver.preprocessor_option");
   if (o.pp.compatibility == ast::Compatibility::gcc && !clang_bit_field_warning.empty())
     return bad(std::format("unsupported option '{}'", clang_bit_field_warning));
   o.warnings.compatibility(o.pp.compatibility);
@@ -815,6 +897,24 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   if (o.has_library_search && !o.pp.target->is_wasm())
     return bad("'-L'/'-l' library search is only supported for WebAssembly targets");
   if (o.query != Options::Query::none) return o;
+  if (o.pp.compatibility == ast::Compatibility::spec) {
+    for (const auto option : {c_standard_option, cxx_standard_option}) {
+      if (option.empty() || o.sources.empty()) continue;
+      const auto standard = *source_standard_for_option(option);
+      if (!std::ranges::contains(o.sources, standard, &SourceInput::standard))
+        return bad(std::format("'{}' matches no {} source in this request", option, language_option(standard)),
+                   {}, "driver.language_standard_mismatch");
+    }
+  } else {
+    for (auto& source : o.sources) {
+      const auto foreign = source.standard == lex::SourceStandard::c23 ? cxx_standard_option : c_standard_option;
+      if (o.pp.compatibility == ast::Compatibility::gcc) source.foreign_standard = foreign;
+      else if (!foreign.empty() && foreign == last_standard_option) {
+        source.foreign_standard = foreign;
+        source.foreign_standard_is_error = true;
+      }
+    }
+  }
   if (!o.pp.target->code_generation && (o.stop == Options::Stop::link || o.stop == Options::Stop::object))
     return bad(std::format("code generation for '{}' is not implemented yet (#1991); use '-fsyntax-only' or '-E', "
                                        "or '--target=x86_64-pc-linux-gnu'", o.pp.target->triple));
@@ -914,6 +1014,14 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
                            "use '-fclass-call-abi=itanium' for this target or select arm64 Darwin");
   if (o.sources.empty() && o.objects.empty() && !(wasm_link && !o.archives.empty()))
     return bad("no input files");
+  // Only source operands establish a known C-only link. A prebuilt input
+  // can depend on the C++ runtime even if every source is C.
+  const bool prebuilt_inputs = !o.objects.empty() || !o.archives.empty() || !o.libraries.empty() || !o.dylibs.empty();
+  if (o.stop == Options::Stop::link && !prebuilt_inputs && !o.sources.empty() &&
+      std::ranges::all_of(o.sources, [](const SourceInput& source) {
+        return lex::source_language(source.standard) == lex::SourceLanguage::c;
+      }))
+    o.nostdlibxx = true;
   // An executable for arm64 macOS links libycxx's runtime after the operands (#842).
   if (darwin_link && !darwin_shared && !o.nostdlibxx) {
     for (const auto& archive : pipeline::darwin_runtime().archives)
@@ -922,8 +1030,12 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   }
   if (o.output && o.stop == Options::Stop::object && o.sources.size() > 1)
     return bad("cannot specify '-o' with '-c' and several input files");
-  if (o.stop == Options::Stop::interface && (o.sources.size() != 1 || !o.objects.empty() || !o.archives.empty()))
-    return bad("'--precompile' requires one module interface source file");
+  if (o.stop == Options::Stop::interface) {
+    if (o.sources.size() != 1 || !o.objects.empty() || !o.archives.empty())
+      return bad("'--precompile' requires one module interface source file");
+    if (lex::source_language(o.sources.front().standard) != lex::SourceLanguage::cxx)
+      return bad("'--precompile' requires a C++ module interface source file");
+  }
   if (!o.dependencies && (o.dependency_path || !o.dependency_targets.empty())) {
     const auto text = o.dependency_path && !o.dependency_targets.empty() ? "'-MF' and '-MT' require '-MD'"
         : o.dependency_path ? "'-MF' requires '-MD'" : "'-MT' requires '-MD'";
@@ -950,6 +1062,7 @@ std::string in_cwd(const Request& r, const std::string& path) {
 }
 
 pp::Config preprocessing_config(pp::Config config, const Request& r) {
+  if (lex::source_language(config.standard) == lex::SourceLanguage::c) config.nostdincxx = true;
   auto sdk = std::ranges::find_if(r.env, [](const auto& entry) { return entry.first == "SDKROOT"; });
   std::string sdkroot;
   if (sdk != r.env.end() && !sdk->second.empty()) sdkroot = in_cwd(r, sdk->second);
@@ -1097,9 +1210,17 @@ class Renderer {
   std::string* trace_errors_;
 };
 
-// The object a `-c` without `-o` writes: the source's file name with `.o`.
-std::filesystem::path object_name(const std::string& source) {
-  return std::filesystem::path(source).filename().replace_extension(".o");
+bool rejects_source_standard(const Options& options, const SourceInput& source) {
+  if (source.foreign_standard.empty()) return false;
+  return options.warnings.emits(source.foreign_standard_is_error, lex::Warning::uncontrolled) &&
+         options.warnings.is_error(source.foreign_standard_is_error, lex::Warning::uncontrolled);
+}
+
+bool render_source_standard(Renderer& render, const SourceInput& source) {
+  if (source.foreign_standard.empty()) return false;
+  return render.diagnostic({.offset = std::nullopt, .error = source.foreign_standard_is_error,
+      .text = std::format("'{}' does not apply to {} source", source.foreign_standard, language_option(source.standard)),
+      .where = {}, .code = "driver.language_standard_mismatch"});
 }
 
 // Preprocesses one source to `d.out` (`-E`), with no engine work; false after reporting errors.
@@ -1118,7 +1239,7 @@ bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& op
     });
     // Save excerpts from this request's source generation. Proposal lowering cannot yet
     // map offsets from the lowered file back to its authored text.
-    if (rich_diagnostics && ps.config.proposals.empty() && !messages.empty()) {
+    if (rich_diagnostics && ps.config.source_proposals().empty() && !messages.empty()) {
       const pp::FileId main = ps.files.id(path);
       const auto capture = [&](pp::FileId file) {
         if (files.contains(file)) return;
@@ -1270,6 +1391,8 @@ Done answer_query(const Options& options) {
 
 }  // namespace
 
+bool is_source_path(std::string_view path) { return source_standard_for_path(path).has_value(); }
+
 std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal, bool json) {
   if (!std::ranges::any_of(argv, [](std::string_view arg) { return query_option(arg) != Options::Query::none; }))
     return std::nullopt;
@@ -1369,7 +1492,7 @@ std::string render_worker_warnings(const Threads& t, const Request* request) {
 std::optional<std::string> first_input(std::span<const std::string> argv) {
   auto opts = parse_options(views(argv));
   if (!opts || opts->query != Options::Query::none) return std::nullopt;
-  if (!opts->sources.empty()) return opts->sources.front();
+  if (!opts->sources.empty()) return opts->sources.front().path;
   if (!opts->objects.empty()) return opts->objects.front();
   return std::nullopt;
 }
@@ -1400,12 +1523,13 @@ std::optional<std::size_t> append_make_path(std::string& rule, std::string_view 
   return backslashes;
 }
 
+std::string dependency_output_name(const Options& opts, const std::string& object) {
+  return opts.dependency_path ? *opts.dependency_path : std::filesystem::path(object).replace_extension(".d").native();
+}
+
 std::expected<DependencyFile, std::string> make_dependencies(
     const Request& r, const Options& opts, const std::string& object, const std::vector<std::string>& dependencies) {
-  DependencyFile out;
-  out.path = opts.dependency_path
-                 ? *opts.dependency_path
-                 : std::filesystem::path(object).replace_extension(".d").native();
+  DependencyFile out{.path = dependency_output_name(opts, object), .rule = {}};
   const auto bad_path = std::unexpected("a dependency path cannot contain a newline");
   if (opts.dependency_targets.empty()) {
     const auto trailing = append_make_path(out.rule, object, true);
@@ -1457,6 +1581,98 @@ std::optional<struct stat> output_entry(const std::filesystem::path& path) {
 
 bool same_inode(const struct stat& a, const struct stat& b) {
   return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+std::string unit_output_name(const Options& opts, const SourceInput& source) {
+  if (opts.output) return *opts.output;
+  if (opts.stop == Options::Stop::interface)
+    return std::filesystem::path(source.path).filename().replace_extension(".ycmi").native();
+  return source.object_name().native();
+}
+
+std::string_view output_kind(Options::Stop stop) {
+  switch (stop) {
+    case Options::Stop::object: return "object";
+    case Options::Stop::interface: return "interface";
+    case Options::Stop::link: return "link";
+    case Options::Stop::preprocess:
+    case Options::Stop::syntax: return {};
+  }
+  std::unreachable();
+}
+
+class SourcePaths {
+ public:
+  SourcePaths(const Request& r, std::span<const SourceInput> sources) {
+    std::set<std::filesystem::path> seen;
+    auto remember = [&](const std::filesystem::path& path, std::string_view spelling) {
+      if (!seen.insert(path).second) return;
+      if (!entries_.try_emplace(output_destination(path).value_or(path), spelling).second) return;
+      if (const auto id = identity(path)) identities_.try_emplace(*id, spelling);
+    };
+    for (const auto& source : sources) {
+      // Session::absolute normalizes the unit's path before reading. Preserve the written
+      // alias too for paths that walk through a symlink before reaching a '..' component.
+      remember(absolute_in(r, source.path), source.path);
+      remember(in_cwd(r, source.path), source.path);
+    }
+  }
+
+  std::optional<pipeline::Message> collision(const Request& r, const std::string& output, std::string_view kind) {
+    // Publication uses the destination as written. Resolve the parent and follow the leaf
+    // for the identity check, so both a directory entry and an alias of its file are protected.
+    const std::filesystem::path target = in_cwd(r, output);
+    const auto [probe, inserted] = destinations_.try_emplace(target);
+    if (inserted) probe->second = find_source(target);
+    if (!probe->second) return std::nullopt;
+    return pipeline::Message{.offset = std::nullopt,
+        .text = std::format("{} output '{}' would overwrite source input '{}'", kind,
+                            diagnostics::display_diagnostic_text(output),
+                            diagnostics::display_diagnostic_text(*probe->second)),
+        .where = "ycxx", .code = std::format("driver.{}_overwrites_source", kind)};
+  }
+
+ private:
+  using FileIdentity = std::pair<dev_t, ino_t>;
+
+  static std::optional<FileIdentity> identity(const std::filesystem::path& path) {
+    struct stat status{};
+    if (::stat(path.c_str(), &status) != 0) return std::nullopt;
+    return FileIdentity{status.st_dev, status.st_ino};
+  }
+
+  std::optional<std::string_view> find_source(const std::filesystem::path& target) const {
+    const auto entry = entries_.find(output_destination(target).value_or(target));
+    if (entry != entries_.end()) return entry->second;
+    if (const auto id = identity(target)) {
+      const auto source = identities_.find(*id);
+      if (source != identities_.end()) return source->second;
+    }
+    return std::nullopt;
+  }
+
+  std::map<std::filesystem::path, std::string_view> entries_;
+  std::map<FileIdentity, std::string_view> identities_;
+  std::map<std::filesystem::path, std::optional<std::string_view>> destinations_;
+};
+
+std::optional<pipeline::Message> request_source_output_collision(const Request& r, const Options& opts) {
+  const auto kind = output_kind(opts.stop);
+  if (kind.empty() || opts.sources.empty()) return std::nullopt;
+  if (opts.stop == Options::Stop::link &&
+      std::ranges::any_of(opts.sources, [&](const auto& source) { return rejects_source_standard(opts, source); }))
+    return std::nullopt;
+  SourcePaths sources(r, opts.sources);
+  if (opts.stop == Options::Stop::link) return sources.collision(r, opts.output.value_or("a.out"), kind);
+  for (const auto& source : opts.sources) {
+    if (rejects_source_standard(opts, source)) continue;
+    const auto output = unit_output_name(opts, source);
+    auto collision = sources.collision(r, output, kind);
+    if (!collision && opts.dependencies)
+      collision = sources.collision(r, dependency_output_name(opts, output), "dependency");
+    if (collision) return collision;
+  }
+  return std::nullopt;
 }
 
 pipeline::Message publication_error(std::string text, std::string help = {}) {
@@ -1594,7 +1810,7 @@ std::optional<pipeline::Message> write_object_and_dependencies(const Output& out
 std::vector<std::string> sources_of(const Request& r) {
   auto opts = parse_options(views(r.argv));
   if (!opts || opts->query != Options::Query::none) return {};
-  return opts->sources | std::views::transform([&](const std::string& s) { return absolute_in(r, s); }) |
+  return opts->sources | std::views::transform([&](const SourceInput& source) { return absolute_in(r, source.path); }) |
          std::ranges::to<std::vector>();
 }
 
@@ -1629,17 +1845,29 @@ std::vector<std::string> split_words(std::string_view text) {
 
 namespace {
 
-// A check keeps preprocessing options, template depth, class call ABI, warning controls and
-// policy checking. With `std` it also keeps the language standard. Another compiler may name one
-// ycxx does not take.
-void checking_options(std::span<const std::string_view> args, bool std, std::vector<std::string>& out) {
+// Retain the supported syntax-check options. For a database entry, resolve the language at the
+// listed operand before removing options for the other language in a mixed spec invocation.
+std::optional<lex::SourceStandard> checking_options(std::span<const std::string_view> args,
+                                                   std::optional<lex::SourceStandard> standard,
+                                                   Request& check, std::string_view listed_source = {}) {
+  auto& out = check.argv;
   pp::Config scratch;
+  const bool from_database = !listed_source.empty();
+  auto listed_standard = source_standard_for_path(listed_source);
+  std::string_view language;
+  struct LanguageOption {
+    std::size_t index;
+    lex::SourceStandard standard;
+    bool filter_in_mixed_spec_only;
+  };
+  std::vector<LanguageOption> language_options;
+  bool has_c = false, has_cxx = false;
+  constexpr std::string_view ignored_with_operand[] = {
+      "-MF", "-MT", "-o", "--dynamic-linker", "-Xlinker", "-Xassembler", "-Xpreprocessor", "-Xclang", "-mllvm",
+      "-include", "-imacros", "-include-pch", "-isysroot", "-idirafter", "-L", "-l", "-e", "--entry",
+      "--export", "--export-if-defined", "-u", "--undefined", "-z", "--global-base", "--initial-memory",
+      "--max-memory", "--allow-undefined-symbol", "--allow-undefined-file"};
   for (std::size_t i = 0; i < args.size(); ++i) {
-    // Dependency-output operands are not options of the syntax check, even if they start with '-'.
-    if (args[i] == "-MF" || args[i] == "-MT") {
-      ++i;
-      continue;
-    }
     const std::size_t from = i;
     if (auto taken = pp::take_option(args, i, scratch); taken && *taken) {
       for (std::size_t k = from; k <= i; ++k) out.emplace_back(args[k]);
@@ -1656,43 +1884,87 @@ void checking_options(std::span<const std::string_view> args, bool std, std::vec
       out.emplace_back(args[++i]);
     } else if (args[i].starts_with("--sdk=")) {
       out.emplace_back(args[i]);
-    } else if (args[i] == "-o" || args[i] == "--dynamic-linker" || args[i] == "-L" || args[i] == "-l" ||
-               args[i] == "-e" || args[i] == "--entry" || args[i] == "--export" ||
-               args[i] == "--export-if-defined" || args[i] == "-u" || args[i] == "--undefined" || args[i] == "-z" ||
-               args[i] == "--global-base" || args[i] == "--initial-memory" || args[i] == "--max-memory" ||
-               args[i] == "--allow-undefined-symbol" || args[i] == "--allow-undefined-file") {
+    } else if (args[i].starts_with("-x")) {
+      if (args[i] == "-x" && (i + 1 == args.size() || args[i + 1].starts_with('-'))) continue;
+      language = args[i] == "-x" ? args[++i] : args[i].substr(2);
+      if (language == "none") language = {};
+      if (language == "c-header") language = "c";
+      if (language == "c++-header") language = "c++";
+    } else if (std::ranges::contains(ignored_with_operand, args[i])) {
       if (i + 1 < args.size()) ++i;
-    } else if ((std && args[i].starts_with("-std=")) || args[i].starts_with("-ftemplate-depth=") ||
+    } else if (const auto requested = source_standard_for_option(args[i])) {
+      if (!standard || *requested == *standard) {
+        language_options.push_back({out.size(), *requested, true});
+        out.emplace_back(args[i]);
+      }
+    } else if (args[i] == "-pedantic-errors") {
+      // Forward the C preprocessing promotion, retaining its position among the warning flags.
+      language_options.push_back({out.size(), lex::SourceStandard::c23, false});
+      out.emplace_back(args[i]);
+    } else if (args[i].starts_with("-ftemplate-depth=") ||
                args[i].starts_with("-fclass-call-abi=") || args[i].starts_with("-fcompat=") || args[i] == "-fcompat" ||
                warning_option(args[i]) || args[i] == "-w" || args[i] == "-Werror" || args[i] == "-Wno-error" ||
                args[i] == "-fcheck-policies") {
       out.emplace_back(args[i]);
+    } else if (from_database && !args[i].starts_with('-')) {
+      const auto operand = language.empty() ? source_standard_for_path(args[i]) : source_standard_for_language(language);
+      has_c |= operand == lex::SourceStandard::c23;
+      has_cxx |= operand == lex::SourceStandard::cxx26;
+      if (listed_source.empty()) continue;
+      const auto path = absolute_in(check, args[i]);
+      std::error_code ec;
+      if (path == listed_source ||
+          std::filesystem::weakly_canonical(path, ec).generic_string<char>() == listed_source) {
+        listed_standard = operand;
+        listed_source = {};
+      }
     }
   }
+  // In spec mode a mixed request assigns its standard flags to their own languages. Drop
+  // the unrelated flags without moving the options the syntax check retains.
+  const bool mixed_spec = from_database && has_c && has_cxx && scratch.compatibility == ast::Compatibility::spec;
+  if (const auto source_standard = standard ? standard : listed_standard) {
+    for (const auto& [index, requested, only_mixed] : language_options | std::views::reverse) {
+      if (requested != *source_standard && (!only_mixed || mixed_spec))
+        out.erase(out.begin() + static_cast<std::ptrdiff_t>(index));
+    }
+  }
+  return listed_standard;
+}
+
+void append_check_source(Request& check, std::string_view source, lex::SourceStandard standard) {
+  check.argv.emplace_back("-fsyntax-only");
+  if (source_standard_for_path(source) != standard) {
+    check.argv.emplace_back("-x");
+    check.argv.emplace_back(language_option(standard));
+  }
+  check.argv.emplace_back(source);
 }
 
 }  // namespace
 
-Request check_command(std::span<const std::string> args, std::string cwd, std::string_view source,
-                      std::vector<std::pair<std::string, std::string>> env) {
+std::optional<Request> check_command(std::span<const std::string> args, std::string cwd, std::string_view source,
+                                     std::vector<std::pair<std::string, std::string>> env) {
   Request one{{}, std::move(cwd), std::move(env), 0};
-  checking_options(views(std::vector<std::string>(args.begin(), args.end())), false, one.argv);
-  one.argv.emplace_back("-fsyntax-only");
-  one.argv.emplace_back(source);
+  const auto standard = checking_options(views(args), std::nullopt, one, source);
+  if (!standard) return std::nullopt;
+  append_check_source(one, source, *standard);
   return one;
 }
 
 std::optional<Request> check_one(const Request& r, std::string_view source) {
   auto opts = parse_options(views(r.argv));
   if (!opts || opts->query != Options::Query::none) return std::nullopt;
-  auto spelled = std::ranges::find_if(opts->sources, [&](const std::string& s) { return absolute_in(r, s) == source; });
-  if (spelled == opts->sources.end()) return std::nullopt;
+  const auto input = std::ranges::find_if(opts->sources, [&](const SourceInput& candidate) {
+    return absolute_in(r, candidate.path) == source;
+  });
+  if (input == opts->sources.end()) return std::nullopt;
   Request one{{}, r.cwd, r.env, r.build_time};
-  // The preprocessing and language options, as given; the action, the output and the other
-  // inputs are this request's own.
-  checking_options(views(r.argv), true, one.argv);
-  one.argv.emplace_back("-fsyntax-only");
-  one.argv.push_back(*spelled);
+  // Restore the resolved language at the selected source's position. A later override in
+  // the original invocation must not change this check.
+  checking_options(views(r.argv), input->standard, one);
+  if (!input->foreign_standard.empty()) one.argv.emplace_back(input->foreign_standard);
+  append_check_source(one, input->path, input->standard);
   return one;
 }
 
@@ -1812,8 +2084,7 @@ std::expected<void, InvocationProblem> apply_sdk_bundle(Options& opts, const Req
 
 }  // namespace
 
-// The c++-compatible front: `[-c|-fsyntax-only|-E] [-o out] [-std=c++26] a.cpp...`. Exits 0 on
-// success and 1 on any error in the input or the command line.
+// The compiler front exits 0 on success and 1 on any error in the input or command line.
 Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Stop& stop, bool& stopped,
          Units units, engine::Tracer* tracer, std::vector<pipeline::Message>* diagnostics) {
   Done d;
@@ -1821,12 +2092,23 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   auto opts = parse_options(views(r.argv));
   if (!opts) {
     const auto& problem = opts.error();
-    fail_invocation(d, problem, r.color_diagnostics, r.json_diagnostics);
+    if (diagnostics) {
+      diagnostics->push_back(problem.message);
+      d.exit_status = 1;
+    } else {
+      fail_invocation(d, problem, r.color_diagnostics, r.json_diagnostics);
+    }
     trace_driver_failure(session, tracer, "Invocation", "ycxx cxx options", problem.message);
     return d;
   }
   if (opts->query != Options::Query::none) return answer_query(*opts);
   if (r.json_diagnostics) opts->color_diagnostics = false;
+  if (const auto collision = request_source_output_collision(r, *opts)) {
+    Renderer(d.err, "ycxx", *opts, r.color_diagnostics, diagnostics).diagnostic(*collision);
+    trace_driver_failure(session, tracer, "Invocation", "ycxx cxx outputs", *collision);
+    d.exit_status = 1;
+    return d;
+  }
   if (!opts->sdk.empty()) {
     if (auto applied = apply_sdk_bundle(*opts, r); !applied) {
       fail_invocation(d, applied.error(), r.color_diagnostics, r.json_diagnostics);
@@ -1872,12 +2154,23 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
     }
   }
-  pp::Config config = preprocessing_config(std::move(opts->pp), r);
-  config.view = units.view;
-  pp::Session& ps = pp::configure(config, host);
+  const pp::Config config = std::move(opts->pp);
+  std::map<lex::SourceStandard, pp::Session*> preprocessors;
+  for (const auto& source : opts->sources) {
+    if (rejects_source_standard(*opts, source) || preprocessors.contains(source.standard)) continue;
+    pp::Config unit_config = config;
+    unit_config.standard = source.standard;
+    unit_config.view = units.view;
+    preprocessors.emplace(source.standard, &pp::configure(preprocessing_config(std::move(unit_config), r), host));
+  }
   auto stats = [&] {
-    std::lock_guard lock(ps.mutex);
-    return ps.stats;
+    pp::Session::Stats result;
+    for (const auto& [standard, ps] : preprocessors) {
+      std::lock_guard lock(ps->mutex);
+      result.computed += ps->stats.computed;
+      result.reused += ps->stats.reused;
+    }
+    return result;
   };
   const pp::Session::Stats before = stats();
   auto count_regions = [&] {
@@ -1887,21 +2180,28 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   };
   bool failed = false;
   if (opts->stop == Options::Stop::preprocess) {
-    for (const std::string& s : opts->sources) {
+    for (const SourceInput& source : opts->sources) {
+      const auto& path = source.path;
       std::string trace_errors;
       auto* errors = tracer ? &trace_errors : nullptr;
-      auto text = host.read(absolute_in(r, s));  // never through a host's working directory: requests run at once
+      Renderer render(d.err, path, *opts, r.color_diagnostics, diagnostics, errors);
+      if (render_source_standard(render, source)) {
+        failed = true;
+        trace_driver_failure(session, tracer, "SourceStandard", path, std::move(trace_errors), {.file = path});
+        continue;
+      }
+      auto text = host.read(absolute_in(r, path));  // never through a host's working directory: requests run at once
       if (!text) {
-        Renderer(d.err, s, *opts, r.color_diagnostics, diagnostics, errors)
-            .diagnostic(pipeline::unreadable_source_diagnostic(s));
+        render.diagnostic(pipeline::unreadable_source_diagnostic(path));
         failed = true;
       } else {
-        failed = !preprocess_unit(d, ps, host, *opts, r.color_diagnostics, s, *text, diagnostics, errors) || failed;
+        auto& ps = *preprocessors.at(source.standard);
+        failed = !preprocess_unit(d, ps, host, *opts, r.color_diagnostics, path, *text, diagnostics, errors) || failed;
       }
       if (!trace_errors.empty()) {
         engine::SourceSpan span;
-        if (text) span.file = s;
-        trace_driver_failure(session, tracer, "Preprocess", s, std::move(trace_errors), std::move(span));
+        if (text) span.file = path;
+        trace_driver_failure(session, tracer, "Preprocess", path, std::move(trace_errors), std::move(span));
       }
     }
     count_regions();
@@ -1917,6 +2217,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
               : opts->stop == Options::Stop::object ? pipeline::Until::object
               : opts->stop == Options::Stop::interface ? pipeline::Until::interface
                                                     : pipeline::Until::link;
+  const pipeline::Until until = key.until;
   key.want_dependencies = opts->dependencies;
   for (const auto& artifact : opts->module_artifacts)
     key.module_artifacts.push_back({artifact.module,
@@ -1968,8 +2269,15 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     if (tracer && tracer->values())
       tuning_trace = tuning_input(session, target_triple, key.optimization, build, status, rule_loads);
   }
-  for (const std::string& s : opts->sources)
-    key.units.push_back(session.unit({s, r.cwd, config, object_name(s).native()}));
+  for (const SourceInput& source : opts->sources) {
+    if (rejects_source_standard(*opts, source)) continue;
+    key.units.push_back(session.unit({source.path, r.cwd, preprocessors.at(source.standard)->config,
+                                      source.object_name().native()}));
+  }
+  // A mismatched source cannot enter the link. Compile the remaining inputs to report their
+  // own diagnostics, but keep the original stop so an attempted link does not publish objects.
+  if (key.until == pipeline::Until::link && key.units.size() != opts->sources.size())
+    key.until = pipeline::Until::object;
   std::filesystem::path out = opts->output.value_or("a.out");
   // An unusable link input is reported after the units' diagnostics, and only when they compiled.
   std::optional<pipeline::Message> bad_input;
@@ -2009,7 +2317,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       const std::string sysroot = opts->sysroot.empty() ? std::string() : in_cwd(r, opts->sysroot);
       std::expected<pipeline::LinuxRuntime, std::string> found =
           is_aarch64
-              ? pipeline::aarch64_linux_runtime(exe_path, sysroot)
+              ? pipeline::aarch64_linux_runtime(exe_path, sysroot, !opts->nostdlibxx)
               : std::expected<pipeline::LinuxRuntime, std::string>(pipeline::linux_runtime());
       const bool use_abi_manifest = sysroot.empty() && (!found || found->interpreter.empty());
       if (!use_abi_manifest && !found) bad_input = link_input_problem(std::move(found.error()));
@@ -2445,7 +2753,6 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
          std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted), std::move(wasm_options), key.tuning,
          key.module_artifacts});
   }
-  const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;
   std::optional<WarningTracer> warning_tracer;
   if (tracer) warning_tracer.emplace(*tracer, opts->warnings, std::move(tuning_trace));
@@ -2460,10 +2767,18 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   d.report.validated = rs.engine.validated;
   count_regions();
 
-  for (std::size_t i = 0; i < opts->sources.size(); ++i) {
-    const pipeline::UnitBuilt& u = built->units[i];
-    const std::string& path = opts->sources[i];
-    Renderer render(d.err, path, *opts, r.color_diagnostics, diagnostics);
+  std::size_t unit = 0;
+  for (const auto& source : opts->sources) {
+    std::string standard_errors;
+    auto* errors = tracer && rejects_source_standard(*opts, source) ? &standard_errors : nullptr;
+    Renderer render(d.err, source.path, *opts, r.color_diagnostics, diagnostics, errors);
+    if (render_source_standard(render, source)) {
+      failed = true;
+      trace_driver_failure(session, tracer, "SourceStandard", source.path, std::move(standard_errors),
+                           {.file = source.path});
+      continue;
+    }
+    const pipeline::UnitBuilt& u = built->units[unit++];
     bool has_errors = u.front_failed;
     for (const pipeline::Message& m : u.messages) has_errors |= render.diagnostic(m);
     if (!u.readable || has_errors) {
@@ -2477,8 +2792,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         failed = true;
         continue;
       }
-      auto name = std::filesystem::path(path).filename().replace_extension(".ycmi");
-      d.outputs.push_back({opts->output.value_or(name.native()), *u.interface_bytes});
+      d.outputs.push_back({unit_output_name(*opts, source), *u.interface_bytes});
       continue;
     }
     if (!u.object) {
@@ -2487,7 +2801,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     }
     if (until == pipeline::Until::object) {
       Output output;
-      output.path = opts->output ? *opts->output : object_name(path).native();
+      output.path = unit_output_name(*opts, source);
       if (opts->dependencies) {
         auto dep = make_dependencies(r, *opts, output.path, u.dependencies);
         if (!dep) {
@@ -2545,11 +2859,13 @@ std::optional<pipeline::FileOffset> definition(const Request& r, pp::Host& host,
                                                const std::string& file, std::uint32_t offset, Units units) {
   auto opts = parse_options(views(r.argv));
   if (!opts || opts->query != Options::Query::none || opts->sources.empty()) return std::nullopt;
+  const SourceInput& source = opts->sources.front();
+  if (rejects_source_standard(*opts, source)) return std::nullopt;
+  opts->pp.standard = source.standard;
   pp::Config config = preprocessing_config(std::move(opts->pp), r);
   config.view = units.view;
   pp::configure(config, host);
-  const std::string& s = opts->sources.front();
-  const pipeline::TuId tu = session.unit({s, r.cwd, config, object_name(s).native()});
+  const pipeline::TuId tu = session.unit({source.path, r.cwd, config, source.object_name().native()});
   auto found = session.run<pipeline::DefinitionAt>({tu, pp::path_id(file), offset});
   return found ? *found : std::nullopt;
 }
@@ -2558,12 +2874,25 @@ std::optional<PublicationFailure> write_outputs(Done& d, const Request& r) {
   if (d.outputs.empty()) return std::nullopt;
   const bool traced = r.trace != Trace::off;
   const auto started = traced ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  const auto options = parse_options(views(r.argv));
+  const auto kind = options ? output_kind(options->stop) : std::string_view{};
   std::vector<pipeline::Message> failures;
-  for (const Output& o : d.outputs) {
-    if (o.dependency_file) {
-      if (auto error = write_object_and_dependencies(o, *o.dependency_file)) failures.push_back(std::move(*error));
-    } else if (auto error = pipeline::write_file(o.path, o.bytes, o.executable)) {
-      failures.push_back(publication_error(std::move(*error)));
+  // The destination may have acquired an alias after a resident compile started.
+  if (!kind.empty() && !options->sources.empty()) {
+    SourcePaths sources(r, options->sources);
+    for (const Output& o : d.outputs) {
+      auto error = sources.collision(r, o.path, kind);
+      if (!error && o.dependency_file) error = sources.collision(r, o.dependency_file->path, "dependency");
+      if (error) failures.push_back(std::move(*error));
+    }
+  }
+  if (failures.empty()) {
+    for (const Output& o : d.outputs) {
+      if (o.dependency_file) {
+        if (auto error = write_object_and_dependencies(o, *o.dependency_file)) failures.push_back(std::move(*error));
+      } else if (auto error = pipeline::write_file(o.path, o.bytes, o.executable)) {
+        failures.push_back(publication_error(std::move(*error)));
+      }
     }
   }
   if (failures.empty()) return std::nullopt;
@@ -2571,7 +2900,6 @@ std::optional<PublicationFailure> write_outputs(Done& d, const Request& r) {
       std::chrono::steady_clock::now() - started).count()) : 0;
 
   d.exit_status = 1;
-  const auto options = parse_options(views(r.argv));
   const bool plain = options && options->plain_diagnostics;
   const bool colors = !r.json_diagnostics && !plain &&
       (options ? options->color_diagnostics.value_or(r.color_diagnostics) : r.color_diagnostics);

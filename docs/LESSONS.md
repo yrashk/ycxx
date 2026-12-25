@@ -182,6 +182,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   feature data and let the browser add tooltips and filter dimming. This keeps links and labels
   available before the script runs. Learned on #2209.
 
+- **Keep the measured draft map online while its replacement builds.** A push can reach Pages
+  before the macOS shards publish a matching draft snapshot. Allow the build to finish and hold
+  deployment until the generated draft report has every verdict. The completed CI run triggers
+  Pages again. Learned on #2712.
+
 - **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
@@ -901,6 +906,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   failures for the dependent ADL example also accepted a deliberate error in the first
   provider. Record each peer's required diagnostic location and continue through header-unit
   preparation and the direct-import control. [#3086](https://github.com/yrashk/ycxx/issues/3086)
+- **A compiled interface and its object can outlive different dependency edits.** Both
+  pinned peers load an old facade after the leaf function body changes. After a signature
+  edit, GCC rejects the old facade during import. Clang accepts syntax checking with a
+  mapped leaf, while the old facade object still references the old symbol. Test artifact
+  admission and the provider object link independently. (#3874)
+
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
@@ -1463,6 +1474,106 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Look up the tag behind a same-name typedef.** In C++,
+  `typedef struct Item Item;` redeclares the name of an existing
+  class or introduces both declarations together. The typedef can
+  be the last declaration found. For `struct Item *`, require a real
+  tag with the same name and scope. An anonymous class's linkage name
+  and an alias imported from a different scope are insufficient.
+  Check a C header from a C++ consumer as well as standalone lookup.
+  ([dcl.typedef], [basic.lookup.elab], [dcl.type.elab], #4034)
+
+- **Carry each project's source language into its preprocessing configuration.** Resolve
+  the authored override or suffix while planning a source and reuse the setting for
+  target, host and inspection requests. The configuration fingerprints the language
+  and sends unsupported C inputs to the preprocessing guard.
+  [#3416](https://github.com/yrashk/ycxx/issues/3416)
+
+- **Keep the C parameter object type separate from the function signature.**
+  Preserve the written qualifiers for the body. Use the shared function type
+  constructor to remove top-level parameter qualifiers for compatibility.
+  Test a qualified pointer and a pointer to a qualified object separately.
+  [#3420](https://github.com/yrashk/ycxx/issues/3420)
+
+- **Keep shift precedence independent of operand sequencing.** C and C++
+  shifts bind at the same relative rank and have different sequencing rules.
+  Verify neighboring precedence levels and preserve the C++ parser's handling
+  of a right angle that ends a template argument.
+  [#3969](https://github.com/yrashk/ycxx/issues/3969)
+
+- **Quote source names in line markers and `__FILE__`.** Keep the raw paths for lookup and
+  diagnostics. Escape quotes, backslashes and control bytes so each rendered string occupies
+  one line. Preserve printable UTF-8 and use three octal digits for control or invalid bytes
+  that need a numeric escape. Check a digit after the escape, the root marker and both
+  transitions around an include.
+  - Learned on #4058 and #4063.
+
+- **Select numeric suffix rules at pp-number conversion.** Share the spelling scan and
+  value decoding. Use the source language for suffix selection and preserve the original
+  suffix offset for diagnostics. Keep a matched `wb` or `WB` pair signed unless it also
+  carries `u` or `U`. Check lexer magnitude limits separately from the directive evaluator's
+  signed range. Map a directive diagnostic through the phase-2 source map. For a paste,
+  use the operand supplying that byte when its spelling can be verified in the current
+  file. Otherwise use the existing invocation location. [#3485](https://github.com/yrashk/ycxx/issues/3485)
+  [#3604](https://github.com/yrashk/ycxx/issues/3604) · [#4031](https://github.com/yrashk/ycxx/issues/4031)
+
+- **Map ordinary C numeric diagnostics through phase 2.** A flattened token's
+  spelling starts at a physical byte, while its classifier offset is logical.
+  Reuse the directive spelling check and the translation unit's splice rule.
+  Verify the spelling at the resolved source site before mapping the offset.
+  [#4072](https://github.com/yrashk/ycxx/issues/4072)
+
+- **Check object-like macro spacing before normalizing replacement tokens.**
+  Use logical token whitespace after phase 2 and comment removal. A splice can
+  create adjacency, and a comment can supply the required space. Keep the cached
+  diagnostic separate from the driver's warning and strict-error presentation.
+  [#3778](https://github.com/yrashk/ycxx/issues/3778)
+
+- **Check C preprocessing commas on the evaluated path.** Parse an unevaluated
+  comma in the middle operand of `?:` even in strict C. Keep a peer extension
+  warning with the cached branch and apply the warning flags when displaying
+  it. Test a header edit that changes reachability and an unchanged request
+  with `-pedantic-errors` before and after `-Wno-pedantic`. (#3754)
+
+- **A target's builtin support does not establish frontend support in both source languages.**
+  A C23 `__has_builtin(__atomic_load_n)` probe succeeded because the target can lower the operation,
+  then the C call failed because only C++ recognized the builtin.
+  - Do: check the effective translation-unit language before advertising a builtin. Exercise the same
+    authored probe in both languages and switch the resident configuration without editing the source.
+  - Learned on #3563.
+
+- **Validate a C conditional attribute probe after expanding its operand.** Expand the operand
+  as ordinary preprocessing tokens, then check for a simple or scoped attribute name, excluding
+  other reserved probe names. A replacement can supply a delimiter. Keep the closing parenthesis
+  as a diagnostic anchor for a missing name, and restore conditional operator handling when that
+  delimiter is consumed. Verify recovery after a resident edit and compare both peers' opening
+  parenthesis rules (#3573).
+
+- **Test a feature operator separately from its answers.** GCC exposes
+  `__has_cpp_attribute` in C and Clang leaves it undefined. Even where the
+  operator exists, a C++ attribute implementation alone cannot justify a
+  positive C result. Check a guarded query and a bare name in an embed
+  prefix when switching language or profile. (#4065)
+
+- **Evaluate a nested C embed probe after finding its limit argument.** Rescan
+  the balanced argument with the conditional evaluator and preserve each
+  resource lookup. Mutate the inner resource in a resident build with the
+  source and outer resource held fixed. [#3532](https://github.com/yrashk/ycxx/issues/3532)
+
+- **Classify C embed parameters after ordinary macro replacement.** In C,
+  a parameter spelling can name a macro in an argument, supply the resource
+  name, or lead to a parameter label after rescanning. Normalize the four
+  standard double-underscore spellings before duplicate checks and require
+  scoped spellings for extension parameters such as `offset`. Check both
+  `#embed` and `__has_embed`. [#3513](https://github.com/yrashk/ycxx/issues/3513)
+  [#3517](https://github.com/yrashk/ycxx/issues/3517)
+
+- **Use the C literal's encoding when destringizing a pragma.** The lexer
+  has already recognized the entire prefix. Strip it before the shared
+  quote and backslash handling. Verify the pragma's effect through a
+  shared-header edit and check the same source under both languages.
+  [#3801](https://github.com/yrashk/ycxx/issues/3801)
+
 - **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
   substituted a class template member's requires-clause when the class was instantiated, in
   conjunction order, so that a mapping after an unsatisfied conjunct was not instantiated. A CRTP
@@ -1492,6 +1603,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a new kind of definition can bind locally, add it to that query's `direct` list, and
     test it with a type from an unnamed namespace as well as a global one.
   - Learned on #3747.
+
+- **Check C main fallthrough against the effective hosted mode.** A freestanding
+  startup path can use the same symbol. Exercise an unchanged C main across both
+  modes, and verify that the hosted compound keeps its written statements when
+  shared lowering supplies the return value. [#3556](https://github.com/yrashk/ycxx/issues/3556)
 
 - **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)
   used `sizeof('a')` as a control. C and C++ can see the same tokens and make no different
@@ -2111,6 +2227,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     member call, address), and only after selection ([over.over], [except.spec]/13); test a
     specialization that is both called and has its address taken, with a static local.
 
+- **Check Unicode identifier boundaries in both language modes.** Compare the generated C23
+  identifier sets with the pinned Unicode XID properties. Test C++ mathematical compatibility
+  characters in the initial and continuing positions and keep positive controls for XID and
+  fixed-width UCNs. Learned on #3439.
+
+- **Use the same escape grammar when peeking and consuming.** In C23 a named
+  or delimited escape outside a literal starts with a separate backslash
+  preprocessing token. Check that identifier lookahead and token consumption
+  agree on its position, and test the C++ spelling too. (#3892)
+
 - **Unicode tables from Python, plus one UCD file.** Python's `unicodedata` (Unicode 17.0 in the
   pinned Python) gives categories, combining classes, decompositions, normalization and names;
   `str.isidentifier` implements XID_Start/XID_Continue. It cannot enumerate name aliases. The
@@ -2119,6 +2245,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: vendor the UCD file of the same version (`tools/unicode/ucd/`) with the Unicode License
     v3 (`src/lex/LICENSE.unicode`), and have the generator check the versions agree.
   - Learned on #40.
+
+- **Check C23 keyword spellings in both language tables.** ISO/IEC 9899:2024
+  and the public WG14 N3096 and N3220 §6.4.1 references identify the C keyword
+  inventory. Check a shared word such as `static_assert` and a C identifier
+  such as `class` in both tables. Append the C token kinds after existing
+  kinds, including the OpenMP marker, to preserve ordinals. Keyword lookup
+  supports the later preprocessing dispatch. (#3438, #3418)
 
 - **`git pull` leaves submodules where they were.** After a libycxx bump, a checkout whose
   `deps/libycxx` was not updated built the old library and hit a GCC ICE that the bump had fixed.
@@ -2549,7 +2682,88 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `ranges::to<std::vector>` as a static assertion two headers away. A short reduction of the
   callee's requires-clause, with GCC and Clang, found both in one step (#3718).
 
+- **Test integer constant types across bases and suffixes.** The first
+  representable builtin type can differ across decimal and nondecimal
+  spellings of the same value. Assert type identity because `long` and
+  `long long` can have the same width. [#3480](https://github.com/yrashk/ycxx/issues/3480)
+
+- **Keep builtin classification independent of the diagnostic location.**
+  The common classifier resolves an unordered multiset and distinguishes
+  repetition from incompatible specifiers. C++ uses that result after the
+  declaration specifier sequence. A C caller can locate the first invalid
+  prefix because every nonempty subset of a valid ordinary multiset is valid.
+  [#3965](https://github.com/yrashk/ycxx/issues/3965)
+
+- **Use the including source language when promoting identifiers.** Macro
+  replacement and included files supply preprocessing tokens. Select their
+  final keyword vocabulary at translation-unit promotion, and keep the
+  dynamic exception specification rewrite in C++ mode. [#3418](https://github.com/yrashk/ycxx/issues/3418)
+
+- **Keep the C text entry separate from frontend token production.** Both
+  entries can use the shared phase-4 runner and its session cache. Exercise
+  `-E` and semantic requests on the same named source to check that the text
+  path can render C tokens while the semantic guard still rejects them (#4061).
+
+- **Re-lex rendered C token boundaries.** Expanding `P` to `1` in `P'a'`
+  leaves a number and a character constant. Joining their spellings can extend
+  the number with an apostrophe and a nondigit. Compare the original and rendered
+  preprocessing token streams, including an escape that needs no separator (#4059).
+
+- **Check both dimensions of prepared-source isolation.** The C23 splice rule and the
+  C++ rule can produce different logical text and source maps from the same bytes (#3441).
+  Use different artifact paths and put the effective rule in the root query key so a
+  valid artifact moved to the other path is rejected. Replay each order in fresh processes
+  and check that a warm import keeps the same artifact.
+
+- **Check C first declarations and definitions in separate orders.** Put one
+  object's extern declaration before another object's definition. Changing
+  the extern's position moves the source declaration without moving either
+  emitted definition. A later initialized definition supersedes a tentative
+  one and retains its own source location. [#3547](https://github.com/yrashk/ycxx/issues/3547)
+
+- **Preserve a C object reference until lvalue conversion.** Use the same
+  entity for the written identifier, the earlier declaration, and the native
+  symbol. Include a nearer pointer parameter with the same name so the test
+  catches fallback to the outer int. [#3558](https://github.com/yrashk/ycxx/issues/3558)
+
+- **Check C integer constant-expression operands before running the shared interpreter.** A
+  mutable object is ineligible even as the skipped operand of `||`. An otherwise eligible division
+  by zero or signed overflow fails only when evaluated. Test false assertions separately to verify
+  that a valid zero retains the written message. A passing assertion contributes no native object or
+  function (#3574).
+
+- **Test source form independently of token positions.** C generic selection
+  and ordinary parentheses can share a single sequenced child. Give both
+  nodes the same child, offset and width in the interner test so only the
+  form can distinguish their fingerprints. [#3566](https://github.com/yrashk/ycxx/issues/3566)
+
 ## Evidence and tests
+
+- **Test the pointer guard separately from the guarded field.** A passing
+  `!p->callback` test can hide a rejected `!p`. Check both forms in the
+  same short circuit and use an opaque pointee to prove that testing the
+  parameter needs no layout. A header-only callback change in #4455 exposed
+  this distinction (#3928).
+
+- **Check preprocessing acceptance without diagnostic pattern matching.**
+  Require a single literal no-diagnostics comment and a successful reference
+  run with empty stderr. Leave recipes that require diagnostic wording
+  unsupported under DECISIONS §2.4. Learned on #3426.
+
+- **Validate external test operands in their original positions.** Removing
+  `%s` before checking a Clang invocation made `-o %s -` look like the
+  allowed `-o -`. Check the operand before substituting the authenticated
+  input. Learned on #3426.
+
+- **Make a mixed-language peer test prove both language modes.** A C23 companion can check
+  `__STDC_VERSION__` and `__cplusplus` before exporting an ordinary C symbol. Give its C++
+  companion the same filename stem and call both functions to expose peer object overwrites.
+  [#3786](https://github.com/yrashk/ycxx/issues/3786)
+
+- **Replay a resource lookup in its original search path.** An explicit
+  resource directory can select different bytes from an identically spelled
+  include. Replay lookups and misses against the same ordered directories.
+  Track the contents of the selected resource separately. [#473](https://github.com/yrashk/ycxx/issues/473)
 
 - **A codegen error at a function's opening brace names no expression: bisect the body.**
   `ranges` failed with "CtorCall as a class prvalue" at `operator++`'s `{`. Deleting statements
@@ -2615,6 +2829,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   cell's execution count. A trace label or an outcome other than `executed` is insufficient
   evidence of reuse because a cutoff also runs the query. Learned on #2903.
 
+- **Verify mapped fixture sources before enabling their test stage.** Compare the
+  original blobs and validate their clause IDs against the pinned draft. Record
+  a multi-source case as unmeasured until the runner registers and executes it,
+  even when all its companion files are present. (#3425)
+
 - **Copy the main binary before the first change when a sweep will judge the work.** On #1269 the
   header sweep's first errors for `algorithm`, `ranges` and `utility` stayed the same after the
   fix, and only main's binary could tell whether they were new: that took checking `src` out of
@@ -2646,10 +2865,28 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Put the code that should trigger the diagnostic on a separate line and exercise a valid
     use of the same mechanism. Learned on #2349.
 
+- **Keep printed example counts independent of runnable fixture counts.** One WG14
+  marker can introduce several independent fragments, alternatives, or a resource.
+  Keep one catalogue entry per marker and attach each selected fragment or adapter
+  to that entry's ID. Read the full printed interval before deciding whether it needs
+  separate translations. Record typographic changes in the runnable adaptation and
+  preserve the archived spelling. [#3772](https://github.com/yrashk/ycxx/issues/3772)
+
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
   on #3169.
+
+- **Check inventory identity before resolving a fixture.** A parent-path component
+  can turn a second reference into the same fixture. Validate canonical IDs before
+  filesystem lookup and reject symbolic aliases that the fixture runner skips.
+  Enforce a passive schema's empty observations so its configured matrix cannot
+  acquire unverified results. [#3425](https://github.com/yrashk/ycxx/issues/3425)
+
+- **A rejected source can produce extra recovery errors.** The first C23 runner check (#3434)
+  found a correct GCC rejection followed by another error when the fixture used the invalid
+  declaration. Keep a single-constraint fixture independent of the failed declaration so its
+  marked error locations check the language rule across compilers.
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
   returned a bitmask with bits at 256 and above. Those checks failed while the process
@@ -2675,6 +2912,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep objects and executables in the temporary directory and pass source paths
     from the fixture directory.
   - Learned on #2712.
+
+- **Preprocessed source can resemble a diagnostic.** A C23 external test's expanded text can
+  contain a file-and-line error spelling. Use the compiler's stderr to classify a rejected
+  preprocessing request. Keep stdout and the exact upstream options in the transcript. Separate
+  header-version disagreements from core language results when recording the case. Learned on
+  #3426.
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
   bug was silent: a class with virtual bases dropped its virtual bases' empty subobjects as a
@@ -2815,6 +3058,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     there, treat the macro as an extension: an EXTENSIONS row, a compatibility.toml entry and
     the oracles' value.
   - Learned on #2050.
+
+- **Publish predefined capabilities for the selected frontend.** Share target
+  layout macros across languages and check each frontend's operations before
+  advertising extended arithmetic or lock-free atomics. Exercise hosted and
+  freestanding C generator calls and compare the full C++ macro text.
+  [#3440](https://github.com/yrashk/ycxx/issues/3440)
 
 - **Relink an aborting exception test with the peer driver before debugging the code.** In
   #2184, `pthread_exit` through a new `catch (...)` aborted in the unwinder, and the frame's LSDA
@@ -3224,6 +3473,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     tests outside their measured plan. Use the complete archive when its revision matches.
   - Learned on #2330.
 
+- **Authenticate a test archive before decoding it.** The #3426 cache review found that
+  a checksum after tar extraction let unverified bytes reach decompression. Bound and
+  verify the compressed input first. On a cache hit, match the allowlisted member inventory
+  before opening cached files. A valid archive can still select a different cache entry
+  when the pinned member inventory changes.
+
 - **Build your own baseline: another worktree's `build/bin/ycxx` may predate its checkout.**
   #1721 took the `<iostream>` baseline from a sibling worktree whose HEAD was the same `main`
   commit, but whose binary was built 12 hours earlier, before several merges. Its 251 errors were
@@ -3419,6 +3674,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     because durability is a derived field outside the fingerprint, so the shortcut served a wrong
     value. Any cached field that is not in the fingerprint needs its own update rule and test.
   - Learned on #14.
+
+- **Change the source standard without editing the source bytes.** Reuse the resident input
+  slot, compare its diagnostics and cache selection, then restore the original standard.
+  Check new fingerprint tags and serialized byte positions independently. WASI added a flag
+  byte even though its single-threaded targets share the fingerprint for both flag settings.
+  Learned on #3417.
 
 - **A `std::tuple` over a long type list is a compile-time trap with GCC 16.** The AST spike stored
   240 node kinds as `std::tuple<std::vector<Ts>...>`; `std::get` on it cost over 50 s of front-end
@@ -3722,6 +3983,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   to add ordinals. A raw filename byte and its written escape can display identically.
   - Learned on #2926.
 
+- **Check operand order when changing how the driver represents source files.** Exercise an
+  archive before and after the source that introduces an undefined symbol. Compare the default
+  object names, dependency files and link results between cold and resident requests.
+  [#3416](https://github.com/yrashk/ycxx/issues/3416)
+
+- **Resolve source language at the written operand.** A later `-x` changes only later operands.
+  When reducing a command to an editor check, use the selected operand's language even if the
+  canonical filename has a different suffix. Test the same path in both orders in a mixed request
+  and retain the first matching operand for a path-based check. Forced language options can turn
+  an object or depfile spelling into a source operand, so check generated destinations against
+  every source before compiling and again before publishing the outputs.
+  [#3416](https://github.com/yrashk/ycxx/issues/3416)
+
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
   exit status, signal, or missing required output in the headline even when the tool prints its own
   message. Resolve a written generator's location against the manifest that produced the action so
@@ -4000,6 +4274,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     declaration removed. Compile the positive import and the original invalid importer against
     that module file, retaining each expected diagnostic location.
   - Learned on #2472.
+
+- **An unsupported module import can satisfy a negative fixture at the right location.**
+  The draft rejects re-exporting an implementation partition at its `export import`
+  line. ycxx's unsupported-import diagnostic appeared at the same line.
+  - Do: build an interface-partition control in the same ordered case. Check that the
+    driver can distinguish rejection of the invalid re-export from rejection of both.
+  - Learned on #2372.
 
 - **An independent guard makes constraint self-subsumption observable.** Equal constraints
   give neither overload a strict ordering advantage. Compare `C` with `C && Guard`: the
@@ -4441,6 +4722,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   component and put `L` on an ordinary namespace static function's unqualified name. A qualified
   definition can inherit internal linkage from a prior `static` declaration. Check the local symbol,
   its local class members and function-local statics, and the external module names. (#193, #2896)
+
+- **An IR fixture parser and an IR display have different callers.** Check the tracked callers
+  of `ir::parse` before classifying its error results. The pinned parser's callers are all unit
+  tests. Trace displays use `ir::print` and carry their own reporting routes.
+  - Learned on #3291.
 
 - **A readable function signature can represent several linker names.** The Itanium ABI gives
   constructor and destructor variants distinct names even when they demangle to the same signature.
@@ -5021,6 +5307,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   arguments through `braced_argument` and `resolve`'s list sequences. Passing the lists to the
   same machinery, plus [over.best.ics]/4's `X{{…}}` rule, was the whole change (#3718).
 
+- **Read the expanded `#line` number as a decimal digit sequence.**
+  Validate each apostrophe against its neighboring decimal digits, then parse
+  the entire sequence in base ten and check the directive's range. Keep the
+  expanded token for diagnostics and preserve leading-zero decimal values.
+  [#3848](https://github.com/yrashk/ycxx/issues/3848)
+
 - **An angle import operand retains its macro argument provenance.** Compare a complete
   forwarded header operand with delimiters supplied by the macro body. Check the imported
   macros as well as the directive tokens, and keep the textual include control. (#3945)
@@ -5029,3 +5321,152 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   needs the inline namespace relationship at the import point, and the function symbol still
   carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,
   and removal of the inline specifier in a resident build. (#3960)
+
+- **Cross-check printed paragraph markers by PDF position.** A layout text scan
+  can mistake left-margin footer numbers for paragraphs and skip a lowercase
+  heading such as `void`. Compare marker sequences page by page against PDF
+  coordinates and preserve each draft's own raw anchors. (#3913)
+
+- A driver flag can unblock an unchanged compiler test recipe without
+  enabling a new warning category. Check alias precedence with both peers
+  and verify a real existing warning during cold and resident replay.
+  Learned on #3666.
+
+- **Check optimized frontend objects before pushing.** Dev disables
+  `-Wmaybe-uninitialized`. Replaying the individual compile commands with
+  `-O3 -DNDEBUG` and the warning enabled reproduced release failures in three
+  C analysis units. Construct the active expected alternative directly and
+  avoid forwarding a second temporary result for a local read. Check all
+  changed units even when CI stops at the first one. (#4079)
+
+- **Check ELF data symbols separately from their storage.** A correctly sized
+  data section can still have a symbol with `STT_NOTYPE` and a zero extent.
+  Check type and size for ordinary BSS, initialized and read-only data, and
+  retain undefined and function symbols as controls. (#3548)
+
+- **Keep C bit-field width with the field type in resident record shapes.** A
+  width change can invalidate a repeated tag definition even when all byte
+  offsets and the total size agree. Publish dense widths for a record with
+  bit-fields so the shared layout query retains each field's position in its
+  allocation unit. Normalize a plain `int` bit-field using the target and
+  compatibility profile before comparing field types (#3664).
+
+- **Give a grouped C callback its own prototype scope.** The nested list still sees earlier
+  outer formals that hide file typedefs. Bind the callback's own name after its whole declarator,
+  and keep names from the nested list out of the outer parameter table. Form the inner C function
+  type before the pointer and retain separate source spans for both lists (#3665).
+
+- A named C struct typedef can supply the pointee of a prototype result before
+  the tag is complete. Keep its ordinary-name source occurrence alongside
+  the written type while canonicalizing the same nominal pointee for
+  compatible redeclarations. Learned on #3662.
+
+- A literal pair of parentheses enclosing only a C function identifier
+  leaves the name and type unchanged. Use the identifier as the declaration
+  site so conflict diagnostics and their prior notes name the same token
+  as the corresponding ungrouped declaration. Learned on #3663.
+
+- **Scope C record typedef lookup to the consuming declarator.** Reuse the canonical record
+  pointer in ordinary and grouped prototypes. Keep the typedef occurrence separate from the
+  tag occurrence, test earlier parameter hiding, and verify the signature and symbol-free object
+  across completion of the same header record. Both use and declaration tokens are available
+  in the C frontend result. Trace and editor placement remains under #3417 (#3650).
+
+- **Resolve prototype source references together at a macro invocation.** An expansion can
+  contain both a record typedef use and an earlier array-bound parameter reference. Navigate
+  only when all references at that physical point agree on one declaration. Place trace and
+  editor targets against the current header snapshot (#3509, #3652).
+
+- **A C record result declaration can precede its completion.** Keep the
+  written result typedef linked to its declaration and reuse the existing
+  nominal type and prototype compatibility policy. Test the same group
+  before and after a header completes the record and check that the
+  declaration emits no symbol. [#3818](https://github.com/yrashk/ycxx/issues/3818)
+
+- A GNU prototype can interleave `pure` with attributes that have different
+  argument grammar. Preserve the written attribute and optional empty
+  parentheses in the common AST without turning it into a function type flag.
+  Check qualified GNU syntax separately from C23 bracket syntax. Learned on #3657.
+
+- **Trace a GNU attribute whose name is a C keyword.** Preprocessing
+  promotes the three GNU const spellings to the qualifier token and clears
+  the identifier payload. In the attribute name slot, use the canonical
+  spelling and retain the token location. Check the macro use and spelling
+  sites and preserve the ordinary function type and object through an edit.
+  [#3805](https://github.com/yrashk/ycxx/issues/3805)
+
+- **Measure GNU result warnings with object emission.** A syntax-only probe
+  can miss GCC's diagnostic. Check ordinary discard, explicit casts to void,
+  used results, and promotion through `-Werror=unused-result`. GNU and standard
+  attributes require separate warning rules even when their shared declaration
+  representation is suitable for both. (#3812)
+
+- **Qualify a field through the designated object.** A const pointer
+  can modify a mutable object, while a pointer to a const structure
+  cannot. Reuse the C++ field type calculation and member ordinal for
+  C arrow access. Preserve the declaration token for diagnostics.
+  Test an insertion before the target field and restore the original
+  layout in the same resident session. (#3916, #4020)
+
+- **Start each C member declarator from its shared type and placement.**
+  In `Count probes[2], flags, limits[3];` the first bound must affect
+  only `probes`. Compare the layout with separate declarations, then
+  edit one bound and check the following field offsets. Keep the name
+  token for every field so a duplicate can point back to its first
+  declaration. [#3837](https://github.com/yrashk/ycxx/issues/3837)
+
+- **Check pointer qualifiers on both sides of a C member-list comma.**
+  In `const Octet *const first, byte, *volatile last;` all three
+  declarators share `const Octet`. Each star introduces a pointer
+  with its own qualifiers and target placement. Check the middle
+  scalar's type and offset as well as both pointer types against
+  separate declarations. [#3844](https://github.com/yrashk/ycxx/issues/3844)
+
+- **Check GNU C format ordinals against the adjusted prototype.** The
+  format string selects a fixed ordinary `char` pointer. The third operand
+  selects the first variadic argument or represents a format-only
+  `va_list` declaration when zero. Retain each written operand's site in
+  the prototype trace without making the annotation part of the function
+  type. [#3813](https://github.com/yrashk/ycxx/issues/3813)
+
+- **Use the written `va_list` fact for a GNU format-only prototype.** The
+  SysV AMD64 formal adjusts to a pointer and the AArch64 Linux formal
+  retains its record type. In both cases the written alias identifies a
+  supported variadic cursor. Replay the unmodified library header after
+  the plain prototype passes and verify the attribute sites separately.
+  [#3867](https://github.com/yrashk/ycxx/issues/3867)
+
+- **Keep a C prototype's name separate from its assembler label.** Glibc's
+  redirect concatenates an empty string with the raw symbol name. Transfer
+  the joined name and source site to the shared symbol, including when a
+  compatible later prototype first supplies it. Test the reference in an
+  object and after a resident label edit. [#3784](https://github.com/yrashk/ycxx/issues/3784)
+
+- **Route C extern pointers through ordinary object declarations.** A single
+  written star already derives the pointer for supported declarators. The
+  semicolon selects a declaration-only object with the canonical pointee
+  identity and qualifications. Verify that completing an opaque pointee
+  preserves the external name and emits no symbol or relocation, and that
+  an incompatible redeclaration still points to the prior header.
+  [#3799](https://github.com/yrashk/ycxx/issues/3799)
+- In an `extern "C"` block, apply the C++ member function exception
+  to the outer function type after building its declarator. Erasing the
+  enclosing linkage before parsing also changes callback fields and
+  nested parameters. Test both a field and a static method taking that
+  callback against independently declared types in specification mode,
+  where C and C++ function types are distinct.
+  [#4490](https://github.com/yrashk/ycxx/issues/4490)
+
+- **Keep GNU allocation attribute spellings on their prototype.** The
+  zero-argument `malloc` form appears between `nothrow` and `nonnull` in real
+  libc headers. Publish its written attribute and trace the macro spelling and
+  expansion sites. Deallocator arguments and nonpointer results have separate
+  peer behavior, and optimizer assumptions require a separate implementation.
+  See the [GCC Common Function Attributes manual](https://gcc.gnu.org/onlinedocs/gcc/Common-Function-Attributes.html#index-malloc-function-attribute).
+  (#3757)
+
+- **Derive C member pointers from the written record alias.** Lookup supplies
+  the existing nominal referent even before completion. Use the same star
+  parser and placement as a direct tag, without introducing a tag. Check the
+  written alias and each qualifier independently from the canonical type and
+  target layout. [#3798](https://github.com/yrashk/ycxx/issues/3798)

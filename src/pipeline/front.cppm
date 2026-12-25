@@ -11,6 +11,7 @@ import std;
 import ycxx.ast;
 import ycxx.diagnostics;
 import ycxx.engine;
+import ycxx.hash;
 import ycxx.ir.lower;
 import ycxx.obj;
 import ycxx.pp;
@@ -77,6 +78,52 @@ struct SemaMessage {
   SemaDiagnosticDetails details{};
 };
 
+struct ModuleArtifactDependency {
+  std::string module;
+  Fp128 declaration_fingerprint;
+};
+
+// The outer array suffix is lost in parameter adjustment (N3096
+// §6.7.6.3/6). Keep its TU token indices outside the canonical signature.
+struct PrototypeArraySite {
+  ast::NameId function;
+  std::uint32_t open, close;
+  std::uint32_t bound_token;  // after qualifiers, at ] for an omitted bound
+  std::optional<std::uint32_t> earlier_parameter;
+};
+
+struct EnumPrototypeTypeSite {
+  ast::NameId function;
+  std::uint32_t token;
+  ast::QualType adjusted, visible;
+};
+
+// GNU prototype attribute names and written arguments in the TU's preprocessed region.
+struct PrototypeAttributeSite {
+  struct Format {
+    std::uint32_t selector, string_index_token, first_to_check_token;
+    std::uint32_t string_index, first_to_check;
+  };
+  ast::NameId function;
+  std::uint32_t token;
+  std::optional<Format> format{};
+};
+
+// The parser resolves both sites in the TU's preprocessed token stream.
+// TuFront places them using the current snapshot, including macro sites.
+struct SourceDeclarationReference {
+  std::uint32_t use, declaration;
+};
+
+// C fixed enumerators have nominal enum type, but store values in
+// the underlying integer representation. Keep the original initializer
+// (none for an implicit successor) separate from both. All sites are TU tokens.
+struct FixedEnumeratorSite {
+  std::uint32_t tag, definition, token;
+  ast::QualType type;
+  ast::ConstId value, initializer;
+};
+
 // The analysis of a unit (#947, slice 0): what `TuFront` was, less placing messages in files.
 struct SemaResult {
   std::vector<SemaMessage> messages;  // in order of position in the unit
@@ -85,6 +132,26 @@ struct SemaResult {
   Shapes shapes;                      // its classes and enumerations, for `layout` (#115)
   std::vector<std::pair<EntityId, ast::Loc>> declared;
   std::vector<BodyAt> bodies;
+  std::vector<PrototypeArraySite> prototype_arrays;
+  std::vector<PrototypeAttributeSite> prototype_attributes;
+  std::vector<SourceDeclarationReference> function_member_typedefs;
+  std::vector<SourceDeclarationReference> record_parameter_typedefs;
+  std::vector<SourceDeclarationReference> local_record_typedefs;
+  std::vector<SourceDeclarationReference> record_result_typedefs;
+  std::vector<SourceDeclarationReference> enum_result_typedefs;
+  std::vector<SourceDeclarationReference> enum_parameter_typedefs;
+  std::vector<EnumPrototypeTypeSite> enum_prototype_types;
+  std::vector<FixedEnumeratorSite> fixed_enumerators;
+  std::vector<std::uint32_t> enum_definition_tokens;  // C source sites parallel to shapes.enums
+  // Checked C declarations without a native entity, indexed by TU token.
+  std::vector<std::pair<std::uint32_t, ast::NodeId>> static_assertions;
+  // Use and declaration tokens survive interning of equal int values.
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> assertion_enumerators;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> member_bound_enumerators;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> body_enumerators;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> member_record_types;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> member_enum_tags;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> local_struct_tags;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
@@ -92,6 +159,7 @@ struct SemaResult {
   std::optional<std::vector<parse::Program::ModuleExport>> primary_module_bindings;
   bool primary_module_exports_cover_bindings = false;
   std::vector<std::string> module_dependencies;
+  std::vector<ModuleArtifactDependency> primary_module_artifact_imports;
   std::vector<obj::module_declaration> module_requirements;
   bool has_errors() const {
     return lex_errors || std::ranges::any_of(messages, [](const SemaMessage& m) { return m.error; });
@@ -105,6 +173,8 @@ struct FrontResult {
   // declarator, else its item's start), in item order, and the analysed function bodies.
   std::vector<std::pair<EntityId, ast::Loc>> declared;
   std::vector<BodyAt> bodies;
+  std::vector<SourceDeclarationReference> declaration_references;
+  std::string source_declaration_trace;
   bool has_errors() const {
     return std::ranges::any_of(messages, [](const Message& m) { return m.error; });
   }
@@ -159,6 +229,7 @@ struct TuFront {
   using Value = FrontResult;
   static engine::query_task<Value> run(engine::Ctx& cx, TuId tu);
   static engine::SourceSpan trace_span(const engine::Db& db, TuId tu) { return tu_span(db, tu); }
+  static const std::string& show(const Value& v) { return v.source_declaration_trace; }
   // For traces (#245): its errors, with the same source excerpts as the compiler.
   static std::string errors(const Value& v, const engine::Tracer& tracer) { return errors(v, &tracer); }
   static std::string errors(const Value& v, const engine::Tracer* tracer = nullptr) {
@@ -176,7 +247,8 @@ struct TuFront {
 // Go-to-definition (#170, ast.md §8.5): the entity named at a byte offset of a file of a unit (the
 // main file or a header it includes), and the place it is first declared in the unit, as a file
 // (absolute) and a byte offset. Names in function bodies so far: a name that resolved to an entity
-// (`DeclRef`), a member (`Member`) or a called function (`Call`).
+// (`DeclRef`), a member (`Member`) or a called function (`Call`). C prototype references
+// resolve to an earlier parameter used as a bound or a named record typedef.
 struct DefinitionKey {
   TuId tu;
   pp::PathId file;
@@ -295,7 +367,7 @@ void vague_linkage(TranslationUnit& tu, const std::set<EntityId>& inline_declara
   // An inline function's statics are one object in every unit (Itanium C++ ABI §5.1.6).
   std::set<EntityId> statics;
   for (Entity& e : tu.entities) {
-    if (e.local_function == EntityId::none) continue;
+    if (e.local_function == EntityId::none || e.lang != ast::LangLinkage::cxx) continue;
     const auto function = functions.find(e.local_function);
     if (function == functions.end()) continue;
     e.linkage = ast::Linkage::external;
@@ -614,6 +686,23 @@ struct Runtime {
   }
 };
 
+// Publish a checked static local's storage. The C++ caller separately adds any guard machinery.
+inline bool publish_static_local_storage(sema::World& world, TranslationUnit& tu, EntityId function,
+                                         const ast::LocalRec& slot, const ast::StaticVar& declaration,
+                                         std::optional<ast::Loc> at = std::nullopt) {
+  const auto& record = world.entities.rec(slot.entity);
+  // Even in an extern "C" function a C++ static local has a C++ record.
+  const bool cxx = record.lang == ast::LangLinkage::cxx;
+  const bool dynamic = cxx && (declaration.destructor != EntityId::none ||
+      (declaration.value == ast::ConstId::none && declaration.init.id != ast::NodeId::none));
+  tu.entities.push_back({.id = slot.entity, .name = std::string(world.ins.names.spelling(record.name)),
+      .type = slot.type, .lang = record.lang, .linkage = cxx ? ast::Linkage::internal : record.linkage,
+      .at = at, .local_function = function, .discriminator = record.ordinal});
+  tu.variables.push_back({.entity = slot.entity, .type = slot.type, .init = declaration.value, .at = at,
+                          .dynamic = dynamic, .guarded = cxx});
+  return dynamic;
+}
+
 // A function's static locals ([stmt.dcl]/3): each a variable of the unit, initialized with its
 // constant if it has one, else zero; one initialized by code, or with a destructor, also gets a
 // guard variable, and the function the runtime entry points its initialization calls.
@@ -624,26 +713,17 @@ void static_locals(sema::World& world, TranslationUnit& tu, std::size_t fn_index
   for (const ast::LocalRec& l : locals) {
     if (l.entity == EntityId::none || l.decl == ast::NodeId::none || !ins.ast.is<ast::StaticVar>(l.decl)) continue;
     auto s = ins.ast.get<ast::StaticVar>(l.decl);
-    bool code = s.destructor != EntityId::none || (s.value == ast::ConstId::none && s.init.id != ast::NodeId::none);
     const sema::EntityRec& r = world.entities.rec(l.entity);
     const EntityId fn_entity = tu.functions[fn_index].entity;
     const ast::ItemId fn_item = tu.functions[fn_index].item;
-    auto local = [&](EntityId e, QualType t, bool guard) {
-      tu.entities.push_back({e, std::string(ins.names.spelling(r.name)), t, false, ast::LangLinkage::cxx, ast::Linkage::internal,
-                             false, std::nullopt, EntityId::none, Special::none});
-      tu.entities.back().local_function = fn_entity;
-      tu.entities.back().discriminator = r.ordinal;
-      tu.entities.back().guard = guard;
-    };
-    local(l.entity, l.type, false);
-    tu.variables.push_back({l.entity, l.type, s.value, std::nullopt, code});
-    tu.variables.back().guarded = true;
-    if (!code) continue;
+    if (!publish_static_local_storage(world, tu, fn_entity, l, s)) continue;
     QualType gt = runtime.guard_word();
     sema::EntityRec gr{sema::EntityKind::variable, r.name, gt, ast::LangLinkage::cxx, ast::Linkage::none, {}, l.entity};
     gr.head = ast::seed("ycxx.pipeline.static-guard");
     EntityId g = world.entities.entity(std::move(gr));
-    local(g, gt, true);
+    tu.entities.push_back({.id = g, .name = std::string(ins.names.spelling(r.name)), .type = gt,
+                           .linkage = ast::Linkage::internal, .at = std::nullopt,
+                           .local_function = fn_entity, .discriminator = r.ordinal, .guard = true});
     tu.variables.push_back({g, gt, ast::ConstId::none, std::nullopt, true});
     tu.variables.back().guarded = true;
     EntityId dtor_cb = EntityId::none;
@@ -4162,6 +4242,220 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   out.shapes = sema.shapes;
   out.declared = sema.declared;
   out.bodies = sema.bodies;
+  const auto token_site = [&](std::uint32_t index) {
+    const auto loc = region.locs[index];
+    auto where = locations.at(region.site(index));
+    if (loc.expansion != 0) {
+      const auto spelling = locations.at(loc);
+      if (!spelling.empty() && spelling != where) where += std::format(" (spelled at {})", spelling);
+    }
+    // Both expansion and spelling paths can contain control characters.
+    return diagnostics::display_diagnostic_text(where);
+  };
+  // A long name or macro spelling can recur in thousands of references.
+  // Limit only the presentation, keeping every source binding for the editor.
+  constexpr std::size_t declaration_limit = 64 * 1024;
+  constexpr std::string_view truncated = "C prototype trace truncated\n";
+  constexpr std::string_view assertion_truncated = "C assertion trace truncated\n";
+  constexpr auto marker_size = std::max(truncated.size(), assertion_truncated.size());
+  auto& detail = out.source_declaration_trace;
+  const auto append = [&](std::string_view piece) {
+    if (piece.size() > declaration_limit - marker_size - detail.size()) return false;
+    detail += piece;
+    return true;
+  };
+  const auto render_array = [&](const PrototypeArraySite& array) {
+    const auto name = universe().in->names.spelling(array.function);
+    if (!append("C prototype ") || !append(diagnostics::display_diagnostic_text(name)) || !append(" ")) return false;
+    for (auto i = array.open; i <= array.close; ++i) {
+      const auto token = region.tokens[i];
+      if (i > array.open + 1 && i < array.close &&
+          (i <= array.bound_token || token.has(lex::tok_flag::whitespace)) && !append(" ")) return false;
+      if (!append(diagnostics::display_diagnostic_text(region.spelling(token)))) return false;
+    }
+    if (!append(std::format(" at {} through {}\n", token_site(array.open), token_site(array.close)))) return false;
+    if (array.bound_token == array.close) return true;
+    if (!append(std::format("  bound at {}", token_site(array.bound_token)))) return false;
+    if (array.earlier_parameter &&
+        !append(std::format(" refers to parameter at {}", token_site(*array.earlier_parameter)))) return false;
+    return append("\n");
+  };
+  // Navigation uses the complete lists, independent of the display limit.
+  bool full = false;
+  for (const auto& array : sema.prototype_arrays) {
+    if (array.earlier_parameter)
+      out.declaration_references.push_back({array.bound_token, *array.earlier_parameter});
+    if (full) continue;
+    const auto start = detail.size();
+    if (!render_array(array)) {
+      detail.resize(start);
+      full = true;
+    }
+  }
+  for (const auto& attribute : sema.prototype_attributes) {
+    if (full) break;
+    const auto name = universe().in->names.spelling(attribute.function);
+    if (const auto& format = attribute.format) {
+      const auto spelled = [&](std::uint32_t token) {
+        return diagnostics::display_diagnostic_text(region.spelling(region.tokens[token]));
+      };
+      full = !append(std::format("C prototype {} GNU format {} ({}, {}) at {}\n"
+                                 "  selector at {}\n  format argument {} at {}\n  first argument to check {} at {}\n",
+          diagnostics::display_diagnostic_text(name), spelled(format->selector), format->string_index,
+          format->first_to_check, token_site(attribute.token), token_site(format->selector),
+          spelled(format->string_index_token), token_site(format->string_index_token),
+          spelled(format->first_to_check_token), token_site(format->first_to_check_token)));
+      continue;
+    }
+    const auto spelling = region.spelling(region.tokens[attribute.token]);
+    full = !append(std::format("C prototype {} GNU attribute {} at {}\n",
+                              diagnostics::display_diagnostic_text(name), diagnostics::display_diagnostic_text(spelling),
+                              token_site(attribute.token)));
+  }
+  const auto place_typedef = [&](const SourceDeclarationReference& reference, std::string_view role) {
+    out.declaration_references.push_back(reference);
+    if (full) return;
+    const auto name = region.name(region.tokens[reference.use]);
+    full = !append(std::format("C {} typedef {} at {} declared at {}\n",
+                              role, diagnostics::display_diagnostic_text(name), token_site(reference.use),
+                              token_site(reference.declaration)));
+  };
+  for (const auto& reference : sema.function_member_typedefs) place_typedef(reference, "function member");
+  for (const auto& reference : sema.record_parameter_typedefs) place_typedef(reference, "prototype record");
+  for (const auto& reference : sema.local_record_typedefs) place_typedef(reference, "local record");
+  for (const auto& reference : sema.enum_result_typedefs) place_typedef(reference, "prototype result enum");
+  for (const auto& reference : sema.record_result_typedefs) place_typedef(reference, "prototype result record");
+  for (const auto& reference : sema.enum_parameter_typedefs) place_typedef(reference, "prototype enum");
+  if (!full && !sema.enum_prototype_types.empty()) {
+    const auto& world = *universe().world_for(*unit_source.config.target);
+    std::unordered_map<EntityId, std::size_t> indices;
+    for (std::size_t i = 0; i < sema.enum_definition_tokens.size(); ++i)
+      indices.emplace(sema.shapes.enums[i].entity, i);
+    const auto type_name = [&](EntityId entity) -> std::string {
+      const auto it = indices.find(entity);
+      if (it == indices.end()) return diagnostics::display_diagnostic_text(world.types.class_name(entity));
+      return std::format("enum defined at {} (compatible with {})", token_site(sema.enum_definition_tokens[it->second]),
+                         world.types.spell(sema.shapes.enums[it->second].underlying));
+    };
+    // A short typedef can expand to a large callback at every occurrence.
+    // Bound the expanded spelling before Types::spell copies parameter
+    // lists or constructs nested declarators. Visit interned parameters
+    // individually, charging repeated subtrees and stopping at the limit.
+    const auto& in = world.ins;
+    const auto fits = [&](this auto&& self, ast::QualType type, std::size_t& budget, unsigned depth) -> bool {
+      if (depth >= 64) return false;
+      const auto charge = [&](std::size_t bytes) {
+        if (bytes > budget) return false;
+        budget -= bytes;
+        return true;
+      };
+      const auto q = in.canonical(type);
+      if (ast::cv_of(q) != ast::Cv::none && !charge(sizeof("const volatile ") - 1)) return false;
+      if (in.types.is<ast::TFunction>(q)) {
+        const auto fn = in.types.get<ast::TFunction>(q);
+        // Only C prototypes enter this trace. Reserve "(, ...)" for
+        // a variadic list and account for each separator below.
+        if (fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none || fn.linkage != ast::LangLinkage::c)
+          return false;
+        if (!charge(fn.variadic ? 7 : 2) || !self(fn.ret, budget, depth + 1)) return false;
+        const auto count = in.seqs.size(fn.params);
+        for (std::uint32_t i = 0; i < count; ++i)
+          if ((i && !charge(2)) || !self(in.seqs.at(fn.params, i), budget, depth + 1)) return false;
+        return true;
+      }
+      // Include grouping around a pointer and up to 20 decimal
+      // digits between brackets for a 64-bit array bound.
+      if (in.types.is<ast::TPointer>(q))
+        return charge(3) && self(in.types.get<ast::TPointer>(q).pointee, budget, depth + 1);
+      if (in.types.is<ast::TArray>(q))
+        return charge(22) && self(in.types.get<ast::TArray>(q).elem, budget, depth + 1);
+      if (in.types.is<ast::TBuiltin>(q))
+        return charge(sema::spelling(in.types.get<ast::TBuiltin>(q).b).size() + 1);
+      if (in.types.is<ast::TEnum>(q)) return charge(type_name(in.types.get<ast::TEnum>(q).entity).size() + 1);
+      if (in.types.is<ast::TClass>(q)) return charge(type_name(in.types.get<ast::TClass>(q).entity).size() + 1);
+      return false;
+    };
+    for (const auto& prototype : sema.enum_prototype_types) {
+      const auto start = detail.size();
+      const auto name = in.names.spelling(prototype.function);
+      const auto render = [&] {
+        if (name.size() > declaration_limit - marker_size - start ||
+            !append("C enum prototype ") || !append(diagnostics::display_diagnostic_text(name)) ||
+            !append(" at ") || !append(token_site(prototype.token))) return false;
+        auto remaining = declaration_limit - marker_size - detail.size();
+        if (!fits(prototype.adjusted, remaining, 0) || !fits(prototype.visible, remaining, 0)) return false;
+        return append("\n  adjusted signature ") &&
+               append(world.types.spell_with_names(prototype.adjusted, type_name)) &&
+               append("\n  visible composite ") &&
+               append(world.types.spell_with_names(prototype.visible, type_name)) && append("\n");
+      };
+      if (!render()) {
+        detail.resize(start);
+        full = true;
+        break;
+      }
+    }
+  }
+  const auto place_reference = [&](const auto& site, std::string_view label) {
+    const auto [use, declaration] = site;
+    out.declaration_references.push_back({use, declaration});
+    if (full) return;
+    const auto name = region.name(region.tokens[use]);
+    full = !append(std::format("{} {} at {} declared at {}\n", label, diagnostics::display_diagnostic_text(name),
+                               token_site(use), token_site(declaration)));
+  };
+  const bool prototypes_full = full;
+  for (const auto& site : sema.member_bound_enumerators)
+    place_reference(site, "C member bound enumerator");
+  const bool bounds_full = full;
+  // Body uses normalize to integer literals. Their distinct source
+  // declarations still matter for navigation after value-only edits.
+  for (const auto& site : sema.body_enumerators)
+    place_reference(site, "C body enumerator");
+  for (const auto& site : sema.member_record_types)
+    place_reference(site, "C member record type");
+  for (const auto& site : sema.member_enum_tags)
+    place_reference(site, "C member enum tag");
+  for (const auto& site : sema.local_struct_tags)
+    place_reference(site, "C local struct tag");
+  const bool bodies_full = full;
+  const auto& nodes = universe().in->ast;
+  auto reference = sema.assertion_enumerators.begin();
+  for (const auto& [token, node] : sema.static_assertions) {
+    const auto last = token + nodes.width(node) - 1;
+    if (!full) {
+      const auto assertion = nodes.get<ast::StaticAssert>(node);
+      full = !append(std::format("C StaticAssert at {} through {}\n  condition at {} evaluated to true\n",
+                                 token_site(token), token_site(last), token_site(token + assertion.condition.at)));
+    }
+    // Both lists are in token order. Keep distinct declarations even
+    // when literal interning makes their normalized operands identical.
+    while (reference != sema.assertion_enumerators.end() && reference->first <= last) {
+      place_reference(*reference++, "  C enumerator");
+    }
+  }
+  const bool assertions_full = full;
+  std::optional<std::uint32_t> previous_definition;
+  for (const auto& member : sema.fixed_enumerators) {
+    if (member.definition != member.tag && previous_definition != member.definition)
+      out.declaration_references.push_back({member.definition, member.tag});
+    previous_definition = member.definition;
+    if (full) continue;
+    const auto name = region.name(region.tokens[member.token]);
+    const auto bits = universe().in->values.get<ast::VInt>(member.value).bits;
+    const auto value = ast::is_negative(bits) ? "-" + ast::wide::decimal(ast::wide::neg(bits))
+                                              : ast::wide::decimal(bits);
+    full = !append(std::format("C fixed enumerator {} = {} at {} declared by {}\n",
+                               diagnostics::display_diagnostic_text(name), value,
+                               token_site(member.token), token_site(member.definition)));
+  }
+  if (full) {
+    if (prototypes_full) detail += truncated;
+    else if (bounds_full) detail += "C bound trace truncated\n";
+    else if (bodies_full) detail += "C body trace truncated\n";
+    else if (assertions_full) detail += assertion_truncated;
+    else detail += "C enum trace truncated\n";
+  }
   co_return out;
 }
 
@@ -4212,6 +4506,27 @@ engine::query_task<std::optional<FileOffset>> DefinitionAt::run(engine::Ctx& cx,
     const pp::TokLoc l = region.site(t);
     if (l.file != *f || l.offset > k.offset) continue;
     if (!tok || region.site(*tok).offset < l.offset) tok = t;
+  }
+  // N3096 §§6.2.1/4,7, 6.7.8/3. A macro can supply both a typedef
+  // and a bound at the same physical position. Only follow the invocation
+  // when all matching references resolve to the same declaration.
+  std::optional<std::uint32_t> declaration;
+  for (const auto& reference : front.declaration_references) {
+    const auto use = reference.use;
+    const auto loc = region.site(use);
+    if (loc.file != *f) continue;
+    if (region.locs[use].expansion != 0) {
+      if (loc.offset != k.offset) continue;
+    } else if (tok != use || !SourceLocations(cx, source, file, region, items).contains(loc, k.offset)) {
+      continue;
+    }
+    if (declaration && *declaration != reference.declaration) co_return std::nullopt;
+    declaration = reference.declaration;
+  }
+  if (declaration) {
+    const auto loc = region.site(*declaration);
+    if (region.files[loc.file].starts_with('<')) co_return std::nullopt;
+    co_return FileOffset{absolute(region.files[loc.file]), loc.offset};
   }
   // A name: an identifier the cursor is on (a macro's tokens sit at its name, of another length).
   if (!tok || region.tokens[*tok].kind != lex::Tk::identifier) co_return std::nullopt;

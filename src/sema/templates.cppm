@@ -589,12 +589,7 @@ public:
       return ins().intern_value(ast::VDepOp{ast::DepOp::array_rank,
                                            ins().intern_seq(std::span<const TemplateArg>(operands))});
     }
-    u64 rank = 0;
-    while (types().is_array(type)) {
-      ++rank;
-      type = types().canonical(types().rec(type).inner);
-    }
-    return w_->values.integer(types().builtin(w_->target.size_type), rank);
+    return w_->values.integer(types().builtin(w_->target.size_type), types().array_rank(type));
   }
 
   // The owning token replay checks the concrete multi-operand query.

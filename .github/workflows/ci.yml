@@ -3,15 +3,34 @@ name: ci
 # The pull-request and main tiers (DECISIONS §9). Both hosts, stages in fail-fast order: policy,
 # build with the bootstrap smoke test, then the test driver's tier. A newer push to a PR cancels
 # its older run. On main the running run finishes and only the newest push waits behind it, since
-# main merges more often than a run takes. Documentation-only changes run nothing. The last job
+# main merges more often than a run takes. Pages handles site-only changes. The last job
 # records the run's wall time.
 
 on:
+  # Mixed changes still run the compiler jobs.
   pull_request:
-    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+    paths-ignore:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+      - 'tools/site/build'
+      - 'tools/site/sitegen/**'
+      - 'tools/site/guides.toml'
+      - 'tools/site/test_issues.py'
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+    paths-ignore:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+      - 'tools/site/build'
+      - 'tools/site/sitegen/**'
+      - 'tools/site/guides.toml'
+      - 'tools/site/test_issues.py'
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   workflow_dispatch:
 
 concurrency:
@@ -671,14 +690,14 @@ jobs:
   # ycxx.org/try's ycxx (#1990): a Release build for aarch64 Linux, staged as the playground image
   # installs it (tools/site/playground/image/stage-ycxx), with the samples built and run by it and
   # by GCC 16. It runs beside linux-arm64, whose Dev build is the one tested, so the image adds no
-  # time to the run. Main only;
+  # time to the run. Manual runs also check the ARM64 Release build (#4377). On main,
   # a failure never fails the run, and the page keeps the last image.
   playground-ycxx:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
     container: 'gcc:16'
     timeout-minutes: 40
-    continue-on-error: true
+    continue-on-error: ${{ github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -697,13 +716,18 @@ jobs:
           YCXX_BUILD_TYPE: Release
         run: tools/build -j 4 --no-smoke
 
+      - name: Check C translation units under ARM64 Release
+        run: ctest --test-dir build --no-tests=error --output-on-failure -R '^unit\.c23_translation_unit$'
+
       - name: Stage it and check the samples (stage-ycxx, check-samples)
+        if: github.event_name == 'push'
         run: |
           tools/site/playground/image/stage-ycxx build build/playground/ycxx
           tools/site/playground/check-samples --ycxx build/playground/ycxx/bin/ycxx --gcc g++
           tar -C build/playground -czf build/playground/ycxx.tar.gz ycxx
 
       - name: Playground ycxx files
+        if: github.event_name == 'push'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: playground-ycxx

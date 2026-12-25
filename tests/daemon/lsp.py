@@ -11,6 +11,8 @@ Editors' sessions, scripted against one daemon:
   compile's of the disk (§6.1, §6.3).
 - symlinked: the same unit opened through a symbolic link to the scope: its command line and its
   header's buffer are found by real path, and the answers carry the editor's URI.
+- unlisted_language_aliases: the written source suffix selects the language of a linked file,
+  while its canonical overlay supplies the unsaved contents.
 - concurrent_build: a build sent while a `didChange` of its unit is being diagnosed compiles the
   saved file, and the diagnostics are the buffer's.
 - crossing: answers and edits larger than the socket buffers, crossing: both arrive.
@@ -26,6 +28,7 @@ from process import Env, fail, failures, slow_source, wait_until  # noqa: E402
 
 TIMEOUT = 120  # a debug build's first diagnosis builds the standard library's headers
 UNDECLARED = "use of undeclared identifier 'gg'"
+NONCONSTANT_C_STATIC = 'C block static initializer requires an integer constant expression'
 
 
 class Editor:
@@ -76,8 +79,8 @@ class Editor:
         self.send({'id': self.next_id, 'method': method, 'params': params})
         return self.next_id
 
-    def open(self, path, text, version=1):
-        self.notify('textDocument/didOpen', {'textDocument': {'uri': path.as_uri(), 'languageId': 'cpp', 'version': version,
+    def open(self, path, text, version=1, *, language_id='cpp'):
+        self.notify('textDocument/didOpen', {'textDocument': {'uri': path.as_uri(), 'languageId': language_id, 'version': version,
                                                               'text': text}})
 
     def change(self, path, text, version):
@@ -109,6 +112,16 @@ class Editor:
             return None
         return [(d['range']['start']['line'], d['range']['start']['character'], d['severity'], d['message'])
                 for d in m['params']['diagnostics']]
+
+    def definition(self, unit, line, character, what):
+        r = self.request('textDocument/definition', {'textDocument': {'uri': unit.as_uri()},
+                                                      'position': {'line': line, 'character': character}})
+        m = self.wait(lambda m: m.get('id') == r, what)
+        if m is None or 'error' in m:
+            fail(f'{what}: {m}')
+            return None
+        loc = m.get('result')
+        return None if loc is None else (loc['uri'], loc['range']['start']['line'], loc['range']['start']['character'])
 
     def finish(self, shutdown=True):
         """Ends the session; `ycxx lsp`'s exit status."""
@@ -201,6 +214,11 @@ def compile_commands(env):
     a, b = d / 'src' / 'a.cpp', d / 'src' / 'b.cpp'
     a.write_text('#include "x.h"\nint main() { return X - 1; }\n')
     b.write_text('int main() { return Y - 2; }\n')
+    mismatch = d / 'src' / 'mismatch.cpp'
+    mismatch.write_text('int anchored;\n')
+    header = d / 'src' / 'explicit.h'
+    header_text = 'int from_header() { return gg(); }\n'
+    header.write_text(header_text)
     db = Path(os.path.realpath(env.scope)) / 'compile_commands.json'
     ed = Editor(env, d)
     # Without the database: checked alone, the include is not found.
@@ -211,18 +229,59 @@ def compile_commands(env):
         {'directory': str(spelled), 'file': 'src/a.cpp',
          'arguments': ['clang++', '-std=c++17', '-Wall', '-O2', '@flags.rsp', '-c', 'src/a.cpp', '-o', 'a.o']},
         {'directory': str(d), 'file': str(b), 'command': 'g++ -Wextra -DY=2 -c "src/b.cpp" -o b.o'},
-        {'directory': str(d), 'file': 'include/x.h', 'arguments': ['clang++', '-x', 'c++-header', 'include/x.h']},
-        {'directory': str(d), 'file': 'src/m.c', 'arguments': ['cc', '-std=c11', '-c', 'src/m.c']},
+        {'directory': str(d), 'file': str(mismatch),
+         'arguments': ['cc', '-fcompat=spec', '-std=c23', '-include', 'src/m.c', '-c', 'src/mismatch.cpp']},
+        {'directory': str(d), 'file': 'src/explicit.h', 'arguments': ['clang++', '-x', 'c++-header', 'src/explicit.h']},
+        {'directory': str(d), 'file': 'src/bounds.h',
+         'arguments': ['cc', '-x', 'c', '-std=c23', '-c', 'src/bounds.h']},
+        {'directory': str(d), 'file': 'src/m.c', 'arguments': ['cc', '-std=c23', '-c', 'src/m.c']},
     ]))
     ed.change(a, a.read_text(), 2)
     expect(ed.diagnostics(a, 2, 'a.cpp listed'), [], 'a unit with its `arguments` line, a response file and a linked directory')
     ed.open(b, b.read_text())
     expect(ed.diagnostics(b, 1, 'b.cpp listed'), [], 'a unit with its `command` line')
-    # A header and a C file listed are no units: no error on them.
-    (d / 'src' / 'm.c').write_text('int c_main(void) { return 0; }\n')
-    for path in (d / 'include' / 'x.h', d / 'src' / 'm.c'):
-        ed.open(path, path.read_text())
-        expect(ed.diagnostics(path, 1, f'{path.name} listed'), [], f'a listed {path.suffix} file')
+    ed.open(mismatch, mismatch.read_text())
+    packet = ed.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                     and m['params']['uri'] == mismatch.as_uri() and m['params'].get('version') == 1,
+                     'a source standard mismatch')
+    if packet is not None:
+        diagnostics = packet['params']['diagnostics']
+        expect([(x['message'], x['severity'], x.get('code'), x['range']) for x in diagnostics],
+               [("'-std=c23' matches no c source in this request", 1, 'driver.language_standard_mismatch',
+                 {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 0}})],
+               'the listed source reports the invocation diagnostic with its code')
+    c_source = d / 'src' / 'm.c'
+    c_source_text = 'int class(int input) { static int held = 0; return held; }\n'
+    c_source.write_text(c_source_text)
+    ed.open(header, header_text)
+    expect(ed.diagnostics(header, 1, 'explicit.h listed'), [(0, header_text.index('gg'), 1, UNDECLARED)],
+           'the listed c++-header language checks the header as C++')
+    ed.open(c_source, c_source_text)
+    expect(ed.diagnostics(c_source, 1, 'm.c listed'), [], 'the listed C source accepts the identifier class')
+    bad_c = c_source_text.replace('= 0;', '= input;')
+    ed.change(c_source, bad_c, 2)
+    expect(ed.diagnostics(c_source, 2, 'm.c nonconstant static initializer'),
+           [(0, bad_c.rindex('input'), 1, NONCONSTANT_C_STATIC)],
+           'the listed C source diagnoses the nonconstant static initializer in the unsaved buffer')
+    ed.change(c_source, c_source_text, 3)
+    expect(ed.diagnostics(c_source, 3, 'm.c repaired'), [], 'repairing the listed C source clears its diagnostic')
+    # N3220 6.2.1p4,7 and 6.7.7.3p4-5. Editing a bound changes its binding (#3509).
+    bounds = d / 'src' / 'bounds.h'
+    named = 'int inspect(int count, const int values[count]);\n'
+    bounds.write_text(named)
+    ed.open(bounds, named)
+    expect(ed.diagnostics(bounds, 1, 'named bound'), [], 'C prototype in a listed header')
+    expect(ed.definition(bounds, 0, named.rindex('count'), 'named bound'),
+           (bounds.as_uri(), 0, named.index('count')), 'F12 follows the earlier parameter')
+    ed.change(bounds, named.replace('[count]', '[*]'), 2)
+    expect(ed.diagnostics(bounds, 2, 'star bound'), [], 'C prototype with unspecified size')
+    expect(ed.definition(bounds, 0, named.rindex('count'), 'star bound'), None, 'F12 on * loses the old binding')
+    macro = named.replace('[count]', ' EXTENT')
+    ed.change(bounds, '#define EXTENT [count]\n' + macro, 3)
+    expect(ed.diagnostics(bounds, 3, 'macro bound'), [], 'C prototype with a macro suffix')
+    expect(ed.definition(bounds, 1, macro.index('EXTENT'), 'macro bound'),
+           (bounds.as_uri(), 1, macro.index('count')), 'F12 on the expansion follows the moved parameter')
+    for path in (header, c_source, bounds):
         ed.notify('textDocument/didClose', {'textDocument': {'uri': path.as_uri()}})
     # The database changes: Y's definition goes, and b.cpp is checked with the new line.
     db.write_text(json.dumps([{'directory': str(d), 'file': 'src/b.cpp', 'arguments': ['c++', '-c', 'src/b.cpp']}]))
@@ -230,6 +289,56 @@ def compile_commands(env):
     expect(len(ed.diagnostics(b, 2, 'b.cpp relisted') or []), 1, 'the database read again after a change')
     expect(ed.finish(), 0, '`ycxx lsp` after shutdown and exit')
     db.unlink()
+
+
+def typedef_navigation(env):
+    """A parameter refers to the ordinary typedef in the included C header (#3652)."""
+    d = env.scope.resolve() / 'aliases'
+    d.mkdir()
+    header, unit = d / 'types.h', d / 'uses.c'
+    types = 'typedef struct Device Port;\ntypedef struct Buffer Block;\n'
+    header.write_text(types)
+    lines = [
+        '#include "types.h"',
+        'int inspect(Port *p);',
+        'typedef int (*Action)(Port *p);',
+        '#define ONE Port',
+        '#define TWO Port *p, Block *b',
+        '#define MIX Port *p, int values[count]',
+        'int start(ONE *p);',
+        'int transfer(TWO);',
+        'int collect(int count, MIX);',
+        'int sum(int count, int values[count]);',
+        'typedef int (*Collect)(int count, MIX);',
+    ]
+    unit.write_text('\n'.join(lines) + '\n')
+    db = d.parent / 'compile_commands.json'
+    db.write_text(json.dumps([{'directory': str(d), 'file': path.name,
+                               'arguments': ['cc', '-x', 'c', '-std=c23', '-c', path.name]}
+                              for path in (header, unit)]))
+    ed = Editor(env, d)
+    ed.open(unit, unit.read_text())
+
+    def references(row, what):
+        expect(ed.diagnostics(unit, 1, what), [], what)
+        target = (header.as_uri(), row, types.index('Port'))
+        for line, token in ((1, 'Port'), (2, 'Port'), (6, 'ONE')):
+            column = lines[line].index(token) + (1 if token == 'Port' else 0)
+            expect(ed.definition(unit, line, column, what), target, f'{what}: {lines[line]}')
+
+    references(0, 'disk typedef')
+    for line, token in ((7, 'TWO'), (8, 'MIX'), (10, 'MIX')):
+        expect(ed.definition(unit, line, lines[line].index(token), token), None, f'{lines[line]} has two destinations')
+    expect(ed.definition(unit, 9, lines[9].rindex('count'), 'array bound'),
+           (unit.as_uri(), 9, lines[9].index('count')), 'an independent bound retains its binding')
+    ed.open(header, '\n' + types)
+    references(1, 'unsaved typedef relocation')
+    ed.notify('textDocument/didClose', {'textDocument': {'uri': header.as_uri()}})
+    references(0, 'restored header')
+    expect(ed.finish(), 0, 'LSP after C typedef navigation')
+    db.unlink()
+
+
 def definitions(env):
     """Go-to-definition and a header's diagnostics (#170): F12 on a call of a function a header
     declares lands on its declarator there, F12 in unsaved text follows it, and a message located
@@ -243,14 +352,7 @@ def definitions(env):
     expect(ed.diagnostics(unit, 1, 'open'), [], 'a clean unit on open')
 
     def definition(line, character, what):
-        r = ed.request('textDocument/definition', {'textDocument': {'uri': unit.as_uri()},
-                                                    'position': {'line': line, 'character': character}})
-        m = ed.wait(lambda m: m.get('id') == r, what)
-        if m is None or 'error' in m:
-            fail(f'{what}: {m}')
-            return None
-        loc = m.get('result')
-        return None if loc is None else (loc['uri'], loc['range']['start']['line'], loc['range']['start']['character'])
+        return ed.definition(unit, line, character, what)
 
     # `return g() - 1;`: `g` is at character 20 of line 1; h.hpp declares it at 0:4.
     expect(definition(1, 20, 'F12 on g'), (header.as_uri(), 0, 4), 'a call of a function its header declares')
@@ -324,6 +426,41 @@ def symlinked(env):
     expect([x[:3] for x in ed.diagnostics(unit, 1, 'a header through a link') or []], [(1, 20, 1)],
            'a header opened through a link reaches its includer')
     expect(ed.finish(), 0, '`ycxx lsp` through a link')
+
+
+def unlisted_language_aliases(env):
+    d = Path(os.path.realpath(env.scope)) / 'unlisted-languages'
+    d.mkdir()
+    good = 'int answer() { return 7; }\n'
+    bad = 'int answer() { return gg(); }\n'
+    c_good = 'int class(int input) { static int held = 7; return held; }\n'
+    c_bad = c_good.replace('= 7;', '= input;')
+    (d / 'target_cpp.C').write_text(good)
+    (d / 'target_c.c').write_text(good)
+    (d / 'target_header.cpp').write_text(bad)
+    c_name, cpp_name, header = d / 'written_c.c', d / 'written_cpp.C', d / 'unlisted.h'
+    c_name.symlink_to('target_cpp.C')
+    cpp_name.symlink_to('target_c.c')
+    header.symlink_to('target_header.cpp')
+
+    ed = Editor(env, d)
+    ed.open(c_name, c_good)
+    expect(ed.diagnostics(c_name, 1, 'the written C alias'), [],
+           'a C alias of a C++ root accepts the C identifier in the unsaved buffer')
+    ed.change(c_name, c_bad, 2)
+    expect(ed.diagnostics(c_name, 2, 'the C alias nonconstant static initializer'),
+           [(0, c_bad.rindex('input'), 1, NONCONSTANT_C_STATIC)],
+           'the nonconstant static initializer in the C buffer is diagnosed at its opened URI')
+    ed.change(c_name, c_good, 3)
+    expect(ed.diagnostics(c_name, 3, 'repair the C alias'), [], 'editing the C alias repairs its diagnostic')
+    ed.open(cpp_name, bad)
+    expect(ed.diagnostics(cpp_name, 1, 'the written C++ alias'), [(0, bad.index('gg'), 1, UNDECLARED)],
+           'a C++ alias of a C root uses the unsaved C++ buffer at its opened URI')
+    ed.change(cpp_name, good, 2)
+    expect(ed.diagnostics(cpp_name, 2, 'repair the C++ alias'), [], 'editing the C++ alias repairs its diagnostic')
+    ed.open(header, bad)
+    expect(ed.diagnostics(header, 1, 'the unlisted header alias'), [], 'a bare header alias stays an unlisted header')
+    expect(ed.finish(), 0, '`ycxx lsp` after checking written language aliases')
 
 
 def concurrent_build(env):
@@ -410,7 +547,8 @@ def main():
         if env.cxx(['-fsyntax-only', 'first.cpp'], env.scope, env.daemon)[0] != 0 or env.pid() is None:
             fail('the first request through the daemon failed: no test can run')
             return 1
-        for test in (editing, definitions, compile_commands, symlinked, concurrent_build, crossing, exit_status):
+        for test in (editing, definitions, compile_commands, typedef_navigation, symlinked, unlisted_language_aliases,
+                     concurrent_build, crossing, exit_status):
             t0 = time.monotonic()
             pid = env.pid()
             if pid is None:

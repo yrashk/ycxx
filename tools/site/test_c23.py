@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Check the first C23 publication and the CI report refresh offline (#3428)."""
+
+from collections import Counter
+from contextlib import redirect_stderr
+from hashlib import sha256
+from io import BytesIO, StringIO
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import zipfile
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sitegen import c23, c23_reports  # noqa: E402
+
+
+revision = '4dbf7fe7e3328a628182b210270016ee83893e56'
+checkout = 'a' * 40
+page, data = c23.page(checkout)
+assert (page.path, page.nav) == ('c23/', 'c23')
+assert json.loads(json.dumps(data)) == data
+assert data['revision'] == revision and data['checkout'] == checkout
+
+jobs = 'https://github.com/yrashk/ycxx/actions/runs/50001724966/job/'
+assert data['hosts'] == {
+    'linux-x86_64': [jobs + '154129394852'],
+    'linux-arm64': [jobs + '154129395118'],
+    'darwin-arm64': [jobs + '154142733222', jobs + '154142733229'],
+}, data['hosts']
+
+# The two macOS shards together give the same 59 distinct regular driver
+# results as each Linux host. Preserve the exact names even on a checkout
+# that adds more cases, and keep separately run native tests out of this set.
+cases = data['cases']
+assert len({case['name'] for case in cases}) == len(cases) == 59
+counts = Counter((case['stage'], case['outcome']) for case in cases)
+assert counts == {('preprocess', 'PASS'): 13, ('syntax', 'UNSUPPORTED'): 31, ('run', 'UNSUPPORTED'): 15}, counts
+rows = sorted(f"{case['outcome']} {case['name']}" for case in cases)
+assert sha256('\n'.join(rows).encode()).hexdigest() == '2fe30c1b1f752f47e28bd0312682e677cfe7770eede72ce21ede6febf5d42494'
+
+for text in (page.body, page.markdown):
+    for name in ('unit.pipeline_c23_address_call', 'unit.linux_c23_native', 'unit.linux_c23_peers'):
+        assert name in text, name
+
+for case in cases:
+    name = case['name']
+    assert (case['stage'] == 'run') == name.endswith('.run.c'), name
+    source = f'/blob/{revision}/tests/{name}'
+    assert source in page.body and source in page.markdown, name
+
+assert 'data/c23-coverage.json' in page.body
+assert 'guides/c23/' in page.body
+assert data.get('current') is None
+with patch.object(c23_reports, 'api', side_effect=OSError('offline')), redirect_stderr(StringIO()):
+    missing = c23_reports.fetch(Path.cwd(), checkout)
+    assert missing is None and c23.page(checkout, missing) == (page, data)
+
+# An offline build has only the dated snapshot. A complete later run can
+# have a different inventory and different observed outcomes on each host.
+pp = 'own/c23/new.pp.c'
+reject = 'wg14/c23/constraint.reject.c'
+run = 'own/c23/new.run.c'
+expected = {pp: ('preprocess', ()), reject: ('reject', ()), run: ('run', ())}
+x86 = 'test-logs-linux-x86_64'
+arm = 'test-logs-linux-arm64'
+mac1 = 'test-logs-macos-arm64-shard-1'
+mac2 = 'test-logs-macos-arm64-shard-2'
+version = f'ycxx 0.0.1 (git {checkout[:9]}, 2026-12-17)'
+unsafe = '<script>alert(1)</script>'
+
+
+def report(host, rows):
+    meta = {'compiler under test': 'ycxx', 'revision': checkout, 'dirty': False, 'target host': host,
+            'ycxx': version, 'ycxx (c23)': version}
+    return dict(meta=meta, tests=[dict(name=name, standard='c23', kind=expected[name][0], steps=steps,
+                                       code=code, output=unsafe) for name, code, steps in rows])
+
+
+def fixtures():
+    passed = (pp, 'PASS', ['ycxx -E new.pp.c exit 0 0.01s'])
+    failed = (pp, 'FAIL', ['ycxx -E new.pp.c exit 1 0.01s'])
+    gated = (reject, 'UNSUPPORTED', [])
+    skipped = (run, 'UNSUPPORTED', [])
+    executed = (run, 'PASS', ['build exit 0 0.01s', 'run exit 42 0.01s'])
+    return {x86: report('linux-x86_64', [passed, gated, executed]),
+            arm: report('linux-arm64', [failed, gated, skipped]),
+            mac1: report('darwin-arm64', [gated, skipped]),
+            mac2: report('darwin-arm64', [passed])}
+
+
+reports = fixtures()
+reports[x86]['tests'].append(dict(name='own/c23/word.pp.cpp', kind='preprocess', standard='c++26',
+                                  code='PASS', steps=['ycxx -E word.pp.cpp exit 0 0.01s']))
+observed = c23_reports.collect(expected, checkout, reports)
+common = {pp: 'PASS', reject: 'UNSUPPORTED', run: 'UNSUPPORTED'}
+assert observed == {'linux-x86_64': common | {run: 'PASS'},
+                    'linux-arm64': common | {pp: 'FAIL'},
+                    'darwin-arm64': common}
+current = dict(revision=checkout, run=1234, date='2026-12-17T02:03:04Z', results=observed)
+assert c23.page(checkout, current | {'revision': revision}) == (page, data)
+fresh, combined = c23.page(checkout, current)
+assert combined['current'] == current
+assert combined['cases'] == cases and combined['revision'] == revision
+assert unsafe not in json.dumps(combined)
+for text in (fresh.body, fresh.markdown):
+    assert unsafe not in text and '/actions/runs/1234' in text
+    assert f'/blob/{checkout}/tests/{pp}' in text
+    assert text.count('Linux x86-64 · 1 PASS') == 2
+    assert text.count('Linux Arm64 · 1 FAIL') == 1
+    assert text.count('macOS Arm64 · 1 UNSUPPORTED') == 2
+    assert f'/blob/{revision}/tests/{cases[0]["name"]}' in text
+
+
+def invalid(reports, inventory=expected):
+    try:
+        c23_reports.collect(inventory, checkout, reports)
+    except ValueError:
+        return
+    raise AssertionError('accepted invalid C23 evidence')
+
+
+bad = fixtures()
+bad[x86]['tests'][2]['steps'].pop()
+invalid(bad)
+bad = fixtures()
+del bad[mac2]
+invalid(bad)
+bad = fixtures()
+bad[x86]['tests'].pop()
+invalid(bad)
+bad = fixtures()
+bad[mac2]['tests'].append(bad[mac1]['tests'][0])
+invalid(bad)
+bad = fixtures()
+bad[x86]['tests'].append(bad[x86]['tests'][0])
+invalid(bad)
+for key, value in [('revision', revision), ('dirty', True), ('target host', 'linux-arm64'),
+                   ('compiler under test', 'clang'), ('ycxx (c23)', version.replace(checkout[:9], revision[:9]))]:
+    bad = fixtures()
+    bad[mac1]['meta'][key] = value
+    invalid(bad)
+for key, value in [('code', 'MAYBE'), ('standard', 'c++26'), ('steps', []), ('kind', 'accept')]:
+    bad = fixtures()
+    bad[x86]['tests'][0][key] = value
+    invalid(bad)
+
+# Don't rely on inventory equality alone to protect generated links.
+for name in ('own/c23/../outside.pp.c', 'own/c23/<img>.pp.c'):
+    bad = fixtures()
+    for shard in bad.values():
+        for row in shard['tests']:
+            if row['name'] == pp:
+                row['name'] = name
+    invalid(bad, {name: expected[pp], reject: expected[reject], run: expected[run]})
+
+# The checkout decides the compiler, count and order of peer compilations.
+with TemporaryDirectory() as directory:
+    repo = Path(directory)
+    for name in expected:
+        path = repo / 'tests' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    assert c23_reports.inventory(repo) == expected
+    case = repo / 'tests' / run
+    case.with_name('provider.cpp').touch()
+    case.with_name('other.c').touch()
+    sources = '// PEER: provider.cpp\n// PEER: other.c\n'
+    case.write_text(sources)
+    paired = c23_reports.inventory(repo)
+    first = 'clang -c provider.cpp exit 0 0.01s'
+    second = 'clang -c other.c exit 0 0.05s'
+    terminal = fixtures()[x86]['tests'][2]['steps']
+    good = fixtures()
+    good[x86]['tests'][2]['steps'] = [first, second, *terminal]
+    assert c23_reports.collect(paired, checkout, good) == observed
+    invalid(good)  # Standalone runs cannot claim peer steps.
+    for steps in (terminal, [first, *terminal], [second, first, *terminal], [first, first, *terminal],
+                  [first, second, second, *terminal], [first, second], [first, second, terminal[1]],
+                  [first, second, terminal[0]], [first, second, *reversed(terminal)],
+                  [first, second, 'build exit 1 0.01s', terminal[1]]):
+        bad = fixtures()
+        bad[x86]['tests'][2]['steps'] = steps
+        invalid(bad, paired)
+    for wrong in ('apple-clang -c provider.cpp', 'clang -c ../provider.cpp', 'clang -c providerXcpp',
+                  'clang -c missing.cpp', 'clang -c provider.cpp -o extra.o'):
+        bad = fixtures()
+        bad[x86]['tests'][2]['steps'] = [f'{wrong} exit 0 0.01s', second, *terminal]
+        invalid(bad, paired)
+    for status in ('exit 1 0.01s', 'exit 0 0.01s extra', 'exit 0'):
+        bad = fixtures()
+        bad[x86]['tests'][2].update(code='XPASS', steps=[first, f'clang -c other.c {status}', *terminal])
+        invalid(bad, paired)
+    case.write_text('// PEER-WITH: apple-clang\n' + sources)
+    apple = c23_reports.inventory(repo)
+    invalid(good, apple)
+    good[x86]['tests'][2]['steps'] = ['apple-' + first, 'apple-' + second, *terminal]
+    invalid(good, apple)  # The driver can only select Apple Clang on Darwin.
+    good[mac1]['tests'][1].update(code='PASS', steps=good[x86]['tests'][2]['steps'])
+    good[x86]['tests'][2].update(code='UNSUPPORTED', steps=[])
+    assert c23_reports.collect(apple, checkout, good) == observed | {
+        'linux-x86_64': common, 'darwin-arm64': common | {run: 'PASS'}}
+    case.with_name('alias.cpp').symlink_to('provider.cpp')
+    for malformed in ('// PEER: alias.cpp\n', '// PEER: ../provider.cpp\n', '// PEER: /provider.cpp\n', '// PEER: absent.c\n',
+                      '// PEER-WITH: gcc\n' + sources, '// PEER-WITH: clang\n' * 2 + sources):
+        case.write_text(malformed)
+        try:
+            c23_reports.inventory(repo)
+        except ValueError:
+            continue
+        raise AssertionError('accepted invalid checkout peer directives')
+
+
+# Exercise the network boundary with synthetic GitHub responses. An unrelated
+# run, a swapped archive or a corrupt member leaves the historical page intact.
+def refresh(run_change=None, artifact_change=None, bad_zip=False, nul_suffix=False):
+    repository = dict(id=7, full_name='yrashk/ycxx')
+    run = dict(id=1234, head_branch='main', event='push', path='.github/workflows/ci.yml',
+               head_sha=checkout, repository=repository, head_repository=repository,
+               status='completed', conclusion='success', updated_at=current['date'])
+    run.update(run_change or {})
+    origin = dict(id=1234, head_branch='main', head_sha=checkout, repository_id=7, head_repository_id=7)
+    listing, blobs = [], {}
+    for i, (key, report_data) in enumerate(fixtures().items(), 1):
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, 'w') as z:
+            z.writestr('report.jsonX' if nul_suffix else 'report.json', json.dumps(report_data))
+        blob = b'invalid' if bad_zip else buf.getvalue()
+        if nul_suffix:
+            blob = blob.replace(b'report.jsonX', b'report.json\0')
+        blobs[f'artifacts/{i}/zip'] = blob
+        listing.append(dict(id=i, name=key, size_in_bytes=len(blob), expired=False, workflow_run=origin,
+                            digest='sha256:' + sha256(blob).hexdigest()))
+    listing[0].update(artifact_change or {})
+
+    def response(path, *args):
+        if path.startswith('workflows/ci.yml/runs?'):
+            return json.dumps(dict(workflow_runs=[run]))
+        if path.startswith('runs/1234/artifacts?'):
+            return json.dumps(dict(artifacts=listing, total_count=4))
+        return blobs[path]
+
+    with patch.object(c23_reports, 'api', response), patch.object(c23_reports, 'inventory', return_value=expected), \
+            redirect_stderr(StringIO()):
+        return c23_reports.fetch(Path.cwd(), checkout)
+
+
+assert refresh() == current
+for mutation in ({'event': 'pull_request'}, {'head_branch': 'topic'}, {'head_sha': revision},
+                 {'path': '.github/workflows/pages.yml'}, {'head_repository': {'full_name': 'outside/ycxx'}},
+                 {'conclusion': 'cancelled'}, {'updated_at': unsafe}):
+    assert refresh(run_change=mutation) is None
+for mutation in ({'expired': True}, {'digest': 'sha256:' + '0' * 64}, {'size_in_bytes': 1 << 30}):
+    assert refresh(artifact_change=mutation) is None
+assert refresh(bad_zip=True) is None
+with patch.object(c23_reports, 'MAX_REPORT', 5):
+    assert refresh() is None
+assert refresh(nul_suffix=True) is None
+with patch.object(zipfile.ZipExtFile, 'read', side_effect=EOFError):
+    assert refresh() is None
+
+# A short read can still be valid JSON. Verify the size independently of parsing.
+read = zipfile.ZipExtFile.read
+
+
+def bounded(member, n=-1):
+    assert n == c23_reports.MAX_REPORT + 1
+    return read(member, n)
+
+
+with patch.object(zipfile.ZipExtFile, 'read', bounded):
+    assert refresh() == current
+with patch.object(zipfile.ZipExtFile, 'read', lambda member, n: bounded(member, n).replace(b': ', b':', 1)):
+    assert refresh() is None
+print('site C23 evidence: ok')

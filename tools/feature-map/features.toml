@@ -1419,7 +1419,7 @@ std = 'C++11'
 ftm = '__cpp_decltype'
 detect = '\bauto\b'
 status = 'partial'
-note = '`auto x = {…}` and `auto x(e)` at namespace scope are not yet'
+note = '`auto x = {…}` and `auto x(e)` at namespace scope are not yet supported.'
 issues = [286]
 coverage_tests = [
   'own/auto/p1-auto-decay.run.cpp',
@@ -2865,8 +2865,8 @@ probe = '''
 export module m;
 export int f() { return 0; }
 '''
-issues = [319, 2892, 2904, 3947]
-note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. Configured source primaries support ordinary imports, inline namespace lookup and transitive primary re-exports. An ordinary implementation unit implicitly loads its configured source primary or a compiled primary whose implicit bindings fit the ordinary function projection (#3947). General reachability, private fragments and module-owned classes and templates remain in #319.'
+issues = [319, 2892, 2904, 3874, 3947, 3960]
+note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. Configured source primaries support ordinary imports, inline namespace lookup and transitive primary re-exports. Compiled interfaces can record ordinary named dependencies. An ordinary implementation unit implicitly loads its configured source primary or a compiled primary whose implicit bindings fit the ordinary function projection. General reachability, private fragments and module-owned classes and templates remain in #319.'
 
 [[feature]]
 id = 'module-header-units'
@@ -2876,8 +2876,8 @@ clauses = ['module.import', 'cpp.import']
 std = 'C++20'
 detect = '(?m)^\s*(?:export\s+)?import\s*(?:<|"")'
 status = 'missing'
-issues = [320, 3130]
-note = 'Explicit header-unit imports preprocess independently and import macro state. The named module group diagnoses imports from file inclusion in spec mode. Native header-unit declarations and artifact loading remain in #320.'
+issues = [320, 3130, 3992]
+note = 'Explicit header-unit imports preprocess independently and import macro state. At expansion Clang mode compares active function-like macro definitions using token spelling or parameter position. The named module group diagnoses imports from file inclusion in spec mode. Native header-unit declarations and artifact loading remain in #320.'
 
 [[feature]]
 id = 'module-import-std'

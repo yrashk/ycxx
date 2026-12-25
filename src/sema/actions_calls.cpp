@@ -9,6 +9,7 @@ import ycxx.fp;
 import ycxx.ir;
 import ycxx.interp;
 import ycxx.lex;
+import ycxx.sema.integer_literal;
 
 namespace ycxx::sema {
 
@@ -4337,48 +4338,17 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
 }
 
 auto Sema::integer_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
-  bool decimal = lit.base == 10;
-  std::vector<Builtin> list;
-  auto add = [&](std::initializer_list<Builtin> bs) { list.insert(list.end(), bs); };
-  switch (lit.int_suffix) {
-  case lex::IntSuffix::none:
-    if (decimal) add({Builtin::int_, Builtin::long_, Builtin::long_long});
-    else add({Builtin::int_, Builtin::unsigned_int, Builtin::long_, Builtin::unsigned_long, Builtin::long_long,
-              Builtin::unsigned_long_long});
-    break;
-  case lex::IntSuffix::u: add({Builtin::unsigned_int, Builtin::unsigned_long, Builtin::unsigned_long_long}); break;
-  case lex::IntSuffix::l:
-    if (decimal) add({Builtin::long_, Builtin::long_long});
-    else add({Builtin::long_, Builtin::unsigned_long, Builtin::long_long, Builtin::unsigned_long_long});
-    break;
-  case lex::IntSuffix::ul: add({Builtin::unsigned_long, Builtin::unsigned_long_long}); break;
-  case lex::IntSuffix::ll:
-    if (decimal) add({Builtin::long_long});
-    else add({Builtin::long_long, Builtin::unsigned_long_long});
-    break;
-  case lex::IntSuffix::ull: add({Builtin::unsigned_long_long}); break;
-  case lex::IntSuffix::z:
-  case lex::IntSuffix::uz: add({lit.int_suffix == lex::IntSuffix::z ? Builtin::long_ : Builtin::unsigned_long}); break;
-  }
-  Builtin chosen = Builtin::long_long;
-  bool fits = false;
-  for (Builtin k : list) {
-    IntShape s = shape(w_->target, k);
-    u64 max = s.is_signed ? (u64{1} << (s.bits - 1)) - 1 : (s.bits == 64 ? ~u64{0} : (u64{1} << s.bits) - 1);
-    if (!lit.overflow && lit.value <= max) {
-      chosen = k;
-      fits = true;
-      break;
-    }
-  }
-  // A value no listed type holds was diagnosed by the lexer (integer_too_large), or is
-  // ill-formed here; `long long` keeps analysis going.
-  if (!fits) {
-    if (!lit.overflow) diag(begin, Diag::integer_literal_too_large);  // [lex.icon]/3
-    chosen = list.back();
-  }
-  QualType t = builtin(chosen);
-  return literal(t, w_->values.integer(t, lit.value), ValueCategory::prvalue, begin, end);
+  static constexpr std::array signed_size{Builtin::long_};
+  static constexpr std::array unsigned_size{Builtin::unsigned_long};
+  auto list = ordinary_integer_candidates(lit.int_suffix, lit.base == 10);
+  if (lit.int_suffix == lex::IntSuffix::z) list = signed_size;
+  if (lit.int_suffix == lex::IntSuffix::uz) list = unsigned_size;
+  const auto chosen = select_integer_literal_type(w_->target, lit, list);
+  if (!chosen && !lit.overflow) diag(begin, Diag::integer_literal_too_large);  // [lex.icon]/3
+  // Recover with the last candidate when the lexer or this check diagnoses a value that does not fit.
+  const auto type = chosen.value_or(list.empty() ? Builtin::int_ : list.back());
+  const auto value = integer_literal_node(ins(), w_->target, type, lit.value);
+  return node(value, begin, end, value.info);
 }
 
 auto Sema::numeric_user_literal(NameId name, const lex::Literal& lit, lex::Tk number, u32 begin, u32 end) -> Ex {
@@ -4776,10 +4746,8 @@ auto Sema::rvalue(Ex e) -> Ex {
     if (v && ins().values.is<ast::VMemberPtr>(*v))
       return literal(object_unqualified(t), *v, ValueCategory::prvalue, e.begin, e.end);
   }
-  if (types().is_array(t)) {
-    QualType p = types().pointer(types().rec(t).inner);
-    return convert_node(e, ast::ConversionKind::array_to_pointer, p);
-  }
+  // Expression decay and parameter adjustment both point to the array's element type.
+  if (types().is_array(t)) return convert_node(e, ast::ConversionKind::array_to_pointer, ast::adjust_parameter(ins(), t));
   if (types().is_function(t)) return convert_node(e, ast::ConversionKind::function_to_pointer, types().pointer(t));
   if (unevaluated == 0 && !require_supported_virtual_layout(t, e.begin)) return {NodeId::none, e.begin, e.end};
   return convert_node(e, ast::ConversionKind::lvalue_to_rvalue, Types::unqualified(t));

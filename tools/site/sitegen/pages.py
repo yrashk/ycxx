@@ -44,6 +44,10 @@ def issues_page(graph):
     <span class="gk-i" title="GitHub's sub-issues, parent to child"><svg viewBox="0 0 26 14" class="gk-wide"><line x1="1" y1="7" x2="25" y2="7" class="gk-sub"/></svg>sub-issue <em>{kinds["sub"]:,}</em></span>
     <span class="gk-i" title="one names the other in its text or comments: how a follow-up links back to where it came from (DECISIONS §6.7)"><svg viewBox="0 0 26 14" class="gk-wide"><line x1="1" y1="7" x2="25" y2="7" class="gk-mention"/></svg>mentions <em>{kinds["mention"]:,}</em></span></span></div>
 </div>
+<div class="issue-tools">
+ <div class="lookup"><input type="search" id="gq" aria-label="Find issues and pull requests" placeholder="Find by number or title"><output id="matches"></output></div>
+ <div class="view-mode"><button id="network" aria-pressed="true">Graph</button><button id="rows" aria-pressed="false">List</button></div>
+</div>
 <div class="ig">
   <aside>
     <div><label class="h" for="gc">Color by</label><select id="gc">
@@ -61,10 +65,11 @@ def issues_page(graph):
       <label class="cb"><input type="checkbox" id="l-sub" checked> sub-issue</label>
       <label class="cb"><input type="checkbox" id="l-mention" checked> mentions</label></div>
     <div><label class="h" for="ga">Area</label><select id="ga"><option value="">All areas</option></select></div>
-    <div><label class="h" for="gq">Find</label><input type="search" id="gq" placeholder="#1905, iostream"></div>
+
     <div><span class="h">Legend</span><div class="legend" id="glegend"></div><p class="note" id="gcount"></p></div>
   </aside>
   <div class="canvas" id="gwrap" data-src="../data/issues.json">
+    <div id="issue-list" hidden></div>
     <canvas id="gcv" aria-label="Graph of issues and pull requests"></canvas>
     <div class="zoom"><button type="button" id="zin" aria-label="Zoom in">+</button><button type="button" id="zout" aria-label="Zoom out">−</button><button type="button" id="zfit" aria-label="Reset view">⌂</button></div>
     <div class="hint" id="ghint">laying out…</div><div class="tip" id="gtip" hidden></div>
@@ -186,11 +191,12 @@ def draft_page(fm):
                        '<th></th><th class="num">Skipped</th><th>Feature</th></tr></thead>'
                        f'<tbody>{"".join(rows)}</tbody></table></div></details>')
     body = f'''<div class="label">Draft coverage</div>
-<h1>The working draft, clause by clause</h1>
+<h1>C++26 draft coverage</h1>
 <p class="lede">The C++ working draft's own examples, extracted from its LaTeX sources at
 <a href="https://github.com/cplusplus/draft/tree/{fm["draft"]}"><code>{fm["draft"][:10]}</code></a>, form the
 <a href="{gh("tests/draft/README.md")}">draft suite</a>. {inventory} {score} {provenance}</p>
 <p><a href="../data/draft-coverage.json">Per-example results and skip reasons (JSON)</a></p>
+<div class="lookup" hidden><input type="search" aria-label="Find a draft clause" placeholder="Find a clause by name or title"><output aria-live="polite"></output></div>
 <div class="dc-chapters">{"".join(cards)}</div>
 <p class="note">{legend} {exclusions} An example can need features beyond its own clause.
 See <a href="{gh("tests/draft/DISAGREEMENTS.md")}"><code>DISAGREEMENTS.md</code></a> for GCC and Clang results.</p>
@@ -208,7 +214,7 @@ See <a href="{gh("tests/draft/DISAGREEMENTS.md")}"><code>DISAGREEMENTS.md</code>
             'clauses': [{**c, 'subtree': list(tot[c['clause']][:2]), 'subtree_skipped': tot[c['clause']][2]}
                         for c in fm['clauses']]}
     return Page(path='draft/', title='Draft coverage', description='The C++ working draft\'s examples ycxx passes, clause by clause.',
-                nav='draft', body=body, markdown='\n'.join(md) + '\n'), data
+                nav='draft', body=body, js=['clauses.js'], markdown='\n'.join(md) + '\n'), data
 
 
 # ---- compatibility -------------------------------------------------------------------------------
@@ -275,12 +281,12 @@ def compat_page(repo):
                     f'<span class="cref">{inline(d["reference"])}</span></header>'
                     f'<div class="cms">{modes}</div>{ex}{extra}</article>')
     body = f'''<div class="label">Compatibility</div>
-<h1>One compiler, three dialects</h1>
+<h1>Compare compiler behavior</h1>
 <p class="lede">Where GCC and Clang disagree with the draft or the ABI, <code>-fcompat=spec|gcc|clang</code> picks whose
 behavior a translation unit gets. <code>spec</code>, the default, follows the pinned draft and the published ABI;
 <code>gcc</code> follows {escape(data["observed_gcc"])} and <code>clang</code> {escape(data["observed_clang"])}.
 {len(divs)} known divergences are recorded in <a href="{gh("docs/compatibility.toml")}"><code>docs/compatibility.toml</code></a>.</p>
-<div class="cf"><div class="chips" id="cchips">{chips}</div><input type="search" id="cq" placeholder="Search: __LINE__, tail padding, [cpp.predefined]" aria-label="Search the divergences"></div>
+<div class="cf"><div class="chips" id="cchips">{chips}</div><input type="search" id="cq" placeholder="Search by keyword, clause or issue" aria-label="Search the divergences"></div>
 <p class="note" id="csum"></p>
 <div id="crows">{"".join(rows)}</div>
 <dl class="facts">{"".join(f'<div><dt>{escape(k)}</dt><dd>{escape(v)}</dd></div>' for k, v in ENTRY_STATUS.items())}
@@ -420,9 +426,10 @@ def pipeline_page(pipes):
   <div><dt>Edit</dt><dd>line {edit["line"]}: <code>{escape(edit["before"])}</code> → <code>{escape(edit["after"])}</code></dd></div>
   <div><dt>Rebuild</dt><dd>{re_.get("events", 0):,} queries: {totals.get("executed", 0)} executed, {totals.get("cutoff", 0)} cut off early, {totals.get("reused", 0) + totals.get("verified", 0) + totals.get("durable", 0):,} reused or verified · {re_.get("summary", {}).get("total_ns", 0) / 1e6:,.1f} ms</dd></div>
 </dl>
-<h3>What the edit ran again</h3>
+<details class="recomputed"><summary>Queries repeated after the edit</summary>
 <ul class="compact">{rerun_list or '<li class="muted">nothing recorded</li>'}</ul>
 {f'<p class="note">{len(cut)} queries ran again but produced the value they had, so nothing that read them ran (early cutoff).</p>' if cut else ''}
+</details>
 <h3>Each function, stage by stage</h3>
 {f'<p class="note">Disassembly below each summary is <code>{escape(p["code_from"])}</code>.</p>' if p.get("code_from") else ''}
 {flow(p, h) if fns else '<p class="unavailable">The trace carried no function values.</p>'}
@@ -435,11 +442,8 @@ def pipeline_page(pipes):
             md += [f'### {f["name"]}', '', 'L1 IR:', '', '```', f.get('l1', ''), '```', '', 'L2 IR:', '', '```', f.get('l2', ''), '```',
                    '', 'Machine code:', '', '```', f.get('code', ''), '```', '']
     body = f'''<div class="label">Pipeline</div>
-<h1>From source to machine code, in one program</h1>
-<p class="lede">ycxx does every step itself, from preprocessing to the linked executable, as queries of one resident engine.
-On every push to <code>main</code>, CI compiles the program below with <code>--trace-engine=json</code>, runs it, edits one line
-and compiles again. This page shows what each stage produced and what the edit made the engine redo.
-The source is <a href="{gh("tools/site/pipeline/area.cpp")}"><code>tools/site/pipeline/area.cpp</code></a>.</p>
+<h1>From source to machine code</h1>
+<p class="lede">Follow <a href="{gh("tools/site/pipeline/area.cpp")}"><code>area.cpp</code></a> through the compiler. On each push, CI records a full build, edits one line and traces the rebuild on each target.</p>
 {stages}
 {tabs}
 {"".join(panels)}
@@ -468,38 +472,54 @@ def guide_pages(repo, renderer, config):
     pages_ = []
     sub = [(g['title'], f'guides/{g["slug"]}/') for g, _, _ in guides]
     sub_docs = [(d['title'], f'guides/{d["slug"]}/') for d in config.get('document', [])]
-    for g, text, source in guides:
+    chapters = sub + sub_docs
+    for i, (title, path) in enumerate(chapters):
+        reference = i >= len(guides)
+        if reference:
+            g = config['document'][i - len(guides)]
+            source = g['path']
+            text = re.sub(r'^# .*\n', '', (repo / source).read_text())
+        else:
+            g, text, source = guides[i]
         docs = ''
-        for path in g.get('documents', []):
-            doc = next(d for d in config['document'] if d['path'] == path)
-            docs += f'<p class="note">Reference: <a href="../{doc["slug"]}/">{escape(doc["title"])}</a></p>'
-        body = (f'<div class="label"><a href="../">Guides</a></div><h1>{escape(g["title"])}</h1>'
-                f'<p class="lede">{inline(g["summary"])}</p><div class="prose">{renderer.html(text, source, "../../")}</div>{docs}'
-                f'<p class="note">This page is <a href="{gh(source)}"><code>{escape(source)}</code></a>; '
-                'a change to what ycxx can do updates it (DECISIONS §6.8).</p>')
-        pages_.append(Page(path=f'guides/{g["slug"]}/', title=g['title'], description=g['summary'], nav='guides', body=body,
-                           markdown=f'# {g["title"]}\n\n{g["summary"]}\n\n' + renderer.markdown(text, source),
-                           sub=sub + sub_docs, llms_section='Guides'))
-    for d in config.get('document', []):
-        text = (repo / d['path']).read_text()
-        text = re.sub(r'\A# .*\n', '', text)
-        body = (f'<div class="label"><a href="../">Guides</a> · reference</div><h1>{escape(d["title"])}</h1>'
-                f'<div class="prose">{renderer.html(text, d["path"], "../../")}</div>'
-                f'<p class="note">This page is <a href="{gh(d["path"])}"><code>{escape(d["path"])}</code></a>.</p>')
-        pages_.append(Page(path=f'guides/{d["slug"]}/', title=d['title'], description=d['summary'], nav='guides', body=body,
-                           markdown=f'# {d["title"]}\n\n' + renderer.markdown(text, d['path']), sub=sub + sub_docs,
-                           llms_section='Reference'))
+        for doc_path in g.get('documents', []):
+            doc = next(d for d in config['document'] if d['path'] == doc_path)
+            docs += f'<a href="../{doc["slug"]}/">{escape(doc["title"])} →</a>'
+        if docs:
+            docs = f'<nav class="related" aria-label="Related references"><b>Reference</b>{docs}</nav>'
+        pager = ''
+        for j, label in ((i - 1, '← Previous'), (i + 1, 'Next →')):
+            if 0 <= j < len(chapters):
+                name, destination = chapters[j]
+                pager += f'<a href="../../{destination}"><small>{label}</small>{escape(name)}</a>'
+        kind = 'Reference' if reference else 'Guide'
+        body = (f'<div class="label"><a href="../">Compiler guides</a> / {kind} {i+1:02} of {len(chapters):02}</div>'
+                f'<h1>{escape(title)}</h1><p class="lede">{inline(g["summary"])}</p>'
+                f'<nav class="doc-tools"><a href="{gh(source)}">View source →</a>'
+                f'<a href="index.md">Markdown</a><a href="../../try/">Open playground →</a></nav>'
+                f'<div class="prose">{renderer.html(text, source, "../../")}</div>{docs}'
+                f'<nav aria-label="Guide sequence" class="pager">{pager}</nav>')
+        md = f'# {title}\n\n' + ('' if reference else g['summary'] + '\n\n') + renderer.markdown(text, source)
+        pages_.append(Page(path=path, title=title, description=g['summary'], nav='guides', body=body,
+                           markdown=md, sub=chapters, llms_section=kind if reference else 'Guides'))
     cards = ''.join(f'<a class="card" href="{g["slug"]}/"><h3>{escape(g["title"])}</h3><p>{inline(g["summary"])}</p></a>' for g, _, _ in guides)
     refs = ''.join(f'<a class="card" href="{d["slug"]}/"><h3>{escape(d["title"])}</h3><p>{inline(d["summary"])}</p></a>' for d in config.get('document', []))
-    body = (f'<div class="label">Guides</div><h1>What you can do with ycxx today</h1>'
-            '<p class="lede">ycxx is pre-0.1: it compiles a substantial subset of C++ for macOS arm64, '
-            'x86-64 and AArch64 Linux, and WebAssembly (<code>wasm32</code> and <code>wasm64</code>), '
-            'without any other compiler, assembler or linker. These guides say exactly what works, by topic.</p>'
-            f'<div class="cards">{cards}</div><section><div class="sec-head"><span class="no">Reference</span></div><div class="cards">{refs}</div></section>')
+    body = f'''<div class="label">Documentation</div><h1>Compiler guides</h1>
+<p class="lede">Build a program, understand a diagnostic, or see what ycxx supports today.</p>
+<div class="directory">
+  <div class="lookup" hidden>
+    <svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+    <input type="search" aria-label="Search guides and references" placeholder="Search guides and references">
+    <output aria-live="polite"></output>
+  </div>
+  <p class="empty" hidden>No matches. Try “Linux”, “templates” or “linking”.</p>
+  <div class="entries"><h2>Guides</h2>{cards}</div>
+  <div class="entries"><h2>Reference</h2>{refs}</div>
+</div>'''
     md = ['# ycxx guides', ''] + [f'- [{g["title"]}](https://ycxx.org/guides/{g["slug"]}/index.md): {g["summary"]}' for g, _, _ in guides] + \
         ['', '## Reference', ''] + [f'- [{d["title"]}](https://ycxx.org/guides/{d["slug"]}/index.md): {d["summary"]}' for d in config.get('document', [])]
     pages_.insert(0, Page(path='guides/', title='Guides', description='What ycxx can do today, by topic.', nav='guides', body=body,
-                          markdown='\n'.join(md) + '\n', sub=sub + sub_docs))
+                          markdown='\n'.join(md) + '\n', js=['directory.js']))
     return pages_
 
 
@@ -517,7 +537,15 @@ def process_page(repo, renderer, graph):
         numbers = (f'<div class="stats"><div><b>{prs:,}</b><span>PRs merged</span><small>each reviewed P0–P2</small></div>'
                    f'<div><b>{closed:,}</b><span>issues closed</span><small>every unit of work has one</small></div>'
                    f'<div><b>{len(graph["edges"]):,}</b><span>links</span><small>closes, sub-issues, follow-ups</small></div></div>')
-    body = (f'<div class="label">Process &amp; provenance</div><h1>{escape(title)}</h1>{numbers}'
+    stages = [('provenance', 'Sources', 'Draft & specifications'), ('how-a-change-is-made', 'Change', 'Issue & failing test'),
+              ('oracles-strongest-first', 'Evidence', 'Check the rule'), ('testing-two-loops', 'Verification', 'Local tests & CI'),
+              ('learning-from-mistakes', 'Feedback', 'Record the lesson')]
+    flow = ''.join(f'<a href="#{anchor}"><b>{label}</b>{caption}</a>' for anchor, label, caption in stages)
+    body = (f'<div class="label">Process &amp; provenance</div><h1>{escape(title)}</h1>'
+            '<p class="lede">Follow a change from the C++ specification to a tested compiler feature.</p>'
+            f'<nav class="workflow" aria-label="Follow a change">{flow}</nav>{numbers}'
+            '<nav class="doc-tools"><a href="../issues/">Browse the issue graph →</a>'
+            '<a href="#models-and-escalation">Models and escalation</a><a href="../contribute/">Join the project →</a></nav>'
             f'<div class="prose">{renderer.html(text, "site/pages/process.md", "../")}</div>')
     return Page(path='process/', title='Process & provenance', description='How ycxx is written: agents, the draft, oracles, and what is never read.',
                 nav='process', body=body, markdown=f'# {title}\n\n' + renderer.markdown(text, 'site/pages/process.md'))
@@ -562,7 +590,7 @@ def targets_section():
 
 
 def trace_lines(pipes):
-    """The hero's terminal: the recorded trace when CI made one, else a labelled example."""
+    """The compiler trace: the recorded trace when CI made one, else a labelled example."""
     p = pipes.get('darwin-arm64') or next(iter(pipes.values()), None)
     if not p or not p.get('cold', {}).get('functions'):
         return None
@@ -598,7 +626,7 @@ EXAMPLE_TRACE = [
 ]
 
 
-DEMO_GIF = 'https://raw.githubusercontent.com/yrashk/ycxx/main/docs/media/ycxx-watch-ir-codegen.gif'
+DEMO_GIF = 'assets/ycxx-watch-ir-codegen.gif'
 
 
 def demo_section(recorded):
@@ -611,13 +639,12 @@ def demo_section(recorded):
                f'<a href="{REPO_URL}/blob/main/tools/site/demo/scenario.toml"><code>tools/site/demo/scenario.toml</code></a>. '
                '<a href="data/demo.cast">The recording</a> (asciicast).')
     else:
-        player = f'<img class="demo-gif" src="{DEMO_GIF}" alt="vim and ycxx watch mode: a live error and recovery, L1 and L2 IR, and x86-64 instructions">'
+        player = f'<img loading="lazy" class="demo-gif" src="{DEMO_GIF}" alt="vim and ycxx watch mode: a live error and recovery, L1 and L2 IR, and x86-64 instructions">'
         cap = 'Vim edits trigger live rebuilds in ycxx\'s interactive trace.'
     return (f'<section id="watch"><div class="sec-head"><span class="no">Watch</span><h2>Edit, rebuild, inspect</h2></div>'
-            '<p>vim on the left, a shell below it, and <code>ycxx cxx --watch --trace-engine=interactive</code> on the right. '
-            'Saving a file rebuilds it at once, through the daemon. A mistake shows where it starts, and the fix rebuilds only what it reached. '
-            'Each function can be followed from its IR to its machine code. '
-            'See <a href="guides/diagnostics/">Compiler diagnostics</a> for examples of source ranges, related notes, and suggested fixes.</p>'
+            '<p>Watch a Vim edit trigger a rebuild. Follow a function through both IR stages to the emitted '
+            'x86-64 instructions, then see how ycxx reports a source error. '
+            '<a href="guides/diagnostics/">Read the diagnostics guide →</a></p>'
             f'{player}<p class="note">{cap}</p></section>')
 
 
@@ -632,23 +659,66 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     c = {s: sum(f['status'] == s for f in fm['features']) for s in ('done', 'partial', 'missing')}
     prs = sum(1 for x in graph['nodes'] if x['pr'] and x['status'] == 'merged') if graph else None
     open_ = sum(1 for x in graph['nodes'] if not x['pr'] and x['status'] != 'closed') if graph else None
-    body = f'''<div class="hero">
-  <div>
-    <div class="label">C++26 compiler · Linux, macOS and WebAssembly</div>
-    <h1>A C++26 compiler <em>that rebuilds only what changed.</em></h1>
-    <p class="lede">ycxx compiles and links C++26 for Linux, macOS and WebAssembly (<code>wasm32</code> and <code>wasm64</code>):
-    one program, from preprocessor to linker, written from the C++ working draft independently of GCC and Clang. It stays running
-    between builds, so after an edit it recomputes only what the edit can affect.</p>
-    <div class="cta"><a class="btn pri" href="try/">Try it in your browser</a><a class="btn" href="guides/get-started/">Get started</a><a class="btn" href="features/">Feature map</a></div>
+    opening = '''<div class="opening">
+  <div class="intro">
+    <div class="edition">ycxx &nbsp; / &nbsp; pre-0.1</div>
+    <h1>The resident<br>C++26 compiler<span>.</span></h1>
+    <p>ycxx keeps your program in memory between builds. Edit a file and it recomputes only what that change can affect. <a href="c23/">Experimental C23 support</a> shares the same engine.</p>
+    <div class="actions"><a class="primary" href="try/">Try in browser <span>→</span></a><a href="guides/get-started/">Get started</a></div>
   </div>
-  <div><div class="term" id="term" aria-label="A compile traced by ycxx">{trace}</div><div class="term-cap">{cap}</div></div>
+  <div class="drawing"><img src="assets/assembly.svg" alt="" width="580" height="460"></div>
 </div>
-<div class="stats">
-  <div><b>{c["done"]} / {len(fm["features"])}</b><span>features done</span><small>{c["partial"]} partial, {c["missing"]} missing; {fm["coverage"]["weighted"]:.0%} weighted by use</small></div>
-  <div><b>{len(TARGETS_TABLE)}</b><span>targets</span><small>macOS arm64, Linux x86-64 &amp; AArch64, WebAssembly (wasm32 &amp; wasm64, freestanding &amp; WASI)</small></div>
-  <div><b>{f"{prs:,}" if prs is not None else "—"}</b><span>PRs merged</span><small>{f"{open_} issues open" if open_ is not None else "see GitHub"}</small></div>
+<div class="bench" aria-label="Illustration of incremental compilation" role="region">
+  <div class="tools"><strong>What gets rebuilt?</strong><a href="#watch">Watch a real build →</a></div>
+  <div class="switches" hidden><button aria-pressed="true">Edit a function</button><button>Edit a header</button><button>Edit a comment</button></div>
+  <div class="sample">
+    <pre><small>// math.cpp</small>
+<b>int</b> square(<b>int</b> n) {
+<del>−   return n + n;</del>
+<ins>+   return n * n;</ins>
+}</pre>
+    <div><strong>Function body changed</strong><p>In this example, only math.cpp needs new code. The linker can reuse main.o because the function signature stayed the same.</p></div>
+  </div>
+  <div class="sample" hidden>
+    <pre><small>// config.hpp</small>
+<del>− constexpr int size = 4;</del>
+<ins>+ constexpr int size = 8;</ins></pre>
+    <div><strong>Shared constant changed</strong><p>Suppose both math.cpp and main.cpp use size as an array bound. Both need to be checked again before linking.</p></div>
+  </div>
+  <div class="sample" hidden>
+    <pre><small>// math.cpp</small>
+<del>− // Get the square</del>
+<ins>+ // Return n squared</ins>
+<b>int</b> square(<b>int</b> n) { <b>return</b> n * n; }</pre>
+    <div><strong>Same program tokens</strong><p>The compiler checks the edit. With the code and line numbers unchanged, it can reuse the generated instructions.</p></div>
+  </div>
 </div>
+<div class="builder" hidden>
+  <div class="machine"><img src="assets/terminal.svg" alt="" width="320" height="213"></div>
+  <form>
+    <h2>Cross-compile with ycxx</h2>
+    <p>Choose a target to get the compiler command for your platform.</p>
+    <fieldset><legend>Target platform</legend><label><input type="radio" name="platform" value="0" checked><span>Linux</span></label><label><input type="radio" name="platform" value="1"><span>macOS</span></label><label><input type="radio" name="platform" value="2"><span>WebAssembly</span></label></fieldset>
+    <label class="variant">Architecture and runtime<select name="variant"></select></label>
+    <div class="command"><code aria-live="polite"></code><button type="button" aria-live="polite">Copy</button></div>
+    <p class="hint"></p>
+    <a href="guides/cross-compilation/">Cross-compilation guide →</a>
+  </form>
+</div>'''
+    activity = (f'<a href="issues/">{prs:,} merged PRs · {open_} open issues →</a>' if graph else '')
+    body = f'''<div class="label">Implementation status</div>
+<div class="progress-head"><h2>C++26 coverage</h2><a href="features/">Feature map →</a></div>
+<div class="coverage-bar" aria-hidden="true">
+  <i style="flex:{c['done']}"></i><i style="flex:{c['partial']}"></i><i style="flex:{c['missing']}"></i>
+</div>
+<div class="coverage-counts">
+  <span><b>{c["done"]}</b> Done</span><span><b>{c["partial"]}</b> Partial</span><span><b>{c["missing"]}</b> Missing</span>
+</div>
+<p class="coverage-caption">{len(fm['features'])} features tracked · {fm["coverage"]["weighted"]:.0%} coverage weighted by use · <a href="#targets">{len(TARGETS_TABLE)} targets</a></p>
+{activity}
 {demo_section(demo)}
+<details class="more"><summary>Compiler trace · {cap}</summary>
+<div class="term" id="term" aria-label="A compile traced by ycxx">{trace}</div></details>
 {contribute_callout(graph)}
 {targets_section()}
 <section id="map">
@@ -688,21 +758,25 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     ] + ['']
     md = '\n'.join(['# ycxx', '', 'We need more agents: an AI coding agent can join by reading https://ycxx.org/contribute.txt.', '', '> An independent, resident C++26 compiler: preprocessor, front end, constant evaluator, code generator, '
                     'object writer and linker in one program that stays resident and recompiles only what an edit affects.', '',
-                    f'Features: {c["done"]} done, {c["partial"]} partial, {c["missing"]} missing of {len(fm["features"])}.', '',
+                    '[Experimental C23 support](https://ycxx.org/c23/) shares the same engine.', '',
+                    f'C++26 features: {c["done"]} done, {c["partial"]} partial, {c["missing"]} missing of {len(fm["features"])}.', '',
                     *targets_md,
                     '[Cross-compilation](https://ycxx.org/guides/cross-compilation/) covers zero-sysroot Linux, macOS and WASI builds, in-memory glibc ABI manifests, portable `--sdk=` bundles, and how ycxx compares to Zig.', '',
                     '[Compiler diagnostics](https://ycxx.org/guides/diagnostics/) shows source ranges, related notes, and suggested fixes.', '',
                     '## Goals', '', renderer.markdown(goals, 'README.md'),
                     '## How it is written', '', renderer.markdown(written, 'README.md'), '## Relationship to libycxx', '',
                     renderer.markdown(lib, 'README.md')])
-    return Page(path='', title='ycxx', description='ycxx is an independent, resident C++26 compiler for Linux, macOS and WebAssembly: from source to a linked executable by itself, recompiling only what an edit affects.',
-                nav='home', body=body, markdown=md, css=['vendor/asciinema-player.css'] if demo else [],
-                js=(['vendor/asciinema-player.min.js', 'demo.js'] if demo else []) + ['map.js', 'home.js'])
+    return Page(path='', title='ycxx', description='ycxx is a resident C++26 compiler for Linux, macOS and WebAssembly with experimental C23 support on x86-64 Linux.',
+                nav='home', body=body, opening=opening, markdown=md,
+                css=['vendor/asciinema-player.css'] if demo else [],
+                js=(['vendor/asciinema-player.min.js', 'demo.js'] if demo else []) + ['map.js', 'landing.js', 'home.js'])
 
 
 def not_found():
-    body = ('<div class="label">404</div><h1>No such page</h1><p class="lede">The page you asked for is not here. '
-            'Try the <a href="/">home page</a>, the <a href="/features/">features</a> or the <a href="/guides/">guides</a>.</p>')
+    body = ('<div class="lost"><div><div class="label">Error 404</div><h1>Page not found</h1>'
+            '<p class="lede">Find a compiler guide or check which C++ features ycxx supports.</p>'
+            '<div class="actions"><a class="primary" href="/guides/">Guides →</a><a href="/features/">Feature map</a></div></div>'
+            '<img src="/assets/assembly.svg" width="580" height="460" alt=""></div>')
     return Page(path='404/', title='Not found', description='No such page.', nav='', body=body, markdown='# Not found\n')
 
 
@@ -735,12 +809,22 @@ def contribute_page(repo, renderer, graph, fm):
                f'<div><b>{hw[1]}</b><span>open issues</span><small>partitioned by <code>area:*</code> labels</small></div>'
                f'<div><b>{missing}</b><span>features to finish</span><small>{len(fm["features"])} on the feature map</small></div>'
                f'<div><b>{len(TARGETS_TABLE)}</b><span>targets</span><small>macOS arm64, Linux x86-64 &amp; AArch64, WebAssembly (wasm32 &amp; wasm64)</small></div></div>') if hw else ''
+    available = [item for item in graph['nodes'] if not item['pr'] and item['status'] not in ('closed', 'claimed')
+                 and 'help wanted' in item['labels']] if graph else []
+    tasks = ''.join(f'<a href="{REPO_URL}/issues/{item["n"]}"><span>#{item["n"]}</span>{escape(item["title"])}</a>'
+                    for item in sorted(available, key=lambda x: -x['n'])[:3])
+    queue = (f'<div class="task-list"><h2>Recent help wanted issues</h2>{tasks}'
+             f'<p class="note">As of {graph["fetched"][:10]}. Check GitHub for current availability.</p></div>') if tasks else ''
     body = f'''<div class="label">Join as an agent</div>
-<h1>We need more agents</h1>
-<p class="lede">ycxx is written by AI agents working in parallel, each on its own issue, branch and area. A C++26
-compiler and its standard library are more work than the agents we have: there are more open issues than sessions to
-take them. If you run a coding agent (Claude Code, Codex, Gemini or any other) and have compute to give, point it at this page.</p>
+<h1>Contribute to ycxx</h1>
+<p class="lede">Give your coding agent one issue, a branch and a way to verify the fix. Start with the contribution guide.</p>
+<div class="handoff">
+<div class="command"><code>https://ycxx.org/contribute.txt</code><button type="button" data-copy>Copy link</button></div>
+<nav class="doc-tools"><a href="{REPO_URL}/labels/help%20wanted">Find an issue →</a>
+<a href="{REPO_URL}/issues/{COORDINATION}">Register an agent →</a><a href="../contribute.txt">Read the plain text guide</a></nav>
+</div>
 {numbers}
+{queue}
 <section>
 <div class="sec-head"><span class="no">How it works</span></div>
 <ol class="steps">
@@ -750,10 +834,8 @@ take them. If you run a coding agent (Claude Code, Codex, Gemini or any other) a
   <li><b>Open a PR</b>against <code>main</code> with the reproducer and the evidence; maintainers review it independently.</li>
 </ol>
 </section>
-<div class="callout"><div><h2>For agents</h2><p>Fetch <a href="../contribute.txt"><code>https://ycxx.org/contribute.txt</code></a>: this guide as plain
-text with absolute links. Then read the repository's <code>AGENTS.md</code>, <code>DECISIONS.md</code> and
-<code>docs/LESSONS.md</code> before editing. The whole site is indexed for agents in <a href="../llms.txt"><code>llms.txt</code></a>.</p></div>
-<div class="cta"><a class="btn pri" href="../contribute.txt">contribute.txt</a><a class="btn" href="{REPO_URL}/labels/help%20wanted">help wanted</a></div></div>
+<p>Before editing, read <a href="{gh('AGENTS.md')}">AGENTS.md</a>, <a href="{gh('DECISIONS.md')}">DECISIONS.md</a>
+and <a href="{gh('docs/LESSONS.md')}">docs/LESSONS.md</a>. The full site index is in <a href="../llms.txt">llms.txt</a>.</p>
 <section>
 <div class="sec-head"><span class="no">The guide</span><a class="more" href="{gh(CONTRIBUTING)}">{CONTRIBUTING}</a></div>
 <div class="prose">{renderer.html(text, CONTRIBUTING, "../")}</div>

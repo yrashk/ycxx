@@ -91,6 +91,7 @@ enum class reloc_kind : std::uint8_t {
   wasm_memory_addr_i64,  // 8-byte LE linear-memory address + addend (R_WASM_MEMORY_ADDR_I64)
   wasm_table_index_i32,  // 4-byte LE indirect function table index (R_WASM_TABLE_INDEX_I32)
   wasm_table_index_i64,  // 8-byte LE indirect function table index (R_WASM_TABLE_INDEX_I64)
+  x86_64_32,      // unsigned absolute 32-bit word: S + A (ELF R_X86_64_32)
 };
 
 // The bytes a relocation of `kind` patches.

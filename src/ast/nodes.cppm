@@ -47,10 +47,15 @@ struct EnclosingLocal {
   bool local_class;
 };
 
-// Parentheses change meaning (`decltype((x))`, `(f)(x)`), so they are a kind (§3.4).
+// Both forms preserve a single operand's type and value category. C++ observes
+// written parentheses (`decltype((x))`, `(f)(x)`, §3.4). C generic selection
+// evaluates only the chosen association (N3096 §6.5.1.1).
+enum class GroupingForm : u8 { parenthesized, generic_selection };
+
 struct Paren {
   ExprInfo info;
   [[=sequenced]] Child operand;
+  GroupingForm form = GroupingForm::parenthesized;
 };
 
 enum class UnaryOp : u8 { plus, minus, not_, compl_, deref, address_of, pre_inc, pre_dec, post_inc, post_dec, real_part, imag_part };
@@ -62,7 +67,7 @@ struct Unary {
 };
 
 // The binary operators whose operands are unsequenced ([intro.execution]).
-enum class BinaryOp : u8 { mul, div, rem, add, sub, lt, gt, le, ge, eq, ne, bit_and, bit_xor, bit_or };
+enum class BinaryOp : u8 { mul, div, rem, add, sub, lt, gt, le, ge, eq, ne, bit_and, bit_xor, bit_or, shl, shr };
 
 struct Binary {
   static constexpr u8 rewritten_three_way = 0x80;  // The built-in comparison with a synthesized zero.
@@ -96,8 +101,7 @@ struct OrderedBinary {
   [[=sequenced(1)]] Child rhs;
 };
 
-// Simple and compound assignment: the right operand is sequenced before the left
-// ([expr.assign]).
+// Simple and compound assignment operators. The node specifies operand sequencing.
 enum class AssignOp : u8 { assign, mul, div, rem, add, sub, shl, shr, bit_and, bit_xor, bit_or, trivial_class_copy };
 
 // For a compound assignment `E1 op= E2` ([expr.assign]), `computation` is the type `E1 op E2`
@@ -114,6 +118,20 @@ struct Assign {
   [[=sequenced(1)]] Child lhs;
   [[=sequenced(0)]] Child rhs;
   QualType computation;
+};
+
+// Unsequenced C assignment outside a bit-field (N3096 §6.5.16,
+// N3220 §6.5.17). The operand conversions and computation type follow Assign.
+// A compound reads the destination as part of its left operand. The store
+// follows both value computations and supplies the unqualified prvalue.
+// For a discarded trivial_class_copy, rhs is the converted record
+// source. The result never designates lhs, even for an exact self-copy.
+struct ScalarAssign {
+  ExprInfo info{};
+  [[=unsequenced]] Child lhs;
+  [[=unsequenced]] Child rhs;
+  AssignOp op = AssignOp::assign;
+  QualType computation = info.type;
 };
 
 // `c ? a : b` ([expr.cond]): the condition is sequenced before the operand that is evaluated,
@@ -147,6 +165,15 @@ struct Call {
   [[=sequenced(0)]] Child callee;
   [[=indeterminately_sequenced(1)]] ChildList args;
   LibraryBuiltin builtin = LibraryBuiltin::none;
+};
+
+// C permits interleaving argument evaluations, including around nested calls.
+// All operands finish before entry to the called function (N3096 §6.5.2.2/8).
+struct UnsequencedCall {
+  ExprInfo info;
+  EntityId function;
+  [[=unsequenced]] Child callee;
+  [[=unsequenced]] ChildList args;
 };
 
 // A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
@@ -320,6 +347,17 @@ struct ImplicitConversion {
   [[=sequenced]] Child operand;
 };
 
+// The caller selects a built-in conversion after language-specific checks
+// (N3096 §6.3, [conv]). A read retains the source bit-field width for
+// promotion. Other prvalues no longer designate the bit-field.
+constexpr ImplicitConversion builtin_conversion(NodeId operand, ConversionKind kind, QualType to,
+                                                ValueCategory category = ValueCategory::prvalue,
+                                                u8 source_bit_width = 0) {
+  const bool keep_width = kind == ConversionKind::lvalue_to_rvalue || category != ValueCategory::prvalue;
+  const ExprInfo info{to, category, 0, keep_width ? source_bit_width : u8(0)};
+  return {info, kind, EntityId::none, {operand, 0}};
+}
+
 // Class member access ([expr.ref]): `object.member`, or with `arrow` 1 `object->member`, whose
 // object is then the pointer. `field` is the member's position among its class's non-static data
 // members, the access path step the IR takes. With `reference` 1 the member is a reference, and
@@ -463,7 +501,8 @@ struct AssignmentCall {
 // Aggregate initialization after analysis ([dcl.init.aggr], [dcl.init.general]). The sequence
 // contains one converted initializer per aggregate element, with omissions filled in and any
 // brace elision and designators resolved. A sub-aggregate's initializer is an `InitList` or a
-// prvalue of its type. Element initializations are sequenced in order.
+// prvalue of its type. The normalized children execute in order. C++ requires
+// that order. For C automatic integer arrays it is one permitted choice (#4249).
 struct InitList {
   ExprInfo info;
   [[=sequenced]] ChildList elems;
@@ -1164,7 +1203,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
                           OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten, OpenMpScope, OpenMpOrdered, OpenMpOrderedLoop>;
 
-using Nodes = BaseNodes::append<ExpansionStmt>;
+using Nodes = BaseNodes::append<ExpansionStmt, UnsequencedCall, ScalarAssign>;
 static_assert(Nodes::size < max_node_kinds);
 
 template <class T>

@@ -3,6 +3,147 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Experimental native C23 (#3414, 2026-12-24)
+
+- The [intrusive list](tests/own/c23/structures/list.c) and
+  [callback state machine](tests/own/c23/structures/machine.c) each passed
+  six x86-64 Linux executions and three edit sequences at
+  [`41935a00f`](https://github.com/yrashk/ycxx/issues/4401#issuecomment-8048618796). Across eight structure workloads that gives
+  12/48 executions and 6/24 edit sequences. The other six stopped during
+  compilation. The mixed library passed 48/96 ABI checks, all with a GCC
+  or Clang C provider and a YCXX C++ consumer. The
+  [stage results](https://github.com/yrashk/ycxx/issues/3425#issuecomment-8048619293) separate native execution from cross-target
+  object emission.
+- The [C23 guide](docs/guide/c23.md) shows how to run
+  [CRC32](tests/own/c23/procedural/crc32.run.c) and a
+  [two-file C library with a C++ caller](tests/own/c23/procedural/mixed).
+  On [tree `1bfa00a38`](https://github.com/yrashk/ycxx/issues/4393#issuecomment-7922013305),
+  all 11 [procedural workloads](https://github.com/yrashk/ycxx/issues/4082)
+  passed on x86-64 Linux. Across spec, gcc and clang profiles, all 66 cold
+  and resident executions and 33 edit and recovery checks passed.
+- Ordinary integer functions can use recursive calls, fixed arrays,
+  string-initialized character arrays, pointer differences, computed fixed
+  parameter bounds and internal inline definitions. Fixed rows support
+  inferred outer bounds, chained designators and string initializers.
+  C and C++ share array parameter adjustment and array rank calculation.
+  The C prototype trace retains the written array suffix. A named
+  bound links to the earlier parameter in the same prototype (#3509).
+- C function pointer typedefs use the direct prototype rules for array
+  adjustment and parameter scope. A declaration can use such a callback
+  parameter (#3590) or spell out a grouped function pointer in the
+  prototype (#3665). Calling a callback parameter remains pending.
+- Standalone anonymous C enums admit integer constant expressions and
+  implicit successors that fit in `int` (#3582, #3658). Initializers can
+  cast to ordinary integer types (#3825). Later initializers and file-scope
+  assertions can use earlier enumerators as signed `int` constants (#3597).
+  A file-scope typedef can name a tagless enum. Its synonyms share
+  the same nominal type and declaration identity of the enum (#3834).
+  Named file-scope enum declarations with a fixed builtin integer base
+  support compatible repeats and use the shared enum layout (#3633,
+  #4064). Fixed-base definitions remain pending (#3838).
+- A file-scope C typedef for an unnamed structure can include fixed arrays
+  of builtin scalars (#3507). Member array bounds can use integer
+  arithmetic and `sizeof` on builtin integer types (#3770).
+  Tagless union typedefs share the native layout rules and place each
+  ordinary member at offset zero (#3639).
+  A named union can have a forward tag, a separate alias or a typedef
+  on its definition (#3661, #3824).
+  Named structure bit-fields with direct int bases and positive literal
+  widths share the C++ layout path on native targets (#3664). Access,
+  unnamed fields and bit-field argument passing remain pending in C.
+  Both kinds of tagless typedef can define a tagless structure or union
+  inline as a named field, one level deep (#3648).
+  Standalone named structure definitions use the same layout and accept
+  matching complete definitions in the same file scope (#3521).
+  A field can also be a pointer to a builtin type, including `void`, with
+  independent qualifiers on pointer and pointee (#3520).
+  Prior builtin typedefs can supply the field’s base type (#3526).
+  A complete earlier structure tag can supply a field held by value
+  (#3530). Clang compatibility for differing nested tags is pending (#4405).
+  A field held by value can use a typedef for a complete structure or
+  union, preserving the field qualifiers (#3654, #3661).
+  Fixed array fields of a structure can use an earlier complete
+  structure through its tag or a typedef (#3868, #4420).
+  File-scope forward declarations preserve the tag through completion (#3535).
+  Structure pointers can refer to the enclosing type or introduce a tag.
+  Pointer fields also admit a fixed array bound (#3538, #3542).
+  A named structure definition can introduce a typedef, including when
+  the definition repeats a compatible body (#3595).
+  A typedef can name a pointer to a complete or incomplete structure
+  and supply a parameter or result in a function declaration (#3544).
+  A pointer typedef can also use an earlier typedef for a complete
+  structure as its pointee (#3635).
+  An unqualified alias can name a structure before its definition,
+  including in a derived pointer typedef (#3641).
+  Functions returning `int`, `unsigned long` or `void` can forward structure
+  pointers to a direct call without requiring the layout (#3656, #3755).
+  The callee can add `const` to the pointed-to structure (#4461).
+  The parameter can also be compared with zero or `nullptr` in
+  return expressions and guards (#3882).
+  Logical negation reads the structure pointer parameter once and returns
+  C `int`, even when the pointed-to structure is incomplete (#3928).
+  Direct pointer parameters can name an earlier structure tag, even
+  before its definition (#3551). A typedef naming the structure can
+  supply the pointee in a prototype or callback typedef (#3650)
+  and in a direct pointer parameter of a definition (#4028).
+  The trace and go-to-definition retain its ordinary declaration,
+  including across header edits (#3652).
+  A prototype can declare a record result through a typedef before
+  completion. Calls and definitions returning records remain pending
+  (#3818, #3424).
+  A direct prototype can return a pointer to a previously declared
+  structure. The pointee retains its qualifiers across completion
+  of the structure (#3561). A typedef for the same tagged structure
+  can supply the pointee before or after completion (#3662).
+  A direct prototype can enclose the function name in one pair of
+  parentheses without changing its type or linkage (#3663).
+  Direct prototype parameters preserve outermost `restrict` on the
+  written pointer. Function types ignore this qualifier (#3554).
+  Pointer typedefs, including callbacks, work as direct fields or as
+  elements of fixed arrays (#3601). A structure can declare several
+  direct fields with one pointer typedef, as in `Hook first, spare;` (#4458).
+  A named pointer parameter can update a field in a completed tagged
+  structure through `->`. Supported stores include integer literals
+  to `int`, `unsigned int` and `unsigned long` fields and null pointer
+  constants to `char *` or `const char *` fields (#3916, #4020, #4022).
+  An `if` can guard these stores alongside early returns (#4025).
+  Structure pointer fields can receive compatible links, parameters
+  and nulls through repeated `->` selections (#4462).
+  A guard can test a function pointer field through a structure
+  pointer parameter with `!`, `==` or `!=` (#3886, #4023). A mutable
+  field can receive a visible function with the same adjusted C
+  signature (#4027). An `int` function can return a call through a
+  nonvolatile callback field with a fixed `int` signature and simple
+  `int` arguments (#4029). In the outer block of an `int` function,
+  uninitialized tagged structures and pointers to them can share a
+  declaration, including after statements (#3877, #4465, #4491).
+  Automatic structure objects have a combined 1 MiB limit per function.
+  Direct calls can take their addresses and scalar fields can be
+  assigned through `.` (#4480, #4483). Aggregate initialization and
+  bit-field stores remain pending.
+- Direct C prototypes retain the GNU `nothrow` suffix as a declaration
+  attribute. It does not affect C type compatibility or unwind behavior
+  (#3546, #3550).
+  GNU `nonnull` can identify fixed pointer parameters with explicit
+  literal positions on a prototype. Call checks remain pending (#3559).
+  Non-void prototypes can record GNU `pure` or `const` before a
+  definition. Call optimization remains conservative (#3657, #3805).
+  A non-void prototype can also retain GNU `warn_unused_result`.
+  Ignored-result warnings remain pending (#3812, #3421).
+  Direct prototypes retain GNU `noreturn` in declarations and traces
+  (#3781). Control-flow effects and Clang pointer compatibility
+  remain pending (#3421, #3780).
+  An internal C inline definition can carry a GNU `always_inline`
+  prefix. Forced inlining remains pending (#3645).
+- With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
+  standalone C expectations in spec and 1,387/1,408 in each peer profile,
+  both cold and resident. All 206 C++ controls passed in both modes.
+  The [guide](docs/guide/c23.md#what-the-measurements-cover) explains the
+  two compatibility differences, remaining failures and target results.
+  System-header support remains partial. On the tested Linux host,
+  `<stddef.h>` alone passed syntax checking but `sizeof(max_align_t)` failed.
+  The [public report](https://ycxx.org/c23/) tracks the regular driver.
+
 ## Standard headers used: the header sweep (#787, #3714, 2026-12-11)
 
 - `tools/header-sweep/header-sweep` runs three sweeps and prints one row per header or program:
@@ -6066,6 +6207,14 @@ ordinary imports. A configured primary can re-export supported functions from ot
 source primaries. Their names retain the originating interface's attachment (#2892). Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
+
+Compiled primary interfaces record ordinary named dependencies by module and declaration
+fingerprint (#3874). Native consumers select each configured artifact through
+`ModuleProviders` and track the transitive files in the resident file table and dependency
+file. A dependency can be generated by the current native project. Spec mode checks
+declaration fingerprints as an artifact consistency rule. GCC and Clang compatibility
+follow their measured behavior after a dependency signature change. Compiled re-exports
+continue in #3874.
 
 An interface can export an ordinary namespace concept with a using-declaration when the concept
 was declared in a global-fragment header. A concept in an unnamed namespace has internal linkage

@@ -148,6 +148,31 @@ void functions() {
   check(in.values.is<VInt>(ft.noexcept_) && int_bits(in, ft.noexcept_) == Bits128{0, 0}, "noexcept(false) is the bool false");
 }
 
+void adjusted_array_parameters() {
+  Interners in;
+  const auto& target = aarch64_darwin;
+  const auto integer = builtin(in, Builtin::int_);
+  const auto qualified = builtin(in, Builtin::int_, Cv::const_volatile);
+  const auto three = int_value(in, target, Builtin::int_, 3);
+  const auto two = int_value(in, target, Builtin::int_, 2);
+  const auto row = array_of(in, target, integer, three);
+  const auto row_alias = in.intern_type(STypedef{row, in.entities.add<EntityId>(seed("Row"))});
+  const auto matrix = array_of(in, target, row_alias, two);
+  const auto matrix_alias = in.intern_type(STypedef{matrix, in.entities.add<EntityId>(seed("Matrix"))});
+  const auto open_matrix = array_of(in, target, row_alias);
+  const auto open_alias = in.intern_type(STypedef{open_matrix, in.entities.add<EntityId>(seed("OpenRows"))});
+  const auto qualified_row = array_of(in, target, qualified, three);
+  const auto row_pointer = pointer_to(in, qualified_row);
+  const std::array written{in.qualified(row_alias, Cv::const_volatile),
+                           in.qualified(matrix_alias, Cv::const_volatile),
+                           in.qualified(open_alias, Cv::const_volatile)};
+  const std::array adjusted{pointer_to(in, qualified), row_pointer, row_pointer};
+  for (std::size_t i = 0; i < written.size(); ++i)
+    check(adjust_parameter(in, written[i]) == adjusted[i], "array adjustment preserves the canonical element");
+  check(function_type(in, integer, written) == function_type(in, integer, adjusted),
+        "array aliases and equivalent pointer parameters name one canonical function type");
+}
+
 void layouts() {
   const Target& t = aarch64_darwin;
   check(t[Builtin::int_].size == 4 && t[Builtin::long_].size == 8 && t[Builtin::long_double].size == 8,
@@ -440,6 +465,7 @@ int main() {
   pointers();
   references();
   functions();
+  adjusted_array_parameters();
   layouts();
   ranks();
   promotions();

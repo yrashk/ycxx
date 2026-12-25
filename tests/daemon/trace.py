@@ -524,11 +524,95 @@ def main(ycxx):
         subprocess.run([ycxx, 'ctl', 'shutdown'], cwd=scope, env=base, capture_output=True, timeout=60)
         shutil.rmtree(scope, ignore_errors=True)
         shutil.rmtree(runtime, ignore_errors=True)
+    source_configuration_trace(ycxx)
+    prototype_trace(ycxx)
     if failures:
         print(f'daemon.trace: {len(failures)} failed', file=sys.stderr)
         return 1
     print('daemon.trace: all passed')
     return 0
+
+
+def c_prototype_value(world, filename, marker):
+    flags = ['--trace-engine=json', '-std=c23', '-fsyntax-only', filename]
+    values = []
+    for env in (world.cold, world.daemon):
+        status, stdout, stderr = world.cxx(flags, world.scope, env)
+        assert status == 0 and not stdout, (filename, status, stdout, stderr)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        fronts = [r.get('value', '') for r in records if r.get('kind') == 'TuFront']
+        matches = [v for v in fronts if marker in v]
+        assert matches, (marker, fronts)
+        values.append(matches[-1])
+    cold, resident = values
+    assert cold == resident, (cold, resident)
+    return resident
+
+
+def typedef_trace(world):
+    """A location-only header edit moves all three typedef destinations (#3652)."""
+    (world.scope / 'uses.c').write_text('#include "types.h"\nint inspect(Port *p);\n'
+                                        'typedef int (*Action)(Port *p);\n#define ONE Port\nint start(ONE *p);\n')
+    marker = 'C prototype record typedef Port at '
+    for row in (1, 2, 1):
+        (world.scope / 'types.h').write_text('\n' * (row - 1) + 'typedef struct Device Port;\n')
+        value = c_prototype_value(world, 'uses.c', marker)
+        uses = [line for line in value.splitlines() if marker in line]
+        assert len(uses) == 3 and all(line.endswith(f'types.h:{row}:23') for line in uses), value
+        for site in ('uses.c:2:13', 'uses.c:3:23', 'uses.c:5:11 (spelled at '):
+            assert any(site in line for line in uses), value
+        assert 'uses.c:4:13) declared at ' in value, value
+
+
+def prototype_trace(ycxx):
+    """C prototype bounds and typedef references in TuFront (#3509, #3652)."""
+    world = Env(ycxx)
+    try:
+        typedef_trace(world)
+        (world.scope / 'inspect.c').write_text('#include "bounds.h"\n')
+        prefix = 'int inspect(int count, const int values'
+        for suffix in ('[]', '[*]', '[count]', ' EXTENT'):
+            macro = suffix == ' EXTENT'
+            text = ('#define EXTENT [count]\n' if macro else '') + prefix + suffix + ');\n'
+            (world.scope / 'bounds.h').write_text(text)
+            written = '[count]' if macro else suffix
+            resident = c_prototype_value(world, 'inspect.c', f'C prototype inspect {written} at ')
+            assert ('bound at' in resident) == (written != '[]'), resident
+            assert ('refers to parameter at' in resident) == (written == '[count]'), resident
+            if macro:
+                assert 'bounds.h:2:41' in resident and 'bounds.h:2:17' in resident, resident
+                assert 'spelled at' in resident and 'bounds.h:1:17' in resident, resident
+            else:
+                assert 'bounds.h:1:40' in resident and f'bounds.h:1:{39 + len(suffix)}' in resident, resident
+                if written == '[count]':
+                    assert 'bounds.h:1:41' in resident and 'bounds.h:1:17' in resident, resident
+    finally:
+        world.close()
+
+
+def source_configuration_trace(ycxx):
+    world = Env(ycxx)
+    try:
+        filename = 'configuration.cpp'
+        (world.scope / filename).write_text('int sample(void) { return 3; }\n')
+        for profile in ('spec', 'gcc', 'clang'):
+            for language, standard, selection in (('C++', 'c++26', []), ('C', 'c23', ['-x', 'c'])):
+                expected = f'language {language}\nstandard {standard}\ncompatibility {profile}'
+                flags = ['--trace-engine=json', '-ffreestanding', f'-fcompat={profile}',
+                         '-fsyntax-only', *selection, filename]
+                for lifecycle, environment in (('cold', world.cold), ('resident', world.daemon)):
+                    status, stdout, stderr = world.cxx(flags, world.scope, environment)
+                    assert status == 0 and not stdout, (lifecycle, language, profile, status, stdout, stderr)
+                    records = [json.loads(line) for line in stderr.splitlines()]
+                    sources = [record for record in records if record.get('kind') == 'SourceOf' and
+                               record.get('span', {}).get('file', '').endswith(filename)]
+                    context = f'{lifecycle} {language} {profile} for {filename}'
+                    check(sources and all(source.get('value') == expected for source in sources),
+                          f'{context} source events show the selected configuration: {sources}')
+                    check({'input', 'reused'} <= {source['outcome'] for source in sources},
+                          f'{context} trace observes the initial and reused configuration')
+    finally:
+        world.close()
 
 
 if __name__ == '__main__':

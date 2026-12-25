@@ -10,6 +10,7 @@
 ^tools/feature-map/feature-map$
 ^tests/driver/
 ^tests/own/
+^tests/wg14(/|$)
 ^tests/features/ycxx\.xfail$
 ^tests/removed-tests\.txt$
 ^(AGENTS|CLAUDE|DECISIONS|CONTRIBUTING)\.md$

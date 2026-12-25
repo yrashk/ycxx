@@ -29,13 +29,43 @@ import :cond;
 
 export namespace ycxx::pp {
 
+namespace detail {
+
+inline lex::LineSplicing line_splicing(const Config& config) {
+  return lex::source_language(config.standard) == lex::SourceLanguage::c &&
+         config.compatibility == ast::Compatibility::spec
+      ? lex::LineSplicing::adjacent : lex::LineSplicing::allow_whitespace;
+}
+
+// A classifier reports offsets in the logical spelling. Verify that the token
+// is present at the claimed physical location before mapping a byte within it.
+inline std::optional<u32> logical_spelling_start(const lex::Source& source, u32 at, std::string_view spelling) {
+  const auto text = source.text();
+  const auto logical = std::views::iota(u32{0}, u32(text.size()));
+  const auto physical = [&](u32 i) { return source.physical(i); };
+  const auto start = std::ranges::lower_bound(logical, at, {}, physical);
+  if (start == logical.end() || physical(*start) != at || !text.substr(*start).starts_with(spelling))
+    return std::nullopt;
+  return *start;
+}
+
+inline std::optional<u32> physical_spelling_byte(const lex::Source& source, u32 at,
+                                                 std::string_view spelling, u32 offset) {
+  if (offset >= spelling.size()) return std::nullopt;
+  const auto start = logical_spelling_start(source, at, spelling);
+  if (!start) return std::nullopt;
+  return source.physical(*start + offset);
+}
+
+}  // namespace detail
+
 // What preprocessing shares across translation units: spellings, files, the configuration and
 // the regions computed so far.
 class Session {
 public:
   explicit Session(Host& host, Config cfg = {})
       : files(host), build_time(now()), config(std::move(cfg)), config_fp(config.fingerprint()) {
-    files.proposals = config.proposals;
+    files.proposals = config.source_proposals();
   }
   Session(const Session&) = delete;
 
@@ -80,8 +110,12 @@ public:
 
   // The predefined macros and the command line's, as the text of `<built-in>` ([cpp.predefined]).
   std::string builtin_text() const {
-    std::string s = predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
-                                    config.exceptions_enabled, config.rtti_enabled, config.effective_target_env(), config.target_version);
+    const auto env = config.effective_target_env();
+    std::string s = lex::source_language(config.standard) == lex::SourceLanguage::c
+        ? c23_predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
+                              env, config.target_version)
+        : predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
+                          config.exceptions_enabled, config.rtti_enabled, env, config.target_version);
     if (config.openmp && config.compatibility == ast::Compatibility::clang)
       s += "#define __YCXX_OPENMP_CLANG_COMPAT__ 1\n";
     if (config.openmp && config.compatibility == ast::Compatibility::gcc)
@@ -140,6 +174,8 @@ public:
   }
 
 private:
+  lex::SourceLanguage language() const { return lex::source_language(s_->config.standard); }
+
   Unit(Session& s, HeaderUnits* headers, std::size_t header_depth)
       : s_(&s), headers_(headers ? headers : &root_headers_), header_depth_(header_depth) {
     using enum MacroDef::Dynamic;
@@ -163,6 +199,11 @@ private:
     bool space_after = false;  // the token after it follows whitespace (a trailing placemarker's)
   };
 
+  struct PasteSpelling {
+    u32 left_size;
+    TokLoc right;
+  };
+
   struct Frame {
     FileId file{};
     u32 found_dir = includer_dir;
@@ -181,6 +222,7 @@ private:
     bool pending_space = false;
     u32 collecting = 0;  // invocations whose arguments are being collected
     FileRegion out;
+    std::unordered_map<u32, PasteSpelling> condition_pastes;
     std::map<FileId, u16> file_index;
     // What this region's own history decided, and what it has asked already.
     std::unordered_set<u32> touched;
@@ -205,6 +247,8 @@ private:
     std::vector<Cond> conds;
     bool in_condition = false;
     bool in_embed_probe = false;
+    unsigned embed_probe_depth = 0;
+    bool in_embed_directive = false;
     bool in_global_module_fragment = false;
     bool in_module_group = false;  // the main file's group between the named and private markers
     bool diagnosed_global_module_text = false;
@@ -282,8 +326,9 @@ private:
     f->text = c.text;
     f->counter_entry = counter_;
     // Editor-view buffers may contain unsaved source. Do not write them to a CI artifact.
-    f->src = std::make_unique<lex::Source>(c.text, f->lex_diags, s_->config.view == View::disk);
-    f->lexer = std::make_unique<lex::Lexer>(*f->src, f->tables, f->lex_diags);
+    f->src = std::make_unique<lex::Source>(c.text, f->lex_diags, s_->config.view == View::disk,
+                                          detail::line_splicing(s_->config));
+    f->lexer = std::make_unique<lex::Lexer>(*f->src, f->tables, f->lex_diags, language());
     f->out.file = file;
     f->out.presumed = key.presumed;
     f->out.content = c.fp;
@@ -319,11 +364,13 @@ private:
       return it == macros_.end() ? Fp128{} : it->second->fp;
     }
     case Ask::once: return Fp128{once_.contains(FileId{q.a}) ? 1u : 0u, 0};
-    case Ask::include: {
+    case Ask::include:
+    case Ask::embed_resource: {
+      const auto kind = q.ask == Ask::embed_resource ? SearchKind::resource : SearchKind::header;
       IncludeForm form{(q.b & 1) != 0, (q.b & 2) != 0};
       std::string_view spelled = s_->spellings.name(q.a);
       auto r = resolve(s_->files, s_->config, spelled.substr(1, spelled.size() - 2), form,
-                       directory_of(s_->files.path(FileId{q.c})), q.d);
+                       directory_of(s_->files.path(FileId{q.c})), q.d, kind);
       return include_answer(r);
     }
     case Ask::content: {
@@ -421,6 +468,7 @@ private:
         if (std::exchange(f.asked_time, true)) continue;
         break;
       case Ask::include:
+      case Ask::embed_resource:
         if (std::ranges::contains(f.asked_include, q)) continue;
         f.asked_include.push_back(q);
         break;
@@ -447,23 +495,43 @@ private:
     return def;
   }
 
+  bool same_clang_macro_at_expansion(const MacroDef& left, const MacroDef& right) const {
+    if (!left.function_like || !right.function_like || left.va_name || right.va_name)
+      return left.same_as(right);
+    // Clang also accepts a replacement token that names the same parameter position.
+    return left.same_replacement_as(right, [&](const Tok& a, const Tok& b) {
+      if (a.payload == b.payload) return true;
+      const auto position = param(left, a);
+      return position && position == param(right, b);
+    });
+  }
+
   bool imported_macro_disagrees(u32 name, const MacroDef& selected, bool replacing) const {
     const auto history = header_macros_.find(name);
     if (history == header_macros_.end()) return false;
     if (replacing && history->second.clang_local_override) return false;
-    return std::ranges::any_of(history->second.definitions, [&](const HeaderMacro& macro) {
-      return macro.active && macro.imported && !macro.definition->same_as(selected);
-    });
+    const auto imported = [](const HeaderMacro& macro) { return macro.active && macro.imported; };
+    const auto& definitions = history->second.definitions;
+    if (!replacing || s_->config.compatibility != ast::Compatibility::clang)
+      return std::ranges::any_of(definitions, [&](const HeaderMacro& macro) {
+        return imported(macro) && !macro.definition->same_as(selected);
+      });
+
+    // Equal spelling and equal position can each match a different definition. Compare all
+    // active candidates so the selected expansion does not hide a disagreement between them.
+    const auto local = macros_.find(name);
+    for (auto current = definitions.begin(); current != definitions.end(); ++current) {
+      if (!imported(*current)) continue;
+      if (local != macros_.end() && !same_clang_macro_at_expansion(*current->definition, *local->second)) return true;
+      for (auto prior = definitions.begin(); prior != current; ++prior)
+        if (imported(*prior) && !same_clang_macro_at_expansion(*current->definition, *prior->definition)) return true;
+    }
+    return false;
   }
 
   bool allow_macro_replacement(Frame& f, const PTok& name, const MacroDef& selected) {
-    if (header_macros_.empty()) return true;
+    if (header_macros_.empty() || !imported_macro_disagrees(selected.name, selected, true)) return true;
     const bool clang = s_->config.compatibility == ast::Compatibility::clang;
-    if (!imported_macro_disagrees(selected.name, selected, true)) {
-      const auto local = macros_.find(selected.name);
-      if (!clang || local == macros_.end() || local->second.get() == &selected || selected.same_as(*local->second))
-        return true;
-    }
     report(f, name, clang ? lex::LexDiag::imported_macro_ambiguous : lex::LexDiag::imported_macro_conflict);
     return clang;
   }
@@ -524,6 +592,33 @@ private:
     }
     return l.offset;
   }
+
+  // A classifier offset is in the logical spelling. Follow any paste to the
+  // operand that supplies the byte, then map it to this file's physical text.
+  u32 condition_site(const Frame& f, const PTok& t, u32 offset) const {
+    const u32 fallback = written(f, t);
+    if (offset == 0) return fallback;
+    std::string_view spelling = s_->spellings.literal(t.tok.payload).spelling;
+    TokLoc loc = t.loc;
+    while (loc.expansion != 0 && f.out.expansions[loc.expansion].kind == ExpansionKind::paste) {
+      const auto found = f.condition_pastes.find(loc.expansion);
+      if (found == f.condition_pastes.end()) return fallback;
+      const auto& paste = found->second;
+      if (paste.left_size >= spelling.size()) return fallback;
+      if (offset < paste.left_size) {
+        spelling = spelling.substr(0, paste.left_size);
+        loc.expansion = f.out.expansions[loc.expansion].parent;
+      } else {
+        spelling.remove_prefix(paste.left_size);
+        offset -= paste.left_size;
+        loc = paste.right;
+      }
+    }
+    // Phase-4 diagnostics use the current file and its presumed locations.
+    if (loc.file != 0) return fallback;
+    return detail::physical_spelling_byte(*f.src, loc.offset, spelling, offset).value_or(fallback);
+  }
+
   static u32 site(const Frame& f, const PTok& t) {
     TokLoc l = t.loc;
     while (l.expansion != 0) {
@@ -591,6 +686,7 @@ private:
   // `base` is how many tokens are pending before the ones after `t`.
   bool introduces_directive(Frame& f, const PTok& t, std::size_t base = 0) {
     if (t.tok.kind == Tk::hash) return true;
+    if (language() == lex::SourceLanguage::c) return false;
     std::size_t at = base;
     PTok word = t;
     if (is_name(t, "export")) {
@@ -671,14 +767,21 @@ private:
       PTok t = read(f);
       if (t.tok.kind != Tk::identifier) return t;
       std::string_view name = s_->spellings.name(t.tok.payload);
-      if (f.in_embed_probe && embed_macro_name(name) && is_defined(t.tok.payload)) {
+      if (f.in_embed_probe && language() == lex::SourceLanguage::cxx &&
+          embed_macro_name(name) && is_defined(t.tok.payload)) {
         report(f, t, lex::LexDiag::embed_parameter_macro);
         return t;
       }
       if (t.painted) return t;
       if (f.in_condition && (name == "defined" || condition_operator(t.tok.payload) != CondOp::none)) {
+        // A C macro argument can supply `defined` as an attribute name. Its
+        // role is known when the enclosing conditional rescans the replacement.
+        if (name == "defined" && f.replacing_argument != 0 && language() == lex::SourceLanguage::c) return t;
         if (!f.in_embed_probe) return condition(f, t);
-        report(f, t, lex::LexDiag::embed_cond_operator);
+        // A C probe can contain another probe in its limit expression. Finish
+        // scanning the operand before deciding that this token is in that role.
+        if (name != "__has_embed" || language() != lex::SourceLanguage::c)
+          report(f, t, lex::LexDiag::embed_cond_operator);
         return t;
       }
       // _Pragma is carried out on rescanning, not while an argument is replaced ([cpp.pragma.op]).
@@ -1020,7 +1123,9 @@ private:
         lhs.paste = false;
         continue;
       }
-      std::string text = spelling(lhs.tok.tok, s_->spellings) + spelling(rhs.tok.tok, s_->spellings);
+      std::string text = spelling(lhs.tok.tok, s_->spellings);
+      const u32 left_size = u32(text.size());
+      text += spelling(rhs.tok.tok, s_->spellings);
       auto r = lex_one(text);
       if (!r) {
         report(f, op, lex::LexDiag::paste_invalid);
@@ -1032,6 +1137,8 @@ private:
       u32 pe = static_cast<u32>(f.out.expansions.size());
       f.out.expansions.push_back(Expansion{ExpansionKind::paste, 0, lhs.tok.loc.expansion, lhs.tok.loc.file,
                                            lhs.tok.loc.offset, rhs.tok.loc.file, rhs.tok.loc.offset, 0, 0});
+      if ((f.in_condition || f.in_embed_probe || f.in_embed_directive) && language() == lex::SourceLanguage::c)
+        f.condition_pastes.emplace(pe, PasteSpelling{left_size, rhs.tok.loc});
       r->tok.flags = u8((r->tok.flags & ~tok_flag::whitespace) | (lhs.tok.tok.flags & tok_flag::whitespace));
       r->loc = TokLoc{lhs.tok.loc.file, pe, lhs.tok.loc.offset};
       lhs.tok = *r;
@@ -1080,9 +1187,9 @@ private:
   // The one preprocessing token `text` spells, or nothing if it spells none or several.
   std::optional<PTok> lex_one(std::string_view text) {
     std::vector<lex::LexDiagnostic> diags;
-    lex::Source src(text, diags);
+    lex::Source src(text, diags, false, detail::line_splicing(s_->config));
     lex::Tables tables;
-    lex::Lexer lx(src, tables, diags);
+    lex::Lexer lx(src, tables, diags, language());
     lex::PpToken t = lx.next();
     if (t.tok.kind == Tk::eof || t.begin != 0 || t.end != text.size() || lx.next().tok.kind != Tk::eof || !diags.empty())
       return std::nullopt;
@@ -1185,15 +1292,6 @@ private:
         starts.push_back(static_cast<u32>(i + 1));
     return starts;
   }
-  static std::string quoted(std::string_view s) {
-    std::string out = "\"";
-    for (char c : s) {
-      if (c == '"' || c == '\\') out += '\\';
-      out += c;
-    }
-    return out + '"';
-  }
-
   // [cpp.predefined]: the replacement of a dynamic macro, in an expansion of kind builtin at the
   // name.
   PTok dynamic(Frame& f, const PTok& name, const MacroDef& def) {
@@ -1224,7 +1322,7 @@ private:
       text = std::to_string(static_cast<std::int64_t>(physical_line(f, at)) + f.line_delta);
       break;
     }
-    case file: text = quoted(f.presumed_name ? *f.presumed_name : f.presumed); break;
+    case file: detail::append_quoted_source_name(text, f.presumed_name ? *f.presumed_name : f.presumed); break;
     case counter:
       ask(Question{Ask::counter, 0, 0, 0, 0, Fp128{counter_, 0}});
       text = std::to_string(counter_++);
@@ -1247,21 +1345,35 @@ private:
   // [cpp.line]: `#line digit-sequence "s-char-sequence"(opt)`, after macro replacement.
   void line_directive(Frame& f, const PTok& d) {
     std::vector<PTok> line = expand_line(f, rest_of_line(f));
-    auto digits = [&](const PTok& t) {
-      if (t.tok.kind != Tk::pp_number) return false;
-      const std::string& sp = s_->spellings.literal(t.tok.payload).spelling;
-      return !sp.empty() && std::ranges::all_of(sp, [](char c) { return c >= '0' && c <= '9'; });
+    const auto line_number = [&](const PTok& t) -> std::optional<u32> {
+      if (t.tok.kind != Tk::pp_number) return std::nullopt;
+      std::string_view spelling = s_->spellings.literal(t.tok.payload).spelling;
+      // C23 N3096 §6.10.5/4–6 (N3220 §6.10.6/4–6) and C++ [cpp.line]
+      // use a decimal digit sequence. Remove only separators between digits.
+      std::string digits;
+      if (spelling.find('\'') != std::string_view::npos) {
+        const auto is_decimal = [](char c) { return c >= '0' && c <= '9'; };
+        digits.reserve(spelling.size());
+        for (std::size_t i = 0; i < spelling.size(); ++i) {
+          const char c = spelling[i];
+          if (c != '\'') {
+            digits += c;
+          } else if (i == 0 || i + 1 == spelling.size() ||
+                     !is_decimal(spelling[i - 1]) || !is_decimal(spelling[i + 1])) {
+            return std::nullopt;
+          }
+        }
+        spelling = digits;
+      }
+      u32 value = 0;
+      const auto end = spelling.data() + spelling.size();
+      const auto [ptr, error] = std::from_chars(spelling.data(), end, value, 10);
+      if (error != std::errc{} || ptr != end || value == 0 || value > 2147483647u) return std::nullopt;
+      return value;
     };
-    if (line.empty() || !digits(line[0])) {
+    const auto number = line.empty() ? std::nullopt : line_number(line.front());
+    if (!number) {
       report(f, line.empty() ? d : line[0], lex::LexDiag::line_bad_number);
-      return;
-    }
-    const std::string& sp = s_->spellings.literal(line[0].tok.payload).spelling;
-    // [cpp.line]/3: from 1 to 2147483647.
-    unsigned long long v = 0;
-    auto [ptr, ec] = std::from_chars(sp.data(), sp.data() + sp.size(), v, 10);
-    if (ec != std::errc{} || v == 0 || v > 2147483647ull) {
-      report(f, line[0], lex::LexDiag::line_bad_number);
       return;
     }
     std::optional<std::string> name;
@@ -1273,23 +1385,26 @@ private:
         report(f, s, lex::LexDiag::line_bad_name);
         return;
       }
-      std::string n;
-      for (std::size_t i = 1; i + 1 < lit->size(); ++i) {
-        if ((*lit)[i] == '\\' && i + 2 < lit->size()) ++i;
-        n += (*lit)[i];
-      }
-      name = std::move(n);
+      // N3096 §6.10.5 and [cpp.line]: use the string value, not its spelling.
+      // Decode a copy so a shared macro token retains its original spelling and state.
+      Literal decoded = s_->spellings.literal(s.tok.payload);
+      Literal* run[] = {&decoded};
+      lex::concatenate_strings(std::span<Literal*>(run), [&](std::size_t, u32 offset, lex::LexDiag k, u64 a, u64 b) {
+        report(f, condition_site(f, s, offset), k, a, b);
+      }, language());
+      if (decoded.bad) return;
+      name.emplace(decoded.units.begin(), decoded.units.end());
       used = 2;
     }
     if (line.size() > used) {
       report(f, line[used], lex::LexDiag::line_extra);
       return;
     }
-    // The line after the directive has the presumed number `v`.
+    // The line after the directive has the requested presumed number.
     u32 next = f.pending.empty() || f.pending.front().tok.kind == Tk::eof ? static_cast<u32>(f.text.size())
                                                                           : f.pending.front().loc.offset;
     u32 next_line = physical_line(f, site(f, d)) + 1;
-    f.line_delta = static_cast<std::int32_t>(v) - static_cast<std::int32_t>(next_line);
+    f.line_delta = static_cast<std::int32_t>(*number) - static_cast<std::int32_t>(next_line);
     if (name) f.presumed_name = *name;
     f.out.lines.push_back({next, f.line_delta, f.presumed_name ? std::optional(s_->spellings.name(*f.presumed_name)) : std::nullopt});
   }
@@ -1310,8 +1425,20 @@ private:
     PTok open = read(f);
     PTok str = open.tok.kind == Tk::l_paren ? read(f) : open;
     PTok close = str.tok.kind == Tk::string_lit ? read(f) : str;
-    const std::string* lit = str.tok.kind == Tk::string_lit ? &s_->spellings.literal(str.tok.payload).spelling : nullptr;
-    if (open.tok.kind != Tk::l_paren || !lit || close.tok.kind != Tk::r_paren || !(lit->starts_with('"') || lit->starts_with("L\""))) {
+    const Literal* lit = str.tok.kind == Tk::string_lit ? &s_->spellings.literal(str.tok.payload) : nullptr;
+    const std::string_view spelling = lit ? lit->spelling : std::string_view{};
+    std::size_t quote = spelling.starts_with("L\"") ? 1 : 0;
+    // C23 removes the UTF encoding prefix in addition to L (N3096 §6.10.10/1).
+    if (lit && !lit->bad && language() == lex::SourceLanguage::c) {
+      switch (lit->encoding) {
+      case lex::Encoding::utf8: quote = 2; break;
+      case lex::Encoding::utf16:
+      case lex::Encoding::utf32: quote = 1; break;
+      default: break;
+      }
+    }
+    if (open.tok.kind != Tk::l_paren || !lit || close.tok.kind != Tk::r_paren ||
+        quote + 1 >= spelling.size() || spelling[quote] != '"') {
       report(f, op, lex::LexDiag::pragma_operator_malformed);
       // What was read but is not the operand is read again.
       std::vector<PTok> back;
@@ -1321,8 +1448,7 @@ private:
       f.contexts.push_back(Context{std::move(back), 0, std::nullopt, false});
       return;
     }
-    std::string_view body(*lit);
-    body.remove_prefix(body.starts_with('L') ? 2 : 1);
+    std::string_view body = spelling.substr(quote + 1);
     body.remove_suffix(1);
     std::string text;
     for (std::size_t i = 0; i < body.size(); ++i) {
@@ -1348,9 +1474,9 @@ private:
   // The preprocessing tokens of a text, in the session's spellings.
   std::vector<PTok> lex_all(std::string_view text) {
     std::vector<lex::LexDiagnostic> diags;
-    lex::Source src(text, diags);
+    lex::Source src(text, diags, false, detail::line_splicing(s_->config));
     lex::Tables tables;
-    lex::Lexer lx(src, tables, diags);
+    lex::Lexer lx(src, tables, diags, language());
     std::vector<PTok> out;
     for (lex::PpToken t = lx.next(); t.tok.kind != Tk::eof; t = lx.next()) {
       PTok p{t.tok, {}, false};
@@ -1630,19 +1756,29 @@ private:
       report(f, d, lex::LexDiag::cond_empty);
       return false;
     }
-    Condition c(toks, s_->spellings, s_->config.target->char_signed,
-                [&](const PTok& at, lex::LexDiag k, u64 a, u64 b) { report(f, at, k, a, b); });
+    Condition c(toks, s_->spellings, s_->config.target->char_signed, language(),
+                s_->config.compatibility == ast::Compatibility::spec,
+                [&](const PTok& at, u32 offset, lex::LexDiag k, u64 a, u64 b) {
+                  report(f, condition_site(f, at, offset), k, a, b);
+                });
     return c.run().value_or(false);
   }
 
   // The operators of a #if expression that are not macros ([cpp.cond]/1).
   enum class CondOp { none, defined, has_include, has_include_next, has_embed, has_attribute };
+  // GCC also exposes this operator to C. Its presence does not establish
+  // that the C frontend implements any particular attribute (#4065).
+  bool has_cpp_attribute_operator() const {
+    return language() == lex::SourceLanguage::cxx || s_->config.compatibility == ast::Compatibility::gcc;
+  }
+
   CondOp condition_operator(u32 name) const {
     std::string_view n = s_->spellings.name(name);
     if (n == "__has_include") return CondOp::has_include;
     if (n == "__has_include_next") return CondOp::has_include_next;
     if (n == "__has_embed") return CondOp::has_embed;
-    if (n == "__has_cpp_attribute" || n == "__has_attribute" || n == "__has_c_attribute" ||
+    if (n == "__has_cpp_attribute") return has_cpp_attribute_operator() ? CondOp::has_attribute : CondOp::none;
+    if (n == "__has_attribute" || n == "__has_c_attribute" ||
         n == "__has_feature" || n == "__has_extension")
       return CondOp::has_attribute;
     return CondOp::none;
@@ -1665,7 +1801,38 @@ private:
     return out;
   }
 
-  // DECISIONS §1.5: `__has_builtin ( identifier )` in `#if` and ordinary C++ expressions (#1626).
+  struct ProbeOperand {
+    std::vector<PTok> tokens;
+    PTok close;
+  };
+
+  // The opening delimiter and the body can have different macro replacement
+  // rules. Keep the closing token for diagnostics and builtin continuations.
+  std::optional<ProbeOperand> probe_operand(Frame& f, const PTok& op, PTok open, auto take) {
+    if (open.tok.kind != Tk::l_paren) {
+      report(f, open.tok.kind == Tk::eof ? op : open, lex::LexDiag::cond_expected_lparen);
+      return std::nullopt;
+    }
+    ProbeOperand result;
+    for (std::size_t depth = 0;;) {
+      const auto token = take();
+      if (token.tok.kind == Tk::eof) {
+        report(f, op, lex::LexDiag::cond_expected_rparen);
+        return std::nullopt;
+      }
+      if (token.tok.kind == Tk::l_paren) ++depth;
+      if (token.tok.kind == Tk::r_paren) {
+        if (depth == 0) {
+          result.close = token;
+          return result;
+        }
+        --depth;
+      }
+      result.tokens.push_back(token);
+    }
+  }
+
+  // DECISIONS §1.5: `__has_builtin ( identifier )` in directives and ordinary expressions (#1626).
   PTok has_builtin(Frame& f, const PTok& t) {
     const bool gcc = s_->config.compatibility == ast::Compatibility::gcc;
     const bool saved_cond = f.in_condition;
@@ -1684,26 +1851,9 @@ private:
       }
     } restore{f, saved_cond, saved_embed};
     auto step = [&] { return gcc ? next(f) : read(f); };
-    PTok open = step();
-    if (open.tok.kind != Tk::l_paren) {
-      report(f, open.tok.kind == Tk::eof ? t : open, lex::LexDiag::cond_expected_lparen);
-      return builtin_number(f, t, 0);
-    }
-    std::vector<PTok> operand;
-    PTok close;
-    for (std::size_t depth = 0;;) {
-      PTok a = step();
-      if (a.tok.kind == Tk::eof) {
-        report(f, t, lex::LexDiag::cond_expected_rparen);
-        return builtin_number(f, t, 0);
-      }
-      if (a.tok.kind == Tk::l_paren) ++depth;
-      if (a.tok.kind == Tk::r_paren && depth-- == 0) {
-        close = a;
-        break;
-      }
-      operand.push_back(a);
-    }
+    const auto parsed = probe_operand(f, t, step(), step);
+    if (!parsed) return builtin_number(f, t, 0);
+    const auto& [operand, close] = *parsed;
     if (!saved_cond)
       f.out.continuations.push_back({static_cast<u32>(f.out.tokens.size()), site(f, t), site(f, close)});
     if (operand.size() != 1 || operand[0].tok.kind != Tk::identifier) {
@@ -1711,6 +1861,8 @@ private:
       report(f, bad, lex::LexDiag::cond_expected_rparen);
       return builtin_number(f, t, 0);
     }
+    // C has no native compiler builtin analysis yet (#3563). Target support alone is insufficient.
+    if (language() == lex::SourceLanguage::c) return builtin_number(f, t, 0);
     std::string_view name = s_->spellings.name(operand[0].tok.payload);
     if (name == lex::builtin_offsetof_name) return builtin_number(f, t, 1);
     const bool variadic = lex::va_builtin(name).has_value();
@@ -1726,8 +1878,41 @@ private:
     return builtin_number(f, t, supported ? 1 : 0);
   }
 
-  // Applies `defined` or a `__has_*` operator whose name `t` was read in a #if expression; its
-  // operand is read unreplaced (or, for a header, replaced if it is not one already).
+  bool c_attribute_identifier(const PTok& token) const {
+    if (token.tok.kind != Tk::identifier) return false;
+    const auto name = s_->spellings.name(token.tok.payload);
+    // N3096 §6.10.1/11 reserves these names for their conditional inclusion roles.
+    return name != "__has_include" && name != "__has_embed" && name != "__has_c_attribute";
+  }
+
+  PTok c_attribute_probe(Frame& f, const PTok& t) {
+    // N3096 §6.10.1/9,13: recognize the attribute token after macro replacement.
+    // Consume the replaced delimiters without running nested conditional operators.
+    const auto replaced = [&] {
+      const bool saved = std::exchange(f.in_condition, false);
+      const auto token = next(f);
+      f.in_condition = saved;
+      return token;
+    };
+    const auto open = s_->config.compatibility == ast::Compatibility::clang ? read(f) : replaced();
+    const auto parsed = probe_operand(f, t, open, replaced);
+    if (!parsed) return builtin_number(f, t, 0);
+    const auto& [operand, close] = *parsed;
+    const PTok* bad = nullptr;
+    if (operand.empty()) bad = &close;
+    else if (!c_attribute_identifier(operand[0])) bad = &operand[0];
+    else if (operand.size() > 1) {
+      if (operand[1].tok.kind != Tk::coloncolon) bad = &operand[1];
+      else if (operand.size() < 3) bad = &close;
+      else if (!c_attribute_identifier(operand[2])) bad = &operand[2];
+      else if (operand.size() > 3) bad = &operand[3];
+    }
+    if (bad) report(f, *bad, lex::LexDiag::cond_bad_token);
+    // The C frontend does not yet admit written standard or scoped attributes.
+    return builtin_number(f, t, 0);
+  }
+
+  // Applies `defined` or a `__has_*` operator whose name `t` was read in a #if expression.
   PTok condition(Frame& f, const PTok& t) {
     std::string_view n = s_->spellings.name(t.tok.payload);
     if (n == "defined") {
@@ -1746,25 +1931,13 @@ private:
     }
     CondOp op = condition_operator(t.tok.payload);
     if (op == CondOp::has_embed) return has_embed(f, t);
+    if (n == "__has_c_attribute" && language() == lex::SourceLanguage::c) return c_attribute_probe(f, t);
     // `__has_x ( balanced tokens )`.
-    PTok open = read(f);
-    if (open.tok.kind != Tk::l_paren) {
-      report(f, open.tok.kind == Tk::eof ? t : open, lex::LexDiag::cond_expected_lparen);
-      return number_token(t, 0);
-    }
-    std::vector<PTok> operand;
-    for (std::size_t depth = 0;;) {
-      PTok a = read(f);
-      if (a.tok.kind == Tk::eof) {
-        report(f, t, lex::LexDiag::cond_expected_rparen);
-        return number_token(t, 0);
-      }
-      if (a.tok.kind == Tk::l_paren) ++depth;
-      if (a.tok.kind == Tk::r_paren && depth-- == 0) break;
-      operand.push_back(a);
-    }
+    auto parsed = probe_operand(f, t, read(f), [&] { return read(f); });
+    if (!parsed) return number_token(t, 0);
+    auto& operand = parsed->tokens;
     if (op == CondOp::has_attribute) {
-      if (n == "__has_cpp_attribute" && operand.size() == 3 &&
+      if (language() == lex::SourceLanguage::cxx && n == "__has_cpp_attribute" && operand.size() == 3 &&
           operand[0].tok.kind == Tk::identifier && operand[1].tok.kind == Tk::coloncolon &&
           operand[2].tok.kind == Tk::identifier) {
         const std::string_view ns = s_->spellings.name(operand[0].tok.payload);
@@ -1826,32 +1999,45 @@ private:
     return {};
   }
 
+  bool reject_nested_embed_operator(Frame& f, const PTok& token) {
+    if (!is_name(token, "__has_embed")) return false;
+    report(f, token, lex::LexDiag::embed_cond_operator);
+    return true;
+  }
+
   std::optional<EmbedParams> embed_parameters(Frame& f, std::span<const PTok> line, bool probe) {
     EmbedParams result;
     std::set<EmbedParam> seen;
+    const bool c = language() == lex::SourceLanguage::c;
+    const bool c_probe = c && probe;
     for (std::size_t i = 0; i < line.size();) {
       const PTok& at = line[i++];
       if (at.tok.kind != Tk::identifier) {
         report(f, at, lex::LexDiag::embed_bad_parameter);
         return std::nullopt;
       }
-      const std::string_view name = s_->spellings.name(at.tok.payload);
+      if (c_probe && reject_nested_embed_operator(f, at)) return std::nullopt;
+      std::string_view name = s_->spellings.name(at.tok.payload);
       const auto compatibility = s_->config.compatibility;
       std::optional<EmbedParam> parameter;
       const bool scoped = i < line.size() && line[i].tok.kind == Tk::coloncolon;
+      // C23 standard parameter identifiers have equivalent __name__ spellings (N3096 §6.10/5).
+      if (c && !scoped && name.size() > 4 && name.starts_with("__") && name.ends_with("__"))
+        name = name.substr(2, name.size() - 4);
       if (scoped) {
         ++i;
         if (i == line.size() || line[i++].tok.kind != Tk::identifier) {
           report(f, at, lex::LexDiag::embed_bad_parameter);
           return std::nullopt;
         }
+        if (c_probe && reject_nested_embed_operator(f, line[i - 1])) return std::nullopt;
         const std::string_view member = s_->spellings.name(line[i - 1].tok.payload);
         if ((compatibility == ast::Compatibility::gcc && (name == "gnu" || name == "__gnu__") &&
              (member == "offset" || member == "__offset__")) ||
             (compatibility == ast::Compatibility::clang && name == "clang" && member == "offset"))
           parameter = EmbedParam::offset;
       } else if (name == "limit") parameter = EmbedParam::limit;
-      else if (name == "offset" && compatibility == ast::Compatibility::spec) parameter = EmbedParam::offset;
+      else if (name == "offset" && !c && compatibility == ast::Compatibility::spec) parameter = EmbedParam::offset;
       else if (name == "prefix") parameter = EmbedParam::prefix;
       else if (name == "suffix") parameter = EmbedParam::suffix;
       else if (name == "if_empty") parameter = EmbedParam::if_empty;
@@ -1867,6 +2053,11 @@ private:
         report(f, at, lex::LexDiag::embed_bad_parameter);
         return std::nullopt;
       }
+      const bool nested_probe_limit = c_probe && parameter == EmbedParam::limit;
+      if (c_probe && !nested_probe_limit) {
+        for (const PTok& token : argument)
+          if (reject_nested_embed_operator(f, token)) return std::nullopt;
+      }
       if (!parameter) {
         if (!probe) {
           report(f, at, lex::LexDiag::embed_unsupported_parameter);
@@ -1878,7 +2069,7 @@ private:
       if (*parameter == EmbedParam::prefix || *parameter == EmbedParam::suffix || *parameter == EmbedParam::if_empty) {
         for (const PTok& token : argument) {
           if (token.tok.kind == Tk::header_name || is_name(token, "__has_include") ||
-              is_name(token, "__has_embed") || is_name(token, "__has_cpp_attribute")) {
+              is_name(token, "__has_embed") || (has_cpp_attribute_operator() && is_name(token, "__has_cpp_attribute"))) {
             report(f, token, lex::LexDiag::embed_cond_operator);
             return std::nullopt;
           }
@@ -1905,20 +2096,30 @@ private:
           }
         }
         std::vector<PTok> with_operators;
-        if (!probe && std::ranges::any_of(argument, [&](const PTok& token) {
-              return token.tok.kind == Tk::identifier && condition_operator(token.tok.payload) != CondOp::none;
-            })) {
-          // Normal macro replacement already ran. Only apply conditional operators now.
+        const auto pending_operator = [&](const PTok& token) {
+          if (probe) return is_name(token, "__has_embed");
+          return token.tok.kind == Tk::identifier && condition_operator(token.tok.payload) != CondOp::none;
+        };
+        if ((!probe || nested_probe_limit) && std::ranges::any_of(argument, pending_operator)) {
+          // Rescan only the balanced argument, so each nested probe consumes a smaller
+          // token range. Ordinary macro replacement has already run on the operand.
           with_operators.assign(argument.begin(), argument.end());
           for (PTok& token : with_operators)
-            token.painted = token.tok.kind == Tk::identifier && condition_operator(token.tok.payload) == CondOp::none;
+            token.painted = token.tok.kind == Tk::identifier && !pending_operator(token);
+          const auto prior_diagnostics = f.out.diags.size();
           const bool saved = std::exchange(f.in_condition, true);
           with_operators = expand_line(f, std::move(with_operators));
           f.in_condition = saved;
+          if (c && std::ranges::any_of(std::span(f.out.diags).subspan(prior_diagnostics),
+                [](const Diag& diag) { return lex::message_of(diag.kind).severity == lex::Severity::error; }))
+            return std::nullopt;
           argument = with_operators;
         }
-        Condition expression(argument, s_->spellings, s_->config.target->char_signed,
-                             [&](const PTok& token, lex::LexDiag k, u64 a, u64 b) { report(f, token, k, a, b); });
+        Condition expression(argument, s_->spellings, s_->config.target->char_signed, language(),
+                             s_->config.compatibility == ast::Compatibility::spec,
+                             [&](const PTok& token, u32 offset, lex::LexDiag k, u64 a, u64 b) {
+                               report(f, condition_site(f, token, offset), k, a, b);
+                             });
         auto value = expression.value();
         if (!value) return std::nullopt;
         if (!value->uns && static_cast<std::int64_t>(value->bits) < 0) {
@@ -1939,11 +2140,12 @@ private:
   };
 
   std::optional<EmbedResource> embed_bytes(Frame& f, std::string_view spelled, const EmbedParams& params) {
-    // A resource uses the same local and configured search paths as a header. Both the
-    // resolution (including a miss) and the bytes are dependencies of the region.
-    IncludeForm form{spelled.starts_with('<'), false};
-    auto resolved = resolve(s_->files, s_->config, spelled.substr(1, spelled.size() - 2), form, f.here, f.found_dir);
-    ask(Question{Ask::include, s_->spellings.name(spelled), u32(form.angled),
+    // Both the resolution (including a miss) and the selected bytes are dependencies.
+    const IncludeForm form{spelled.starts_with('<'), false};
+    const auto resolved = resolve(s_->files, s_->config, spelled.substr(1, spelled.size() - 2),
+                                  form, f.here, f.found_dir, SearchKind::resource);
+    const Ask kind = s_->config.embed_dirs.empty() ? Ask::include : Ask::embed_resource;
+    ask(Question{kind, s_->spellings.name(spelled), u32(form.angled),
                  std::to_underlying(f.file), f.found_dir, include_answer(resolved)});
     if (!resolved) return std::nullopt;
     const Files::Content* c = s_->files.content(resolved->file);
@@ -1994,10 +2196,29 @@ private:
     f.in_embed_probe = false;
     std::size_t used = 0;
     std::string spelled = header_spelling(line, used);
+    if (language() == lex::SourceLanguage::c && !line.empty()) {
+      // A literal header-name token is opaque. A computed angle operand can
+      // instead contain the reserved identifier as a preprocessing token.
+      for (const PTok& token : std::span(line).first(std::max<std::size_t>(used, 1)))
+        if (reject_nested_embed_operator(f, token)) return number_token(t, 0);
+    }
     if (!valid_embed_name(spelled)) {
       report(f, line.empty() ? t : line[0], lex::LexDiag::include_expected);
       return number_token(t, 0);
     }
+    // C23 limit expressions can rescan nested probes. Each active rescan keeps
+    // the enclosing operand alive. Consume the balanced operand before failing
+    // so the next tokens still belong to the enclosing condition.
+    constexpr unsigned max_probe_depth = 64;
+    if (f.embed_probe_depth >= max_probe_depth) {
+      report(f, t, lex::LexDiag::embed_probe_depth);
+      return number_token(t, 0);
+    }
+    ++f.embed_probe_depth;
+    struct Restore {
+      Frame& f;
+      ~Restore() { --f.embed_probe_depth; }
+    } restore{f};
     auto params = embed_parameters(f, std::span(line).subspan(used), true);
     if (!params || !params->supported) return number_token(t, 0);
     auto resource = embed_bytes(f, spelled, *params);
@@ -2014,14 +2235,19 @@ private:
       report(f, d, lex::LexDiag::embed_in_arguments);
       return;
     }
-    for (const PTok& token : line) {
-      if (token.tok.kind == Tk::identifier && embed_macro_name(s_->spellings.name(token.tok.payload)) &&
-          is_defined(token.tok.payload)) {
-        report(f, token, lex::LexDiag::embed_parameter_macro);
-        return;
+    // C uses ordinary macro replacement for computed operands and arguments (N3096 §6.10.3.1/11).
+    if (language() == lex::SourceLanguage::cxx) {
+      for (const PTok& token : line) {
+        if (token.tok.kind == Tk::identifier && embed_macro_name(s_->spellings.name(token.tok.payload)) &&
+            is_defined(token.tok.payload)) {
+          report(f, token, lex::LexDiag::embed_parameter_macro);
+          return;
+        }
       }
     }
+    const bool saved = std::exchange(f.in_embed_directive, true);
     line = expand_line(f, std::move(line), direct ? LineMode::embed_params : LineMode::embed_name);
+    f.in_embed_directive = saved;
     std::size_t used = 0;
     std::string spelled = direct ? std::string(s_->spellings.name(header.tok.payload)) : header_spelling(line, used);
     if (!direct && !line.empty()) header = line[0];
@@ -2137,6 +2363,10 @@ private:
         ++i;
       }
       ++i;
+    } else if (language() == lex::SourceLanguage::c && i < line.size() && !line[i].tok.has(tok_flag::space_before)) {
+      // N3096 §6.10.4p3 requires whitespace before a nonempty object-like replacement list.
+      const PTok& at = s_->config.compatibility == ast::Compatibility::gcc ? *name : line[i];
+      report(f, at, lex::LexDiag::c23_macro_name_spacing);
     }
     for (std::size_t k = i; k < line.size(); ++k) {
       Tok t = line[k].tok;
@@ -2323,8 +2553,9 @@ private:
     Tree processed = child.run(r->file, path, r->dir, s_->config.system_header(r->dir, false));
     slot.emplace(HeaderUnit{std::move(processed), std::move(child.header_macros_)});
     if (!slot->tree.main) return;
+    // Keep filesystem observations from the import's separate macro scope.
     for (const Question& q : slot->tree.main->trace)
-      if (q.ask == Ask::include || q.ask == Ask::content) ask(q);
+      if (q.ask == Ask::include || q.ask == Ask::embed_resource || q.ask == Ask::content) ask(q);
     std::vector<Bound> bindings;
     for (const RootBinding& b : slot->tree.main_bindings)
       bindings.push_back({file_index(f, b.file, b.file_name), b.offset, false, 0});
@@ -2465,10 +2696,11 @@ private:
         if (!angle || kind == Tk::greater) mode = LineMode::embed_params;
       } else if (mode == LineMode::embed_params) {
         if (depth == 0) {
-          // Offset uses [cpp.cond], including a defined operand protected from macro replacement.
+          // The standard C++ offset uses [cpp.cond], protecting a defined operand from replacement.
           // Limit's explicit ban on defined is checked when its expression is parsed.
           if (kind == Tk::l_paren) f.in_condition = offset;
-          offset = is_name(t, "offset") && (out.empty() || out.back().tok.kind != Tk::coloncolon);
+          offset = language() == lex::SourceLanguage::cxx && is_name(t, "offset") &&
+                   (out.empty() || out.back().tok.kind != Tk::coloncolon);
         }
         if (kind == Tk::l_paren) ++depth;
         if (kind == Tk::r_paren && depth != 0 && --depth == 0) f.in_condition = condition;

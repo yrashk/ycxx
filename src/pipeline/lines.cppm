@@ -42,6 +42,17 @@ class SourceLocations {
       : cx_(cx), source_(source), file_(file), region_(region), items_(items) {}
 
   std::string at(pp::TokLoc loc);
+  // A logical identifier may span physical lines after phase 2. Use
+  // the same physical token end as diagnostics, including CRLF splices.
+  bool contains(pp::TokLoc token, std::uint32_t offset) {
+    if (offset < token.offset) return false;
+    auto* file = source_file(token.file);
+    if (!file) return false;
+    const auto span = file->range(token.offset, token.offset, true);
+    if (!span) return false;
+    const auto cursor = file->at(offset);
+    return std::tie(cursor.line, cursor.column) < std::tie(span->end.line, span->end.column);
+  }
   std::optional<DiagnosticSource> range(pp::TokLoc first, pp::TokLoc last, bool written);
   std::optional<DiagnosticSource> tokens(std::size_t first, std::size_t last);
   std::optional<DiagnosticSource> tokens(ast::Interners& in, engine::DiagnosticRange range, pp::TokLoc* origin = nullptr);
@@ -163,9 +174,10 @@ DiagnosticFile* SourceLocations::source_file(std::uint16_t id) {
     if (!input) return nullptr;
     text = *input;
   }
-  const bool original = source_.config.proposals.empty();
+  const auto proposals = source_.config.source_proposals();
+  const bool original = proposals.empty();
   if (!original && name != "<built-in>")
-    text = pp::lowered_text(source_.config.proposals, pp::Files::normalize(name), std::move(text));
+    text = pp::lowered_text(proposals, pp::Files::normalize(name), std::move(text));
   return &files_.try_emplace(id, name, std::move(text), original && !name.starts_with('<')).first->second;
 }
 

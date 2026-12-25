@@ -38,6 +38,20 @@ Write paths in `sources` from the workspace root. For example, use `"lib/main.cc
 YCXX reserves `.ycxx` for build state. Refer to a declared generator output with
 `artifact(target, output)`.
 
+Paths ending in lowercase `.c` select C23. Other paths, including `.C`, select C++26.
+The same suffix rule applies to glob matches and generated source paths. A source record
+overrides the suffix, as in `sources = ["main.cc", {path = "bridge.c", language = "c++"}]`.
+The accepted values of `language` are `"c"` and `"c++"`. Included headers use the
+including source's language.
+
+C23 compilation is experimental. The first subset supports direct `int` functions,
+initialized `int` locals, arithmetic and comparisons, an `if` with a return statement,
+and direct calls with integer or local address arguments. For example, a C source
+can define `int twice(int n) { return n + n; }` for a C++ caller declaring
+`extern "C" int twice(int);`. A path through a scalar expression can contain up
+to 128 binary operators and parenthesized groups combined.
+See [#3419](https://github.com/yrashk/ycxx/issues/3419) for scope and verification.
+
 ### Run source checks and policies
 
 Select a catalog for a C++ target with `check_catalogs` and set each rule by

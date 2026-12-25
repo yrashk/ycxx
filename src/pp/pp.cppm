@@ -41,6 +41,10 @@ constexpr std::uint8_t compatibility_shift = 5, compatibility_mask = 0x60;
 constexpr std::uint8_t host_overlay_bit = 0x80;
 // The source encoding used only the low 32 bits of the second option word for proposals.
 constexpr std::uint64_t openmp_bit = std::uint64_t{1} << 32;
+// A zero standard field retains the existing C++26 encoding.
+constexpr unsigned source_standard_shift = 33;
+// The resource search configuration is an optional tail after any host overlay.
+constexpr std::uint64_t embed_search_bit = std::uint64_t{1} << 63;
 }
 
 export namespace ycxx::pp {
@@ -178,8 +182,7 @@ const std::optional<std::string>& source_content(engine::SyncCtx& cx, const Sour
 bool is_generated_path(const Source& source, std::string_view absolute_path);
 const std::string* peek_source_content(const engine::Db& db, const Source& source, std::string_view name);
 
-// The configuration's target is a pointer to a known target: a `Source` is fingerprinted by the
-// configuration's fingerprint and stored with the target's triple.
+// A `Source` hashes the configuration's fingerprint and stores its canonical target specification.
 void hash_into(Hasher& h, const Source& s) { h.bytes(s.path).uint(u8(0)).bytes(s.cwd).uint(u8(0)).fp(s.config.fingerprint()); }
 void serialize_into(engine::Sink& out, const Source& s) {
   engine::serialize(out, s.path);
@@ -201,7 +204,9 @@ void serialize_into(engine::Sink& out, const Source& s) {
   if (s.config.host_overlay) modes |= host_overlay_bit;
   engine::serialize(out, modes);
   const auto language_options = static_cast<std::uint64_t>(s.config.proposals.bits);
-  engine::serialize(out, language_options | (s.config.openmp ? openmp_bit : 0));
+  const auto standard = static_cast<std::uint64_t>(s.config.standard) << source_standard_shift;
+  const auto embed_search = s.config.embed_dirs.empty() ? 0 : embed_search_bit;
+  engine::serialize(out, language_options | (s.config.openmp ? openmp_bit : 0) | standard | embed_search);
   engine::serialize(out, static_cast<std::uint8_t>(s.config.threadsafe_statics ? 1 : 0));
   if (s.config.host_overlay) {
     const auto& files = s.config.host_overlay->files();
@@ -210,6 +215,10 @@ void serialize_into(engine::Sink& out, const Source& s) {
       engine::serialize(out, path);
       engine::serialize(out, *contents);
     }
+  }
+  if (embed_search) {
+    engine::serialize(out, s.config.embed_dirs);
+    engine::serialize(out, s.config.embed_quote_cwd);
   }
 }
 Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
@@ -250,6 +259,11 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   const auto threadsafe_statics = engine::deserialize<std::uint8_t>(in);
   if (threadsafe_statics > 1) in.fail();
   s.config.threadsafe_statics = threadsafe_statics != 0;
+  switch ((language_options & ~embed_search_bit) >> source_standard_shift) {
+    case std::to_underlying(lex::SourceStandard::cxx26): break;
+    case std::to_underlying(lex::SourceStandard::c23): s.config.standard = lex::SourceStandard::c23; break;
+    default: in.fail(); break;
+  }
   if (modes & host_overlay_bit) {
     HostOverlay::Files files;
     const auto count = in.length();
@@ -260,12 +274,20 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
     }
     if (!in.failed()) s.config.host_overlay = std::make_shared<const HostOverlay>(std::move(files));
   }
+  if (language_options & embed_search_bit) {
+    s.config.embed_dirs = engine::deserialize<std::vector<std::string>>(in);
+    s.config.embed_quote_cwd = engine::deserialize<std::string>(in);
+    if (s.config.embed_dirs.empty() ||
+        (s.config.compatibility != ast::Compatibility::clang && !s.config.embed_quote_cwd.empty()))
+      in.fail();
+  }
   return s;
 }
 
 struct [[=engine::input{engine::Durability::low}]] SourceOf {
   using Key = FileId;
   using Value = Source;
+  static std::string show(const Value& source);
   static engine::SourceSpan trace_span(const engine::Db& db, FileId f);
 };
 // For traces (#638): a file's cells are the whole file, named by its path.
@@ -453,6 +475,24 @@ engine::SourceSpan file_span(const engine::Db& db, FileId f) {
   if (const Source* s = db.peek<SourceOf>(f)) return {s->path};
   return {};
 }
+
+std::string SourceOf::show(const Value& source) {
+  const auto& config = source.config;
+  const auto language = lex::source_language(config.standard) == lex::SourceLanguage::c ? "C" : "C++";
+  std::string_view standard;
+  switch (config.standard) {
+    case lex::SourceStandard::cxx26: standard = "c++26"; break;
+    case lex::SourceStandard::c23: standard = "c23"; break;
+  }
+  std::string_view compatibility;
+  switch (config.compatibility) {
+    case ast::Compatibility::spec: compatibility = "spec"; break;
+    case ast::Compatibility::gcc: compatibility = "gcc"; break;
+    case ast::Compatibility::clang: compatibility = "clang"; break;
+  }
+  return std::format("language {}\nstandard {}\ncompatibility {}", language, standard, compatibility);
+}
+
 engine::SourceSpan SourceOf::trace_span(const engine::Db& db, FileId f) { return file_span(db, f); }
 engine::SourceSpan FileText::trace_span(const engine::Db& db, FileId f) { return file_span(db, f); }
 
@@ -647,6 +687,12 @@ std::expected<bool, std::string> take_option(std::span<const std::string_view> a
     if (cfg.sysroot.empty()) return std::unexpected("'--sysroot' requires a directory");
     return true;
   }
+  constexpr std::string_view embed_dir = "--embed-dir=";
+  if (a.starts_with(embed_dir)) {
+    cfg.embed_dirs.emplace_back(a.substr(embed_dir.size()));
+    return true;
+  }
+  if (a == "--embed-dir") return std::unexpected("use '--embed-dir=DIR' to add a resource directory");
   for (std::string_view opt : {"-isystem", "-iquote", "-I", "-D", "-U"}) {
     if (!a.starts_with(opt)) continue;
     std::string value(a.substr(opt.size()));
@@ -700,6 +746,10 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
     while (s.size() > 1 && s.ends_with('/')) s.pop_back();
     return s;
   };
+  for (auto& dir : cfg.embed_dirs) dir = normal(dir.empty() ? "." : std::string_view(dir));
+  cfg.embed_quote_cwd = !cfg.embed_dirs.empty() && cfg.compatibility == ast::Compatibility::clang
+      ? normal(".") : std::string{};
+
   std::vector<std::string> dirs;
   const bool want_libycxx = !std::exchange(cfg.nostdincxx, false);
   bool include_libycxx = want_libycxx;
@@ -768,7 +818,7 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
         const std::string& path = result.region.files[id];
         if (const auto* content = s.files.content(s.files.id(path))) {
           const std::string& name = id == 0 ? src.path : path;
-          entry->second.emplace(name, content->text, src.config.proposals.empty() && !name.starts_with('<'));
+          entry->second.emplace(name, content->text, s.files.proposals.empty() && !name.starts_with('<'));
         }
       }
       return entry->second ? &*entry->second : nullptr;

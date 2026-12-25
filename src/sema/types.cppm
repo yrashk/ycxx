@@ -92,6 +92,16 @@ struct TypeRec {
   bool bitint_signed = false;               // `_BitInt(N)` signedness
 };
 
+// Storage common to C and C++. A C++ reference member occupies pointer
+// storage. The sizeof rules for a reference itself apply to its referent.
+inline std::optional<ast::Placed> scalar_placement(const ast::Target& target, const TypeRec& type) {
+  if (type.kind == TypeKind::pointer || type.kind == TypeKind::reference)
+    return ast::scalar_placed(target.pointer_size, target.pointer_align);
+  if (type.kind != TypeKind::builtin || !target.has(type.builtin) || type.builtin == Builtin::void_)
+    return std::nullopt;
+  return ast::scalar_placed(target[type.builtin].size, target[type.builtin].align);
+}
+
 class Types {
 public:
   explicit Types(ast::Interners& ins, const ast::Target& target = ast::aarch64_darwin) : ins_(&ins), target_(&target) {}
@@ -103,18 +113,23 @@ public:
   QualType complex(QualType elem) { return ins_->intern_type(ast::TComplex{canonical(elem)}); }
   bool valid_member_owner(QualType owner) const { return is_class(owner) || is_dependent(owner); }
   bool valid_member_type(QualType member) const { return !is_void(member) && !is_reference(member); }
-  // [dcl.mptr]: the nested-name-specifier names a possibly incomplete class; no member of that
-  // class need have this type. A typedef to a cv-qualified class still names that class.
-  QualType member_pointer(QualType owner, QualType member) {
+  // [dcl.link]/5: ignore C linkage on the member function itself. Function
+  // types nested in its parameters or return type retain their linkage.
+  QualType member_function_linkage(QualType member) {
     QualType c = ins_->types.canon(member);
     if (ins_->types.is<ast::TFunction>(c)) {
       auto f = ins_->types.get<ast::TFunction>(c);
       if (f.linkage == LangLinkage::c) {
-        // [dcl.link]: C language linkage is ignored for a class member function's type.
         f.linkage = LangLinkage::cxx;
         member = ins_->intern_type(f);
       }
     }
+    return member;
+  }
+  // [dcl.mptr]: the nested-name-specifier names a possibly incomplete class; no member of that
+  // class need have this type. A typedef to a cv-qualified class still names that class.
+  QualType member_pointer(QualType owner, QualType member) {
+    member = member_function_linkage(member);
     return ins_->intern_type(ast::TMemberPtr{unqualified(canonical(owner)), member});
   }
   // An array whose bound is value-dependent ([temp.dep.constexpr]).
@@ -384,6 +399,19 @@ public:
   QualType add_cv(QualType q, Cv c) { return c == Cv::none ? q : ins_->qualified(q, c); }
   QualType canonical(QualType q) const { return ins_->canonical(q); }
 
+  // An object type's cv-qualifiers; an array's are its elements' ([basic.type.qualifier]/3, N3096 §6.7.3).
+  Cv object_cv(QualType t) {
+    TypeRec r = rec(t);
+    return r.kind == TypeKind::array ? object_cv(r.inner) : cv(canonical(t));
+  }
+  // The canonical object type without them.
+  QualType object_unqualified(QualType t) {
+    TypeRec r = rec(t);
+    if (r.kind == TypeKind::array && object_cv(r.inner) != Cv::none)
+      return canonical(array_dependent(object_unqualified(r.inner), r.bound_value));
+    return canonical(unqualified(canonical(t)));
+  }
+
   bool is(QualType q, Builtin b) const { return ast::builtin_of(*ins_, q) == b; }
   TypeKind kind(QualType q) const { return rec(q).kind; }
   std::optional<Builtin> builtin_of(QualType q) const { return ast::builtin_of(*ins_, q); }
@@ -412,10 +440,31 @@ public:
     return is_array(a) && is_array(b) && rec(a).inner == rec(b).inner &&
            (rec(a).bound_value == ConstId::none || rec(b).bound_value == ConstId::none);
   }
+  // Include dimensions contributed by type aliases.
+  u32 array_rank(QualType type) const {
+    u32 rank = 0;
+    while (is_array(type)) {
+      ++rank;
+      type = canonical(rec(type).inner);
+    }
+    return rank;
+  }
   // Peel every array extent. A non-array type is returned as given.
   QualType innermost_array_element(QualType q) const {
     while (is_array(q)) q = canonical(rec(q).inner);
     return q;
+  }
+  // Storage of a scalar or a fixed array of scalars. Use the same
+  // target limits for sizeof and address-constant strides.
+  std::optional<ast::Placed> fixed_scalar_placement(QualType type) const {
+    auto layout = scalar_placement(*target_, rec(innermost_array_element(type)));
+    if (!layout) return std::nullopt;
+    for (auto r = rec(type); r.kind == TypeKind::array; r = rec(r.inner)) {
+      if (!r.bound) return std::nullopt;
+      layout = ast::array_placed(*layout, r.bound, ast::ptrdiff_max_bytes(*target_));
+      if (layout->overflow) return std::nullopt;
+    }
+    return layout;
   }
   bool is_class(QualType q) const { return ins_->types.is<ast::TClass>(ins_->types.canon(q)); }
   bool is_reference(QualType q) const { return ast::is_reference(*ins_, q); }
@@ -642,6 +691,36 @@ private:
   const ast::Target* target_;
 };
 
+// [dcl.init.string]/1 and N3096 §§6.2.5, 6.7.10/15 agree on the
+// destination types for an ordinary string, independently of its bound.
+constexpr bool ordinary_string_element(Builtin element) {
+  using enum Builtin;
+  return element == char_ || element == signed_char || element == unsigned_char;
+}
+
+// [dcl.init.string]/2 requires space for the final null. N3096
+// §6.7.10/15 permits omitting just that unit in an exact fit.
+// The literal extent includes its terminator, independent of embedded nulls.
+enum class StringTerminator { required, if_room };
+
+inline std::optional<u64> string_initializer_count(u64 extent, u64 bound, StringTerminator terminator) {
+  if (extent <= bound) return extent;
+  if (terminator == StringTerminator::if_room && extent - 1 == bound) return bound;
+  return std::nullopt;
+}
+
+struct StringLiteralValue {
+  QualType type;
+  ConstId value = ConstId::none;
+};
+
+// The caller supplies the qualified element type and decoded units before termination.
+inline StringLiteralValue make_string_literal(Types& types, Values& values, QualType element, std::vector<u32> units) {
+  units.push_back(0);
+  const auto type = types.array(element, units.size());
+  return {type, values.string(type, units)};
+}
+
 // ---------------------------------------------------------------- entities (stand-in for #33)
 
 // `data_member` is a non-static data member ([class.mem]).
@@ -726,6 +805,17 @@ struct EntityRec {
 
   bool has_class_tag(NameId expected) const { return !typedef_class_name && name == expected; }
 };
+
+// A static local has no linkage. C supplies an origin to distinguish translation
+// units even when the enclosing function has external linkage (N3096 §6.2.2).
+inline EntityRec static_local_record(NameId name, QualType type, EntityId scope, u32 ordinal,
+                                     LangLinkage language, Fp128 origin = {}) {
+  EntityRec record{EntityKind::variable, name, type, language, ast::Linkage::none, {}, scope};
+  record.head = ast::mix(ast::seed("ycxx.sema.static-local"), u64(ordinal));
+  if (origin != Fp128{}) record.head = ast::mix(record.head, origin);
+  record.ordinal = ordinal;
+  return record;
+}
 
 class Entities {
 public:
@@ -862,6 +952,29 @@ struct FieldRec {
   u8 written_alignment = 0;
   u8 wide_bit_width = 0;
 };
+
+// [dcl.init.aggr]/16 and C23 N3096 §6.7.10. Positional lists
+// follow declaration order. A union offers just its first member.
+// Both field lists already exclude unnamed bit-fields.
+template<class Field>
+std::span<const Field> positional_fields(std::span<const Field> fields, bool is_union) {
+  return is_union && !fields.empty() ? fields.first(1) : fields;
+}
+
+// [expr.ref] and C23 N3096 §6.5.2.3/4. Qualification flows from
+// the object, not the pointer used to reach it. Only C++ has reference
+// and mutable members.
+inline QualType field_access_type(Types& types, const FieldRec& field, QualType object) {
+  if (types.is_reference(field.type)) return types.referee(field.type);
+  Cv cv = Types::cv(object);
+  if (field.mutable_) cv = Types::is_volatile(object) ? Cv::volatile_ : Cv::none;
+  return types.add_cv(field.type, cv);
+}
+
+inline ast::Member field_access_node(ast::ExprInfo info, const FieldRec& field, u32 index,
+                                     bool arrow, bool reference, ast::Child object) {
+  return {info, field.entity, index, arrow ? 1u : 0u, reference ? 1u : 0u, object};
+}
 
 // An unnamed bit-field ([class.bit]/2). It is not a member, so aggregate initialization, defaulted
 // comparison and copies pass it by ([dcl.init.aggr]/2, [class.compare.default]); only the layout
