@@ -752,8 +752,8 @@ class Server {
   }
 
   // `compile_commands.json` at the scope's root (§6.4): a file's command line there, by its real
-  // path, checked with that line's preprocessing options; nothing for a file that is no
-  // translation unit ycxx compiles (a header, a C file). The file is read again when it changes
+  // path, checked with that line's preprocessing options; nothing for a file without a
+  // recognized source language. The file is read again when it changes
   // (its identity: size and times).
   std::optional<compile::Request> listed_request(const std::string& real) {
     const std::string path = (std::filesystem::path(paths_.root) / "compile_commands.json").native();
@@ -765,9 +765,7 @@ class Server {
     }
     auto it = listed_.find(real);
     if (it == listed_.end()) return std::nullopt;
-    compile::Request check = compile::check_command(it->second.args, it->second.directory, real, env_);
-    if (compile::sources_of(check).empty()) return std::nullopt;
-    return check;
+    return compile::check_command(it->second.args, it->second.directory, real, env_);
   }
 
   // The entries of a JSON compilation database: `directory`, `file`, and `arguments` (the
@@ -817,16 +815,15 @@ class Server {
 
   // The request that checks the document at `real` (§6.4): its unit in the last served request
   // that compiled it, else its `compile_commands.json` line, else the file alone in its
-  // directory; nothing if it is no translation unit.
-  std::optional<compile::Request> check_request(const std::string& real) {
+  // directory. For the last case, infer language from the editor's spelling.
+  std::optional<compile::Request> check_request(const std::string& real, const std::string& spelled) {
     {
       std::lock_guard g(commands_mu_);
       if (auto it = commands_.find(real); it != commands_.end()) return compile::check_one(*it->second.request, it->second.source);
     }
     if (auto listed = listed_request(real)) return listed;
-    compile::Request alone{{"-fsyntax-only", real}, std::filesystem::path(real).parent_path().native(), env_, 0};
-    if (compile::sources_of(alone).empty()) return std::nullopt;
-    return alone;
+    const std::array input{spelled};
+    return compile::check_command(input, std::filesystem::path(real).parent_path().native(), real, env_);
   }
 
   // The editor's end of an LSP session: its bytes in, `LspOut` frames out.
@@ -864,7 +861,7 @@ class Server {
   // editor's buffers (§6.1), asked where the entity named at `at` is first declared.
   std::optional<lsp::Location> define(const lsp::Location& at, const lsp::Buffers& open) {
     const std::string real = canonical(at.path);
-    std::optional<compile::Request> request = check_request(real);
+    std::optional<compile::Request> request = check_request(real, at.path);
     if (!request) return std::nullopt;
     lsp::Buffers spelled;
     for (const auto& [path, text] : open) {
@@ -915,7 +912,7 @@ class Server {
     std::vector<Check> checks;
     for (const std::string& path : paths) {
       std::string real = canonical(path);
-      if (auto r = check_request(real)) checks.push_back({&path, std::move(real), std::move(*r)});
+      if (auto r = check_request(real, path)) checks.push_back({&path, std::move(real), std::move(*r)});
     }
     // Each buffer under the editor's name and its real one: the unit's cells read one or the other,
     // as its command line and includes spell it.

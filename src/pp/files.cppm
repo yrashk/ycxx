@@ -211,6 +211,18 @@ struct Config {
   std::string sysroot;
   // An opted-in disk view reserves .ycxx/host/virtual for these exact bytes.
   std::shared_ptr<const HostOverlay> host_overlay;
+  // The including translation unit selects the standard for every file it reads.
+  lex::SourceStandard standard = lex::SourceStandard::cxx26;
+  // Explicit resource paths in command-line order. An empty list keeps the legacy include search.
+  // Clang also searches the request cwd for quoted resources after the includer's directory.
+  std::vector<std::string> embed_dirs;
+  std::string embed_quote_cwd;
+
+  // Keep requested options in the source identity. These proposals rewrite C++ input only.
+  constexpr ycxx::proposals::Set source_proposals() const {
+    if (lex::source_language(standard) == lex::SourceLanguage::cxx) return proposals;
+    return {};
+  }
 
   ast::TargetEnvironment effective_target_env() const noexcept {
     if (target_env) return *target_env;
@@ -259,6 +271,12 @@ struct Config {
       h.uint(u8(13)).uint(std::to_underlying(env));
     if (!target_version.empty())
       h.uint(u8(14)).uint(target_version.major).uint(target_version.minor).uint(target_version.patch);
+    if (standard != lex::SourceStandard::cxx26) h.uint(u8(15)).uint(std::to_underlying(standard));
+    if (!embed_dirs.empty()) {
+      h.uint(u8(16)).uint(u64(embed_dirs.size()));
+      for (const auto& dir : embed_dirs) h.uint(u64(dir.size())).bytes(dir);
+      h.uint(u64(embed_quote_cwd.size())).bytes(embed_quote_cwd);
+    }
     return h.finish();
   }
 };
@@ -285,9 +303,11 @@ inline bool Config::system_header(u32 found, bool includer_system) const {
   return includer_system || (found != includer_dir && found >= quote_dirs.size() + system_from);
 }
 
+enum class SearchKind { header, resource };
+
 // The search order of `form` for a file found in `found_dir` whose directory is `here`.
 std::optional<Resolved> resolve(Files& files, const Config& cfg, std::string_view header, IncludeForm form,
-                                std::string_view here, u32 found_dir) {
+                                std::string_view here, u32 found_dir, SearchKind kind = SearchKind::header) {
   auto in = [](std::string_view dir, std::string_view h) {
     if (h.starts_with('/')) return std::string(h);
     if (dir.empty() || dir == ".") return std::string(h);
@@ -295,9 +315,21 @@ std::optional<Resolved> resolve(Files& files, const Config& cfg, std::string_vie
     if (!p.ends_with('/')) p += '/';
     return p + std::string(h);
   };
-  if (header.starts_with('/')) {
-    FileId f = files.id(header);
-    if (files.exists(f)) return Resolved{f, includer_dir};
+  auto lookup = [&](std::string_view dir, u32 index = includer_dir) -> std::optional<Resolved> {
+    const auto file = files.id(in(dir, header));
+    if (files.exists(file)) return Resolved{file, index};
+    return std::nullopt;
+  };
+  if (header.starts_with('/')) return lookup({});
+  if (kind == SearchKind::resource && !cfg.embed_dirs.empty()) {
+    if (!form.angled) {
+      if (auto file = lookup(here)) return file;
+      if (cfg.compatibility == ast::Compatibility::clang && !cfg.embed_quote_cwd.empty()) {
+        if (auto file = lookup(cfg.embed_quote_cwd)) return file;
+      }
+    }
+    for (const auto& dir : cfg.embed_dirs)
+      if (auto file = lookup(dir)) return file;
     return std::nullopt;
   }
   u32 n_quote = static_cast<u32>(cfg.quote_dirs.size());
@@ -306,14 +338,12 @@ std::optional<Resolved> resolve(Files& files, const Config& cfg, std::string_vie
   if (form.next && found_dir != includer_dir) {
     from = found_dir + 1;
   } else if (!form.angled && !form.next) {
-    FileId f = files.id(in(here, header));
-    if (files.exists(f)) return Resolved{f, includer_dir};
+    if (auto file = lookup(here)) return file;
   }
   if (form.angled && from < n_quote) from = n_quote;
   for (u32 d = from; d < total; ++d) {
     const std::string& dir = d < n_quote ? cfg.quote_dirs[d] : cfg.angle_dirs[d - n_quote];
-    FileId f = files.id(in(dir, header));
-    if (files.exists(f)) return Resolved{f, d};
+    if (auto file = lookup(dir, d)) return file;
   }
   return std::nullopt;
 }

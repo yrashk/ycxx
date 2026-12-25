@@ -138,6 +138,11 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
   } else if (kind == lex::LexDiag::cond_float_out_of_range) {
     m.code = "pp.float_operand_overflow";
     m.help = "use an integer expression in this directive";
+  } else if (kind == lex::LexDiag::cond_c23_evaluated_comma ||
+             kind == lex::LexDiag::cond_c23_evaluated_comma_extension) {
+    m.code = "pp.c23_evaluated_comma";
+  } else if (kind == lex::LexDiag::c23_macro_name_spacing) {
+    m.code = "pp.c23_macro_name_spacing";
   } else if (kind == lex::LexDiag::global_module_text) {
     m.code = "pp.global_module_text";
     m.clause = "cpp.pre";

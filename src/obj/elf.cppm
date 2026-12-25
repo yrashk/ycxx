@@ -75,9 +75,10 @@ constexpr std::array relocations{
     relocation_mapping{reloc_kind::x86_64_pc32, 2, 4},   // R_X86_64_PC32
     relocation_mapping{reloc_kind::x86_64_plt32, 4, 4},  // R_X86_64_PLT32
     relocation_mapping{reloc_kind::got_rel32, 9, 4},    // R_X86_64_GOTPCREL
+    relocation_mapping{reloc_kind::x86_64_32, 10, 4},   // R_X86_64_32
+    relocation_mapping{reloc_kind::abs32, 11, 4},        // R_X86_64_32S (signed, unlike type 10)
     relocation_mapping{reloc_kind::x86_64_rex_gotpcrelx, 42, 4},  // R_X86_64_REX_GOTPCRELX
 };
-constexpr std::uint32_t r_x86_64_32 = 10;  // only needed in discarded DWARF sections
 
 // aaelf64 §5.7. `pageoff12` is one abstract kind: the instruction under it (ADD, or a load or
 // store of 1 to 16 bytes) selects the ELF type, and `branch26` is CALL26 under BL, JUMP26 under B.
@@ -132,12 +133,11 @@ struct machine {
   std::uint16_t number;
   std::span<const relocation_mapping> relocations;
   std::uint32_t unwind_type;  // of .eh_frame
-  std::uint32_t debug_word;   // the 32-bit absolute type that discarded DWARF sections may use
   std::string_view name;
 };
 
-constexpr machine x86_64_machine{em_x86_64, relocations, sht_x86_64_unwind, r_x86_64_32, "x86-64"};
-constexpr machine aarch64_machine{em_aarch64, aarch64_relocations, sht_progbits, aarch64_type::abs32, "AArch64"};
+constexpr machine x86_64_machine{em_x86_64, relocations, sht_x86_64_unwind, "x86-64"};
+constexpr machine aarch64_machine{em_aarch64, aarch64_relocations, sht_progbits, "AArch64"};
 
 const machine* machine_of(target t) {
   switch (t) {
@@ -917,14 +917,14 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
       const auto type = load<std::uint32_t>(record, 8);
       const auto symbol = load<std::uint32_t>(record, 12);
       const auto mapping = std::ranges::find(m->relocations, type, &relocation_mapping::type);
-      if (mapping == m->relocations.end() && !(debug && type == m->debug_word))
+      if (mapping == m->relocations.end())
         return fail(std::format("unsupported {} relocation type {}", m->name, type));
       if (symbol >= symbol_count || (!symbols[symbol].retained && !(debug && symbols[symbol].debug)))
         return fail("invalid ELF relocation symbol");
       if (symbols[symbol].local_group != 0 && symbols[symbol].local_group != group_owners[i])
         return fail(std::format("ELF relocation section {} references a local symbol in a different group", i));
       if (site > std::numeric_limits<std::uint32_t>::max()) return fail("ELF relocation offset exceeds 32 bits");
-      const auto width = mapping == m->relocations.end() ? 4u : mapping->width;
+      const auto width = mapping->width;
       if (site > target_header.size || width > target_header.size - site)
         return fail("ELF relocation lies outside its section");
       if (site == previous_offset) return fail("composed ELF relocations are unsupported");

@@ -2624,6 +2624,25 @@ public:
     return class_body_type(naming, cls ? *cls : incomplete, name, at, ClassBodyLookup::qualified_class, /*type_only=*/true).type;
   }
 
+  // [dcl.typedef], [basic.lookup.elab]: typedef struct S S; repeats
+  // the class name in the same scope. When the typedef is the last
+  // declaration found, retain the actual tag for type-only lookup.
+  // A name used solely for linkage does not introduce a tag.
+  void prefer_class_tag(ast::DeclSema& found, NameId name) {
+    if (found.kind != ast::DeclKind::type_alias || found.entity == EntityId::none ||
+        (found.flags & decl_flag::template_) || !types().is_class(found.type))
+      return;
+    const EntityId id = types().class_of(found.type);
+    const EntityRec& tag = w_->entities.rec(id);
+    const EntityRec& alias = w_->entities.rec(found.entity);
+    if (tag.kind != EntityKind::class_ || tag.templ != EntityId::none || !tag.has_class_tag(name) ||
+        alias.kind != EntityKind::type_alias || alias.scope != tag.scope)
+      return;
+    found.entity = id;
+    found.kind = ast::DeclKind::class_;
+    found.type = types().class_type(id);
+  }
+
   // Qualified namespace lookup for an elaborated type specifier skips non-types.
   std::optional<QualType> namespace_elaborated_type(EntityId ns, NameId name, std::optional<u32> at,
                                                   ast::DeclKind kind) {
@@ -2631,7 +2650,8 @@ public:
         w_->entities.rec(member_introduction->sema.entity).scope == ns)
       return member_introduction->sema.type;
     std::optional<ast::DeclSema> result;
-    for (const ast::DeclSema& d : q_->namespace_members(ns, name, /*type_only=*/true)) {
+    for (auto d : q_->namespace_members(ns, name, /*type_only=*/true)) {
+      if (kind == ast::DeclKind::class_) prefer_class_tag(d, name);
       if (result && result->entity != d.entity) {
         if (kind == ast::DeclKind::enum_ && types().canonical(result->type) == types().canonical(d.type)) {
           if (d.kind == kind) result = d;
@@ -2819,8 +2839,8 @@ public:
     auto dst = types().builtin_of(Types::unqualified(elem));
     if (!lit || !src || !dst) return std::nullopt;
     using enum Builtin;
-    bool fits = *src == *dst || (*src == char_ && (*dst == signed_char || *dst == unsigned_char)) ||
-                (*src == char8_t_ && (*dst == char_ || *dst == unsigned_char));
+    const bool fits = *src == char_ ? ordinary_string_element(*dst)
+                                    : *src == *dst || (*src == char8_t_ && (*dst == char_ || *dst == unsigned_char));
     if (!fits) return std::nullopt;
     return w_->values.rec(lit->value).units;
   }
@@ -2836,7 +2856,7 @@ public:
     QualType elem = Types::unqualified(types().rec(t).inner);
     auto units = string_units(elem, e);
     if (!units) return std::nullopt;
-    if (units->size() > types().rec(t).bound) {
+    if (!string_initializer_count(units->size(), types().rec(t).bound, StringTerminator::required)) {
       diag(e.begin, Diag::too_many_initializers, t);
       return Ex{NodeId::none, e.begin, e.end};
     }
@@ -3028,10 +3048,7 @@ public:
   Ex conversion_member(Ex object, bool arrow, QualType target, u32 end, u32 op_at, u32 name_at);
 
   QualType field_access_type(const FieldRec& field, QualType object) {
-    if (types().is_reference(field.type)) return types().referee(field.type);
-    Cv cv = Types::cv(object);
-    if (field.mutable_) cv = Types::is_volatile(object) ? Cv::volatile_ : Cv::none;
-    return types().add_cv(field.type, cv);
+    return sema::field_access_type(types(), field, object);
   }
 
   // ------------------------------------------------------------ initialization ([dcl.init])
@@ -3101,10 +3118,8 @@ public:
     } else if (const ClassRec* c = tr.kind == TypeKind::class_ ? class_rec(tr.entity) : nullptr) {
       // [dcl.init.aggr]/2: the direct bases in declaration order, then the members.
       for (const BaseRec& b : c->bases) r.push_back({types().add_cv(types().class_type(b.cls), Types::cv(t)), no_name()});
-      for (const FieldRec& f : c->fields) {
+      for (const FieldRec& f : positional_fields(std::span<const FieldRec>(c->fields), c->union_))
         r.push_back({types().add_cv(f.type, Types::cv(t)), f.name, f.init, f.dmi ? f.entity : EntityId::none});
-        if (c->union_) break;  // [dcl.init.aggr]/16: a union's list initializes its first member
-      }
     }
     return r;
   }
@@ -3511,10 +3526,7 @@ public:
     EntityId scope = lambdas_.empty() ? current_function : lambdas_.back().call;
     u32 ordinal = u32(std::ranges::count_if(statics_, [&](const auto& s) { return s.first == scope && s.second == l.name; }));
     statics_.push_back({scope, l.name});
-    EntityRec r{EntityKind::variable, l.name, l.type, LangLinkage::cxx, ast::Linkage::none, {}, scope};
-    r.head = ast::mix(ast::seed("ycxx.sema.static-local"), u64(ordinal));
-    r.ordinal = ordinal;
-    l.entity = w_->entities.entity(std::move(r));
+    l.entity = w_->entities.entity(static_local_record(l.name, l.type, scope, ordinal, LangLinkage::cxx));
   }
   // A static local's constant initializer, if it has one, and whether it is usable in constant
   // expressions ([expr.const]): constexpr, or const integral or enumeration.
@@ -6026,18 +6038,8 @@ public:
   static int cv_bits(Cv c) { return std::popcount(unsigned(std::to_underlying(c))); }
   static bool cv_within(Cv a, Cv b) { return (std::to_underlying(a) & ~std::to_underlying(b)) == 0; }
   bool same_unqualified(QualType a, QualType b) { return object_unqualified(a) == object_unqualified(b); }
-  // An object type's cv-qualifiers; an array's are its elements' ([basic.type.qualifier]/3).
-  Cv object_cv(QualType t) {
-    TypeRec r = types().rec(t);
-    return r.kind == TypeKind::array ? object_cv(r.inner) : Types::cv(types().canonical(t));
-  }
-  // The canonical object type without them.
-  QualType object_unqualified(QualType t) {
-    TypeRec r = types().rec(t);
-    if (r.kind == TypeKind::array && object_cv(r.inner) != Cv::none)
-      return types().canonical(types().array_dependent(object_unqualified(r.inner), r.bound_value));
-    return types().canonical(Types::unqualified(types().canonical(t)));
-  }
+  Cv object_cv(QualType t) { return types().object_cv(t); }
+  QualType object_unqualified(QualType t) { return types().object_unqualified(t); }
 
   bool array_reference_compatible(QualType from, QualType to) {
     return types().is_array(from) && types().is_array(to) &&
@@ -7055,9 +7057,9 @@ public:
   }
 
   Ex string_lvalue(Builtin elem, std::vector<u32> units, u32 begin, u32 end) {
-    units.push_back(0);
-    const QualType t = types().array(types().add_cv(builtin(elem), Cv::const_), units.size());
-    return literal(t, w_->values.string(t, units), ValueCategory::lvalue, begin, end);
+    const auto element = types().add_cv(builtin(elem), Cv::const_);
+    const auto [type, value] = make_string_literal(types(), w_->values, element, std::move(units));
+    return literal(type, value, ValueCategory::lvalue, begin, end);
   }
 
   Ex pretty_function(u32 begin, u32 end);
@@ -7343,9 +7345,8 @@ public:
       if (k == ast::ConversionKind::boolean) bits = {u64(!ast::wide::is_zero(bits)), 0};
       return literal(to, w_->values.integer(to, bits), ValueCategory::prvalue, e.begin, e.end);
     }
-    u8 width = k == ast::ConversionKind::lvalue_to_rvalue || cat != ValueCategory::prvalue ? e.info.bit_width : u8(0);
-    ExprInfo info{to, cat, 0, width};
-    return node(ast::ImplicitConversion{info, k, EntityId::none, at(e, e.begin)}, e.begin, e.end, info);
+    const auto conversion = ast::builtin_conversion(e.id, k, to, cat, e.info.bit_width);
+    return node(conversion, e.begin, e.end, conversion.info);
   }
 
   // A target takes a function type ([over.over]), after removing a reference or pointer.
@@ -8554,6 +8555,28 @@ public:
     spaceship, dot_star, arrow_star,
   };
 
+  // N3096 §6.5 and [expr.compound]. Only built-ins with unsequenced
+  // operands in both languages have a common Binary node.
+  static constexpr std::optional<ast::BinaryOp> unsequenced_binary_op(BinOp op) {
+    switch (op) {
+    case BinOp::mul: return ast::BinaryOp::mul;
+    case BinOp::div: return ast::BinaryOp::div;
+    case BinOp::rem: return ast::BinaryOp::rem;
+    case BinOp::add: return ast::BinaryOp::add;
+    case BinOp::sub: return ast::BinaryOp::sub;
+    case BinOp::lt: return ast::BinaryOp::lt;
+    case BinOp::gt: return ast::BinaryOp::gt;
+    case BinOp::le: return ast::BinaryOp::le;
+    case BinOp::ge: return ast::BinaryOp::ge;
+    case BinOp::eq: return ast::BinaryOp::eq;
+    case BinOp::ne: return ast::BinaryOp::ne;
+    case BinOp::bit_and: return ast::BinaryOp::bit_and;
+    case BinOp::bit_xor: return ast::BinaryOp::bit_xor;
+    case BinOp::bit_or: return ast::BinaryOp::bit_or;
+    default: return std::nullopt;
+    }
+  }
+
   static constexpr std::string_view binary_spellings[] = {"*", "/", "%", "+", "-", "<<", ">>", "<", ">", "<=", ">=",
                                                           "==", "!=", "&", "^", "|", "&&", "||", ",", "<=>"};
 
@@ -8669,6 +8692,7 @@ public:
   InheritedTarget inherited_target_{};
 
   enum class AsgOp : u8 { assign, mul, div, rem, add, sub, shl, shr, bit_and, bit_xor, bit_or };
+  static ast::AssignOp assignment_node_operator(AsgOp op);
 
   // [expr.assign]
   Ex assign(AsgOp op, Ex l, Ex r, u32 op_at);

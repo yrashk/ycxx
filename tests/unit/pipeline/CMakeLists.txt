@@ -10,10 +10,21 @@ endif()
 
 # The pipeline's cells (#63): what a second build and an edit re-execute, and incremental == cold.
 ycxxc_unit_test(pipeline_incremental incremental_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_zero_fill zero_fill_test.cpp ycxxc_pipeline ycxxc_trace ycxxc_new)
 add_test(NAME unit.tuning_profile_schema
   COMMAND python3 -B ${PROJECT_SOURCE_DIR}/tools/gen-tuning-profile-schema --check)
 
 ycxxc_unit_test(pipeline_elf_executable elf_executable_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_aarch64_runtime aarch64_runtime_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_c23_array_prototype c23_array_prototype_test.cpp ycxxc_pipeline ycxxc_trace)
+ycxxc_unit_test(pipeline_c23_gnu_printf_format c23_gnu_printf_format_test.cpp ycxxc_pipeline ycxxc_trace)
+ycxxc_unit_test(pipeline_c23_address_call c23_address_call_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_c23_static_assertion c23_static_assertion_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_c23_tentative_object c23_tentative_object_test.cpp ycxxc_pipeline ycxxc_trace)
+ycxxc_unit_test(pipeline_c23_typedef_chain c23_typedef_chain_test.cpp ycxxc_pipeline)
+target_compile_definitions(unit_pipeline_c23_typedef_chain PRIVATE
+  YCXX_C23_COMMON_INCLUDE="${PROJECT_SOURCE_DIR}/resources/common/include")
+ycxxc_unit_test(pipeline_c23_while_assignment c23_while_assignment_test.cpp ycxxc_pipeline)
 add_test(NAME unit.linux_ycxx_static
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_ycxx_static.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(unit.linux_ycxx_static PROPERTIES LABELS "unit;area:pipeline")
@@ -275,6 +286,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_executable
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_executable.py
             $<TARGET_FILE:ycxxc> ${CMAKE_READELF})
+  # PARITY: by design: execute x86-64 Linux images and reap private daemon descendants.
+  set(_c23_python python3 -B "${PROJECT_SOURCE_DIR}/tests/daemon/supervise.py" python3 -B)
+  add_test(NAME unit.linux_c23_native
+    COMMAND ${_c23_python} ${PROJECT_SOURCE_DIR}/tests/daemon/c23_native_activation.py
+            $<TARGET_FILE:ycxxc> $<TARGET_FILE:unit_pipeline_c23_address_call>)
+  add_test(NAME unit.linux_c23_peers
+    COMMAND ${_c23_python} ${PROJECT_SOURCE_DIR}/tests/daemon/c23_native_peers.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_C_COMPILER} ${CMAKE_READELF})
+  set_tests_properties(unit.linux_c23_native unit.linux_c23_peers PROPERTIES
+    TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 25)
   # Namespace-scope destruction and guards, hosted and freestanding (#400, #655). unit.aarch64_linux
   # runs its programs through the AArch64 startup; macOS takes both from libSystem and libc++abi.
   add_test(NAME unit.linux_exit_runtime

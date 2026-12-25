@@ -103,6 +103,23 @@ public:
   }
   u32 draft_count() const { return static_cast<u32>(entries_.size()); }
 
+  // An append-only parse attempt may fail after building some operands.
+  // On failure discard its drafts, including lists and their backing storage.
+  // The callback must not commit or let discarded handles escape.
+  template <class F>
+  auto try_append(F&& parse) {
+    const auto entries = entries_.size();
+    const auto bytes = bytes_.size();
+    const auto edges = edges_.size();
+    auto result = std::forward<F>(parse)();
+    if (!result) {
+      entries_.resize(entries);
+      bytes_.resize(bytes);
+      edges_.resize(edges);
+    }
+    return result;
+  }
+
   // Interns what `root` reaches, children first, and returns `root` with every draft handle
   // replaced by its interned one. Drafts it does not reach are never interned. A builder can
   // commit more than once; a draft is interned at most once.

@@ -14,6 +14,8 @@ import ycxx.engine;
 import ycxx.items;
 import ycxx.pp;
 import ycxx.sema;
+import ycxx.sema.binary_operator;
+import ycxx.sema.builtin_specifiers;
 
 export namespace ycxx::parse {
 
@@ -926,15 +928,14 @@ public:
     const bool leading_return = std::exchange(leading_return_constraint_, false);
     // Only the outermost decl-specifier-seq a caller allows (not one inside it) can deduce.
     const bool deduced_ok = std::exchange(deduced_class_ok, false);
-    int n_char = 0, n_short = 0, n_int = 0, n_long = 0, n_signed = 0, n_unsigned = 0, n_void = 0, n_bool = 0;
-    int n_char8 = 0, n_char16 = 0, n_char32 = 0, n_wchar = 0, n_float = 0, n_double = 0, n_int128 = 0;
-    int n_bitint = 0, n_complex = 0;
+    sema::BuiltinSpecifierCounts ordinary;
+    unsigned n_char8 = 0, n_char16 = 0, n_char32 = 0, n_wchar = 0, n_int128 = 0;
+    unsigned n_bitint = 0, n_complex = 0;
     u16 bitint_width = 0;
     bool c = false, v = false;
     std::optional<QualType> cls;  // a class-name or elaborated-type-specifier
     auto any_type = [&] {
-      return cls || n_char + n_short + n_int + n_long + n_signed + n_unsigned + n_void + n_bool + n_char8 + n_char16 +
-                        n_char32 + n_wchar + n_float + n_double + n_int128 + n_bitint + n_complex > 0;
+      return cls || ordinary.size() + n_char8 + n_char16 + n_char32 + n_wchar + n_int128 + n_bitint + n_complex > 0;
     };
     auto once = [&](bool& flag, Tk k) {
       if (flag) s_->diag(pos(), Diag::duplicate_specifier, k);
@@ -977,16 +978,15 @@ public:
       const bool annotation_type_context = in_type_id || pos() != d.begin;
       if (skip_attributes(&d.attributes, attr_gnu, nullptr, annotation_type_context)) continue;
       Tk k = kind();
+      if (ordinary.add(k)) {
+        bump();
+        continue;
+      }
       switch (k) {
-      case Tk::kw_void: ++n_void; break;
-      case Tk::kw_bool: ++n_bool; break;
-      case Tk::kw_char: ++n_char; break;
       case Tk::kw_char8_t: ++n_char8; break;
       case Tk::kw_char16_t: ++n_char16; break;
       case Tk::kw_char32_t: ++n_char32; break;
       case Tk::kw_wchar_t: ++n_wchar; break;
-      case Tk::kw_float: ++n_float; break;  // types only: their values are #201
-      case Tk::kw_double: ++n_double; break;
       case Tk::kw__Float32: case Tk::kw__Float64: {
         const Builtin b = k == Tk::kw__Float32 ? Builtin::float32 : Builtin::float64;
         if (!ast::supports_extended_float(b, s_->compatibility()) || !s_->world().target.has(b)) {
@@ -1000,11 +1000,6 @@ public:
         break;
       }
       case Tk::kw___int128: ++n_int128; break;  // docs/EXTENSIONS.md
-      case Tk::kw_short: ++n_short; break;
-      case Tk::kw_int: ++n_int; break;
-      case Tk::kw_long: ++n_long; break;
-      case Tk::kw_signed: ++n_signed; break;
-      case Tk::kw_unsigned: ++n_unsigned; break;
       case Tk::kw_const: once(c, k); break;
       case Tk::kw_volatile: once(v, k); break;
       case Tk::kw_static: once(d.is_static, k); break;
@@ -1577,8 +1572,8 @@ public:
       d.ok = false;
     }
     // [dcl.type.general]: the combinations of simple-type-specifiers, as in its table.
-    int total = n_char + n_short + n_int + n_long + n_signed + n_unsigned + n_void + n_bool + n_char8 + n_char16 +
-                n_char32 + n_wchar + n_float + n_double + n_int128 + n_bitint + n_complex;
+    const auto character_types = n_char8 + n_char16 + n_char32 + n_wchar;
+    const auto total = ordinary.size() + character_types + n_int128 + n_bitint + n_complex;
     if (cls) {
       if (total > 0) {
         s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_int);
@@ -1596,11 +1591,9 @@ public:
       return d;
     }
     if (n_bitint > 0) {
-      const int sign = n_signed + n_unsigned;
-      const int others = n_void + n_bool + n_char8 + n_char16 + n_char32 + n_wchar + n_char + n_short + n_int +
-                         n_long + n_float + n_double + n_int128 + n_complex;
-      const bool is_signed = n_unsigned == 0;
-      if (n_bitint != 1 || sign > 1 || others != 0 || (is_signed && bitint_width < 2)) {
+      const auto sign = ordinary.sign();
+      const bool is_signed = ordinary.unsigned_ == 0;
+      if (n_bitint != 1 || sign > 1 || total != n_bitint + sign || (is_signed && bitint_width < 2)) {
         s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_int);
         d.ok = false;
         d.type = s_->builtin(Builtin::int_);
@@ -1611,39 +1604,23 @@ public:
       return d;
     }
     std::optional<Builtin> b;
-    int sign = n_signed + n_unsigned;
-    int others = n_void + n_bool + n_char8 + n_char16 + n_char32 + n_wchar;
-    if (n_signed > 1 || n_unsigned > 1 || sign > 1 || n_long > 2 || n_short > 1 || n_int > 1 || n_char > 1 || others > 1 ||
-        n_int128 > 1 || n_complex > 1) {
+    if (character_types > 1 || n_int128 > 1 || n_complex > 1) {
     } else if (n_complex == 1) {
-      if (others + n_char + n_short + n_int + n_int128 + sign == 0) {
-        if (n_float == 1 && n_double == 0 && n_long == 0) b = Builtin::float_;
-        else if (n_float == 0 && n_double <= 1 && n_long == 1) b = Builtin::long_double;
-        else if (n_float == 0 && n_double <= 1 && n_long == 0) b = Builtin::double_;
+      if (total == n_complex + ordinary.float_ + ordinary.double_ + ordinary.long_) {
+        if (ordinary.float_ == 1 && ordinary.double_ == 0 && ordinary.long_ == 0) b = Builtin::float_;
+        else if (ordinary.float_ == 0 && ordinary.double_ <= 1 && ordinary.long_ == 1) b = Builtin::long_double;
+        else if (ordinary.float_ == 0 && ordinary.double_ <= 1 && ordinary.long_ == 0) b = Builtin::double_;
       }
     } else if (n_int128 == 1) {
       // `__int128` alone or with `signed` or `unsigned`, as GCC and Clang have it.
-      if (others + n_char + n_short + n_int + n_long + n_float + n_double == 0)
-        b = n_unsigned ? Builtin::unsigned_int128 : Builtin::int128;
-    } else if (n_float + n_double > 0) {
-      // `float`, `double`, `long double` alone ([dcl.type.general]).
-      if (n_float + n_double == 1 && others + n_char + n_short + n_int + sign == 0 && n_long <= n_double)
-        b = n_float ? Builtin::float_ : n_long ? Builtin::long_double : Builtin::double_;
-    } else if (others == 1) {
-      if (n_char + n_short + n_int + n_long + sign == 0)
-        b = n_void ? Builtin::void_ : n_bool ? Builtin::bool_ : n_char8 ? Builtin::char8_t_ : n_char16 ? Builtin::char16_t_
-          : n_char32 ? Builtin::char32_t_ : Builtin::wchar_t_;
-    } else if (n_char == 1) {
-      if (n_short + n_int + n_long == 0)
-        b = n_signed ? Builtin::signed_char : n_unsigned ? Builtin::unsigned_char : Builtin::char_;
-    } else if (n_short == 1) {
-      if (n_long == 0) b = n_unsigned ? Builtin::unsigned_short : Builtin::short_;
-    } else if (n_long == 1) {
-      b = n_unsigned ? Builtin::unsigned_long : Builtin::long_;
-    } else if (n_long == 2) {
-      b = n_unsigned ? Builtin::unsigned_long_long : Builtin::long_long;
-    } else {
-      b = n_unsigned ? Builtin::unsigned_int : Builtin::int_;
+      const auto sign = ordinary.sign();
+      if (sign <= 1 && total == n_int128 + sign)
+        b = ordinary.unsigned_ ? Builtin::unsigned_int128 : Builtin::int128;
+    } else if (character_types == 1) {
+      if (ordinary.size() == 0)
+        b = n_char8 ? Builtin::char8_t_ : n_char16 ? Builtin::char16_t_ : n_char32 ? Builtin::char32_t_ : Builtin::wchar_t_;
+    } else if (const auto type = sema::classify_builtin(ordinary)) {
+      b = *type;
     }
     if (!b) {
       s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_int);
@@ -1881,9 +1858,11 @@ public:
           s_->diag(*mixed - begin_, Diag::annotation_mixed_list);
       }
       DeclAttributes* retained = (form & declaration_forms) ? declaration : nullptr;
-      if (closed && (retained || (std_attr && r_->tokens[begin + 2].kind == Tk::kw_using))) {
-        if (auto scoped = read_decl_attributes(retained, *r_, begin, index(), std_attr))
+      if (closed && (gnu || retained || (std_attr && r_->tokens[begin + 2].kind == Tk::kw_using))) {
+        std::optional<u32> missing;
+        if (auto scoped = read_decl_attributes(retained, *r_, begin, index(), std_attr, &missing))
           s_->diag(*scoped - begin_, Diag::qualified_attribute_with_using_prefix);
+        if (missing) s_->diag(*missing - begin_, Diag::expected_expression);
       }
     }
   }
@@ -1937,7 +1916,8 @@ public:
 
   // Return the first explicit namespace qualifier in an attribute-using list, if any.
   static std::optional<u32> read_decl_attributes(DeclAttributes* retained, const pp::Region& region,
-                                                u32 begin, u32 end, bool scoped) {
+                                                u32 begin, u32 end, bool scoped,
+                                                std::optional<u32>* missing = nullptr) {
     using enum ast::GnuVisibility;
     enum class Scope : u8 { unscoped, gnu, clang, other };
     auto token = [&](u32 at) { return region.tokens[at].kind; };
@@ -2079,6 +2059,16 @@ public:
         closing.pop_back();
         break;
       case Tk::comma:
+        // GNU nonnull() selects all pointer parameters. A written
+        // separator requires an expression on each side (#4419).
+        // Leave nested argument clauses and other attributes alone.
+        if (missing && !*missing && !scoped && closing.size() == 1 && at >= entry + 2 &&
+            token(entry + 1) == Tk::l_paren && named(entry, "nonnull", "__nonnull__")) {
+          if (at == entry + 2 || token(at - 1) == Tk::comma)
+            *missing = at;
+          else if (at + 1 < limit && token(at + 1) == Tk::r_paren)
+            *missing = at + 1;
+        }
         if (closing.empty()) {
           read(entry, at);
           entry = at + 1;
@@ -6149,7 +6139,7 @@ public:
     auto apply = [&](Ex l, Ex r) -> Ex {
       if (op == Tk::comma) return s_->binary(sema::Sema::BinOp::comma, l, r, at);
       if (auto info = binary_operator(op)) return s_->binary(info->op, l, r, at);
-      if (auto a = assignment_operator(op)) return s_->assign(*a, l, r, at);
+      if (auto a = sema::assignment_operator(op)) return s_->assign(*a, l, r, at);
       s_->diag(at, Diag::not_supported, op);
       return {NodeId::none, l.begin, r.end};
     };
@@ -6256,24 +6246,6 @@ public:
 
   Ex constant_expression() { return conditional_expression(); }
 
-  static std::optional<sema::Sema::AsgOp> assignment_operator(Tk k) {
-    using A = sema::Sema::AsgOp;
-    switch (k) {
-    case Tk::equal: return A::assign;
-    case Tk::starequal: return A::mul;
-    case Tk::slashequal: return A::div;
-    case Tk::percentequal: return A::rem;
-    case Tk::plusequal: return A::add;
-    case Tk::minusequal: return A::sub;
-    case Tk::lesslessequal: return A::shl;
-    case Tk::greatergreaterequal: return A::shr;
-    case Tk::ampequal: return A::bit_and;
-    case Tk::caretequal: return A::bit_xor;
-    case Tk::pipeequal: return A::bit_or;
-    default: return std::nullopt;
-    }
-  }
-
   // assignment-expression ([expr.assign]): right-associative; its left operand is a
   // logical-or-expression.
   Ex assignment_expression(NestedConstraintSpans* spans = nullptr) {
@@ -6293,7 +6265,7 @@ public:
       if (spans) spans->decomposable = false;
       return conditional_rest(l);
     }
-    if (auto op = assignment_operator(kind())) {
+    if (auto op = sema::assignment_operator(kind())) {
       if (spans) spans->decomposable = false;
       const Tk token = kind();
       u32 at = pos();
@@ -6410,42 +6382,27 @@ public:
     return result;
   }
 
-  // The binary operators from `||` (precedence 1) to pointer-to-member access (12).
   struct BinInfo {
-    int prec;
+    unsigned prec;
     sema::Sema::BinOp op;
   };
   static std::optional<BinInfo> binary_operator(Tk k) {
     using B = sema::Sema::BinOp;
+    using sema::BinaryPrecedence;
     switch (k) {
-    case Tk::pipepipe: return BinInfo{1, B::logical_or};
-    case Tk::ampamp: return BinInfo{2, B::logical_and};
-    case Tk::pipe: return BinInfo{3, B::bit_or};
-    case Tk::caret: return BinInfo{4, B::bit_xor};
-    case Tk::amp: return BinInfo{5, B::bit_and};
-    case Tk::equalequal: return BinInfo{6, B::eq};
-    case Tk::exclaimequal: return BinInfo{6, B::ne};
-    case Tk::less: return BinInfo{7, B::lt};
-    case Tk::greater: return BinInfo{7, B::gt};
-    case Tk::lessequal: return BinInfo{7, B::le};
-    case Tk::greaterequal: return BinInfo{7, B::ge};
-    case Tk::spaceship: return BinInfo{8, B::spaceship};
-    case Tk::lessless: return BinInfo{9, B::shl};
-    case Tk::greatergreater: return BinInfo{9, B::shr};
-    case Tk::plus: return BinInfo{10, B::add};
-    case Tk::minus: return BinInfo{10, B::sub};
-    case Tk::star: return BinInfo{11, B::mul};
-    case Tk::slash: return BinInfo{11, B::div};
-    case Tk::percent: return BinInfo{11, B::rem};
-    case Tk::periodstar: return BinInfo{12, B::dot_star};
-    case Tk::arrowstar: return BinInfo{12, B::arrow_star};
-    default: return std::nullopt;
+    case Tk::spaceship: return BinInfo{std::to_underlying(BinaryPrecedence::three_way), B::spaceship};
+    case Tk::periodstar: return BinInfo{std::to_underlying(BinaryPrecedence::member_pointer), B::dot_star};
+    case Tk::arrowstar: return BinInfo{std::to_underlying(BinaryPrecedence::member_pointer), B::arrow_star};
+    default:
+      if (const auto common = sema::common_binary_operator(k))
+        return BinInfo{std::to_underlying(common->precedence), common->cpp_op};
+      return std::nullopt;
     }
   }
 
   // logical-or-expression down to pm-expression ([expr.mptr.oper]–[expr.log.or]), all
   // left-associative, by precedence climbing.
-  Ex binary_expression(int min_prec, NestedConstraintSpans* spans = nullptr) {
+  Ex binary_expression(unsigned min_prec, NestedConstraintSpans* spans = nullptr) {
     Ex l = cast_expression();
     for (;;) {
       const Tk token = kind();
@@ -6735,10 +6692,6 @@ public:
     case Tk::minusminus: op = ast::UnaryOp::pre_dec; break;
     case Tk::star: op = ast::UnaryOp::deref; break;
     case Tk::amp: op = ast::UnaryOp::address_of; break;
-    case Tk::plus: op = ast::UnaryOp::plus; break;
-    case Tk::minus: op = ast::UnaryOp::minus; break;
-    case Tk::exclaim: op = ast::UnaryOp::not_; break;
-    case Tk::tilde: op = ast::UnaryOp::compl_; break;
     case Tk::kw_sizeof:
       // `sizeof...(P)` ([expr.sizeof]/5).
       if (kind(1) == Tk::ellipsis && kind(2) == Tk::l_paren && kind(3) == Tk::identifier && kind(4) == Tk::r_paren) {
@@ -6857,7 +6810,10 @@ public:
       cast_expression();
       return {NodeId::none, begin, pos()};
     }
-    default: return postfix_expression();
+    default:
+      op = sema::arithmetic_prefix_operator(kind());
+      if (!op) return postfix_expression();
+      break;
     }
     const Tk token = kind();
     bump();
@@ -9441,7 +9397,7 @@ public:
         break;
       default:
         if (grouped_auto && depth == 0 && !trailing_return &&
-            (binary_operator(kind(j)) || assignment_operator(kind(j)) ||
+            (binary_operator(kind(j)) || sema::assignment_operator(kind(j)) ||
             kind(j) == Tk::question || kind(j) == Tk::comma || kind(j) == Tk::period ||
             kind(j) == Tk::plusplus || kind(j) == Tk::minusminus))
           return false;

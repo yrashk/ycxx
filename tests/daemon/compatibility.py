@@ -214,6 +214,55 @@ extern "C++" int conflict(int);
 namespace N { extern "C" int conflict(int); }
 extern "C++" int N::conflict(int) { return 0; }
 #else
+// #4490. [dcl.link]/5: only the member function itself keeps C++ linkage.
+extern "C" {
+  typedef int (*Callback)(int);
+  struct Methods {
+    typedef int Signature(int);
+    using Alternate = int(int);
+    static Signature entry;
+    Signature *via_typedef;
+    Alternate *via_alias;
+    int (*close)(int);
+    CxxFunction *native;
+    static int bridge(int);
+    static int install(int (*)(int));
+  };
+  extern "C++" { struct LocalMethods { int (*close)(int); }; }
+}
+// [dcl.link]/5 example 3. A C function typedef used to declare a
+// member function and the same typedef in a pointer field differ in spec.
+struct Outside {
+  CFunction member;
+  static CFunction entry;
+  CFunction *field;
+};
+int Outside::member(int value) { return value; }
+static_assert(__is_same(Methods::Signature, CFunction));
+static_assert(__is_same(Methods::Alternate, CFunction));
+static_assert(__is_same(decltype(Methods::via_typedef), Callback));
+static_assert(__is_same(decltype(Methods::via_alias), Callback));
+static_assert(__is_same(decltype(&Methods::entry), CxxFunction*));
+static_assert(__is_same(decltype(&Outside::entry), CxxFunction*));
+static_assert(__is_same(decltype(Outside::field), Callback));
+using Slot = Callback Methods::*;
+using Installer = int (*)(Callback);
+using NativeInstaller = int (*)(CxxFunction*);
+static_assert(__is_same(decltype(Methods::close), Callback));
+static_assert(__is_same(decltype(&Methods::close), Slot));
+static_assert(__is_same(decltype(Methods::native), CxxFunction*));
+static_assert(__is_same(decltype(LocalMethods::close), CxxFunction*));
+static_assert(__is_same(decltype(&Methods::bridge), CxxFunction*));
+static_assert(__is_same(decltype(&Methods::install), Installer));
+#ifdef SPEC_MODE
+static_assert(!__is_same(decltype(Methods::close), decltype(LocalMethods::close)));
+static_assert(!__is_same(decltype(&Methods::bridge), Callback));
+static_assert(!__is_same(decltype(&Methods::install), NativeInstaller));
+#else
+static_assert(__is_same(decltype(Methods::close), decltype(LocalMethods::close)));
+static_assert(__is_same(decltype(&Methods::bridge), Callback));
+static_assert(__is_same(decltype(&Methods::install), NativeInstaller));
+#endif
 extern "C" int named(int);
 int named(int n) { return n * 2; }
 CFunction declared;
@@ -2022,9 +2071,13 @@ using Ns::Inner::arg;
     )
     functions = [f'template<class T> int {fn}({box}<{arg}>)' for fn, box, arg, _, _ in written]
     define = '\n'.join(f'{signature} {{ return {i}; }}' for i, signature in enumerate(functions, 1))
-    call = ' + '.join(f'{fn}<int>({box}<{"false" if arg.startswith("!") else "true"}>{{}})' for fn, box, arg, *_ in written)
-    (scope / 'variable-spelling-caller.cpp').write_text(declarations + ';\n'.join(functions) +
-                                                        f';\nint main() {{ return ({call}) != 55; }}\n')
+    calls = [f'{fn}<int>({box}<{"false" if arg.startswith("!") else "true"}>{{}})' for fn, box, arg, *_ in written]
+    call = ' + '.join(calls)
+
+    def caller(signatures, expressions):
+        return declarations + ';\n'.join(signatures) + f';\nint main() {{ return ({" + ".join(expressions)}) != 55; }}\n'
+
+    (scope / 'variable-spelling-caller.cpp').write_text(caller(functions, calls))
     (scope / 'variable-redeclaration.cpp').write_text(declarations + '''\
 #ifdef BARE
 template<class T> void redeclare(Box<arg<T>>) {}
@@ -2081,8 +2134,30 @@ template<class T> void redeclare(Box<Ns::Inner::arg<T>>) {}
         if peer:
             outcome = world.cxx([*flags, *command], scope, world.daemon, timeout=40)
             assert outcome == (0, b'', b''), (mode, outcome)
-            subprocess.run([peer, '-std=c++26', 'variable-spelling-caller.cpp', 'variable-spelling.o', '-o', 'variable-spelling'],
-                           cwd=scope, check=True, capture_output=True, timeout=40)
+            def compile_peer(*args):
+                subprocess.run([peer, '-std=c++26', *args], cwd=scope, check=True, timeout=40)
+
+            inputs = ['variable-spelling-caller.o']
+            compile_peer('-c', 'variable-spelling-caller.cpp', '-o', inputs[0])
+            if mode == 'clang':
+                # #4077: Clang 23.1.8 reuses Same:: from the earlier Extra specialization
+                # for bare too. Keep testing the original caller before isolating that use.
+                prefix = '_' if sys.platform == 'darwin' else ''
+                old = prefix + '_Z4bareIiEi5ExtraIX3argIT_EEE'
+                new = prefix + '_Z4bareIiEi5ExtraIXsr4SameE3argIT_EEE'
+                undefined = subprocess.check_output(['nm', '-u', inputs[0]], cwd=scope, text=True, timeout=20)
+                names = [line.split()[-1] for line in undefined.splitlines() if line.strip()]
+                bare = [name for name in names if name.startswith(prefix + '_Z4bare')]
+                assert bare in ([old], [new]), (peer, bare)
+                if bare == [new]:
+                    i = next(i for i, row in enumerate(written) if row[0] == 'bare')
+                    signatures, expressions = functions.copy(), calls.copy()
+                    signatures[i], expressions[i] = 'int call_bare()', 'call_bare()'
+                    (scope / 'split-caller.cpp').write_text(caller(signatures, expressions))
+                    (scope / 'bare.cpp').write_text(declarations + functions[i] +
+                                                    f';\nint call_bare() {{ return {calls[i]}; }}\n')
+                    inputs = ['split-caller.cpp', 'bare.cpp']
+            compile_peer(*inputs, 'variable-spelling.o', '-o', 'variable-spelling')
             subprocess.run([scope / 'variable-spelling'], cwd=scope, check=True, timeout=20)
 
 

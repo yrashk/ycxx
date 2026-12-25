@@ -1,0 +1,103 @@
+// C23 file-scope reconciliation of normalized direct scalar function prototypes.
+export module ycxx.c23.function_declarations;
+
+import std;
+import ycxx.ast;
+
+export namespace ycxx::c23 {
+
+// Recognize the first-order C signatures used in grouped function-pointer typedefs.
+bool supported_scalar_prototype(ast::Interners& in, ast::QualType type);
+
+// File-scope functions and objects share the static and extern rules.
+ast::Linkage file_scope_linkage(ast::DeclKind kind, ast::Storage storage, ast::Linkage prior);
+
+struct PrototypeSite {
+  ast::QualType type;
+  ast::Loc at;
+
+  bool operator==(const PrototypeSite&) const = default;
+};
+
+struct GnuPurityAttribute {
+  enum class Kind { const_, pure };
+  Kind kind;
+  ast::Loc at;
+
+  bool operator==(const GnuPurityAttribute&) const = default;
+};
+
+struct FunctionAsmLabel {
+  ast::NameId spelling;
+  ast::Loc at;
+  ast::u32 width;
+
+  bool operator==(const FunctionAsmLabel&) const = default;
+};
+
+struct FunctionDeclaration {
+  ast::NameId name;
+  PrototypeSite prototype;
+  ast::Storage storage = ast::Storage::none;
+  bool definition = false;
+  std::optional<ast::Loc> gnu_nothrow = std::nullopt;
+  std::optional<GnuPurityAttribute> gnu_purity = std::nullopt;
+  std::optional<FunctionAsmLabel> asm_label = std::nullopt;
+};
+
+struct FunctionDeclarationGroup {
+  // A group in one TU's ordinary file-scope namespace. Its native symbol is separate.
+  ast::Fp128 identity;
+  ast::Linkage linkage;
+  PrototypeSite first;
+  std::optional<PrototypeSite> definition;
+  std::optional<ast::Loc> first_gnu_nothrow = std::nullopt;
+  std::optional<GnuPurityAttribute> first_gnu_purity = std::nullopt;
+
+  PrototypeSite visible{};
+  std::optional<PrototypeSite> first_enum_component{};
+
+  std::optional<FunctionAsmLabel> asm_label = std::nullopt;
+
+  bool operator==(const FunctionDeclarationGroup&) const = default;
+};
+
+enum class FunctionDeclarationProblem { unsupported_type, unsupported_storage, conflicting_linkage,
+                                        incompatible_type, duplicate_definition, conflicting_gnu_purity,
+                                        unsupported_asm_label_scope, conflicting_asm_label, asm_label_after_use,
+                                        unsupported_enum_prototype_definition, unsupported_enum_prototype_after_use };
+
+struct FunctionDeclarationError {
+  FunctionDeclarationProblem problem;
+  PrototypeSite declaration;
+  std::optional<PrototypeSite> previous;
+};
+
+using LookupPrototypeEnumInteger = std::function_ref<std::optional<ast::QualType>(ast::QualType)>;
+
+class FileScopeFunctions {
+public:
+  // The owner identifies a TU across edits. It must not be a fingerprint of its source bytes.
+  FileScopeFunctions(ast::Interners& in, ast::Fp128 owner) : in_(in), owner_(owner) {}
+
+  // Keep the written type separate from the composite visible after each declaration.
+  std::expected<FunctionDeclarationGroup, FunctionDeclarationError> declare(const FunctionDeclaration& declaration,
+      std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt,
+      std::optional<ast::QualType> va_list_parameter = std::nullopt);
+  void note_use(ast::NameId name, ast::Loc at);
+  std::optional<FunctionDeclarationGroup> lookup(ast::NameId name) const;
+
+private:
+  ast::Interners& in_;
+  ast::Fp128 owner_;
+  struct State {
+    FunctionDeclarationGroup group;
+    // First written enum at each position. Slot zero holds the result.
+    std::vector<std::optional<PrototypeSite>> enum_sites{};
+    std::optional<ast::Loc> first_use{};
+  };
+  std::unordered_map<ast::NameId, State> groups_;
+  std::set<ast::QualType> checked_callbacks_;
+};
+
+}  // namespace ycxx::c23

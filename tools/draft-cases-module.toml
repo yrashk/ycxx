@@ -11,7 +11,17 @@ xfail = 'Named module compilation is unsupported (#319).'
 
 ['module.import-1']
 fingerprint = '18e6fe39596a0ddd'
-skip = 'Pinned Clang rejects re-export of the compiled implementation partition at export import :Part. Pinned GCC accepts it. Both accept the interface-partition control.'
+reason = 'Compare the implementation-partition re-export with an accepted interface-partition re-export. The draft and Clang reject the implementation-partition case. GCC accepts both.'
+files = { 'module.import-1.control-part.cpp' = "export module Control:Part;\n", 'module.import-1.control.cpp' = "export module Control;\nexport import :Part;\n" }
+translation_units = [
+    { blocks = [1], module = 'M:Part' },
+    { blocks = [2], module = 'M', replace = [
+        { from = '//! error:', to = '//! error[ycxx] //! error[clang]:' },
+    ] },
+    { fixture = 'module.import-1.control-part.cpp', module = 'Control:Part' },
+    { fixture = 'module.import-1.control.cpp', module = 'Control' },
+]
+xfail = 'Loading a named module partition and validating its re-export are pending (#319).'
 
 ['module.import-2']
 fingerprint = '580cd95c7570da12'

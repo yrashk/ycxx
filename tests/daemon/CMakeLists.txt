@@ -13,6 +13,27 @@ add_test(NAME daemon.auto_var_init
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/auto_var_init.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.constant_diagnostics
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/constant_diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.c23_static_arrays
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_static_arrays.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_static_arrays PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_tagless_definition_formals
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_tagless_definition_formals.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_tagless_definition_formals PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_number_char_boundary
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_number_char_boundary.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_number_char_boundary PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_conditional_suffix
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_conditional_suffix.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_conditional_suffix PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_pp_comma_warnings
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_pp_comma_warnings.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_pp_comma_warnings PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_macro_spacing
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_macro_spacing.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_macro_spacing PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.embed_dir
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/embed_dir.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.embed_dir PROPERTIES LABELS "daemon;compat")
 foreach(_compat_group IN ITEMS
   general_core general_lambdas general_templates general_syntax
   abi_calls abi_layout
@@ -164,9 +185,16 @@ add_test(NAME daemon.module_interface_producer
 add_test(NAME daemon.module_interface_loader
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_loader.py $<TARGET_FILE:ycxxc>)
 
+add_test(NAME daemon.module_interface_dependency
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_dependency.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
+
 add_test(NAME daemon.module_import_inclusion
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_import_inclusion.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.module_import_inclusion PROPERTIES LABELS "compat;daemon")
+
+add_test(NAME daemon.c23_cpp_attribute_probe
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_cpp_attribute_probe.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_cpp_attribute_probe PROPERTIES LABELS "daemon;compat")
 
 add_test(NAME daemon.module_interface_pairing
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_pairing.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")

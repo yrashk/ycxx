@@ -44,21 +44,26 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 - Named modules. Import-free interfaces and partitions can emit native objects. An ordinary
   translation unit can import supported namespace functions from a configured primary interface.
   That subset can also load a separately built native interface from the command line or
-  a project's configured module files.
+  a project's configured module files. Compiled primary interfaces support ordinary dependencies
+  in the same subset.
   An ordinary implementation unit implicitly loads its configured source primary or a compiled
   primary whose implicit bindings fit the supported ordinary function projection.
   Configured source primaries can import and transitively re-export supported namespace functions.
   General reachability follows in [#319](https://github.com/yrashk/ycxx/issues/319).
   Interfaces can export ordinary namespace concepts from global-fragment headers with using-declarations.
   Loading those concepts in importers follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).
-  Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
+  Header-unit preprocessing imports macro state. Clang mode compares active function-like macros
+  using token spelling or parameter position at expansion. Header declarations, compiled header
+  units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
   Member alias folds used by the pinned execution headers are supported. Dependent member-call folds
   continue in [#209](https://github.com/yrashk/ycxx/issues/209), and native library module integration
   continues in [#2899](https://github.com/yrashk/ycxx/issues/2899).
 
-- Native C23, beginning with per-source language selection, resident cache isolation and
-  an independent conformance corpus. The first executable milestone uses the existing native
-  Linux x86-64 pipeline. [#3414](https://github.com/yrashk/ycxx/issues/3414)
+- [Experimental C23](c23.md) builds small native executables and mixed C/C++ programs
+  on x86-64 Linux. The [procedural milestone](https://github.com/yrashk/ycxx/issues/4082)
+  extends declarations, expressions, loops, pointers and arrays. The
+  [C23 epic](https://github.com/yrashk/ycxx/issues/3414) also tracks advanced types,
+  library and ABI integration, independent tests, external suites and real projects.
 
 - OpenMP 6.1 for C++. On hosted x86-64 Linux, compile and link with `-fopenmp=experimental`
   to use the supported CPU parallel regions, static loop reductions, and `<omp.h>` team queries.

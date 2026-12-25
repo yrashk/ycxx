@@ -95,6 +95,9 @@ def main():
         assert run([ar, 't', 'chain.a']).splitlines() == [
             'tail.o', 'selected_member_with_a_long_name.o', 'unselected_data_with_a_long_name.bin']
         image = link('main.cpp', 'chain.a', result=37, env=dict(cold, PATH=''))
+        source('forced-main.a', 'extern "C" int head(); int main() { return head(); }')
+        link('-xc++', 'forced-main.a', '-xnone', 'chain.a', result=37)
+        reject('chain.a', '-xc++', 'forced-main.a', error="undefined symbol 'head'")
         assert link('main.o', 'chain.a', result=37) == image
         assert link('chain.a', 'main.cpp', 'chain.a', result=37) == image
         reject('chain.a', 'main.cpp', error="undefined symbol 'head'")

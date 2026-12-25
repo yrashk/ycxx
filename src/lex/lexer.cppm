@@ -115,8 +115,9 @@ std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i);
 
 class Lexer {
 public:
-  Lexer(const Source& src, Tables& tables, std::vector<LexDiagnostic>& diags)
-      : src_(&src), text_(src.text()), tables_(&tables), diags_(&diags) {}
+  Lexer(const Source& src, Tables& tables, std::vector<LexDiagnostic>& diags,
+        SourceLanguage language = SourceLanguage::cxx)
+      : src_(&src), text_(src.text()), tables_(&tables), diags_(&diags), language_(language) {}
 
   // The next preprocessing token; `Tk::eof` at the end, forever.
   PpToken next();
@@ -155,6 +156,7 @@ private:
   std::string_view text_;
   Tables* tables_;
   std::vector<LexDiagnostic>* diags_;
+  SourceLanguage language_;
   u32 pos_ = 0;
   bool line_start_ = true;
 };
@@ -187,6 +189,12 @@ constexpr auto punctuators = [] {
   return t;
 }();
 
+// All primary punctuators and digraphs above are shared except these C++ spellings (N3220 §6.4.6).
+constexpr bool c_punctuator(Tk kind) {
+  return kind != Tk::l_splice && kind != Tk::r_splice && kind != Tk::periodstar &&
+         kind != Tk::arrowstar && kind != Tk::caretcaret && kind != Tk::spaceship;
+}
+
 constexpr bool is_hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 constexpr u32 hex_value(char c) { return c <= '9' ? u32(c - '0') : (c | 0x20) - 'a' + 10; }
 constexpr bool is_digit(char c) { return c >= '0' && c <= '9'; }
@@ -196,7 +204,7 @@ constexpr bool is_nondigit(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' 
 
 export namespace ycxx::lex {
 
-std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i) {
+std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i, SourceLanguage language) {
   auto at = [&](std::size_t j) { return j < s.size() ? s[j] : '\0'; };
   if (at(i) != '\\') return std::nullopt;
   char k = at(i + 1);
@@ -211,7 +219,9 @@ std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i) {
     if (v > 0x10FFFF || !unicode::is_scalar_value(char32_t(v))) u.error = LexDiag::ucn_not_scalar;
     return u;
   }
-  if (k == 'u' || k == 'N') {
+  // C23 has only the fixed-width forms (N3096 and N3220 §6.4.3/1).
+  // Leave other backslashes as separate preprocessing tokens.
+  if (language == SourceLanguage::cxx && (k == 'u' || k == 'N')) {
     std::size_t j = i + 3;
     if (at(i + 2) != '{') return std::nullopt;
     while (j < s.size() && s[j] != '}' && s[j] != '\n' && (k == 'N' || is_hex(s[j]))) ++j;
@@ -232,8 +242,12 @@ std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i) {
   return std::nullopt;
 }
 
+std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i) {
+  return parse_ucn(s, i, SourceLanguage::cxx);
+}
+
 std::optional<UcnParse> Lexer::ucn(u32 i) {
-  auto u = parse_ucn(text_, i);
+  auto u = parse_ucn(text_, i, language_);
   if (u && u->error) report(i, *u->error, u->value);
   return u;
 }
@@ -327,7 +341,7 @@ Tok Lexer::lex() {
       enc = c == 'u' ? Encoding::utf16 : c == 'U' ? Encoding::utf32 : Encoding::wide;
       j += 1;
     }
-    bool raw = at(j) == 'R';
+    bool raw = language_ == SourceLanguage::cxx && at(j) == 'R';
     if (raw) ++j;
     if (at(j) == '"' && (raw || j > pos_)) return raw ? raw_string(begin, j, enc) : quoted(begin, j, enc);
     if (at(j) == '\'' && !raw && j > pos_) return quoted(begin, j, enc);
@@ -339,27 +353,29 @@ Tok Lexer::lex() {
 }
 
 std::optional<Lexer::IdChar> Lexer::id_char(u32 i, bool start) {
+  const auto allowed = [this, start](char32_t value) {
+    if (language_ == SourceLanguage::c)
+      return start ? unicode::is_c_identifier_start(value) : unicode::is_c_identifier_continue(value);
+    return start ? unicode::is_identifier_start(value) : unicode::is_identifier_continue(value);
+  };
   unsigned char c = static_cast<unsigned char>(at(i));
   if (c < 0x80 && c != '\\') {
-    bool ok = start ? unicode::is_identifier_start(c) : unicode::is_identifier_continue(c);
-    if (ok) return IdChar{c, 1, false};
+    if (allowed(c)) return IdChar{c, 1, false};
     return std::nullopt;
   }
   if (c == '\\') {
     // Peek without reporting: the identifier lexer reports when it consumes.
-    auto u = parse_ucn(text_, i);
+    auto u = parse_ucn(text_, i, language_);
     if (!u) return std::nullopt;
     if (u->error) return IdChar{0xFFFD, u->length, true};  // ill-formed; keep it in the identifier
     char32_t v = u->value;
     if (v < 0xA0) return IdChar{v, u->length, true};  // a basic or control character: ill-formed
-    bool ok = start ? unicode::is_identifier_start(v) : unicode::is_identifier_continue(v);
-    if (ok) return IdChar{v, u->length, true};
+    if (allowed(v)) return IdChar{v, u->length, true};
     return std::nullopt;
   }
   auto d = unicode::decode_utf8(text_.substr(i));
   if (!d) return std::nullopt;
-  bool ok = start ? unicode::is_identifier_start(d->c) : unicode::is_identifier_continue(d->c);
-  if (ok) return IdChar{d->c, d->length, false};
+  if (allowed(d->c)) return IdChar{d->c, d->length, false};
   return std::nullopt;
 }
 
@@ -381,7 +397,7 @@ Tok Lexer::identifier(bool alternatives) {
     pos_ += ch->length;
   }
   if (!ascii && !unicode::is_nfc(cps)) report(begin, LexDiag::identifier_not_nfc);
-  if (alternatives) {
+  if (alternatives && language_ == SourceLanguage::cxx) {
     if (auto alt = alternative_token(name)) return Tok{*alt, tok_flag::alt, 0};
   }
   return Tok{Tk::identifier, 0, tables_->name(name)};
@@ -445,7 +461,7 @@ Tok Lexer::quoted(u32 begin, u32 quote, Encoding enc) {
   Literal l;
   l.encoding = enc;
   l.bad = bad;
-  if (!bad) l.ud_suffix = ud_suffix();
+  if (!bad && language_ == SourceLanguage::cxx) l.ud_suffix = ud_suffix();
   l.spelling = text_.substr(begin, pos_ - begin);
   return Tok{q == '\'' ? Tk::char_lit : Tk::string_lit, 0, tables_->literal(std::move(l))};
 }
@@ -498,17 +514,19 @@ Tok Lexer::raw_string(u32 begin, u32 quote, Encoding enc) {
 
 Tok Lexer::punctuator_or_other() {
   std::string_view rest = text_.substr(pos_);
-  // [lex.pptoken]/4.2 and 4.3: `<::` and `[::` and `[:>`.
-  if (rest.starts_with("<::") && at(pos_ + 3) != ':' && at(pos_ + 3) != '>') {
-    pos_ += 1;
-    return Tok{Tk::less, 0, 0};
-  }
-  if ((rest.starts_with("[::") && at(pos_ + 3) != ':') || rest.starts_with("[:>")) {
-    pos_ += 1;
-    return Tok{Tk::l_square, 0, 0};
+  // C++ [lex.pptoken]/4.2 and 4.3: `<::`, `[::` and `[:>`.
+  if (language_ == SourceLanguage::cxx) {
+    if (rest.starts_with("<::") && at(pos_ + 3) != ':' && at(pos_ + 3) != '>') {
+      pos_ += 1;
+      return Tok{Tk::less, 0, 0};
+    }
+    if ((rest.starts_with("[::") && at(pos_ + 3) != ':') || rest.starts_with("[:>")) {
+      pos_ += 1;
+      return Tok{Tk::l_square, 0, 0};
+    }
   }
   for (const Punct& p : punctuators) {
-    if (rest.starts_with(p.text)) {
+    if (rest.starts_with(p.text) && (language_ == SourceLanguage::cxx || c_punctuator(p.kind))) {
       pos_ += static_cast<u32>(p.text.size());
       return Tok{p.kind, p.alt ? tok_flag::alt : u8(0), 0};
     }

@@ -1,4 +1,4 @@
-// A translation unit's tree flattened (`Flat`), then either converted by phases 5 and 6 into the
+// A translation unit's tree flattened (`Flat`), then either converted by phases 5 through 7 into the
 // `Region` the item splitter and the parser read, or printed as `-E` output.
 export module ycxx.pp:tu;
 
@@ -29,7 +29,12 @@ struct Flat {
   std::vector<FileId> files;
   std::vector<u32> file_names;  // presumed names, `Spellings` ids
   std::vector<Expansion> expansions{Expansion{}};
-  std::vector<std::pair<u32, std::vector<PTok>>> passthrough;
+  // Several directives can precede the same token under different #line mappings.
+  struct Directive {
+    LineDelta location;
+    std::vector<PTok> tokens;
+  };
+  std::vector<Directive> passthrough;
   std::vector<std::pair<u32, Diag>> diags;
   std::vector<u32> boundaries;  // where a region starts or resumes after an include
   // Before token `at`, `-E` continues the line of `start` through that of `end` (in one file).
@@ -172,6 +177,20 @@ public:
       }
       return l.offset;
     };
+    // Capture each occurrence before mapping files into the flat table. A
+    // physical header can appear under several presumed names ([cpp.line]).
+    auto adjustment_at = [&](TokLoc loc) {
+      Flat::LineDelta change{out_->tokens.size(), 0, std::nullopt};
+      if (!r.lines.empty()) {
+        const auto at = source_line_site(r.expansions, loc, s_->config.compatibility).offset;
+        const auto line = std::ranges::upper_bound(r.lines, at, {}, &FileRegion::Line::at);
+        if (line != r.lines.begin()) {
+          change.delta = (line - 1)->delta;
+          change.name = (line - 1)->name;
+        }
+      }
+      return change;
+    };
     std::size_t inc = 0, pass = 0, diag = 0, cont = 0;
     for (std::size_t k = 0; k <= r.tokens.size(); ++k) {
       for (; cont < r.continuations.size() && r.continuations[cont].at == k; ++cont) {
@@ -211,8 +230,9 @@ public:
         } else if (which == 1) {
           if (!diagnostics_only) {
             std::vector<PTok> line = r.passthrough[pass].tokens;
+            const auto change = adjustment_at(line.front().loc);
             for (PTok& t : line) t.loc = map(t.loc);
-            out_->passthrough.emplace_back(static_cast<u32>(out_->tokens.size()), std::move(line));
+            out_->passthrough.push_back({change, std::move(line)});
           }
           ++pass;
         } else {
@@ -229,17 +249,7 @@ public:
           out_->has_line_builtin |= t.tok.payload == line_builtin_;
           out_->has_location_builtin |= t.tok.payload == location_builtin_;
         }
-        // The same file can occur under different #line directives. Capture the adjustment
-        // here, before its physical file is shared in the flat table.
-        Flat::LineDelta change{out_->tokens.size(), 0, std::nullopt};
-        if (!r.lines.empty()) {
-          const auto at = source_line_site(r.expansions, t.loc, s_->config.compatibility).offset;
-          const auto line = std::ranges::upper_bound(r.lines, at, {}, &FileRegion::Line::at);
-          if (line != r.lines.begin()) {
-            change.delta = (line - 1)->delta;
-            change.name = (line - 1)->name;
-          }
-        }
+        const auto change = adjustment_at(t.loc);
         const Flat::LineDelta previous = out_->line_deltas.empty() ? Flat::LineDelta{} : out_->line_deltas.back();
         if (change.delta != previous.delta || change.name != previous.name)
           out_->line_deltas.push_back(change);
@@ -291,8 +301,8 @@ class Pragmas {
   Pragmas(Session& s, const Flat& flat, Region& region) : s_(&s), flat_(&flat), region_(&region) {}
 
   void advance(std::size_t i, auto&& emit_openmp) {
-    while (next_ < flat_->passthrough.size() && flat_->passthrough[next_].first <= i) {
-      const auto& line = flat_->passthrough[next_++].second;
+    while (next_ < flat_->passthrough.size() && flat_->passthrough[next_].location.at <= i) {
+      const auto& line = flat_->passthrough[next_++].tokens;
       auto at = u32(region_->tokens.size());
       if (region_->openmp && line.size() >= 3 && name(line[2], "omp"))
         emit_openmp(i, line.front().loc, std::span(line).subspan(3));
@@ -380,8 +390,8 @@ class Pragmas {
 
 using diagnostics::line_starts;
 
-// Phases 5 and 6 ([lex.phases]) over the flattened tokens: string-literal concatenation, then
-// pp-tokens become tokens (keywords, classified numbers, evaluated character literals).
+// Concatenate adjacent string literals and convert flattened preprocessing tokens into
+// keywords, classified numbers, evaluated character literals, and other frontend tokens.
 Preprocessed to_region(Session& s, const Flat& flat) {
   Preprocessed out;
   Region& r = out.region;
@@ -392,14 +402,53 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   std::vector<std::pair<u64, Diag>> diags;
   for (const auto& [at, d] : flat.diags) diags.emplace_back(u64(at) * 2, d);
   const std::vector<PTok>& pp = flat.tokens;
+  const auto language = lex::source_language(s.config.standard);
+  const bool c_language = language == lex::SourceLanguage::c;
+  std::map<FileId, lex::Source> literal_sources;
+  std::map<u16, std::vector<u32>> physical_lines;
+  auto lines_for = [&](u16 file) -> const std::vector<u32>& {
+    auto [entry, inserted] = physical_lines.try_emplace(file);
+    if (inserted) {
+      const Files::Content* content = s.files.content(flat.files[file]);
+      entry->second = line_starts(content ? std::string_view(content->text) : std::string_view());
+    }
+    return entry->second;
+  };
+  // Escape errors arrive in spelling order. Validate each token once,
+  // even if it contains many invalid escapes. Map entries are stable.
+  std::size_t checked_token = pp.size();
+  const lex::Source* checked_source = nullptr;
+  u32 logical_start = 0;
   auto report_at = [&](std::size_t i) {
     return [&, i](u32 offset, lex::LexDiag d, u64 a, u64 b) {
-      Diag at{pp[i].loc.file, pp[i].loc.offset + offset, d, {a, b}, 0, std::nullopt};
+      const PTok& token = pp[i];
+      const TokLoc loc = token.loc;
+      Diag at{loc.file, loc.offset + offset, d, {a, b}, 0, std::nullopt};
+      if (c_language && offset != 0 && (token.tok.kind == Tk::pp_number || token.tok.kind == Tk::string_lit)) {
+        const std::string_view spelling = s.spellings.literal(token.tok.payload).spelling;
+        if (checked_token != i) {
+          checked_token = i;
+          checked_source = nullptr;
+          const FileId file = flat.files[loc.file];
+          if (const auto* content = s.files.content(file);
+              content && loc.offset < content->text.size() &&
+              std::string_view(content->text).substr(loc.offset, spelling.size()).contains('\\')) {
+            std::vector<lex::LexDiagnostic> ignored;
+            const auto source = literal_sources.try_emplace(file, content->text, ignored, false,
+                                                           detail::line_splicing(s.config)).first;
+            if (const auto start = detail::logical_spelling_start(source->second, loc.offset, spelling)) {
+              checked_source = &source->second;
+              logical_start = *start;
+            }
+          }
+        }
+        if (checked_source && offset < spelling.size()) at.offset = checked_source->physical(logical_start + offset);
+      }
       // A warning is hidden where its token's outermost expansion is in a system header, as Clang
       // and GCC decide. One spelled in a system header's macro and expanded elsewhere is reported
       // where the macro is used.
       if (hidden_in_system_header(d)) {
-        TokLoc l = pp[i].loc;
+        TokLoc l = loc;
         while (l.expansion != 0) {
           const Expansion& e = flat.expansions[l.expansion];
           l = TokLoc{e.site_file, e.parent, e.site_offset};
@@ -410,6 +459,19 @@ Preprocessed to_region(Session& s, const Flat& flat) {
           at.offset = l.offset;
         }
       }
+      // The run can cross a #line directive. Use the failing spelling's
+      // adjustment, not the first token's. The table describes expansion
+      // sites, so it cannot remap a macro definition's spelling.
+      if (c_language && token.tok.kind == Tk::string_lit && loc.expansion == 0) {
+        const auto next = std::ranges::upper_bound(flat.line_deltas, i, {}, &Flat::LineDelta::at);
+        if (next != flat.line_deltas.begin()) {
+          const auto& change = *(next - 1);
+          const auto& starts = lines_for(at.file);
+          const auto line = std::ranges::upper_bound(starts, at.offset) - starts.begin();
+          at.presumed_line = static_cast<u32>(static_cast<std::int64_t>(line) + change.delta);
+          at.presumed_name = change.name;
+        }
+      }
       diags.emplace_back(u64(i) * 2 + 1, at);
     };
   };
@@ -418,7 +480,6 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     if (l.ud_suffix != lex::no_name) l.ud_suffix = tables.name(s.spellings.name(l.ud_suffix));
     return tables.literal(std::move(l));
   };
-  std::map<u16, std::vector<u32>> physical_lines;
   std::map<u32, u32> presumed_files;
   std::size_t next_delta = 0;
   Flat::LineDelta adjustment{};
@@ -432,18 +493,14 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     while (next_delta < flat.line_deltas.size() && flat.line_deltas[next_delta].at <= i)
       adjustment = flat.line_deltas[next_delta++];
     const TokLoc at = detail::source_line_site(flat.expansions, location, s.config.compatibility);
-    auto [entry, inserted] = physical_lines.try_emplace(at.file);
-    if (inserted) {
-      const Files::Content* content = s.files.content(flat.files[at.file]);
-      entry->second = line_starts(content ? std::string_view(content->text) : std::string_view());
-    }
-    const auto line = std::ranges::upper_bound(entry->second, at.offset) - entry->second.begin();
+    const auto& starts = lines_for(at.file);
+    const auto line = std::ranges::upper_bound(starts, at.offset) - starts.begin();
     r.presumed_lines.push_back(static_cast<u32>(static_cast<std::int64_t>(line) + adjustment.delta));
     if (flat.has_location_builtin) {
       const u32 name = adjustment.name.value_or(flat.file_names[at.file]);
       auto [file, fresh] = presumed_files.try_emplace(name, static_cast<u32>(r.presumed_files.size()));
       if (fresh) r.presumed_files.emplace_back(s.spellings.name(name));
-      r.presumed_sites.push_back({file->second, at.offset - entry->second[line - 1] + 1});
+      r.presumed_sites.push_back({file->second, at.offset - starts[line - 1] + 1});
     }
   };
   detail::OpenMpRequirements openmp_requirements(s.config.compatibility);
@@ -470,7 +527,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     switch (tok.kind) {
     case Tk::identifier: {
       std::string_view name = s.spellings.name(tok.payload);
-      const auto keyword = lex::keyword(name);
+      const auto keyword = c_language ? lex::c_keyword(name) : lex::keyword(name);
       const bool unavailable_float_type = s.config.compatibility == ast::Compatibility::clang &&
                                           (keyword == Tk::kw__Float32 || keyword == Tk::kw__Float64);
       if (keyword && !unavailable_float_type) tok = Tok{*keyword, tok.flags, 0};
@@ -479,7 +536,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       // ([diff.cpp17.except]), which GNU headers still write (glibc's <math.h>) and GCC and Clang
       // keep as an extension. No expression is `()`, so the three tokens are nothing else
       // (docs/EXTENSIONS.md, #2117).
-      if (tok.kind == Tk::kw_throw && i + 2 < pp.size() && pp[i + 1].tok.kind == Tk::l_paren &&
+      if (!c_language && tok.kind == Tk::kw_throw && i + 2 < pp.size() && pp[i + 1].tok.kind == Tk::l_paren &&
           pp[i + 2].tok.kind == Tk::r_paren) {
         emit(Tok{Tk::kw_noexcept, tok.flags, 0}, i);
         if (r.openmp) pragmas.advance(i + 2, emit_openmp);
@@ -509,7 +566,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     }
     case Tk::pp_number:
       tok.payload = literal(tok.payload);
-      tok.kind = lex::classify_number(tables.literals[tok.payload], tables, report_at(i));
+      tok.kind = lex::classify_number(tables.literals[tok.payload], tables, report_at(i), language);
       emit(tok, i);
       break;
     case Tk::char_lit:
@@ -527,7 +584,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       for (u32 id : ids) run.push_back(&tables.literals[id]);
       lex::concatenate_strings(std::span<Literal*>(run), [&](std::size_t k, u32 offset, lex::LexDiag d, u64 a, u64 b) {
         report_at(i + k)(offset, d, a, b);
-      });
+      }, language);
       for (std::size_t k = i; k <= j; ++k) {
         pragmas.advance(k, emit_openmp);
         Tok t = pp[k].tok;
@@ -582,13 +639,13 @@ namespace detail {
 
 // Whether `next` printed right after `tail` would be lexed as another token: then `-E` separates
 // them with a space.
-bool would_paste(std::string_view tail, std::string_view next) {
+bool would_paste(std::string_view tail, std::string_view next, lex::SourceLanguage language) {
   std::string text(tail);
   text += next;
   std::vector<lex::LexDiagnostic> ignored;
   lex::Source src(text, ignored);
   lex::Tables tables;
-  lex::Lexer lx(src, tables, ignored);
+  lex::Lexer lx(src, tables, ignored, language);
   for (;;) {
     lex::PpToken t = lx.next();
     if (t.tok.kind == Tk::eof || t.begin > tail.size()) return true;
@@ -597,16 +654,17 @@ bool would_paste(std::string_view tail, std::string_view next) {
   }
 }
 
-// Whether `-E` separates `next` from `prev` (after `prev2`) when they were not adjacent in the
-// source: where they would paste, as Clang's output has it. Clang also separates a number from a
-// sign (which could extend it after an exponent letter) and a third `.` after two, but not a
-// number from a character literal.
-bool separate(std::string_view prev2, std::string_view prev, std::string_view next) {
+// Keep tokens separate in `-E` output when they were not adjacent in the source.
+// Retain Clang-style spacing around a number and sign and a third `.` after two.
+bool separate(std::string_view prev2, std::string_view prev, std::string_view next,
+              lex::SourceLanguage language = lex::SourceLanguage::cxx) {
   bool number = !prev.empty() && ((prev[0] >= '0' && prev[0] <= '9') || (prev[0] == '.' && prev.size() > 1));
   if (number && (next == "+" || next == "-")) return true;
-  if (number && next.starts_with('\'')) return false;
+  // Keep the established C++ spelling. The C23 lexer checks whether an
+  // apostrophe followed by a digit or nondigit would extend the number.
+  if (language == lex::SourceLanguage::cxx && number && next.starts_with('\'')) return false;
   if (prev2 == "." && prev == "." && next.starts_with('.')) return true;
-  return would_paste(prev, next);
+  return would_paste(prev, next, language);
 }
 
 }  // namespace detail
@@ -614,6 +672,7 @@ bool separate(std::string_view prev2, std::string_view prev, std::string_view ne
 // `-E` output: each token on the line of its site, separated from the one before where it had
 // whitespace or would otherwise paste; a line marker where the file changes or lines are skipped.
 std::string print(Session& s, const Flat& flat) {
+  const auto language = lex::source_language(s.config.standard);
   std::string out;
   std::map<u16, std::vector<u32>> lines;
   auto line_of = [&](u16 file, u32 offset) {
@@ -641,9 +700,18 @@ std::string print(Session& s, const Flat& flat) {
   std::size_t prev_end = 0;
   // The line of the last `)` of the invocations printed on this line: tokens up to it stay here.
   u32 cont_line = 0;
+  // Keep continuations, columns and spacing physical. Only an output marker
+  // uses the presumed line and filename (N3096 §6.10.5, N3220 §6.10.6, [cpp.line]).
+  Flat::LineDelta location{};
+  auto select_location = [&](Flat::LineDelta next) {
+    if (next.delta != location.delta || next.name != location.name) cur_file = -1;
+    location = next;
+  };
   auto marker = [&](u16 file, u32 line) {
     if (!out.empty() && out.back() != '\n') out += '\n';
-    out += std::format("# {} \"{}\"\n", line, s.spellings.name(flat.file_names[file]));
+    std::format_to(std::back_inserter(out), "# {} ", std::int64_t(line) + location.delta);
+    detail::append_quoted_source_name(out, s.spellings.name(location.name.value_or(flat.file_names[file])));
+    out += '\n';
     cur_file = file;
     cur_line = line;
     cont_line = 0;
@@ -725,7 +793,7 @@ std::string print(Session& s, const Flat& flat) {
                       t.loc.offset == prev_end;
       bool space = (!resource && t.tok.has(tok_flag::space_before)) ||
                    (!resource && prev_resource && (embed || begins_after_embed));
-      if (!space && !adjacent) space = detail::separate(prev2, prev, text);
+      if (!space && !adjacent) space = detail::separate(prev2, prev, text, language);
       if (space) out += ' ';
     }
     out += text;
@@ -743,7 +811,8 @@ std::string print(Session& s, const Flat& flat) {
     if (static_cast<int>(at.file) == cur_file) cont_line = std::max(cont_line, close_line(t.loc));
     if (cont_line < cur_line) cont_line = 0;
   };
-  std::size_t boundary = 0, cont = 0;
+  std::size_t boundary = 0, cont = 0, next_delta = 0;
+  Flat::LineDelta token_location{};
   for (std::size_t i = 0; i <= flat.tokens.size(); ++i) {
     for (; cont < flat.continuations.size() && flat.continuations[cont].at == i; ++cont) {
       const Flat::Continuation& c = flat.continuations[cont];
@@ -751,14 +820,20 @@ std::string print(Session& s, const Flat& flat) {
     }
     fire();  // an invocation on the current line (an empty one leaves no token to fire it)
     for (; boundary < flat.boundaries.size() && flat.boundaries[boundary] == i; ++boundary) cur_file = -1;
-    for (; pass < flat.passthrough.size() && flat.passthrough[pass].first == i; ++pass) {
-      const std::vector<PTok>& line = flat.passthrough[pass].second;
+    for (; pass < flat.passthrough.size() && flat.passthrough[pass].location.at == i; ++pass) {
+      select_location(flat.passthrough[pass].location);
+      const auto& line = flat.passthrough[pass].tokens;
       for (std::size_t k = 0; k < line.size(); ++k) print_tok(line[k], k == 0);
       out += '\n';
       ++cur_line;
       line_empty = true;
     }
-    if (i < flat.tokens.size()) print_tok(flat.tokens[i], false);
+    if (i < flat.tokens.size()) {
+      if (next_delta < flat.line_deltas.size() && flat.line_deltas[next_delta].at == i)
+        token_location = flat.line_deltas[next_delta++];
+      select_location(token_location);
+      print_tok(flat.tokens[i], false);
+    }
   }
   if (!out.empty() && out.back() != '\n') out += '\n';
   return out;

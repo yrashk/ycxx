@@ -155,7 +155,10 @@ struct Entity {
   std::string import_module{};     // __attribute__((import_module("...")))
   std::string import_name{};       // __attribute__((import_name("...")))
 
-  bool has_local_binding() const { return linkage == ast::Linkage::internal || local_parameter_binding; }
+  bool has_local_binding() const {
+    return linkage == ast::Linkage::internal || local_parameter_binding ||
+           (linkage == ast::Linkage::none && local_function != EntityId::none);
+  }
 };
 void hash_into(Hasher& h, const Entity& e) noexcept {
   hash_append(h, e.id);
@@ -2884,7 +2887,9 @@ std::uint32_t written_call_tokens(const ast::Interners& in, const FunctionDef& d
   std::uint32_t tokens = 0;
   ast::Red(in.ast, def.body.tree, def.body_offset).find(at.offset, [&](const ast::Red& node) {
     for (const ast::Red* cursor = &node; cursor && cursor->offset() == at.offset; cursor = cursor->parent()) {
-      if (!cursor->is<ast::Call>() || cursor->get<ast::Call>().function != callee) continue;
+      if (!(cursor->is<ast::Call>() && cursor->get<ast::Call>().function == callee) &&
+          !(cursor->is<ast::UnsequencedCall>() && cursor->get<ast::UnsequencedCall>().function == callee))
+        continue;
       // Nested calls can start at the same token. Use a span only when the callee
       // distinguishes the written call that produced the failure.
       if (tokens) { tokens = 0; return; }
@@ -3870,7 +3875,7 @@ void zero_init_wasm_pmd_bytes(const ast::Interners& in, const QueryLayout& layou
 }
 
 std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const QueryLayout& layout, QualType type,
-                                                ConstId init) {
+                                                ConstId init, bool allow_zero_fill = false) {
   layout.clear_overflow();
   ir::TypeLayout l = layout.type(type);
   if (layout.overflowed()) return std::unexpected("an object whose size exceeds the target limit");
@@ -3880,6 +3885,9 @@ std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const 
   constexpr std::uint64_t max_static_object_bytes = std::uint64_t{1} << 28;
   if (l.size > max_static_object_bytes) return std::unexpected("a static object larger than 256 MiB");
   Bytes out;
+  // A writable object with no initializer can use the checked layout
+  // directly. A null pointer to member may require nonzero bytes.
+  if (allow_zero_fill && init == ConstId::none && !l.contains_member_pointer) return out;
   out.bytes.assign(l.size, 0);
   if (init == ConstId::none) {
     if (layout.target().is_wasm() && l.contains_member_pointer)
@@ -4503,8 +4511,8 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
       symbol.section = index;
       symbol.offset = base;
       symbol.weak = weak;
+      symbol.object_size = kind == K::bss ? d.size : d.bytes.size();
       if (grouped) {
-        symbol.object_size = kind == K::bss ? d.size : d.bytes.size();
         o.comdat_groups.push_back({std::string(symbol.name_view()), {index}});
       }
       if (kind == K::bss) sec.reserve_zerofill(d.size);
@@ -5419,13 +5427,22 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   // object, or a specialization's static member) is left out. Every unit that refers to it
   // emits it, so only a reference from this unit is refused, after the walk below.
   std::set<std::uint32_t> withheld;
+  const sema::Types types(in, target);
   for (const Variable& v : tu.variables) {
     if (const auto found = by_id.find(ir::raw(v.entity));
         v.coalesced && found != by_id.end() && found->second->unsupported_class_parameter_signature) {
       withheld.insert(ir::raw(v.entity));
       continue;
     }
-    auto b = initial_bytes(in, layout, v.type, v.init);
+    // N3096 §6.2.5 and [basic.type.qualifier]. Follow array elements,
+    // never pointees. Use the same placement rule as for a scalar element.
+    const auto type = types.canonical(v.type);
+    const bool is_const = sema::Types::is_const(types.innermost_array_element(type));
+    // One initialized or destroyed by code is weak only under a guard.
+    const bool weak = v.explicit_weak || (v.coalesced && (!v.dynamic || v.guarded));
+    // Weak Mach-O definitions coalesce in content sections (#124).
+    const bool allow_bss = !macho || !weak;
+    auto b = initial_bytes(in, layout, v.type, v.init, allow_bss && !is_const);
     if (!b) {
       errors.push_back({v.at, std::format("{} is not supported yet", b.error())});
       continue;
@@ -5445,24 +5462,26 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         continue;
       }
     }
-    bool is_const = (std::to_underlying(ast::cv_of(in.canonical(v.type))) & 1) != 0;
     bool zero = b->relocs.empty() && std::ranges::all_of(b->bytes, [](std::uint8_t x) { return x == 0; });
     for (aarch64::DataReloc& r : b->relocs)
       if (!r.function_target)
         if (const auto target_ent = by_id.find(ir::raw(r.target)); target_ent != by_id.end() && target_ent->second->is_function)
           r.function_target = true;
-    const std::uint32_t var_align = std::max<std::uint32_t>(layout.type(v.type).align, v.align);
+    // System V AMD64 psABI §3.1.2. The minimum is for the variable,
+    // not the array type or array members of a containing object.
+    const auto storage = layout.type(v.type);
+    auto var_align = std::max<std::uint32_t>(storage.align, v.align);
+    if (arch == obj::target::x86_64_linux && storage.size >= 16 && types.is_array(type))
+      var_align = std::max<std::uint32_t>(var_align, 16);
     aarch64::DataDef d{v.entity, aarch64::DataKind::data, std::move(b->bytes), 0, var_align, std::move(b->relocs)};
-    // One initialized or destroyed by code is weak only under a guard, which runs that code once.
-    d.weak = v.explicit_weak || (v.coalesced && (!v.dynamic || v.guarded));
+    d.weak = weak;
     if (is_const && !v.dynamic && !layout.contains_mutable_field(v.type))
       d.kind = d.relocs.empty() ? aarch64::DataKind::rodata : aarch64::DataKind::data_const;
-    // A weak Mach-O definition stays out of zero-fill: Apple's linkers coalesce weak definitions
-    // in content sections, as Clang emits them, but older ones not in __bss (#124).
-    else if (zero && (!macho || !d.weak)) {
+    else if (zero && allow_bss) {
       d.kind = aarch64::DataKind::bss;
-      d.size = d.bytes.size();
-      d.bytes.clear();
+      d.size = storage.size;
+      // Release any materialized all-zero initializer before retaining d.
+      std::vector<std::uint8_t>{}.swap(d.bytes);
     }
     data.push_back(std::move(d));
   }
@@ -5838,6 +5857,13 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     auto f = mangled.find(ir::raw(e->local_function));
     if (f == mangled.end()) {
       errors.push_back({e->at, std::format("the name of the static local '{}': its function has no symbol", e->name)});
+      continue;
+    }
+    if (e->lang == ast::LangLinkage::c) {
+      // A nested C declaration can hide a static of the same name (N3096 §6.2.1).
+      auto name = std::format("{}.{}", f->second, e->name);
+      if (e->discriminator) name += std::format(".{}", e->discriminator);
+      symbols.push_back({e->id, std::move(name), obj::binding::local});
       continue;
     }
     const std::string encoding = encoding_of(f->second);

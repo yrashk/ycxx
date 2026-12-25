@@ -100,6 +100,83 @@ unreaped. If unrelated compiler and daemon jobs fail with `EAGAIN`, check for zo
 under PID 1. The supervisor checks child ownership with `waitid` and reaps during the
 run so incremental tests can observe each daemon PID disappear (#1079).
 
+### Independent C23 fixtures
+
+The driver discovers regular `.accept.c`, `.reject.c`, `.pp.c` and `.run.c`
+fixtures in the protected roots `tests/own/c23/` and `tests/wg14/c23/`, including
+subdirectories. Use the same relative layout in a scratch runner. Preserved WG14
+snippets use `.example.c`, and the driver runs their separate annotated fixtures
+with `tools/test wg14/c23`. External C suites have their own harnesses.
+The driver uses `-std=c23` and selects the C oracle binaries through
+`YCXX_GCC` and `YCXX_CLANG` (with `gcc-16` and `clang-23` as defaults).
+The usual result checks apply, including located `//! error` annotations
+for rejection and optional exact `PP-EXPECT` tokens for preprocessing.
+C23 identifier and preprocessing number spellings compare by designated
+characters using pinned Unicode 17.0 identifier tables. The matcher preserves
+string and character literal spellings. The default peer comparison also uses
+C23 tokens. `PP-COMPARE: exact` compares the preprocessed lines without line markers.
+C23 fixture flags admit a limited set of settings for the single source,
+including `-D NAME=value`, `-I dir`, `-include header.h`, warning options such
+as `-Werror`, and optimization options such as `-O2`. The runner supplies the
+compiler, dialect, stage, source and output. Set target and sysroot on
+`tools/test` and use dedicated driver tests for command-line selection.
+The test driver accepts C and C++ fixture selections together.
+
+YCXX C23 fixtures require the matching stage in `tests/features/ycxx.txt`
+(`c23-syntax`, `c23-preprocess` or `c23-run`). Before a stage is enabled its
+fixtures appear as UNSUPPORTED. The JSON report records each source
+standard, and reports the configured C oracle separately when C23 cases
+are selected. Each C23 fixture has one root translation unit.
+A `.run.c` test can name regular sibling files ending in `.c`, `.cpp` or
+`.C` on separate `// PEER: name` lines. The selected Clang peer compiles
+them in C23 or C++26 mode by suffix. The compiler under test links the
+resulting objects with the C root. Changing a companion selects the root
+for affected testing. See the mixed-object rules below.
+Mixed-input, ABI and incremental cases are tracked in the
+[C23 epic](https://github.com/yrashk/ycxx/issues/3414).
+
+### Procedural C workloads
+
+Run the two YCXX checks from the repository root on x86-64 Linux with at least four
+available CPUs (#4082). Keep the JSON Lines output even when a check fails.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_procedural.py build/bin/ycxx
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_procedural_edits.py build/bin/ycxx
+```
+
+The first command runs 11 workloads, including a C library with a C++ consumer,
+in the spec, gcc and clang profiles. It emits 66 cold and resident results and
+uses one daemon across the matrix. The second emits 33 workload and profile
+results, each with a private daemon. Both require all rows to pass.
+
+The edit check first compares unmodified executables and diagnostics across
+one and four cold workers, a resident build and a warm repeat. It checks trace
+worker IDs against the requested limits. A small job may use fewer workers.
+Only a passing baseline proceeds to edits on disposable copies. The harness
+changes the final successful return in `main`, compares a located error and a
+repaired image with cold builds, and checks restoration. Watch mode must
+rebuild after a header edit and its reversal, with exit codes 41, 43 and 41.
+The mixed case renames both C functions through the shared header. The final
+build must reproduce the original image on the same daemon.
+
+Run the peer and reciprocal ABI checks separately with GCC 16.2.0 and
+Clang 23.1.6. The defaults are `gcc-16`, `g++-16`, `clang-23` and
+`clang++-23`. Set `YCXX_GCC`, `YCXX_GXX`, `YCXX_CLANG` and `YCXX_CLANGXX`
+to select other paths to those compilers.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_procedural_peers.py build/bin/ycxx
+```
+
+The 44 peer results cover all 11 workloads at `-O0` and `-O2` with both
+compilers. The 48 ABI results exchange the mixed workload's C objects and
+C++ consumer in both directions, with the same four peer settings and all
+three YCXX profiles cold and resident. The C++ compiler links the program.
+A resident result requires matching cold object and executable hashes.
+Each JSON record includes the input hashes and compiler versions available
+for that attempt. Missing tools and failed baselines remain failed rows.
+
 ### Published OpenMP examples
 
 Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus
@@ -166,6 +243,44 @@ tools/test --openmp-arb /path/to/Examples --require-oracles \
   --openmp-case synchronization/sources/barrier_regions.1.c
 ```
 
+### External C test inventories
+
+Use `tools/fetch-c23-suites` to prepare the run-only external C test cache for #3426.
+The cache defaults to `c23/` under `$YCXX_SUITES` or under
+`${XDG_DATA_HOME:-$HOME/.local/share}/ycxx/suites`.
+
+```sh
+tools/fetch-c23-suites
+tools/fetch-c23-suites gcc --cache /path/outside/the/checkout
+tools/fetch-c23-suites clang --archive /path/to/llvm-project-23.1.6.src.tar.xz
+python3 -m unittest discover -s tools/c23-suites
+```
+
+The pin file records each release revision, compressed archive size, archive SHA-256 and
+inventory SHA-256. Fetching verifies the compressed bytes before extracting allowlisted test
+files, supporting fixtures and license metadata. The cache records every retained path and
+source digest in `inventory.json`. A cache directory is keyed by the release revision and
+inventory SHA-256. Source files retain their upstream bytes and relative paths. Cache reads verify
+the complete inventory against its pin. [Pins and allowlists](../tools/c23-suites/pins.json)
+
+| Suite | Pinned revision | Initial inventory |
+| --- | --- | --- |
+| GCC 16.2.0 | `78d4ac73dd391005b895a6148cd9831e28e1208b` | 285 `gcc.dg/c23*.c`, 0 `gcc.dg/c2x*.c`, 565 `gcc.dg/cpp`, 203 `gcc.dg/compat`, 3,918 `gcc.c-torture` C files |
+| Clang 23.1.6 | `5b10d2d74929eae78912771222c9855af97496f4` | 321 Preprocessor, 83 Lexer, 114 Parser, 1,163 Sema, 5,770 CodeGen C files |
+| c-testsuite | `5c7275656d751de0e68b2d340a95b5681858ed07` | 220 single-executable C sources and expected-output files |
+
+The counts describe source files selected by case path. The cache retains four additional
+`gcc.dg` sources included by the C23 tests. Multi-source inputs, auxiliary files, test options,
+target prerequisites and non-C23 expectations require case classification before execution.
+GCC and Clang test files are external-only under DECISIONS §2.4. The c-testsuite harness is MIT
+licensed. Its case license notice refers to per-case origin metadata. At this pin the metadata
+names 150 SCC tests and 69 TinyCC tests. `tests/single-exec/00001.c` has no origin file and stays
+unclassified in the inventory pending provenance review. The suite's `portable` tag does not
+specify C23 acceptance. Its standard tags identify older C dialects.
+
+The cache has no compiler verdicts. The C23 oracle runner and license and applicability
+classification are tracked in [#3426](https://github.com/yrashk/ycxx/issues/3426).
+
 ### Another target
 
 The host names (`darwin-arm64`, `linux-x86_64`, `linux-arm64`, `wasm32-wasip1`, `wasm64-wasip1`,
@@ -200,7 +315,7 @@ needed: CI's `linux-arm64` job runs the suites there natively.
 | unit | CTest unit suite (`ctest -L unit`) |
 | failed | tests that failed in the last run of this branch (of `main` for a new branch) |
 | affected | tests affected by the change since `--base` (default: merge-base with `origin/main`) |
-| core | the core oracles: `tests/draft`, `tests/own` |
+| core | the core oracles: `tests/draft`, `tests/own`, `tests/wg14` |
 | daemon | CTest daemon suite (`ctest -L daemon`: 9 parallel compatibility groups, compare, project_build) |
 | wider | `tests/diff`, `tests/incremental` |
 | rest | every other suite |
@@ -337,6 +452,8 @@ or reject test with any warning marker must get warnings exactly at its warning 
   Textual headers are checked through their including source file. Native tests precompile supported
   primary interfaces and map each artifact for the units that follow. Providers outside that artifact
   projection are still checked by their object compilation.
+  An ordered reject case can qualify every error marker with compiler names. A compiler with
+  no matching marker must successfully compile each unit and produce its required artifacts.
 - `DRAFT-DIAGNOSTICS: importer.cpp provider.cpp` assigns the provider's `//! error` markers
   to the importer's compile step in an ordered reject test. Both files must be listed as
   `DRAFT-UNIT`s, with the provider first. The diagnostics must name the provider's original
@@ -377,10 +494,12 @@ or reject test with any warning marker must get warnings exactly at its warning 
   clean run from the same revision, repeating the option for each shard.
   Run `tools/feature-map/feature-map groups` to survey the suite's named checks, stdout
   snapshots, numbered return values and feature-map attribution.
-  `PEER: name.cpp` (repeatable): the oracle Clang compiles `name.cpp`, next to the test and not a
-  test itself, to an object linked with the test: a mixed-object ABI test (DECISIONS §5.4). The
-  peer can call back into the test's functions. `PEER-WITH: apple-clang` compiles the peers with
-  Apple Clang (`xcrun clang++`) instead, for tests of `-fclass-call-abi=apple` (§1.6).
+  Repeated `PEER: name.c` or `PEER: name.cpp` directives add companion objects to the link in
+  declaration order for mixed-object ABI tests (DECISIONS §5.4). The peer compiler uses C23
+  for a lowercase `.c` suffix and C++26 for C++ sources, including uppercase `.C`. Companions
+  go next to the test and can call back into its functions. The oracle Clang is the default
+  peer. `PEER-WITH: apple-clang` selects Apple Clang (`xcrun clang++`) for tests of
+  `-fclass-call-abi=apple` (§1.6).
 - Preprocess tests: `ORACLE: gcc` (default Clang); `PP-COMPARE: exact` keeps whitespace
   (default: line markers and blank lines dropped, whitespace runs collapsed).
   Repeated `PP-EXPECT: text` lines specify the expected preprocessing tokens directly.
