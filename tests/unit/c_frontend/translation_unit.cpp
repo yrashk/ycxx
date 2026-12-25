@@ -15951,6 +15951,10 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(volatile int *) { return 0; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_pointer_parameter);
   }, 3);
+  // #4578. N3096 §§6.3.2.1 and 6.5.3.2. Array decay supplies a
+  // pointer, but the selected structure cannot supply the int result.
+  reject_forward("struct Cell { int id; }; int f(void) { struct Cell cells[3] = {}; return *cells; }",
+                 "cells", c23::IntReturnBodyProblem::unsupported_indirection);
   reject.operator()<c23::IntReturnBodyError>("int f(int n) { return *n; }", "*", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::indirection_requires_pointer) &&
            c23::describe(error) == "C indirection requires a pointer operand";
