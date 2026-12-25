@@ -6629,8 +6629,8 @@ public:
         !check_destructor_access(t, v.begin))
       return {NodeId::none, v.begin, v.end};
     if (extended) v = extended_aggregate(v);
-    ExprInfo info{t, ValueCategory::xvalue, 0};
-    return node(ast::Materialize{info, destructor_of(t), extended ? 1u : argument ? 2u : 0u, at(v, v.begin)}, v.begin, v.end, info);
+    const auto object = ast::materialized_object(t, at(v, v.begin), destructor_of(t), extended, argument);
+    return node(object, v.begin, v.end, object.info);
   }
 
   // Binds a reference of type `r` to `e` ([dcl.init.ref]): directly to an lvalue (or, for an

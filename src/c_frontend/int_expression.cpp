@@ -84,7 +84,7 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)));
 }
 
-// N3096 §§6.7.6.3/11, 6.9.1. A definition needs the visible layout.
+// N3096 §§6.5.2.2, 6.7.6.3/11, 6.9.1. Calls and definitions need the visible layout.
 // The shared by-value mask holds 32 slots for a direct scalar result.
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
                                const StructureCopyLimits* record) {
@@ -795,7 +795,15 @@ private:
         // or an existing pointer value still needs the supported subset.
         const bool pointer_param = ast::is_pointer(in_, param);
         const bool null_only = pointer_param && !admitted_call_pointer(in_, param);
-        if (!pointer_param && !admitted_integer_value(in_, param)) return fail(designator.token, unsupported_prototype);
+        const auto parameter_type = in_.canonical(param);
+        const bool record = in_.types.is<ast::TClass>(parameter_type);
+        if (record) {
+          if (indirect || !calls_->lookup_member ||
+              !admitted_record_parameter(in_, fn, parameter_type, calls_->lookup_member->complete(parameter_type)))
+            return fail(designator.token, unsupported_prototype);
+        } else if (!pointer_param && !admitted_integer_value(in_, param)) {
+          return fail(designator.token, unsupported_prototype);
+        }
         u32 arg_depth = 0;
         // Permit an opaque parameter only as a whole argument.
         // A nested call has its own argument sites.
@@ -820,7 +828,8 @@ private:
         // N3096 §§6.3.2.1/4, 6.5.2.2/2. A bare function argument
         // undergoes the same decay and type check as a callback store.
         const bool function_name = !indirect && named_argument && callback_pointer(param);
-        const auto arg = function_name ? callback_designator(param)
+        const auto arg = record ? structure_value(ast::without_cv(parameter_type), arg_depth, CopyUse::argument)
+                       : function_name ? callback_designator(param)
                        : context ? field_path(arg_depth, FieldUse::context)
                        : link ? field_path(arg_depth, FieldUse::link_value)
                        : slot_address != SlotAddress::none ? unary(arg_depth, slot_address) : assignment(arg_depth);
@@ -876,13 +885,19 @@ private:
           }
         }
         if (indirect && param == int_type && ast::without_cv(arg->type) != int_type) return fail(at, unsupported_argument);
-        depth = std::max(depth, arg_depth);
         const auto argument = pointer_value(*arg);
         // N3096 §6.5.2.2/2,6. Convert as for assignment to each declared
         // parameter. A prototype keeps narrow values at their own rank.
         // Target-specific register extension belongs to ABI lowering.
         ast::NodeId value;
-        if (function_name) {
+        if (record) {
+          // Snapshot the argument during its own evaluation, even if a
+          // sibling argument passes the address of the same object.
+          if (++arg_depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
+          const auto object = ast::materialized_object(argument.type, {argument.node, 0}, ast::EntityId::none,
+                                                       false, true);
+          value = builder_.add(object, pos_ - at);
+        } else if (function_name) {
           value = argument.node;
         } else if (const auto converted = pointer_param ? null_pointer(argument, param) : std::nullopt) {
           value = converted->node;
@@ -913,6 +928,7 @@ private:
           }
           value = integer_store_value(in_, builder_, argument, param);
         }
+        depth = std::max(depth, arg_depth);
         args.push_back({value, at - begin});
         if (kind() == Tk::r_paren) break;
         if (kind() == Tk::eof) return fail(pos_, expected_close_paren);
@@ -1993,7 +2009,7 @@ private:
     return IntExpression{decay_function(name, **decl, token, token), destination};
   }
 
-  enum class CopyUse { initialization, assignment };
+  enum class CopyUse { initialization, assignment, argument };
 
   // N3096 §§6.2.1/7, 6.3.2.1, 6.5.16.1, 6.7.10/14. Only a
   // compatible copy can consume a local, parameter or indexed record.
@@ -2002,10 +2018,12 @@ private:
     using enum IntExpressionProblem;
     const auto rhs = pos_;
     const bool assignment = use == CopyUse::assignment;
+    const bool argument = use == CopyUse::argument;
     const auto mismatch = assignment ? incompatible_structure_source : incompatible_structure_initializer;
     const auto designator = [&]() -> Expression {
       if (kind() == Tk::identifier && calls_->find_slot &&
-          (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind == Tk::comma)) {
+          (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind == Tk::comma ||
+           (argument && region_.tokens[pos_ + 1].kind == Tk::r_paren))) {
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
         const auto slot = (*calls_->find_slot)(name);
         if (!slot || *slot >= calls_->locals.size()) return failure(mismatch);
@@ -2015,13 +2033,14 @@ private:
         depth = 1;
         return int_local_designator(builder_, local.type, *slot);
       }
+      if (argument) return failure(mismatch);
       return postfix(depth, PostfixUse::copy_source);
     };
     const auto source = designator();
     if (!source) return source;
     const auto from = in_.canonical(source->type);
     if (source->category != ast::ValueCategory::lvalue || !same_unqualified(from, type) ||
-        (kind() != Tk::eof && !(assignment && kind() == Tk::comma)))
+        (!argument && kind() != Tk::eof && !(assignment && kind() == Tk::comma)))
       return failure_at(rhs, mismatch);
     if (sema::Types::is_volatile(from))
       return failure_at(rhs, assignment ? unsupported_volatile_structure_copy : unsupported_volatile_structure_initializer);

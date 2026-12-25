@@ -383,6 +383,14 @@ struct Materialize {
   [[=sequenced]] Child operand;
 };
 
+// N3096 §6.5.2.2 and [expr.call]. A by-value record argument needs
+// independent storage. The xvalue identifies that object internally,
+// without changing the value category of the source expression.
+constexpr Materialize materialized_object(QualType type, Child operand, EntityId destructor,
+                                          bool extended, bool argument) {
+  return {{type, ValueCategory::xvalue, 0}, destructor, extended ? 1u : argument ? 2u : 0u, operand};
+}
+
 // A constructor call initializing a prvalue's result object ([class.ctor], [dcl.init.general]):
 // `T(args)`, `T{args}`, or an initialization that resolved to `ctor`. With `zero_first` 1 the
 // object is zero-initialized first (value-initialization, [dcl.init.general]/9).
