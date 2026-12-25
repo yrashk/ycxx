@@ -920,7 +920,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.3, 6.7.2.3, 6.7.6.1. A tag uses its own namespace.
     // Resolve the base here, then let the normal declarator qualify the
     // pointer separately and bind the automatic slot, even for an opaque tag.
-    std::optional<LocalStructBinding> tagged;
+    LocalStructBinding record_binding{};
+    const LocalStructBinding* tagged = nullptr;
     // N3096 §6.7.8. Once an ordinary name resolves to a structure
     // synonym, both spellings share pointer declarators and local slots.
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
@@ -932,8 +933,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           (!returns_record_pointer && function.ret != ast::builtin(in, ast::Builtin::int_)))
         return failure(unsupported_local_declarator, pos);
       if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
-      if (lookup_struct) tagged = (*lookup_struct)(begin + pos, alias);
-      if (!tagged) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
+      const auto found = lookup_struct ? (*lookup_struct)(begin + pos, alias) : std::nullopt;
+      if (!found) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
+      record_binding = *found;
+      tagged = &record_binding;
       ++pos;
       while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
         specs.add(kind(pos), pos);
@@ -1191,7 +1194,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           value.error().problem == IntExpressionProblem::unsupported_identifier_operand) {
         const auto name = name_at(expression_at + 1);
         const auto slot = find_local(name);
-        if (slot ? !ast::is_pointer(in, locals[*slot].type) : file_object(name))
+        // N3096 §6.3.2.1/3. An array decays before unary *. An
+        // unsupported element type does not make its address invalid.
+        if (slot ? !ast::is_pointer(in, locals[*slot].type) && !ast::is_array(in, locals[*slot].type)
+                 : file_object(name))
           return failure(indirection_requires_pointer, expression_at);
         return failure(unsupported_indirection, expression_at + 1);
       }
@@ -1326,7 +1332,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   struct Selection {
     ast::QualType type;
     u32 entry_elements;
-    std::unordered_set<ast::ConstId> values;
+    std::unordered_map<ast::ConstId, u32> values;
     bool has_default = false;
   };
   struct Control {
@@ -1377,7 +1383,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto converted = constant_prefix(pos, unsupported_case_value, expected_case_colon, selection->type);
         if (!converted) return std::unexpected(converted.error());
         value = *converted;
-        if (!selection->values.insert(value).second) return failure(duplicate_case, at);
+        const auto [prior, inserted] = selection->values.emplace(value, begin + at);
+        if (!inserted) {
+          auto error = failure(duplicate_case, at);
+          error.error().prior_token = prior->second;
+          return error;
+        }
       } else if (std::exchange(selection->has_default, true)) {
         return failure(duplicate_default, at);
       }
