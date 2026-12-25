@@ -1221,7 +1221,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           value.error().problem == IntExpressionProblem::unsupported_identifier_operand) {
         const auto name = name_at(expression_at + 1);
         const auto slot = find_local(name);
-        if (slot ? !ast::is_pointer(in, locals[*slot].type) : file_object(name))
+        // N3096 §6.3.2.1/3. An array decays before unary *. An
+        // unsupported element type does not make its address invalid.
+        if (slot ? !ast::is_pointer(in, locals[*slot].type) && !ast::is_array(in, locals[*slot].type)
+                 : file_object(name))
           return failure(indirection_requires_pointer, expression_at);
         return failure(unsupported_indirection, expression_at + 1);
       }
