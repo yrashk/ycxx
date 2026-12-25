@@ -98,8 +98,10 @@ ycxx built on arm64 Linux uses it by default
   `lib/ycxx/aarch64-unknown-linux-gnu/` beside its `bin/`, so an installed prefix works wherever
   it is put.
 - From another host, `--sysroot=DIR` names an aarch64 Linux root file system: its C library
-  headers, CRT objects, libc and libm. The libycxx runtime still has to come from an arm64 build.
-  Run the result with `qemu-aarch64 -L DIR`.
+  headers, CRT objects, libc and libm. The target runtime package comes from an arm64 build.
+  For a hosted `-nostdlib++` link, the packaged `libgcc.a` and `libgcc_eh.a` are sufficient
+  alongside the glibc sysroot. Run the result with `qemu-aarch64 -L DIR`.
+  [#3475](https://github.com/yrashk/ycxx/issues/3475)
 - `-c` writes an AArch64 ELF object, and `-nostdlib` links sources, ycxx's objects and GCC's
   freestanding objects into a static executable, with the startup described in
   [Static executables with `-nostdlib`](#static-executables-with--nostdlib).
@@ -130,6 +132,43 @@ ycxx built on arm64 Linux uses it by default
   ([#2004](https://github.com/yrashk/ycxx/issues/2004)). The C++ standard library's headers that
   fail there fail for the reasons they fail on x86-64 Linux.
 
+## WebAssembly (`wasm32` and `wasm64`)
+
+`ycxx` targets both 32-bit ILP32 and 64-bit LP64 (Memory64 / Table64) WebAssembly
+([#2548](https://github.com/yrashk/ycxx/issues/2548),
+[#2816](https://github.com/yrashk/ycxx/issues/2816)):
+
+- **Targets:** `wasm32-unknown-unknown` (`wasm32`), `wasm32-wasip1` (`wasm32-wasi`),
+  `wasm64-unknown-unknown` (`wasm64`), and `wasm64-wasip1` (`wasm64-wasi`).
+- **Freestanding:** `-c` emits a standard WebAssembly 3.0 relocatable object (`linking` v2 /
+  `reloc.CODE` / `reloc.DATA` / `target_features`), and `-nostdlib -Wl,--no-entry` links a
+  freestanding `.wasm` module:
+  ```sh
+  build/bin/ycxx cxx --target=wasm32-unknown-unknown -nostdlib -Wl,--no-entry \
+    -Wl,--export=compute lib.cpp -o lib.wasm
+  wasmtime --invoke compute lib.wasm 21
+  ```
+- **Hosted `wasm32-wasip1`:** pass `--sysroot=DIR` pointing to a WASI Preview 1 sysroot; with
+  `libycxx`'s WASI runtime staged under `lib/ycxx/wasm32-wasip1/` (or passed via `-L`), `ycxx`
+  links `crt1-command.o`, `libycxx.a`, `libycxx-abi.a`, `libc.a`, `libm.a`, and
+  `libclang_rt.builtins.a`:
+  ```sh
+  build/bin/ycxx cxx --target=wasm32-wasip1 --sysroot=WASI_SYSROOT app.cpp -o app.wasm
+  wasmtime --dir=. -- app.wasm
+  ```
+  Use `-mexec-model=reactor` to build a reactor module exporting `_initialize`, or `-nostdlib++`
+  to omit `libycxx`.
+- **Hosted `wasm64-wasip1`:** links `libycxx`'s raw `wasi_snapshot_preview1` no-`clib` runtime
+  (`lib/ycxx/wasm64-wasip1/`, including `libycxx-wasi-crt.a`) without requiring a C sysroot, and
+  synthesizes a guarded `_initialize` entry under `-mexec-model=reactor`:
+  ```sh
+  build/bin/ycxx cxx --target=wasm64-wasip1 -fno-exceptions app.cpp -o app64.wasm
+  wasmtime -- app64.wasm
+  ```
+- **Not yet implemented:** WebAssembly exception handling (`try_table`/`throw`), multithreaded
+  WebAssembly (`-matomics`), SIMD128, and PIC/dynamic linking (see
+  [WebAssembly targets design](../design/wasm-target.md)).
+
 ## Language and runtime switches
 
 ### `-ffreestanding`
@@ -156,6 +195,11 @@ arm64 macOS it stays undefined for now, and the headers take their no-exceptions
 and use a zero typeinfo word. `-frtti` restores the default mode, and the last RTTI flag takes
 effect. [#982](https://github.com/yrashk/ycxx/issues/982)
 
+With RTTI on, ycxx defines `__cpp_rtti` as `199711L` and `__GXX_RTTI` as `1` on every target, as
+GCC and Clang do, so the C++ library's headers take their RTTI paths (`std::any::type`,
+`std::function::target_type`). `-fno-rtti` leaves both undefined.
+[#3748](https://github.com/yrashk/ycxx/issues/3748)
+
 ### Variadic functions
 
 Variadic functions can be defined with `<cstdarg>` or `<stdarg.h>` on both macOS and Linux
@@ -177,8 +221,10 @@ The driver and editor recognize:
 - `-Wextra`
 - the sized-deallocation and attribute warning controls used by freestanding libycxx
 
-`-Wno-multichar` suppresses the multicharacter-literal warning. `-Wpedantic` and `-Wno-pedantic`
-are accepted and select no warning. [#1014](https://github.com/yrashk/ycxx/issues/1014) ·
+`-Wno-multichar` suppresses the multicharacter-literal warning. `-pedantic` is an alias for
+`-Wpedantic`. In C mode with `-fcompat=gcc` or `-fcompat=clang`, either spelling warns about
+an evaluated comma in `#if (0, 1)`. Use `-Wno-pedantic` to suppress that warning. In specification
+mode the evaluated comma is a constraint violation. [#1014](https://github.com/yrashk/ycxx/issues/1014) ·
 [#1172](https://github.com/yrashk/ycxx/issues/1172)
 
 ### Errors and diagnostics

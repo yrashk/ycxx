@@ -102,6 +102,7 @@ struct Message {
   std::string documentation_url{};
 
   void append_trace_error(std::string& out, const engine::Tracer* tracer) const;
+  void append_trace_warning(std::string& out, const engine::Tracer& tracer) const;
 };
 
 // Both the command line and the engine trace use this text layout. The trace stores plain text

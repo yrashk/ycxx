@@ -70,6 +70,16 @@ def command_line(world, scope):
 #endif
 ''')
     syntax(world, scope, 'features.cpp', DISABLED)
+    syntax(world, scope, 'features.cpp', (*ENABLED, *DISABLED))
+    # With RTTI, both macros are defined, as GCC and Clang define them (#3748).
+    (scope / 'advertised.cpp').write_text('''\
+#if __cpp_rtti != 199711L || __GXX_RTTI != 1
+#error RTTI is not advertised
+#endif
+''')
+    for flags, enabled in MODES:
+        if enabled:
+            syntax(world, scope, 'advertised.cpp', flags)
     return pid
 
 

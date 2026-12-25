@@ -23,7 +23,7 @@ import json, os, subprocess, sys, tempfile, threading, time, shutil
 from pathlib import Path
 
 from process import Env
-from runtime_dir import runtime_root
+from runtime_dir import idle_exit, runtime_root
 
 failures = []
 
@@ -111,7 +111,7 @@ def main(ycxx):
     scope = Path(tempfile.mkdtemp(prefix='ycxx-trace-'))
     (scope / '.ycxx').write_text('')
     base = {k: v for k, v in os.environ.items() if k not in ('YCXX_DAEMON', 'YCXX_NO_DAEMON', 'YCXX_ROOT', 'NO_COLOR')}
-    base.update(YCXX_RUNTIME_DIR=runtime, YCXX_DAEMON_IDLE_EXIT='300', YCXX_THREADS='4')
+    base.update(YCXX_RUNTIME_DIR=runtime, YCXX_DAEMON_IDLE_EXIT=idle_exit(300), YCXX_THREADS='4')
     daemon = dict(base, YCXX_DAEMON='require')
     target = '--target=arm64-apple-darwin'
     watchers = []
@@ -223,6 +223,24 @@ def main(ycxx):
         ir = [o for o in sp_events if o['kind'] == 'FunctionIr' and o['key'] == 'square']
         check(ir and ir[0].get('span', {}).get('line') == 1 and ir[0]['span'].get('end_line') == 1 and ir[0]['span'].get('end_column') == 35,
               f'a function names its definition: {ir[:1]}')
+        # Value annotations (#3712) cross the daemon socket for L1, L2, and ASM.
+        ir_ann = ir[0].get('value_annotations', {}) if ir else {}
+        check(any(f.endswith('spans.cpp') for f in ir_ann.get('files', [])) and
+              any(s.get('kind') == 'source_span' and s.get('src_line') == 1 for s in ir_ann.get('spans', [])) and
+              any(s.get('kind') == 'node_ref' and s.get('stage') == 'l1' for s in ir_ann.get('spans', [])),
+              f'FunctionIr carries source_span and node_ref value_annotations: {ir_ann}')
+        lower_ev = [o for o in sp_events if o['kind'] == 'Lower' and o['key'] == 'square']
+        l2_ann = lower_ev[0].get('value_annotations', {}) if lower_ev else {}
+        check(any(s.get('kind') == 'origin' and s.get('from_stage') == 'l1' for s in l2_ann.get('spans', [])) and
+              any(s.get('kind') == 'source_span' and s.get('src_line') == 1 for s in l2_ann.get('spans', [])),
+              f'Lower carries origin and source_span value_annotations: {l2_ann}')
+        cg_ev = [o for o in sp_events if o['kind'] == 'Codegen' and o['key'] == 'square']
+        cg_ann = cg_ev[0].get('value_annotations', {}) if cg_ev else {}
+        check(any(s.get('kind') == 'origin' and s.get('from_stage') == 'l2' for s in cg_ann.get('spans', [])) and
+              any(s.get('kind') == 'origin' and s.get('from_stage') == 'l1' for s in cg_ann.get('spans', [])) and
+              any(s.get('kind') == 'source_span' and s.get('src_line') == 1 for s in cg_ann.get('spans', [])) and
+              any(s.get('kind') == 'metric' and s.get('name') == 'size' for s in cg_ann.get('spans', [])),
+              f'Codegen carries l2/l1 origin, source_span, and size metric value_annotations: {cg_ann}')
 
         def traced_error(file, where, message, kinds, *options):
             result = cxx('--trace-engine=json', *options, file)
@@ -506,11 +524,95 @@ def main(ycxx):
         subprocess.run([ycxx, 'ctl', 'shutdown'], cwd=scope, env=base, capture_output=True, timeout=60)
         shutil.rmtree(scope, ignore_errors=True)
         shutil.rmtree(runtime, ignore_errors=True)
+    source_configuration_trace(ycxx)
+    prototype_trace(ycxx)
     if failures:
         print(f'daemon.trace: {len(failures)} failed', file=sys.stderr)
         return 1
     print('daemon.trace: all passed')
     return 0
+
+
+def c_prototype_value(world, filename, marker):
+    flags = ['--trace-engine=json', '-std=c23', '-fsyntax-only', filename]
+    values = []
+    for env in (world.cold, world.daemon):
+        status, stdout, stderr = world.cxx(flags, world.scope, env)
+        assert status == 0 and not stdout, (filename, status, stdout, stderr)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        fronts = [r.get('value', '') for r in records if r.get('kind') == 'TuFront']
+        matches = [v for v in fronts if marker in v]
+        assert matches, (marker, fronts)
+        values.append(matches[-1])
+    cold, resident = values
+    assert cold == resident, (cold, resident)
+    return resident
+
+
+def typedef_trace(world):
+    """A location-only header edit moves all three typedef destinations (#3652)."""
+    (world.scope / 'uses.c').write_text('#include "types.h"\nint inspect(Port *p);\n'
+                                        'typedef int (*Action)(Port *p);\n#define ONE Port\nint start(ONE *p);\n')
+    marker = 'C prototype record typedef Port at '
+    for row in (1, 2, 1):
+        (world.scope / 'types.h').write_text('\n' * (row - 1) + 'typedef struct Device Port;\n')
+        value = c_prototype_value(world, 'uses.c', marker)
+        uses = [line for line in value.splitlines() if marker in line]
+        assert len(uses) == 3 and all(line.endswith(f'types.h:{row}:23') for line in uses), value
+        for site in ('uses.c:2:13', 'uses.c:3:23', 'uses.c:5:11 (spelled at '):
+            assert any(site in line for line in uses), value
+        assert 'uses.c:4:13) declared at ' in value, value
+
+
+def prototype_trace(ycxx):
+    """C prototype bounds and typedef references in TuFront (#3509, #3652)."""
+    world = Env(ycxx)
+    try:
+        typedef_trace(world)
+        (world.scope / 'inspect.c').write_text('#include "bounds.h"\n')
+        prefix = 'int inspect(int count, const int values'
+        for suffix in ('[]', '[*]', '[count]', ' EXTENT'):
+            macro = suffix == ' EXTENT'
+            text = ('#define EXTENT [count]\n' if macro else '') + prefix + suffix + ');\n'
+            (world.scope / 'bounds.h').write_text(text)
+            written = '[count]' if macro else suffix
+            resident = c_prototype_value(world, 'inspect.c', f'C prototype inspect {written} at ')
+            assert ('bound at' in resident) == (written != '[]'), resident
+            assert ('refers to parameter at' in resident) == (written == '[count]'), resident
+            if macro:
+                assert 'bounds.h:2:41' in resident and 'bounds.h:2:17' in resident, resident
+                assert 'spelled at' in resident and 'bounds.h:1:17' in resident, resident
+            else:
+                assert 'bounds.h:1:40' in resident and f'bounds.h:1:{39 + len(suffix)}' in resident, resident
+                if written == '[count]':
+                    assert 'bounds.h:1:41' in resident and 'bounds.h:1:17' in resident, resident
+    finally:
+        world.close()
+
+
+def source_configuration_trace(ycxx):
+    world = Env(ycxx)
+    try:
+        filename = 'configuration.cpp'
+        (world.scope / filename).write_text('int sample(void) { return 3; }\n')
+        for profile in ('spec', 'gcc', 'clang'):
+            for language, standard, selection in (('C++', 'c++26', []), ('C', 'c23', ['-x', 'c'])):
+                expected = f'language {language}\nstandard {standard}\ncompatibility {profile}'
+                flags = ['--trace-engine=json', '-ffreestanding', f'-fcompat={profile}',
+                         '-fsyntax-only', *selection, filename]
+                for lifecycle, environment in (('cold', world.cold), ('resident', world.daemon)):
+                    status, stdout, stderr = world.cxx(flags, world.scope, environment)
+                    assert status == 0 and not stdout, (lifecycle, language, profile, status, stdout, stderr)
+                    records = [json.loads(line) for line in stderr.splitlines()]
+                    sources = [record for record in records if record.get('kind') == 'SourceOf' and
+                               record.get('span', {}).get('file', '').endswith(filename)]
+                    context = f'{lifecycle} {language} {profile} for {filename}'
+                    check(sources and all(source.get('value') == expected for source in sources),
+                          f'{context} source events show the selected configuration: {sources}')
+                    check({'input', 'reused'} <= {source['outcome'] for source in sources},
+                          f'{context} trace observes the initial and reused configuration')
+    finally:
+        world.close()
 
 
 if __name__ == '__main__':

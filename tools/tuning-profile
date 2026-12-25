@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Create an exact tuning rule from one successful ycxx JSON trace."""
+
+import argparse
+import json
+
+DIVREM = "ycxx.x86_64.codegen.divrem.v1"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("trace", type=argparse.FileType("r", encoding="utf-8"))
+selection = parser.add_mutually_exclusive_group(required=True)
+selection.add_argument("--function", help="the Codegen event's key")
+selection.add_argument("--event", type=int, help="the ID of a Codegen event in this trace")
+parser.add_argument("--decision", default=DIVREM, help="registered decision ID (defaults to division fusion)")
+parser.add_argument("--strategy", help="registered strategy if the decision offers more than one")
+parser.add_argument("--id", help="profile-local rule ID")
+parser.add_argument("--evidence", help="a reference to the comparison report")
+args = parser.parse_args()
+
+builds = []
+captures = []
+for line in args.trace:
+    if not line.strip():
+        continue
+    event = json.loads(line)
+    if event.get("exit_status", 0):
+        parser.error("the traced compile failed")
+    if event.get("kind") == "CompilerTuning" and "value" in event:
+        summary, *details = event["value"].splitlines()
+        build = dict(field.split("=", 1) for field in summary.split())
+        build["contracts"] = next((json.loads(line.removeprefix("tuning_contracts=")) for line in details
+                                   if line.startswith("tuning_contracts=")), [])
+        builds.append(build)
+    if event.get("kind") != "Codegen":
+        continue
+    if args.event is not None and event.get("id") != args.event:
+        continue
+    if args.function is not None and event.get("key") != args.function:
+        continue
+    for entry in event.get("value", "").splitlines():
+        if entry.startswith("tuning_graph="):
+            captures.append(json.loads(entry.removeprefix("tuning_graph=")))
+
+if len(builds) != 1:
+    parser.error("expected one CompilerTuning event from the traced compile")
+compiler = builds[0].get("compiler", "")
+if len(compiler) != 32:
+    parser.error("the trace has no usable compiler fingerprint")
+if len(captures) != 1:
+    parser.error("expected exactly one eligible Codegen capture for the selection")
+contracts = builds[0]["contracts"]
+available = [c for c in contracts if c["decision"] == args.decision]
+matched = [c for c in available if args.strategy is None or c["strategy"] == args.strategy]
+if len(matched) != 1:
+    candidates = ", ".join(c["strategy"] for c in available)
+    detail = f"available strategies: {candidates}" if candidates else "decision unavailable in this trace"
+    parser.error(f"cannot select {args.decision}: {detail}")
+contract = matched[0]
+if contract["input"] != captures[0]["encoding"]:
+    parser.error(f"the selected decision needs a {contract['input']} capture")
+
+rule = {
+    "id": args.id or ("fuse-divrem" if args.decision == DIVREM else contract["strategy"]),
+    "requires": {"compilerBuild": compiler, "targets": [builds[0]["target"]], "baseline": contract["baseline"]},
+    "phase": contract["phase"],
+    "input": contract["input"],
+    "decision": contract["decision"],
+    "match": {"kind": "exact-graph", "graph": captures[0]},
+    "action": {"kind": contract["action"], "strategy": contract["strategy"]},
+}
+if args.evidence is not None:
+    rule["evidence"] = args.evidence
+
+print(json.dumps({"format": "ycxx.tuning", "version": 1, "rules": [rule]}, indent=2))

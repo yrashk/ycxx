@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 580 460" fill="none">
+ <defs>
+ <linearGradient id="ink" x2="1" y2="1"><stop stop-color="#ff883e"/><stop offset=".8" stop-color="#fa5414"/></linearGradient>
+ <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse"><path stroke="#18191b" stroke-opacity=".35" d="M0 0v4"/></pattern>
+ <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse"><circle r="1" cx="6" cy="6" fill="#858585" opacity=".45"/></pattern>
+ <g id="pin"><path d="M0 0v18" stroke="#191919" stroke-width="5"/><path d="M-1 0v17" stroke="#ffad54" stroke-width="2"/></g>
+ <g id="trace" stroke-width="1.5" stroke="currentColor"><path d="M0 0v32l8 8v18"/><circle cx="8" cy="61" r="3"/></g>
+ <g id="bus"><use href="#trace" x="-45" y="-143"/><use href="#trace" x="-36" y="-139"/><use href="#trace" x="-27" y="-135"/><use href="#trace" x="-18" y="-143"/><use href="#trace" x="-9" y="-139"/><use href="#trace" x="0" y="-135"/><use href="#trace" x="9" y="-143"/><use href="#trace" x="18" y="-139"/><use href="#trace" x="27" y="-135"/><use href="#trace" x="36" y="-143"/><use href="#trace" x="45" y="-139"/></g>
+ <g id="circuit"><use href="#bus" transform="rotate(0)"/><use href="#bus" transform="rotate(90)"/><use href="#bus" transform="rotate(180)"/><use href="#bus" transform="rotate(270)"/></g>
+ <g id="stud"><circle r="7" fill="#222"/><circle r="5" stroke="#ccc"/><path d="M-3 3l6 -6" stroke="#aaa"/></g>
+ </defs>
+ <path d="M0 177l528 264M48 24l532 266M0 290L532 24M52 441l528-264M290 0v460" stroke="#909090" opacity=".55" stroke-dasharray="4 5"/>
+ <path d="M290 207l222 111-222 111L68 318Z" fill="url(#dots)"/>
+ <path d="M88 76v256M492 76v256M290 5v430" stroke="#969696" stroke-dasharray="2 5"/>
+ <path d="M290 215l204 102-204 102L86 317Z" fill="url(#hatch)" opacity=".42"/>
+ <g id="contacts"><use href="#pin" x="290" y="384"/><use href="#pin" x="282" y="380"/><use href="#pin" x="274" y="376"/><use href="#pin" x="266" y="372"/><use href="#pin" x="258" y="368"/><use href="#pin" x="250" y="364"/><use href="#pin" x="242" y="360"/><use href="#pin" x="234" y="356"/><use href="#pin" x="226" y="352"/><use href="#pin" x="218" y="348"/><use href="#pin" x="210" y="344"/><use href="#pin" x="202" y="340"/><use href="#pin" x="194" y="336"/><use href="#pin" x="186" y="332"/><use href="#pin" x="178" y="328"/><use href="#pin" x="170" y="324"/><use href="#pin" x="162" y="320"/><use href="#pin" x="154" y="316"/><use href="#pin" x="146" y="312"/><use href="#pin" x="138" y="308"/><use href="#pin" x="130" y="304"/><use href="#pin" x="122" y="300"/><use href="#pin" x="114" y="296"/><use href="#pin" x="106" y="292"/><use href="#pin" x="290" y="384"/><use href="#pin" x="298" y="380"/><use href="#pin" x="306" y="376"/><use href="#pin" x="314" y="372"/><use href="#pin" x="322" y="368"/><use href="#pin" x="330" y="364"/><use href="#pin" x="338" y="360"/><use href="#pin" x="346" y="356"/><use href="#pin" x="354" y="352"/><use href="#pin" x="362" y="348"/><use href="#pin" x="370" y="344"/><use href="#pin" x="378" y="340"/><use href="#pin" x="386" y="336"/><use href="#pin" x="394" y="332"/><use href="#pin" x="402" y="328"/><use href="#pin" x="410" y="324"/><use href="#pin" x="418" y="320"/><use href="#pin" x="426" y="316"/><use href="#pin" x="434" y="312"/><use href="#pin" x="442" y="308"/><use href="#pin" x="450" y="304"/><use href="#pin" x="458" y="300"/><use href="#pin" x="466" y="296"/><use href="#pin" x="474" y="292"/></g><g stroke="#1b1b1d" stroke-linejoin="round" stroke-width="1.4" transform="translate(290 275)">
+ <path fill="#272727" d="M-202 0l202 101.0v12L-202 12Z"/>
+ <path fill="#111" d="M202 0L0 101.0v12L202 12Z"/>
+ <path fill="#38393a" d="M0 -101.0L202 0 0 101.0 -202 0Z"/></g><g transform="matrix(.68 .34 -.68 .34 290 275)"><use href="#circuit" color="#ffad54"/></g><g stroke="#1b1b1d" stroke-linejoin="round" stroke-width="1.4" transform="translate(290 261)">
+ <path fill="#fa5414" d="M-95 0l95 47.5v9L-95 9Z"/>
+ <path fill="#bf3308" d="M95 0L0 47.5v9L95 9Z"/>
+ <path fill="url(#ink)" d="M0 -47.5L95 0 0 47.5 -95 0Z"/></g><g stroke="#1b1b1d" stroke-linejoin="round" stroke-width="1.4" transform="translate(290 194)">
+ <path fill="#eeeae1" d="M-202 0l202 101.0v13L-202 13Z"/>
+ <path fill="#c9c7c0" d="M202 0L0 101.0v13L202 13Z"/>
+ <path fill="#fffdf6" d="M0 -101.0L202 0 0 101.0 -202 0Z"/></g><g transform="matrix(.68 .34 -.68 .34 290 194)"><use href="#circuit" color="#595959"/><rect x="-76" y="-76" width="152" height="152" fill="#212121"/><use href="#stud" x="-128" y="-128"/><use href="#stud" x="-128" y="128"/><use href="#stud" x="128" y="-128"/><use href="#stud" x="128" y="128"/></g><g stroke="#1b1b1d" stroke-linejoin="round" stroke-width="1.4" transform="translate(290 174)">
+ <path fill="#272727" d="M-88 0l88 44.0v12L-88 12Z"/>
+ <path fill="#111" d="M88 0L0 44.0v12L88 12Z"/>
+ <path fill="#38393a" d="M0 -44.0L88 0 0 44.0 -88 0Z"/></g><g stroke="#1b1b1d" stroke-linejoin="round" stroke-width="1.4" transform="translate(290 101)">
+ <path fill="#fa5414" d="M-167 0l167 83.5v25L-167 25Z"/>
+ <path fill="#bf3308" d="M167 0L0 83.5v25L167 25Z"/>
+ <path fill="url(#ink)" d="M0 -83.5L167 0 0 83.5 -167 0Z"/></g><g transform="matrix(.68 .34 -.68 .34 290 101)"><rect x="-112" y="-112" width="224" height="224" stroke="white" opacity=".6"/><circle cx="-98" cy="98" r="5" fill="#fff"/></g><path d="M297 205.0v14" stroke="#672000" stroke-width="3"/><path d="M306 200.5v14" stroke="#672000" stroke-width="3"/><path d="M315 196.0v14" stroke="#672000" stroke-width="3"/><path d="M324 191.5v14" stroke="#672000" stroke-width="3"/><path d="M333 187.0v14" stroke="#672000" stroke-width="3"/><path d="M342 182.5v14" stroke="#672000" stroke-width="3"/><path d="M351 178.0v14" stroke="#672000" stroke-width="3"/><path d="M360 173.5v14" stroke="#672000" stroke-width="3"/><path d="M369 169.0v14" stroke="#672000" stroke-width="3"/><path d="M378 164.5v14" stroke="#672000" stroke-width="3"/><path d="M387 160.0v14" stroke="#672000" stroke-width="3"/><path d="M396 155.5v14" stroke="#672000" stroke-width="3"/><path d="M405 151.0v14" stroke="#672000" stroke-width="3"/><path d="M414 146.5v14" stroke="#672000" stroke-width="3"/><path d="M423 142.0v14" stroke="#672000" stroke-width="3"/><path d="M432 137.5v14" stroke="#672000" stroke-width="3"/><path d="M441 133.0v14" stroke="#672000" stroke-width="3"/>
+ <!-- Cube faces follow the tile's 2:1 edges. Gaps expose the surface gradient. -->
+ <g transform="translate(290 101)" fill="#fff" stroke="#fff" stroke-width="4" stroke-linejoin="round">
+   <path d="M0 -55 L49 -30.5 0 -6 -49 -30.5Z"/>
+   <path d="M-55 -20 L-6 4.5 V55 L-55 30.5Z"/>
+   <path d="M55 -20 L6 4.5 V55 L55 30.5Z"/>
+ </g>
+ <path d="M83 76h10m-5 -5v10" stroke="#929292"/><path d="M487 76h10m-5 -5v10" stroke="#929292"/><path d="M83 332h10m-5 -5v10" stroke="#929292"/><path d="M487 332h10m-5 -5v10" stroke="#929292"/><path d="M285 439h10m-5 -5v10" stroke="#929292"/></svg>

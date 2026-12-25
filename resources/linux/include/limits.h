@@ -5,11 +5,14 @@
 #endif
 
 #if defined(__GLIBC__) || !__has_include_next(<limits.h>)
-/* Share the macro-only target limits used by <climits> ([climits.syn]). */
-#  ifndef _YCXX_LLONG_WIDTH
-#    define _YCXX_LLONG_WIDTH __LLONG_WIDTH__
+#  ifdef __cplusplus
+#    ifndef _YCXX_LLONG_WIDTH
+#      define _YCXX_LLONG_WIDTH __LLONG_WIDTH__
+#    endif
+#    include <ycxx/core/climits.hpp>
+#  else
+#    include <ycxx/c_limits.h>
 #  endif
-#  include <ycxx/core/climits.hpp>
 #endif
 
 #if __has_include_next(<limits.h>)

@@ -1,0 +1,3011 @@
+module ycxx.c23.translation_unit;
+
+import std;
+import ycxx.ast;
+import ycxx.c23.builtin_specifiers;
+import ycxx.c23.direct_int_call;
+import ycxx.c23.direct_prototype;
+import ycxx.c23.function_declarations;
+import ycxx.c23.int_expression;
+import ycxx.c23.int_return_body;
+import ycxx.diagnostics;
+import ycxx.lex;
+import ycxx.pp;
+import ycxx.sema;
+import ycxx.sema.closed_predicate;
+import ycxx.sema.integer_literal;
+
+namespace ycxx::c23 {
+namespace {
+
+struct PendingEnumerator {
+  ast::NameId name;
+  ast::u32 token;
+  ast::Bits128 value;
+};
+
+struct TypedefBinding {
+  ast::QualType type;
+  ast::Loc at;
+  bool va_list_alias = false;
+};
+
+// Find an item boundary without parsing statements. The body analyzer owns the grammar.
+ast::u32 body_end(std::span<const lex::Tok> tokens, ast::u32 open) {
+  ast::u32 braces = 1;
+  ast::u32 pos = open + 1;
+  for (; pos < tokens.size() && tokens[pos].kind != lex::Tk::eof; ++pos) {
+    if (tokens[pos].kind == lex::Tk::l_brace) ++braces;
+    if (tokens[pos].kind == lex::Tk::r_brace && --braces == 0) return pos + 1;
+  }
+  return pos;
+}
+
+std::string_view generic_diagnostic(IntExpressionProblem problem) {
+  using enum IntExpressionProblem;
+  switch (problem) {
+    case expected_generic_open_paren: return "expected '(' after C _Generic";
+    case expected_generic_comma: return "expected ',' after C _Generic controlling expression";
+    case unsupported_generic_controller: return "C _Generic currently requires an ordinary integer controller";
+    case invalid_generic_type: return "invalid C _Generic association type";
+    case unsupported_generic_type: return "C _Generic currently supports only unqualified ordinary integer association types";
+    case expected_generic_colon: return "expected ':' after C _Generic association type or default";
+    case duplicate_generic_type: return "duplicate compatible association type in C _Generic";
+    case duplicate_generic_default: return "duplicate default association in C _Generic";
+    case unmatched_generic_type: return "C _Generic controlling type matches no association and has no default";
+    case expected_generic_close_paren: return "expected ')' after C _Generic associations";
+    default: return {};
+  }
+}
+
+// N3096 §§6.3.2.1, 6.5.3.2, 6.5.6, 6.6, 6.7.10. Keep the symbolic
+// object or literal for relocation. Do not fetch even a const pointer
+// object or manufacture interpreter storage for an external definition.
+std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility mode,
+    ast::Builder& builder, IntExpression expression, ast::Loc begin) {
+  using enum ast::ConversionKind;
+  const auto unsupported = std::unexpected(IntReturnBodyError{
+      begin.offset, IntExpressionProblem::unsupported_pointer_assignment});
+  const auto error = [](ast::u32 token, std::string detail) {
+    return std::unexpected(IntReturnBodyError{token, IntReturnBodyProblem::nonconstant_address_initializer,
+                                              std::move(detail)});
+  };
+  const auto type_of = [&](ast::NodeId id) {
+    return ast::dispatch<ast::Nodes>(ast::kind_of(id), [&]<class T>(std::type_identity<T>) -> ast::QualType {
+      if constexpr (requires(T node) { node.info.type; }) return builder.get<T>(id).info.type;
+      else return {};
+    });
+  };
+  struct Step {
+    IntExpression amount;
+    ast::u32 at;
+    ast::QualType element;
+    bool subtract;
+  };
+  std::vector<Step> steps;
+  bool decayed = false;
+  ast::Child cursor{expression.node, begin.offset};
+  const auto descend = [&](ast::Child child) { cursor = {child.id, cursor.at + child.at}; };
+  const auto ungroup = [&] {
+    while (ast::kind_of(cursor.id) == ast::Nodes::index_of<ast::Paren>())
+      descend(builder.get<ast::Paren>(cursor.id).operand);
+  };
+  for (;;) {
+    ungroup();
+    const auto id = cursor.id;
+    if (ast::kind_of(id) == ast::Nodes::index_of<ast::ImplicitConversion>()) {
+      const auto conversion = builder.get<ast::ImplicitConversion>(id);
+      if (conversion.conversion == null_pointer) {
+        if (!steps.empty()) return error(steps.back().at, "arithmetic on a null pointer");
+        return static_scalar_zero(in, target, expression.type);
+      }
+      descend(conversion.operand);
+      if (conversion.conversion == array_to_pointer) {
+        decayed = true;
+        break;
+      }
+      if (conversion.conversion != qualification && conversion.conversion != pointer) return unsupported;
+    } else if (ast::kind_of(id) == ast::Nodes::index_of<ast::Unary>()) {
+      const auto unary = builder.get<ast::Unary>(id);
+      if (unary.op != ast::UnaryOp::address_of) return unsupported;
+      descend(unary.operand);
+      ungroup();
+      // &*p cancels. In &a[i] the underlying addition still takes place.
+      if (ast::kind_of(cursor.id) != ast::Nodes::index_of<ast::Unary>()) break;
+      const auto operand = builder.get<ast::Unary>(cursor.id);
+      if (operand.op != ast::UnaryOp::deref) return unsupported;
+      descend(operand.operand);
+    } else if (ast::kind_of(id) == ast::Nodes::index_of<ast::Binary>()) {
+      const auto binary = builder.get<ast::Binary>(id);
+      const bool subtract = binary.op == ast::BinaryOp::sub;
+      if ((!subtract && binary.op != ast::BinaryOp::add) || !ast::is_pointer(in, binary.info.type))
+        return unsupported;
+      const bool left = ast::is_pointer(in, type_of(binary.lhs.id));
+      const auto amount = left ? binary.rhs : binary.lhs;
+      steps.push_back({{amount.id, type_of(amount.id)}, cursor.at + amount.at,
+                       ast::pointee_of(in, binary.info.type), subtract});
+      descend(left ? binary.lhs : binary.rhs);
+    } else {
+      return unsupported;
+    }
+  }
+  ungroup();
+  sema::Types types(in, target);
+  sema::Values values(in, types);
+  ast::ConstId base;
+  if (ast::kind_of(cursor.id) == ast::Nodes::index_of<ast::DeclRef>()) {
+    base = values.entity(builder.get<ast::DeclRef>(cursor.id).entity);
+  } else if (ast::kind_of(cursor.id) == ast::Nodes::index_of<ast::Literal>()) {
+    base = builder.get<ast::Literal>(cursor.id).value;
+    if (!in.values.is<ast::VString>(base)) return unsupported;
+  } else {
+    return unsupported;
+  }
+  if (steps.empty()) return values.address(expression.type, base, 0);
+
+  // Check each move, including intermediate one-past positions. Ordinary
+  // promoted offsets fit the shared wide arithmetic without narrowing or
+  // negating the signed minimum. Scalars act as arrays of one (§6.5.6/8).
+  const auto type = type_of(cursor.id);
+  const auto object = types.rec(type);
+  // N3096 §§6.3.2.1, 6.5.6. Only decay selects an element. &a
+  // steps over the entire array, without appending a subobject path.
+  const auto element = decayed ? object.inner : type;
+  const auto layout = types.fixed_scalar_placement(element);
+  if (!layout) return unsupported;
+  ast::u64 index = 0;
+  for (const auto& step : std::views::reverse(steps)) {
+    if (types.object_unqualified(element) != types.object_unqualified(step.element)) return unsupported;
+    auto value = checked_integer_operand(in, target, mode, builder, step.amount, {begin.item, step.at});
+    if (!value) return error(value.error().where.offset, std::move(value.error().message));
+    const auto by = ast::int_bits(in, *value);
+    if (decayed && object.bound_value == ast::ConstId::none && !ast::wide::is_zero(by))
+      return error(step.at, "unsupported nonzero offset with unknown array bound");
+    const auto next = step.subtract ? ast::wide::sub(ast::bits_of(index), by)
+                                    : ast::wide::add(ast::bits_of(index), by);
+    if (next.hi || next.lo > (decayed ? object.bound : 1))
+      return error(step.at, "pointer moves outside the object and its one-past position");
+    index = next.lo;
+  }
+  if (!std::in_range<ast::u32>(index)) return error(steps.front().at, "unsupported array path index");
+  const auto placement = ast::array_placed(*layout, index, ast::ptrdiff_max_bytes(target));
+  if (placement.overflow) return error(steps.front().at, "address offset exceeds target limit");
+  const ast::u32 path = static_cast<ast::u32>(index);
+  return values.address(expression.type, base, static_cast<std::int64_t>(placement.size),
+                        std::span<const ast::u32>(&path, decayed ? 1 : 0));
+}
+
+bool invalid_constant_operand(IntExpressionProblem problem) {
+  using enum IntExpressionProblem;
+  switch (problem) {
+    case expected_generic_open_paren:
+    case expected_generic_comma:
+    case invalid_generic_type:
+    case expected_generic_colon:
+    case duplicate_generic_type:
+    case duplicate_generic_default:
+    case unmatched_generic_type:
+    case expected_generic_close_paren:
+    case unresolved_identifier:
+    case invalid_integer_constant:
+    case invalid_character_constant:
+    case expected_expression:
+    case expected_close_paren:
+    case expected_conditional_colon:
+    case invalid_assignment_target:
+    case invalid_pointer_compound:
+    case invalid_pointer_order:
+    case invalid_boolean_pointer_compound:
+    case invalid_void_conditional:
+    case invalid_pointer_conditional:
+    case invalid_update_target:
+    case incomplete_sizeof_type: return true;
+    default: return false;
+  }
+}
+
+std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_static_assertion(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::ItemId item,
+    const pp::Region& region, ast::u32 begin, std::pmr::memory_resource* arena, const IntCallContext& scope) {
+  using ast::u32;
+  using enum lex::Tk;
+  using enum TranslationUnitProblem;
+  const auto kind = [&](u32 token) { return token < region.tokens.size() ? region.tokens[token].kind : eof; };
+  const auto fail = [&](u32 token, TranslationUnitFailure problem) {
+    return std::unexpected(TranslationUnitError{{item, token}, {}, std::move(problem)});
+  };
+  if (kind(begin + 1) != l_paren) return fail(begin + 1, expected_assertion_open_paren);
+
+  const u32 condition_begin = begin + 2;
+  u32 pos = initializer_end(region.tokens, condition_begin, r_paren);
+  const u32 condition_end = pos;
+  const lex::Literal* message = nullptr;
+  if (kind(pos) == comma) {
+    ++pos;
+    const auto end = ordinary_string_end(region, pos);
+    if (!end) return fail(pos, unsupported_assertion_message);
+    message = &region.literal(region.tokens[pos]);
+    pos = *end;
+  }
+  if (kind(pos) != r_paren) return fail(pos, expected_assertion_close_paren);
+  if (kind(++pos) != semi) return fail(pos, expected_assertion_end);
+  ++pos;
+
+  // N3096 §6.6/3,4,8 and §6.7.11: check the operand subset before evaluation.
+  // sizeof checks types at this declaration. No evaluated object read
+  // or call reaches the typed predicate, even in a skipped branch.
+  using Kind = StaticAssertionError::Kind;
+  // Bound draft nodes as in function bodies, including the final predicate.
+  if (pos - begin > ast::max_node_index / 8)
+    return fail(begin, StaticAssertionError{Kind::unsupported, {}});
+  ast::Builder builder(in, arena);
+  const auto condition = analyze_int_expression(in, builder, target, region, condition_begin, condition_end,
+                                                std::nullopt, &scope, ExpressionUse::integer_constant);
+  if (!condition) {
+    const auto error = condition.error();
+    const auto category = invalid_constant_operand(error.problem) ? Kind::ineligible : Kind::unsupported;
+    std::string detail;
+    if (const auto reason = generic_diagnostic(error.problem); !reason.empty())
+      detail = std::format(": {}", reason);
+    return fail(error.token, StaticAssertionError{category, std::move(detail)});
+  }
+  const auto predicate = scalar_truth_value(builder, *condition, ast::builtin(in, ast::Builtin::bool_));
+
+  ast::ConstId text = ast::ConstId::none;
+  if (message) {
+    sema::Types types(in, target);
+    sema::Values values(in, types);
+    text = sema::make_string_literal(types, values, ast::builtin(in, ast::Builtin::char_), message->units).value;
+  }
+  const auto assertion = builder.commit(builder.add(
+      ast::StaticAssert{{predicate, condition_begin - begin}, text}, pos - begin));
+  const auto checked = in.ast.get<ast::StaticAssert>(assertion);
+  auto evaluated = sema::evaluate_closed_predicate(in, target, compatibility, checked.condition.id,
+                                                   {item, condition_begin});
+  if (!evaluated) {
+    auto& failure = evaluated.error();
+    return fail(failure.where.offset, StaticAssertionError{Kind::evaluation, std::move(failure.message)});
+  }
+  if (!*evaluated) {
+    std::string detail;
+    if (message) {
+      detail = ": ";
+      for (u32 unit : message->units) detail += static_cast<char>(unit);
+    }
+    return fail(condition_begin, StaticAssertionError{Kind::failed, std::move(detail)});
+  }
+  return std::pair{assertion, pos};
+}
+
+}  // namespace
+
+// Hosted entry signatures (N3096 §5.1.2.2.1/1, N3220 §5.1.2.3.2/1).
+bool supported_main_signature(ast::Interners& in, const ast::TFunction& function, bool hosted) {
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  if (function.linkage != ast::LangLinkage::c || function.variadic || in.canonical(function.ret) != int_type)
+    return false;
+  const auto parameters = in.seqs.elements(function.params);
+  if (parameters.empty()) return true;
+  if (!hosted || parameters.size() != 2 || parameters[0] != int_type) return false;
+  // The written array spelling in N3096 §5.1.2.2.1/1 (N3220 §5.1.2.3.2/1)
+  // adjusts to the same char ** type.
+  const auto char_pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::char_));
+  return parameters[1] == ast::pointer_to(in, char_pointer);
+}
+
+std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_unit(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
+    ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
+    std::optional<BindFileFunction> bind, bool hosted, std::optional<BindFileIntObject> bind_object,
+    std::optional<BindEntity> bind_entity, std::optional<ReportWarning> warn,
+    std::optional<ast::QualType> builtin_va_list) {
+  using ast::u32;
+  using enum lex::Tk;
+  using enum TranslationUnitProblem;
+  const std::span tokens(region.tokens);
+  const auto kind = [&](u32 token) { return token < tokens.size() ? tokens[token].kind : eof; };
+  const auto failure = [&](u32 token, TranslationUnitFailure problem, std::optional<ast::Loc> previous = {}) {
+    return std::unexpected(TranslationUnitError{ast::Loc{source_item, token}, previous, std::move(problem)});
+  };
+  // Budget temporary and interned element handles plus native storage
+  // across this TU, using the same 256 MiB ceiling as native placement.
+  ast::u64 remaining_table_bytes = ast::u64{1} << 28;
+  // Both file and block statics require constant initialization. Check
+  // the whole closed subset before evaluating only selected operands
+  // (§6.6). Convert once as for assignment (§6.7.10/12).
+  const auto evaluate_scalar = [&](std::optional<ast::QualType> destination, u32 start, u32 end,
+                                    IntCallContext scope, u32* enumerator_end = nullptr)
+      -> std::expected<ast::ConstId, IntReturnBodyError> {
+    // Reclaim each element's drafts immediately, even for a long table.
+    std::pmr::monotonic_buffer_resource scratch;
+    ast::Builder builder(in, &scratch);
+    const bool pointer = destination && ast::is_pointer(in, *destination);
+    if (pointer) scope.destination = destination;
+    // An enumerator ends at a top-level comma or closing brace. Let
+    // the conditional-expression parser consume nested separators.
+    if (enumerator_end) end = start + std::min(end - start, ast::max_node_index / 8);
+    const auto use = enumerator_end ? ExpressionUse::constant_prefix
+                   : pointer ? ExpressionUse::integer_value : ExpressionUse::integer_constant;
+    const auto expression = analyze_int_expression(in, builder, target, region, start, end,
+                                                   std::nullopt, &scope, use);
+    if (!expression)
+      return std::unexpected(IntReturnBodyError{expression.error().token, expression.error().problem});
+    if (enumerator_end) {
+      const auto next = start + builder.width(expression->node);
+      if (next >= end || (kind(next) != comma && kind(next) != r_brace))
+        return std::unexpected(IntReturnBodyError{next, IntExpressionProblem::unsupported_token});
+      *enumerator_end = next;
+    }
+    if (pointer) return static_pointer_value(in, target, compatibility, builder, *expression, {source_item, start});
+    auto value = integer_constant_value(in, target, compatibility, builder, *expression,
+                                        destination.value_or(expression->type), {source_item, start});
+    if (!value)
+      return std::unexpected(IntReturnBodyError{value.error().where.offset,
+          IntReturnBodyProblem::nonconstant_static_initializer, std::move(value.error().message)});
+    return *value;
+  };
+  sema::Types types(in, target);
+  // GNU Alternate Keywords. Consume a prefix only at a declaration
+  // boundary. The tokens and their expansion sites stay in the region.
+  const auto skip_extension_markers = [&](u32& cursor) {
+    while (kind(cursor) == kw___extension__) ++cursor;
+  };
+  const auto declarator_end = [&](u32 token) { return kind(token) == semi || kind(token) == comma; };
+  FileScopeFunctions functions(in, owner);
+  std::unordered_map<ast::NameId, TypedefBinding> typedefs;
+  const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
+  const auto declared_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto found = typedefs.find(name_at(token));
+    // Only the prototype reader below may adjust a va_list alias.
+    // Keep it out of object, member and expression types even on pointer ABIs.
+    if (found == typedefs.end() || found->second.va_list_alias) return std::nullopt;
+    return found->second.type;
+  };
+  // Bare function types supply typedef synonyms and member pointees.
+  // Other uses need their own declarator adjustment or expression checks.
+  const auto lookup_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto type = declared_typedef(token);
+    if (type && ast::is_function(in, *type)) return std::nullopt;
+    return type;
+  };
+  FileScopeDeclarations result;
+  std::unordered_map<ast::NameId, std::size_t> object_names;
+  // N3096 §§6.2.1, 6.2.2/4. An external object can have an identity
+  // before any file-scope declaration makes its name visible here.
+  std::unordered_set<ast::NameId> block_only;
+  const auto linked_object = [&](ast::NameId name) -> const FileScopeIntObject* {
+    const auto object = object_names.find(name);
+    return object == object_names.end() ? nullptr : &result.objects[object->second];
+  };
+  const auto find_object = [&](ast::NameId name) {
+    return block_only.contains(name) ? nullptr : linked_object(name);
+  };
+  const auto declare_object = [&](ast::NameId name, ast::QualType object_type, ast::Linkage linkage,
+                                  u32 name_token) -> FileScopeIntObject& {
+    const auto [object, fresh] = object_names.emplace(name, result.objects.size());
+    if (fresh) {
+      const auto canonical = in.canonical(object_type);
+      const auto scope = linkage == ast::Linkage::internal
+          ? ast::mix(ast::seed("ycxx.c23.ordinary.internal_int_object"), owner)
+          : ast::seed("ycxx.c23.ordinary.external_int_object");
+      const auto entity = bind_object ? (*bind_object)(name, canonical, linkage)
+          : in.entities.add<ast::EntityId>(ast::mix(scope, in.names.fp(name)));
+      result.objects.push_back({name, entity, linkage, object_type, name_token, std::nullopt, std::nullopt});
+    }
+    return result.objects[object->second];
+  };
+  const auto declare_extern = [&](ast::NameId name, ast::QualType type, u32 token) -> std::optional<ast::DeclRef> {
+    if (functions.lookup(name)) return std::nullopt;
+    if (!linked_object(name)) block_only.insert(name);
+    auto& object = declare_object(name, type, ast::Linkage::external, token);
+    if (object.first_token == token && types.is_array(type)) object.first_bound = token;
+    return ast::DeclRef{{in.canonical(object.type), ast::ValueCategory::lvalue, 0}, object.entity};
+  };
+  const auto register_entity = [&](sema::EntityRec record) {
+    if (bind_entity) return (*bind_entity)(std::move(record));
+    return sema::Entities(in, types).identity(record);
+  };
+  const auto alias_owner = ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner);
+  const auto bind_alias = [&](ast::NameId name, ast::QualType type) {
+    // A resident world keeps immutable alias targets. Scope identity
+    // includes the canonical type so a bound or target edit cannot reuse it.
+    const auto canonical = in.canonical(type);
+    const auto scope = register_entity({.kind = sema::EntityKind::namespace_, .name = in.names.intern(""),
+        .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = ast::mix(alias_owner, in.types.fp(canonical))});
+    return register_entity({.kind = sema::EntityKind::type_alias, .name = name,
+        .type = canonical, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = scope});
+  };
+  const auto object_location = [&](ast::NameId name) -> std::optional<ast::Loc> {
+    if (const auto* object = find_object(name)) return ast::Loc{source_item, object->first_token};
+    return std::nullopt;
+  };
+  std::unordered_map<ast::NameId, FileScopeEnumeratorSource> enumerator_names;
+  const auto lookup_enumerator = [&](ast::NameId name) -> std::optional<ast::Loc> {
+    const auto found = enumerator_names.find(name);
+    if (found == enumerator_names.end()) return std::nullopt;
+    return ast::Loc{source_item, found->second.token};
+  };
+  const auto enumerator_lookup = [&](std::vector<std::pair<u32, u32>>* references) {
+    return [&, references](ast::NameId name, u32 use) -> std::expected<ast::ConstId, IntExpressionProblem> {
+      const auto found = enumerator_names.find(name);
+      if (found == enumerator_names.end()) return ast::ConstId::none;
+      // A fixed enumerator is never an int operand by construction.
+      // Its conversions require the nominal expression path (#3840).
+      if (types.is_enum(found->second.type))
+        return std::unexpected(IntExpressionProblem::unsupported_fixed_enumerator_use);
+      if (references) references->emplace_back(use, found->second.token);
+      return found->second.value;
+    };
+  };
+  const auto initializer_enumerator = enumerator_lookup(nullptr);
+  const auto assertion_enumerator = enumerator_lookup(&result.assertion_enumerators);
+  const auto member_enumerator = enumerator_lookup(&result.member_bound_enumerators);
+  const auto body_enumerator = enumerator_lookup(&result.body_enumerators);
+  const auto prior_ordinary = [&](ast::NameId name) -> std::optional<ast::Loc> {
+    if (const auto existing = lookup_enumerator(name)) return existing;
+    if (const auto alias = typedefs.find(name); alias != typedefs.end()) return alias->second.at;
+    if (const auto function = functions.lookup(name)) return function->first.at;
+    return object_location(name);
+  };
+  // N3096 §§6.2.1, 6.2.3, 7.16/4. Allow the ABI type only in file
+  // declaration specifiers. A visible ordinary name hides the builtin.
+  const auto file_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto name = name_at(token);
+    if (const auto found = typedefs.find(name); found != typedefs.end()) return found->second.type;
+    if (builtin_va_list && in.names.spelling(name) == "__builtin_va_list" && !prior_ordinary(name))
+      return builtin_va_list;
+    return std::nullopt;
+  };
+  const auto lookup_object = [&](ast::NameId name) -> std::optional<ast::DeclRef> {
+    const auto* object = find_object(name);
+    if (!object) return std::nullopt;
+    return ast::DeclRef{{in.canonical(object->type), ast::ValueCategory::lvalue, 0}, object->entity};
+  };
+  const IntCallContext file_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
+                                   .compatibility = compatibility, .warn = warn};
+  // N3096 §§6.2.1/7, 6.5.3.4, 6.6, 6.7.10/12. Scalars and array
+  // elements see the completed declarator, including its type in sizeof.
+  // Only the list context needs element-specific syntax diagnostics.
+  const auto file_scalar = [&](ast::QualType type, ScalarInitializerRange range, bool element)
+      -> std::expected<ast::ConstId, TranslationUnitError> {
+    if (range.empty_braces()) return static_scalar_zero(in, target, type);
+    const auto first = range.begin;
+    const auto end = range.end;
+    if (end - first > ast::max_node_index / 8) return failure(first, unsupported_object_initializer);
+    auto value = evaluate_scalar(type, first, end, file_scope);
+    if (value) return *value;
+    auto& error = value.error();
+    const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
+    if (!problem) {
+      const auto* body = std::get_if<IntReturnBodyProblem>(&error.problem);
+      return failure(error.token, ObjectInitializerError{std::move(error.detail),
+          body && *body == IntReturnBodyProblem::nonconstant_address_initializer});
+    }
+    if (element) {
+      using enum IntExpressionProblem;
+      if (*problem == invalid_integer_constant) return failure(error.token, invalid_object_initializer_literal);
+      if (*problem == unsupported_integer_constant) return failure(error.token, unsupported_array_initializer_literal);
+      if (*problem == unsupported_literal_type) return failure(error.token, unsupported_static_const_array_initializer);
+      if (*problem == unsupported_token && error.token > first && kind(error.token) == int_lit)
+        return failure(error.token, expected_array_initializer_separator);
+    }
+    return failure(error.token, invalid_constant_operand(*problem) ? invalid_object_initializer
+                                                                 : unsupported_object_initializer);
+  };
+  // N3096 §6.7.10. Only an array still incomplete after composition
+  // takes its bound from the initializer. Earlier uses keep their type.
+  const auto infer_extent = [&](FileScopeIntObject& object, u32 name_token, ast::u64 extent) {
+    if (object.first_bound) return;
+    object.type = types.array(types.rec(object.type).inner, extent);
+    object.first_bound = name_token;
+  };
+  // Fixed internal read-only arrays pay for their image at the first
+  // complete declaration, even without an initializer. Other dense arrays
+  // pay for image bytes and element handles together as the extent emerges.
+  const auto charge_image = [&](ast::QualType type) {
+    const auto layout = types.fixed_scalar_placement(type);
+    if (!layout || layout->size > remaining_table_bytes) return false;
+    remaining_table_bytes -= layout->size;
+    return true;
+  };
+  const auto element_bytes = [&](ast::QualType element) {
+    return sema::scalar_placement(target, types.rec(element))->size;
+  };
+  const auto initializer_bytes = [&](const FileScopeIntObject& object) -> ast::u64 {
+    const auto element = types.innermost_array_element(object.type);
+    if (object.first_bound && object.linkage == ast::Linkage::internal && ast::cv_of(element) == ast::Cv::const_)
+      return 0;
+    return element_bytes(element);
+  };
+  const auto static_array_list = [&](this auto&& parse, FileScopeIntObject& object, u32 name_token, u32& next,
+                                     ast::QualType type, bool nested, ast::ConstId prior)
+      -> std::expected<ast::ConstId, TranslationUnitError> {
+    const bool braced = kind(next) == l_brace;
+    const auto open = next;
+    const auto array = types.rec(type);
+    const bool rows = types.is_array(array.inner);
+    const auto bytes = initializer_bytes(object);
+    const auto base = ast::builtin_of(in, array.inner);
+    if (base && sema::ordinary_string_element(*base) && kind(next + braced) == string_lit) {
+      // N3096 §§6.4.5, 6.7.10/15. A literal initializes the entire
+      // character row. Nested rows already have storage and a bound.
+      if (braced) ++next;
+      const auto end = ordinary_string_end(region, next);
+      if (!end) return failure(next, unsupported_string_array_initializer);
+      const auto& units = region.literal(tokens[next]).units;
+      const auto extent = units.size() + 1;
+      if (!nested && !object.first_bound) {
+        if (extent > ast::max_array_bytes(target, compatibility)) return failure(next, object_array_bound_too_large);
+        infer_extent(object, name_token, extent);
+        type = object.type;
+      }
+      const auto bound = types.rec(type).bound;
+      if (!sema::string_initializer_count(extent, bound, sema::StringTerminator::if_room))
+        return failure(next, string_array_too_short);
+      if (!nested && !charge_dense_initializer(remaining_table_bytes, bound, bytes))
+        return failure(next, dense_array_initializer_too_large);
+      next = *end;
+      if (braced) {
+        if (kind(next) == comma) ++next;
+        if (kind(next) != r_brace) return failure(next, unsupported_string_array_initializer);
+        ++next;
+      }
+      if (!nested && !declarator_end(next)) return failure(next, unsupported_string_array_initializer);
+      return static_string_array(in, target, type, units);
+    }
+    if (!braced && !nested) return failure(next, unsupported_static_const_array_initializer);
+    if (!nested && object.first_bound && !charge_static_array(in, target, remaining_table_bytes, type, bytes))
+      return failure(next, dense_array_initializer_too_large);
+    const auto element = ast::without_cv(array.inner);
+    auto elements = initial_row_values(in, braced, prior);
+    // N3096 §6.7.10/17–24. A designator can select an earlier
+    // element even when the preceding position was the last one.
+    const auto count = nested || object.first_bound ? array.bound : 0;
+    u32 cursor = 0;
+    if (braced) ++next;
+    while (!array_list_end(kind(next), kind(next + 1), braced, cursor, count)) {
+      if (cursor) {
+        if (kind(next) != comma) return failure(next, expected_array_initializer_separator);
+        ++next;
+        if (kind(next) == r_brace) break;
+      }
+      const bool designated = kind(next) == l_square;
+      bool chained = false;
+      const auto index_at = designated ? next + 1 : open;
+      if (designated) {
+        const auto limit = count ? count : ast::max_array_bytes(target, compatibility) / bytes;
+        const auto selected = array_designator(in, target, region, source_item, next, u32(tokens.size() - 1),
+            std::nullopt, file_scope, count, limit, rows, IntReturnBodyProblem::dense_static_array_initializer_too_large);
+        if (!selected) {
+          const auto& error = selected.error();
+          const auto* problem = std::get_if<IntReturnBodyProblem>(&error.problem);
+          if (problem) {
+            using P = IntReturnBodyProblem;
+            switch (*problem) {
+              case P::expected_array_designator_close: return failure(error.token, expected_array_designator_close);
+              case P::expected_array_designator_equal: return failure(error.token, expected_array_designator_equal);
+              case P::negative_array_designator: return failure(error.token, negative_array_designator);
+              case P::array_designator_out_of_bounds: return failure(error.token, array_designator_out_of_bounds);
+              case P::dense_static_array_initializer_too_large: return failure(error.token, dense_array_initializer_too_large);
+              default: break;
+            }
+          }
+          return failure(error.token, expected_array_designator_index);
+        }
+        cursor = selected->index;
+        chained = selected->chained;
+      }
+      const auto first = next;
+      if ((kind(first) == l_square && !chained) || kind(first) == period)
+        return failure(first, unsupported_static_const_array_initializer);
+      if (rows) {
+        if (count && cursor == count) return failure(first, excess_array_initializer_elements);
+        if (kind(first) == r_brace || kind(first) == comma) return failure(first, expected_array_initializer_element);
+        if (!prepare_static_row(in, target, compatibility, elements, cursor, count, remaining_table_bytes, array.inner, bytes))
+          return failure(designated ? index_at : first, dense_array_initializer_too_large);
+        if (braced && elements[cursor] != ast::ConstId::none) {
+          if (!charge_static_array(in, target, remaining_table_bytes, array.inner, 0))
+            return failure(first, dense_array_initializer_too_large);
+        }
+        const auto row = parse(object, name_token, next, array.inner, true, elements[cursor]);
+        if (!row) return std::unexpected(row.error());
+        elements[cursor++] = *row;
+        continue;
+      }
+      const auto range = scalar_initializer_range(tokens, first);
+      if (!range) return failure(range.error(), unsupported_static_const_array_initializer);
+      next = range->next;
+      if (first == next || (range->begin + 1 == range->end &&
+                            (kind(range->begin) == plus || kind(range->begin) == minus)))
+        return failure(range->end, expected_array_initializer_element);
+      const auto after = kind(next);
+      if (after != comma && after != r_brace) return failure(next, expected_array_initializer_separator);
+      if (count && cursor == count) return failure(first, excess_array_initializer_elements);
+      if (!prepare_static_element(elements, cursor, count, remaining_table_bytes, bytes))
+        return failure(index_at, dense_array_initializer_too_large);
+      const auto value = file_scalar(element, *range, true);
+      if (!value) return std::unexpected(value.error());
+      elements[cursor++] = *value;
+    }
+    if (braced) ++next;
+    if (!nested) {
+      if (!declarator_end(next)) return failure(next, expected_array_initializer_end);
+      infer_extent(object, name_token, elements.size());
+      type = object.type;
+    }
+    return complete_static_array(in, target, type, elements);
+  };
+  enum class ArraySite { object, alias, member };
+  const auto fixed_array = [&](ast::QualType element, u32& next, ArraySite site, bool rows = false, u32 rank = 0,
+                               ast::Placed* field = nullptr)
+      -> std::expected<ast::QualType, TranslationUnitError> {
+    // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
+    // binding. Check the original signed value before forming the
+    // shared size_t extent. Only objects incur a storage charge.
+    const bool alias = site == ArraySite::alias;
+    const bool member = site == ArraySite::member;
+    const auto unsupported = alias ? unsupported_array_typedef_bound
+                                   : member ? unsupported_member_array_bound : unsupported_object_array_bound;
+    std::vector<ast::ConstId> extents;
+    ast::u64 elements = 1;
+    // N3096 §§6.7.6.2, 6.7.8. A typedef can supply the complete inner row.
+    rank += types.array_rank(element);
+    // A field supplies its complete element placement, including any
+    // tail padding that contributes to the stride (N3096 §6.2.5/25).
+    const auto layout = field ? std::optional{*field} : types.fixed_scalar_placement(element);
+    do {
+      if (rank + extents.size() >= max_fixed_array_rank)
+        return failure(next, alias ? unsupported_typedef_declarator : unsupported_declarator);
+      const u32 open = next++;
+      if (kind(next) == r_square) {
+        if (member) return failure(open, extents.empty() ? unsupported_flexible_member : unsupported_member_array_bound);
+        return failure(open, alias ? expected_array_typedef_bound : unsupported_object_array_bound);
+      }
+      const u32 start = next;
+      if (!scan_array_bound(tokens, next)) {
+        if (member) return failure(next, expected_member_array_close);
+        return failure(next, alias ? expected_array_typedef_close_bracket : unsupported_object_array_bound);
+      }
+      // Limit draft nodes as for static assertions. The nesting limit
+      // alone does not bound a wide, balanced expression.
+      if (next - start > ast::max_node_index / 8) return failure(start, unsupported);
+      // N3096 §§6.6/7–8, 6.7.2.1/11, 6.7.6.2/1–4. A visible
+      // enumerator supplies a constant, even when a field shares its name.
+      auto scope = file_scope;
+      if (member) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
+      auto bound = evaluate_scalar(std::nullopt, start, next, scope);
+      if (!bound) {
+        const auto at = bound.error().token;
+        if (member && !bound.error().detail.empty())
+          return failure(at, MemberArrayBoundEvaluationError{std::move(bound.error().detail)});
+        if (alias && kind(at) == identifier && !prior_ordinary(name_at(at)))
+          return failure(at, undeclared_array_typedef_bound_name);
+        return failure(at, unsupported);
+      }
+      if (!layout) return failure(open, alias ? unsupported_array_typedef_element : unsupported_declarator);
+      const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size * elements);
+      if (!count) {
+        if (count.error() == ArrayBoundProblem::nonpositive)
+          return failure(start, alias ? nonpositive_array_typedef_bound : invalid_object_array_bound);
+        return failure(start, alias ? array_typedef_bound_too_large : object_array_bound_too_large);
+      }
+      elements *= *count;
+      if (field) {
+        *field = ast::array_placed(*layout, elements, ast::max_array_bytes(target, compatibility));
+        if (field->overflow) return failure(start, object_array_bound_too_large);
+      }
+      extents.push_back(*bound);
+      ++next;
+    } while (rows && (!member || extents.size() < 2) && kind(next) == l_square);
+    for (auto bound : extents | std::views::reverse) element = ast::array_of(in, target, element, bound);
+    return element;
+  };
+  // N3096 §§6.2.3, 6.7.2.1, 6.7.2.3. Tags are independent of
+  // ordinary names. A tagless definition is anchored by its sole typedef.
+  struct CompleteRecord {
+    std::size_t index;  // Within the owning record list, used for tagged redeclarations.
+    ast::Placed placement;
+    u32 depth;
+    bool union_;
+    StructureCopyLimits copy_limits;
+    std::unordered_map<ast::NameId, u32> ordinals;
+  };
+  struct FileTag {
+    ast::EntityId entity;
+    u32 first;
+    lex::Tk key;
+    std::optional<std::size_t> enum_index{};  // Index in result.enums, stable across insertions.
+  };
+  std::unordered_map<ast::NameId, FileTag> file_tags;
+  // N3096 §§6.2.3/1, 6.7.2.3/1–6. One namespace for all tag kinds.
+  // A mismatched use cannot introduce or complete a second type.
+  const auto conflicting_tag = [&](u32 keyword) -> std::optional<ast::Loc> {
+    const auto key = kind(keyword);
+    if ((key != kw_struct && key != kw_union && key != kw_enum) || kind(keyword + 1) != identifier)
+      return std::nullopt;
+    const auto prior = file_tags.find(name_at(keyword + 1));
+    if (prior == file_tags.end() || key == prior->second.key) return std::nullopt;
+    return ast::Loc{source_item, prior->second.first};
+  };
+  // Completion belongs to this revision and source position. Tags and
+  // typedefs name the same nominal entity, including after a forward.
+  std::unordered_map<ast::EntityId, CompleteRecord> completed;
+  const auto record_key = [&](ast::NameId name, bool tagged, bool is_union, ast::Fp128 scope) {
+    // A layout edit preserves nominal identity. Changing the record
+    // kind does not, even if the same spelling still names the tag.
+    const auto domain = tagged ? ast::seed(is_union ? "ycxx.c23.union_tag" : "ycxx.c23.struct_tag")
+                               : ast::seed(is_union ? "ycxx.c23.unnamed_union" : "ycxx.c23.unnamed_struct");
+    return ast::mix(ast::mix(domain, scope), in.names.fp(name));
+  };
+  const auto record_entity = [&](ast::NameId name, bool tagged, bool is_union = false,
+                                 std::optional<ast::Fp128> parent = {}) {
+    const auto key = record_key(name, tagged, is_union, parent.value_or(owner));
+    return register_entity({.kind = sema::EntityKind::class_, .name = tagged ? name : in.names.intern(""),
+        .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = key});
+  };
+  // N3096 §6.7.2.3. Bind the tag at its first appearance. Completion
+  // changes this analysis's layout, never the immutable nominal entity.
+  // Track the nominal kind even through ordinary alias chains and
+  // before completion, when there is no layout to consult.
+  std::unordered_map<ast::EntityId, lex::Tk> named_records;
+  const auto bind_tag = [&](u32 token) -> FileTag& {
+    const auto name = name_at(token);
+    if (const auto prior = file_tags.find(name); prior != file_tags.end()) return prior->second;
+    const auto key = kind(token - 1);
+    const auto entity = record_entity(name, true, key == kw_union);
+    named_records.emplace(entity, key);
+    return file_tags.emplace(name, FileTag{entity, token, key}).first->second;
+  };
+  // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
+  // an anchor. A tagless definition always introduces a distinct type,
+  // even when recovery would intern it under the same alias spelling.
+  bool earlier_alias_published = false;
+  const auto declare_alias = [&](u32 token, ast::QualType type, bool tagless = false, bool va_list_alias = false)
+      -> std::expected<ast::EntityId, TranslationUnitError> {
+    const auto name = name_at(token);
+    if (const auto prior = lookup_enumerator(name)) return failure(token, enumerator_name_conflict, prior);
+    if (const auto function = functions.lookup(name))
+      return failure(token, ordinary_name_conflict, function->first.at);
+    if (const auto object = object_location(name)) return failure(token, object_name_conflict, object);
+    if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
+      if (tagless || !in.same_type(prior->second.type, type))
+        return failure(token, conflicting_typedef_type, prior->second.at);
+      if (!va_list_alias || prior->second.va_list_alias) return ast::EntityId::none;
+      // On a pointer ABI an earlier ordinary pointer synonym may be
+      // compatible. Publish it at its original site and retain the guard.
+      token = prior->second.at.offset;
+      type = in.types.get<ast::STypedef>(prior->second.type).type;
+      earlier_alias_published = true;
+    }
+    const bool standalone = va_list_alias || ast::is_array(in, type) || types.is_enum(type) || ast::is_function(in, type);
+    const bool published = standalone || types.is_class(type) || record_pointer(in, type);
+    const auto entity = published ? bind_alias(name, type)
+        : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
+    const auto alias = in.intern_type(ast::STypedef{type, entity});
+    typedefs.insert_or_assign(name, TypedefBinding{alias, {source_item, token}, va_list_alias});
+    if (standalone) result.standalone_aliases.push_back({name, alias, entity, token});
+    return entity;
+  };
+  // Only completed, nonfixed enums have a selected integer
+  // in this translation unit. Representation is not nominal identity.
+  std::unordered_map<ast::EntityId, ast::QualType> enum_integers;
+  const auto enum_integer = [&](ast::QualType type) -> std::optional<ast::QualType> {
+    if (!types.is_enum(type)) return std::nullopt;
+    const auto found = enum_integers.find(types.enum_of(type));
+    if (found == enum_integers.end()) return std::nullopt;
+    return found->second;
+  };
+  const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||
+                             target.triple == ast::aarch64_darwin.triple;
+  const auto named_record_kind = [&](ast::QualType type) -> std::optional<lex::Tk> {
+    if (!types.is_class(type)) return std::nullopt;
+    const auto tag = named_records.find(types.class_of(type));
+    if (tag == named_records.end()) return std::nullopt;
+    return tag->second;
+  };
+  // Tags identify incomplete structures too. A tagless typedef
+  // supplies its nominal referent through the completed record.
+  const auto struct_referent = [&](ast::QualType type, bool allow_tagless) {
+    if (const auto key = named_record_kind(type)) return *key == kw_struct;
+    if (!allow_tagless || !types.is_class(type)) return false;
+    const auto record = completed.find(types.class_of(type));
+    return record != completed.end() && !record->second.union_;
+  };
+  const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
+                                     std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
+                                     const auto& function_type)
+      -> std::expected<void, TranslationUnitError> {
+    const bool has_alias = keyword != pos;
+    const bool is_union = kind(keyword) == kw_union;
+    const bool tagged = kind(keyword + 1) == identifier;
+    // Member declarations can insert more tags. Rehashing file_tags
+    // preserves pointers to its elements ([unord.req]).
+    const auto* binding = tagged ? &bind_tag(keyword + 1) : nullptr;
+    pos = keyword + (tagged ? 3 : 2);
+    if (!region.possibly_packed.empty() || region.has_clang_attribute_pragma)
+      return failure(keyword, unsupported_record_layout);
+    std::vector<RecordMember> members;
+    std::vector<FileScopeRecord> children;
+    std::optional<ast::Fp128> child_scope;
+    std::vector<ast::Placed> placements;
+    u32 depth = 1;
+    std::unordered_map<ast::NameId, u32> names;
+    while (kind(pos) != r_brace) {
+      // N3096 §6.7.2.1. The underlying member supplies its type site,
+      // including for an inline record introduced after a macro.
+      skip_extension_markers(pos);
+      if (kind(pos) == r_brace) return failure(pos - 1, unsupported_record_member);
+      const u32 start = pos;
+      BuiltinSpecifiers specs;
+      // N3096 §§6.2.3, 6.7.2.1, 6.7.8. Resolve an ordinary typedef
+      // only until the type is known. The member can reuse that spelling.
+      auto type_site = start;
+      bool explicit_signed = false;
+      while (specs.add(kind(pos), pos, LookupTypedef{declared_typedef})) {
+        if (kind(pos) == identifier) type_site = pos;
+        if (kind(pos) == kw_signed) explicit_signed = true;
+        ++pos;
+      }
+      const auto type = specs.resolve(in);
+      if (!type) return failure(type.error().token, type.error());
+      std::optional<ast::Placed> placement;
+      std::optional<ImplicitTag> introduced_tag;
+      std::optional<ast::Loc> record_declaration;
+      ast::QualType member_type;
+      bool allows_array = true;
+      std::optional<u32> inline_record;
+      if (const auto prior = conflicting_tag(pos)) return failure(pos + 1, conflicting_tag_kind, prior);
+      if ((kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace) {
+        // N3096 §§6.7.2.1/2–3,15, 6.7.2.3/9. A named field owns a
+        // distinct tagless type. Look ahead once for the enclosing alias
+        // so its identity survives changes to layout or sibling order.
+        if (!has_alias || tagged || parent) return failure(pos, unsupported_record_member);
+        if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
+        if (!child_scope) {
+          u32 after = pos;
+          for (u32 braces = 1; braces; ++after) {
+            if (kind(after) == eof) return failure(after, unsupported_record_member);
+            if (kind(after) == l_brace) ++braces;
+            if (kind(after) == r_brace) --braces;
+          }
+          if (kind(after) != identifier) return failure(after, expected_typedef_name);
+          child_scope = record_key(name_at(after), false, is_union, owner);
+        }
+        type_site = pos;
+        if (auto child = parse(pos, pos, children, child_scope, function_type); !child) return std::unexpected(child.error());
+        inline_record = static_cast<u32>(children.size() - 1);
+        while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
+          specs.add(kind(pos), pos);
+          ++pos;
+        }
+        member_type = in.qualified(children.back().type, specs.qualifiers());
+        record_declaration = ast::Loc{source_item, type_site};
+      } else if (kind(pos) == kw_struct || kind(pos) == kw_union || kind(pos) == kw_enum) {
+        // N3096 §§6.7.2.1/3, 6.7.2.3. By-value fields need a complete
+        // type here. Reuse its placement from this analysis, never from
+        // a previous revision with the same nominal identity.
+        const auto keyword_at = pos++;
+        if (*type) return failure(keyword_at, BuiltinSpecifierError{keyword_at, BuiltinSpecifierProblem::incompatible});
+        if (kind(pos) != identifier || kind(pos + 1) == l_brace)
+          return failure(keyword_at, unsupported_record_member);
+        const auto tag_token = pos++;
+        while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
+          specs.add(kind(pos), pos);
+          ++pos;
+        }
+        if (kind(keyword_at) == kw_enum) {
+          // N3096 §§6.2.3, 6.7.2.3. conflicting_tag checked the kind.
+          // An ordinary enum must already have its compatible integer.
+          const auto tag = file_tags.find(name_at(tag_token));
+          if (tag == file_tags.end()) return failure(tag_token, incomplete_record_member);
+          member_type = in.qualified(types.enum_type(tag->second.entity), specs.qualifiers());
+          result.member_enum_tags.emplace_back(tag_token, tag->second.first);
+          type_site = keyword_at;
+        } else if (kind(pos) == star) {
+          // Implicit tag links currently support structure pointers only.
+          if (kind(keyword_at) == kw_union) return failure(pos, unsupported_member_declarator);
+          // N3096 §§6.2.1, 6.7.2.3. Only the pointer must be complete.
+          // A previously unseen tag enters file scope at this specifier.
+          const auto& pointee = bind_tag(tag_token);
+          if (pointee.first == tag_token) introduced_tag = ImplicitTag{pointee.entity, tag_token};
+          member_type = in.qualified(types.class_type(pointee.entity), specs.qualifiers());
+        } else {
+          if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+          const auto prior = file_tags.find(name_at(tag_token));
+          if (prior == file_tags.end()) return failure(keyword_at, incomplete_record_member);
+          member_type = in.qualified(types.class_type(prior->second.entity), specs.qualifiers());
+          type_site = keyword_at;
+          record_declaration = ast::Loc{source_item, prior->second.first};
+        }
+      } else {
+        if (!*type) return failure(start, unsupported_record_member);
+        member_type = **type;
+        if (types.is_class(member_type)) {
+          // N3096 §§6.7.2.1/3, 6.7.8/3. A pointer needs only the
+          // existing nominal referent. Only a by-value field needs its
+          // definition and a previous-site note on failure.
+          if (kind(pos) != star) {
+            if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+            const auto alias = typedefs.find(name_at(type_site));
+            if (alias == typedefs.end()) return failure(type_site, unsupported_record_member);
+            record_declaration = alias->second.at;
+            if (binding && types.class_of(member_type) == binding->entity)
+              return failure(type_site, incomplete_record_member, record_declaration);
+          }
+        } else if (ast::is_function(in, member_type)) {
+          // N3096 §§6.7.2.1/3, 6.7.6.1/1–2, 6.7.8/3. A function
+          // cannot be a field, but the ordinary star below can derive
+          // a pointer from the written synonym. Only the pointer has CV.
+          const auto declaration = typedefs.at(name_at(type_site)).at;
+          if (kind(pos) == identifier && kind(pos + 1) == semi)
+            return failure(pos, function_member_type, declaration);
+          if (is_union || kind(pos) != star || specs.qualifiers() != ast::Cv::none)
+            return failure(start, unsupported_record_member);
+          result.function_member_typedefs.push_back({type_site, declaration.offset});
+          allows_array = false;
+        } else if (!types.is_enum(member_type) && !ast::builtin_of(in, member_type) &&
+                   !ast::is_pointer(in, member_type)) {
+          return failure(start, unsupported_record_member);
+        }
+      }
+      if (types.is_enum(member_type)) {
+        // N3096 §§6.7.2.1/3, 6.7.2.2/12, 6.7.2.3/1,9. Tags and
+        // typedefs use the compatible integer for placement only.
+        // Preserve the nominal qualified enum in the field.
+        if (is_union) return failure(start, unsupported_record_member);
+        if (kind(pos) != identifier || kind(pos + 1) != semi) {
+          if (kind(type_site) != kw_enum) return failure(start, unsupported_record_member);
+          return failure(kind(pos) == identifier ? pos + 1 : pos, unsupported_member_declarator);
+        }
+        const auto integer = enum_integer(member_type);
+        if (!integer) return failure(kind(type_site) == kw_enum ? type_site + 1 : start, unsupported_record_member);
+        placement = types.fixed_scalar_placement(*integer);
+        if (!placement) return failure(start, unsupported_record_member);
+      }
+      if (record_declaration) {
+        const auto prior = completed.find(types.class_of(member_type));
+        if (prior == completed.end()) return failure(type_site, incomplete_record_member, record_declaration);
+        // N3096 §6.7.2.1/3,16. A tag and its typedef use the same
+        // current placement. Union layout supplies the zero offset.
+        if (is_union && !inline_record &&
+            (parent || (!tagged && !has_alias) || named_record_kind(member_type) != kw_struct))
+          return failure(type_site, unsupported_record_member);
+        // N3096 §§6.2.3, 6.7.8. Keep the written tag or typedef
+        // reference independently of the shared nominal layout.
+        if (!inline_record) {
+          const auto use = kind(type_site) == identifier ? type_site : type_site + 1;
+          result.member_record_types.emplace_back(use, record_declaration->offset);
+        }
+        // Bound the longest by-value path, even for one-byte records.
+        constexpr u32 max_record_depth = 64;
+        const auto& complete = prior->second;
+        if (complete.depth >= max_record_depth) return failure(type_site, record_nesting_too_deep);
+        depth = std::max(depth, complete.depth + 1);
+        placement = complete.placement;
+        // Only earlier complete structures, whether named by a tag or
+        // a synonym, supply record elements (N3096 §§6.7.2.1/3, 6.7.8/3).
+        allows_array = !is_union && !inline_record && !complete.union_;
+      }
+      // N3096 §§6.7.2.1/1, 6.7.6.1/1–2. Each declarator starts
+      // from the shared, qualified base. Derive its own pointer before
+      // computing placement, including for a scalar following a pointer.
+      const auto builtin = ast::builtin_of(in, member_type);
+      const bool scalar_base = builtin && (kind(type_site) != identifier || ast::is_integral(*builtin));
+      // N3096 §6.7.6.1. Direct tags and record typedefs share the
+      // same star parser, preserving the base and each pointer's CV.
+      const u32 member_pointer_limit = types.is_class(member_type) ? max_pointer_depth : 1;
+      // N3096 §6.7.8/3. A pointer typedef supplies the same complete
+      // pointer type to every direct declarator, including its qualifiers.
+      const bool record_links = kind(pos) == star && !record_declaration && struct_referent(member_type, true);
+      const bool ordinary_list = !is_union && !parent &&
+                                 (scalar_base || ast::is_pointer(in, member_type) || record_links);
+      for (bool after_comma = false; ; after_comma = true) {
+        auto field_type = member_type;
+        const auto declarator = pos;
+        // A later field cannot inherit a star or use the incomplete
+        // referent by value (N3096 §§6.7.2.1/3, 6.7.6.1).
+        if (record_links && kind(pos) != star) return failure(pos, unsupported_member_declarator);
+        // A pointer typedef already supplies the complete field type.
+        if (!ast::is_pointer(in, field_type) &&
+            !pointer_declarator(in, field_type, tokens, pos, RowPointers::reject, member_pointer_limit))
+          return failure(declarator, unsupported_member_declarator);
+        if (restrict_qualifier(kind(pos)) && ast::is_function(in, member_type))
+          return failure(pos, restricted_function_pointer);
+        if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
+        // The name inside (*name) belongs to the record. The prototype
+        // has its own parameter scope (N3096 §§6.2.1, 6.2.3, 6.7.2.1).
+        u32 token = pos;
+        if (const auto group = grouped_function_pointer(tokens, pos)) {
+          if (!group->name || is_union || after_comma || placement || (!builtin && !ast::is_pointer(in, member_type)))
+            return failure(pos, unsupported_member_declarator);
+          token = *group->name;
+          const auto bound = function_type(pos, field_type, token, group, unsupported_member_declarator);
+          if (!bound) return std::unexpected(bound.error());
+          if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
+          field_type = *bound;
+        } else {
+          if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
+          ++pos;
+        }
+        const auto name = name_at(token);
+        const auto layout = placement ? placement : types.fixed_scalar_placement(field_type);
+        if (!layout) return failure(token, unsupported_record_member);
+        auto field = *layout;
+        const bool pointer_array = kind(pos) == l_square && ast::is_pointer(in, field_type);
+        if (kind(pos) == colon) {
+          if (after_comma) return failure(pos, unsupported_member_declarator);
+          const auto colon_at = pos++;
+          if (is_union) return failure(colon_at, unsupported_union_bit_field);
+          if (!native_layout) return failure(colon_at, unsupported_bit_field_target);
+          if (kind(type_site) == identifier || !in.types.is<ast::TBuiltin>(field_type) ||
+              (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int))
+            return failure(colon_at, unsupported_bit_field_type);
+
+          // N3096 §6.7.2.1/4–5. A named field has a positive width no
+          // greater than its base width. Only literal widths are admitted.
+          if (kind(pos) != int_lit) return failure(pos, unsupported_bit_field_width);
+          const auto& literal = region.literal(tokens[pos]);
+          if (literal.bad || literal.overflow) return failure(pos, invalid_bit_field_width);
+          if (literal.ud_suffix != lex::no_name ||
+              sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10).empty())
+            return failure(pos, unsupported_bit_field_width);
+          if (!literal.value || literal.value > ast::width_of(target, *builtin))
+            return failure(pos, invalid_bit_field_width);
+          ++pos;
+          if (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace)
+            return failure(pos, unsupported_bit_field_width);
+          field.bit_width = ast::u8(literal.value);
+
+          // N3096 §6.7.2/7. Only plain int follows the implementation
+          // choice. AMD64 psABI Bit-Field Ranges specifies unsigned.
+          // The pinned peers and AArch64 use signed plain int.
+          if (*builtin == ast::Builtin::int_ && !explicit_signed && compatibility == ast::Compatibility::spec &&
+              target.architecture == ast::Architecture::x86_64)
+            field_type = ast::builtin(in, ast::Builtin::unsigned_int, ast::cv_of(field_type));
+        } else if (kind(pos) == l_square) {
+          if (!allows_array || (after_comma && pointer_array)) return failure(pos, unsupported_member_declarator);
+          // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
+          // members. Check both bounds in source order and construct
+          // the inner row first, just as for a file-scope array.
+          const bool rows = !is_union && in.types.is<ast::TBuiltin>(in.canonical(field_type));
+          const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field);
+          if (!array) return std::unexpected(array.error());
+          field_type = *array;
+          if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+        }
+        const bool more = kind(pos) == comma;
+        if (kind(pos) != semi && !(more && ordinary_list && !pointer_array))
+          return failure(pos, unsupported_member_declarator);
+        const auto [prior, fresh] = names.emplace(name, u32(members.size()));
+        if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
+        members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width},
+                           token, after_comma ? std::nullopt : introduced_tag, inline_record});
+        placements.push_back(field);
+        ++pos;
+        if (!more) break;
+      }
+    }
+    if (members.empty()) return failure(pos, unsupported_record_member);
+    ++pos;
+    if (has_alias && kind(pos) != identifier) return failure(pos, expected_typedef_name);
+    const auto alias_token = has_alias ? pos++ : keyword;
+    auto name_token = tagged ? keyword + 1 : alias_token;
+    if (parent) {
+      // Leave the field qualifiers, declarator and semicolon to the caller.
+      name_token = pos;
+      while (kind(name_token) == kw_const || kind(name_token) == kw_volatile) ++name_token;
+      if (kind(name_token) != identifier) return failure(name_token, unsupported_member_declarator);
+    } else {
+      if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
+      ++pos;
+    }
+    const auto entity = binding ? binding->entity : record_entity(name_at(name_token), false, is_union, parent);
+    const auto type = types.class_type(entity);
+    bool repeated = false;
+    if (const auto prior = completed.find(entity); tagged && prior != completed.end()) {
+      repeated = true;
+      // C23 permits matching complete definitions in one scope (N3096
+      // §§6.2.7/1, 6.7.2.3/1,4). Compare canonical types even when
+      // one member spells a tag directly and the other uses a synonym.
+      const auto& first = records[prior->second.index];
+      const auto matches = [&](const RecordMember& a, const RecordMember& b) {
+        return a.name == b.name && a.bit_width == b.bit_width && in.same_type(a.type, b.type);
+      };
+      if (!std::ranges::equal(first.members, members, matches))
+        return failure(name_token, is_union ? incompatible_union_definition : incompatible_struct_definition,
+                       ast::Loc{source_item, first.name_token});
+    }
+    auto alias = ast::EntityId::none;
+    if (has_alias) {
+      const auto bound = declare_alias(alias_token, type, !tagged);
+      if (!bound) return std::unexpected(bound.error());
+      alias = *bound;
+    }
+    if (repeated) {
+      if (alias != ast::EntityId::none)
+        records.push_back({type, alias, keyword, name_token, {}, std::nullopt, alias_token, is_union});
+      return {};
+    }
+    // N3096 §6.7.2.1/16–19, N3220 §6.7.3.2. Natural union layout
+    // overlaps the fields and pads the largest to the record alignment.
+    auto layout = ast::record_layout({}, placements, is_union, true, std::to_underlying(entity), nullptr, 0,
+                                     ast::max_record_bytes(target, compatibility));
+    if (layout.overflow) return failure(keyword, unsupported_record_layout);
+    // N3096 §6.3.2.1/1. Summarize subobjects once at completion.
+    // Arrays and by-value records propagate qualifications. Pointers
+    // stop the walk, including self-referential links.
+    StructureCopyLimits limits;
+    for (const auto& member : members) {
+      const auto field = in.canonical(member.type);
+      const auto element = types.innermost_array_element(field);
+      if (!limits.const_member && (types.is_const(field) || types.is_const(element)))
+        limits.const_member = member.name_token;
+      if (!limits.volatile_member && (types.is_volatile(field) || types.is_volatile(element)))
+        limits.volatile_member = member.name_token;
+      if (types.is_class(element)) {
+        const auto& child = completed.at(types.class_of(element)).copy_limits;
+        if (!limits.const_member) limits.const_member = child.const_member;
+        if (!limits.volatile_member) limits.volatile_member = child.volatile_member;
+      }
+    }
+    // The immutable entity key uses the canonical type. A spelling-only
+    // edit changes the revision's field type but must not retain a stale alias.
+    for (auto& member : members)
+      member.entity = register_entity({.kind = sema::EntityKind::data_member, .name = member.name,
+          .type = in.canonical(member.type), .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
+    std::optional<u32> declaration;
+    if (!binding) declaration = keyword;
+    else if (binding->first == name_token) declaration = name_token;
+    records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
+                       std::move(children)});
+    completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union,
+                                              limits, std::move(names)});
+    return {};
+  };
+  std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
+  const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
+    functions.note_use(name, {source_item, token});
+    if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
+  };
+  // Both nonnull and format use ordinary integer literal ordinals.
+  const auto ordinal_type = [&](u32 token) -> std::optional<ast::Builtin> {
+    if (kind(token) != int_lit) return std::nullopt;
+    const auto& literal = region.literal(tokens[token]);
+    if (literal.bad || literal.ud_suffix != lex::no_name) return std::nullopt;
+    return sema::select_integer_literal_type(target, literal);
+  };
+  const auto read_gnu_format = [&](u32 attribute, u32& next, const DirectPrototype& prototype)
+      -> std::expected<GnuFormat, TranslationUnitError> {
+    if (kind(next) != l_paren) return failure(next, invalid_gnu_format_arguments);
+    const auto selector_token = ++next;
+    if (kind(selector_token) != identifier) return failure(selector_token, invalid_gnu_format_arguments);
+    const auto selector = region.spelling(tokens[selector_token]);
+    GnuFormatFamily family;
+    if (selector == "printf" || selector == "__printf__") family = GnuFormatFamily::printf;
+    else if (selector == "scanf" || selector == "__scanf__") family = GnuFormatFamily::scanf;
+    else return failure(selector_token, unsupported_gnu_format_selector);
+    if (kind(++next) != comma) return failure(next, invalid_gnu_format_arguments);
+    const auto read_ordinal = [&](u32 token) -> std::optional<ast::u64> {
+      if (!ordinal_type(token))
+        return std::nullopt;
+      return region.literal(tokens[token]).value;
+    };
+    const auto string_index_token = ++next;
+    const auto string_index = read_ordinal(string_index_token);
+    if (!string_index) return failure(string_index_token, invalid_gnu_format_arguments);
+    if (kind(++next) != comma) return failure(next, invalid_gnu_format_arguments);
+    const auto first_to_check_token = ++next;
+    const auto first_to_check = read_ordinal(first_to_check_token);
+    if (!first_to_check) return failure(first_to_check_token, invalid_gnu_format_arguments);
+    if (kind(++next) != r_paren) return failure(next, invalid_gnu_format_arguments);
+    ++next;
+
+    // GNU ordinals name the adjusted fixed parameters and the variadic boundary.
+    // The supported zero form describes a va_list declaration without changing its ABI.
+    const auto& parameters = prototype.parameters;
+    if (*string_index == 0 || *string_index > parameters.size())
+      return failure(string_index_token, GnuFormatError{family, GnuFormatError::Reason::string_index});
+    const auto format_type = parameters[*string_index - 1].object_type;
+    if (!ast::is_pointer(in, format_type) || ast::builtin_of(in, ast::pointee_of(in, format_type)) != ast::Builtin::char_)
+      return failure(string_index_token, GnuFormatError{family, GnuFormatError::Reason::string_type});
+    const auto variadic = in.types.get<ast::TFunction>(prototype.function_type).variadic;
+    if (*first_to_check != 0) {
+      if (!variadic || *first_to_check != parameters.size() + 1)
+        return failure(first_to_check_token, GnuFormatError{family, GnuFormatError::Reason::variadic_index});
+    } else if (variadic || !parameters.back().written_va_list) {
+      return failure(first_to_check_token, GnuFormatError{family, GnuFormatError::Reason::unsupported_va_list});
+    }
+    return GnuFormat{family, attribute, selector_token, string_index_token, first_to_check_token,
+                     u32(*string_index), u32(*first_to_check)};
+  };
+  u32 pos = 0;
+
+  // Prototype bounds are analyzed before the signature is validated.
+  // Do not expose a function, record or enum through repeated indirection
+  // (including an adjusted array parameter) to scalar expressions.
+  const auto unsupported_leaf = [&](ast::QualType type) {
+    while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
+    return ast::is_function(in, type) || types.is_class(type) || types.is_enum(type);
+  };
+  // N3096 §§6.2.3, 6.5.2.3. Resolve only a currently visible complete
+  // record. Its member namespace already indexes the published
+  // fields, including fields preceding the requested one in layout order.
+  const auto visible_record = [&](ast::QualType record, bool allow_union = false) -> const CompleteRecord* {
+    if (!types.is_class(record)) return nullptr;
+    const auto found = completed.find(types.class_of(record));
+    if (found == completed.end() || (!allow_union && found->second.union_)) return nullptr;
+    // An inline definition indexes its parent's children, not the file
+    // list. Only a file-scope definition can supply this receiver.
+    const auto index = found->second.index;
+    if (index >= result.records.size() || types.class_of(result.records[index].type) != found->first)
+      return nullptr;
+    return &found->second;
+  };
+  const auto complete_struct = [&](ast::QualType record) {
+    const auto* definition = visible_record(record);
+    return definition ? &definition->copy_limits : nullptr;
+  };
+  const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool nested)
+      -> std::expected<StructMember, IntExpressionProblem> {
+    using enum IntExpressionProblem;
+    const auto* visible = visible_record(record, nested);
+    if (!visible) return std::unexpected(unsupported_member_assignment_base);
+    const auto& definition = *visible;
+    const auto index = definition.ordinals.find(name);
+    if (index == definition.ordinals.end()) return std::unexpected(unknown_assignment_member);
+    const auto& member = result.records[definition.index].members[index->second];
+    return StructMember{member, index->second, member.name_token, enum_integer(in.canonical(member.type))};
+  };
+  // Only these targets have a distinct ABI record. On Darwin the
+  // character pointer must not admit unrelated pointer typedefs.
+  const auto prototype_va_list =
+      target.va_list == ast::VaList::sysv_x86_64 || target.va_list == ast::VaList::aapcs64
+          ? builtin_va_list : std::nullopt;
+  const auto va_list_parameter = prototype_va_list.transform([&](ast::QualType type) {
+    return in.canonical(ast::adjust_parameter(in, type));
+  });
+  const auto prototype_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+    if (prototype_va_list) {
+      const auto found = typedefs.find(name_at(token));
+      if (found != typedefs.end() && found->second.va_list_alias) return found->second.type;
+    }
+    return lookup_typedef(token);
+  };
+  const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
+    const auto tag = file_tags.find(name_at(token));
+    if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
+    return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
+  };
+  const auto parse_prototype = [&](u32& cursor, ast::QualType return_type, ast::NameId owner_name,
+                                   bool allow_grouped_callback = false)
+      -> std::expected<DirectPrototype, TranslationUnitError> {
+    // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
+    // hide outer names. Their adjusted types are available to sizeof.
+    std::vector<ast::LocalRec> bound_locals;
+    std::unordered_map<ast::NameId, std::optional<u32>> slots;
+    const auto find_slot = [&](ast::NameId name) -> std::optional<u32> {
+      const auto it = slots.find(name);
+      if (it == slots.end()) return std::nullopt;
+      return it->second;
+    };
+    const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+      if (slots.contains(name_at(token))) return std::nullopt;
+      return lookup_typedef(token);
+    };
+    const auto visible_object = [&](ast::NameId id) -> std::optional<ast::DeclRef> {
+      if (slots.contains(id)) return std::nullopt;
+      return lookup_object(id);
+    };
+    std::size_t introduced = 0;
+    const auto resolve_rows = [&](ast::QualType element, std::span<const ParameterArray> dimensions,
+                                  std::span<const ParameterDeclaration> earlier, ParameterRowForm form)
+        -> std::expected<ast::QualType, PrototypeError> {
+      using enum PrototypeProblem;
+      const auto reject = [](u32 token, PrototypeProblem problem) {
+        return std::unexpected(PrototypeError{token, problem, {}});
+      };
+      // Array typedefs contribute their complete shape before the written
+      // suffixes. Keep the rank bound shared with automatic arrays.
+      if (form == ParameterRowForm::complete || dimensions.size() > 1 || types.is_array(element)) {
+        if (!admitted_integer_object(in, types.innermost_array_element(element)))
+          return reject(dimensions.front().open, unsupported_parameter_declarator);
+        auto rank = dimensions.size();
+        for (auto r = types.rec(element); r.kind == sema::TypeKind::array; r = types.rec(r.inner))
+          if (!r.bound || ++rank > max_fixed_array_rank)
+            return reject(dimensions.back().open, unsupported_parameter_declarator);
+      }
+      for (const auto& dimension : std::views::reverse(dimensions)) {
+        const auto at = dimension.bound_token;
+        const auto end = dimension.close;
+        if (at == end || dimension.bound_parameter || kind(at) == star) continue;
+        if (end - at > ast::max_node_index / 8) return reject(at, unsupported_array_bound);
+        // Materialize the prototype scope only for bounds that need it.
+        for (; introduced < earlier.size(); ++introduced) {
+          const auto& parameter = earlier[introduced];
+          if (!parameter.name) continue;
+          const auto id = name_at(*parameter.name);
+          // Keep the parameter in scope even when its type cannot
+          // participate in an expression, including inside sizeof.
+          if (unsupported_leaf(parameter.object_type)) {
+            slots.emplace(id, std::nullopt);
+            continue;
+          }
+          slots.emplace(id, static_cast<u32>(bound_locals.size()));
+          bound_locals.push_back({id, parameter.object_type, ast::EntityId::none, ast::NodeId::none, 0});
+        }
+        auto scope = file_scope;
+        scope.locals = bound_locals;
+        scope.find_slot = find_slot;
+        scope.lookup_typedef = visible_typedef;
+        scope.lookup_object = visible_object;
+        const auto bound = evaluate_scalar(std::nullopt, at, end, scope);
+        if (!bound) return reject(at, unsupported_array_bound);
+        const auto layout = types.fixed_scalar_placement(element);
+        if (!layout) return reject(at, unsupported_array_bound);
+        const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
+        if (!count) return reject(at, count.error() == ArrayBoundProblem::nonpositive
+                                         ? invalid_array_bound : array_bound_too_large);
+        // Only an adjusted parameter loses its first dimension.
+        if (form == ParameterRowForm::complete || dimension.open != dimensions.front().open)
+          element = types.array(element, *count);
+      }
+      return element;
+    };
+    const auto nominal_typedef_site = [&](u32 token) -> std::optional<u32> {
+      const auto alias = typedefs.find(name_at(token));
+      if (alias == typedefs.end()) return std::nullopt;
+      const auto type = alias->second.type;
+      const auto base = record_pointer(in, type) ? ast::pointee_of(in, type) : type;
+      if (!enum_integer(type) && !struct_referent(base, allow_grouped_callback)) return std::nullopt;
+      return alias->second.at.offset;
+    };
+    auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
+                                            LookupPrototypeTypedef{prototype_typedef}, ResolveParameterRows{resolve_rows},
+                                            LookupPrototypeStruct{prototype_struct}, allow_grouped_callback,
+                                            NominalTypedefSite{nominal_typedef_site}, prototype_va_list);
+    if (!prototype) {
+      if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
+        if (error->problem == PrototypeProblem::unknown_parameter_struct_tag ||
+            error->problem == PrototypeProblem::unsupported_parameter_type) {
+          // A failed struct lookup points at the identifier. Other
+          // unsupported tag specifiers still point at their keyword.
+          const auto keyword = error->problem == PrototypeProblem::unknown_parameter_struct_tag
+              ? error->token - 1 : error->token;
+          if (const auto prior = conflicting_tag(keyword)) return failure(keyword + 1, conflicting_tag_kind, prior);
+        }
+        if (error->problem == PrototypeProblem::array_bound_too_large)
+          return failure(error->token, object_array_bound_too_large);
+        const auto previous = error->prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
+        return failure(error->token, *error, previous);
+      }
+      const auto& error = std::get<BuiltinSpecifierError>(prototype.error());
+      return failure(error.token, error);
+    }
+    // N3096 §§6.2.1/4,7, 6.7.6.3/6. Preserve the written outer
+    // suffix and binding omitted from the adjusted parameter type.
+    for (const auto& parameter : prototype->parameters) {
+      // A pointer typedef can hide a star. Check the adjusted type
+      // independently of the spelling and keep arrays out of this
+      // subset (N3096 §§6.7.6.3/6, 6.7.8/3).
+      if (record_double_pointer(in, parameter.object_type)) {
+        const auto leaf = ast::pointee_of(in, ast::pointee_of(in, parameter.object_type));
+        if (parameter.array || !allow_grouped_callback || !struct_referent(leaf, true))
+          return failure(parameter.begin, PrototypeError{parameter.begin, PrototypeProblem::unsupported_parameter_type, {}});
+      }
+      if (parameter.array) result.prototype_arrays.emplace_back(owner_name, *parameter.array);
+      if (parameter.record_typedef) result.record_parameter_typedefs.push_back(*parameter.record_typedef);
+    }
+    cursor = prototype->next_token;
+    return std::move(*prototype);
+  };
+
+  // N3096 §§6.7.6.1, 6.7.6.3, 6.7.8. A member and a typedef share
+  // the adjusted prototype. Only a grouped star qualifies the pointer.
+  const auto bind_function_type = [&](u32& cursor, ast::QualType ret, u32 name,
+                                      const std::optional<GroupedFunctionPointer>& group,
+                                      TranslationUnitProblem unsupported)
+      -> std::expected<ast::QualType, TranslationUnitError> {
+    if (group && group->restricted) return failure(*group->restricted, restricted_function_pointer);
+    cursor = group ? group->prototype_open : name + 1;
+    const auto prototype = parse_prototype(cursor, ret, name_at(name));
+    if (!prototype) return std::unexpected(prototype.error());
+    if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(cursor))
+      return failure(name, unsupported);
+    // A pointer typedef can supply the entire parameter without
+    // passing through the written-star checks above.
+    for (const auto& parameter : prototype->parameters)
+      if (record_pointer(in, parameter.object_type) &&
+          named_record_kind(ast::pointee_of(in, parameter.object_type)) != kw_struct)
+        return failure(name, unsupported);
+    if (group) return ast::pointer_to(in, prototype->function_type, group->qualifiers);
+    return prototype->function_type;
+  };
+
+  const auto is_gnu_attribute = [&](u32 token) {
+    if (kind(token) != identifier) return false;
+    const auto spelling = region.name(tokens[token]);
+    return spelling == "__attribute__" || spelling == "__attribute";
+  };
+
+  const auto gnu_attribute_parens = [&](lex::Tk paren) {
+    if (kind(pos) != paren) return false;
+    ++pos;
+    if (kind(pos) != paren) return false;
+    ++pos;
+    return true;
+  };
+  const auto open_gnu_attribute = [&] {
+    ++pos;  // __attribute__ or __attribute
+    return gnu_attribute_parens(l_paren);
+  };
+  const auto no_attribute_arguments = [&] {
+    if (kind(pos) != l_paren) return true;
+    ++pos;
+    if (kind(pos) != r_paren) return false;
+    ++pos;
+    return true;
+  };
+  const auto is_always_inline = [](std::string_view spelling) {
+    return spelling == "always_inline" || spelling == "__always_inline__";
+  };
+  struct AlwaysInlinePrefix {
+    u32 introducer, token, width;
+  };
+
+  // N3096 §§6.7, 6.7.6.3, 6.9.1. Each function declarator has its
+  // own parameter scope. Only a sole declarator may introduce a body.
+  const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 name_token, u32 begin, bool first,
+                                    const std::shared_ptr<const std::vector<u32>>& inline_sites,
+                                    const std::optional<AlwaysInlinePrefix>& always_inline,
+                                    const std::optional<PrototypeStructTagUse>& return_struct_tag,
+                                    const std::optional<PrototypeTypedefUse>& return_record_typedef,
+                                    const std::optional<PrototypeTypedefUse>& return_enum_typedef)
+      -> std::expected<void, TranslationUnitError> {
+    const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
+    const auto name = name_at(name_token);
+    if (!inline_tokens.empty() && hosted && in.names.spelling(name) == "main")
+      return failure(inline_tokens.front(), hosted_inline_main);
+    const bool grouped_name = pos != name_token;
+    ++pos;  // past the identifier or its closing parenthesis
+    if (const auto prior = lookup_enumerator(name)) return failure(name_token, enumerator_name_conflict, prior);
+    if (const auto* object = linked_object(name))
+      return failure(name_token, object_name_conflict, ast::Loc{source_item, object->first_token});
+    if (const auto alias = typedefs.find(name); alias != typedefs.end())
+      return failure(name_token, ordinary_name_conflict, alias->second.at);
+
+    auto prototype = parse_prototype(pos, return_type, name, true);
+    if (!prototype) return std::unexpected(prototype.error());
+    std::vector<GnuFormat> formats;
+    std::optional<FunctionAsmLabel> asm_label;
+    if (kind(pos) == kw_asm) {
+      const u32 label_begin = pos++;
+      if (kind(pos) != l_paren) return failure(pos, invalid_gnu_asm_label);
+      ++pos;
+      const auto after = ordinary_string_end(region, pos);
+      if (!after) return failure(pos, invalid_gnu_asm_label_string);
+      const auto& units = region.literal(tokens[pos]).units;
+      if (units.empty() || std::ranges::contains(units, 0u)) return failure(pos, invalid_gnu_asm_label_string);
+      pos = *after;
+      if (kind(pos) != r_paren) return failure(pos, invalid_gnu_asm_label);
+      ++pos;
+      std::string spelling;
+      spelling.reserve(units.size());
+      for (u32 unit : units) spelling.push_back(static_cast<char>(unit));
+      asm_label = FunctionAsmLabel{in.names.intern(spelling), {source_item, label_begin}, pos - label_begin};
+    }
+    const u32 attribute_begin = pos;
+    std::vector<u32> nothrow_tokens, noreturn_tokens, malloc_tokens;
+    std::vector<u32> nonnull_tokens;
+    std::vector<u32> const_tokens, pure_tokens, warn_unused_result_tokens;
+    std::optional<GnuPurityAttribute> gnu_purity;
+    std::vector<ast::NodeId> attribute_nodes;
+    ast::Builder builder(in, arena);
+    // These GNU attributes are declaration facts separate from the C function type.
+    const auto retain_attribute = [&](u32 token, u32 width, std::span<const ast::Child> arguments) {
+      // Phase 7 promotes all three GNU const spellings to kw_const,
+      // which has no identifier payload. Keep its actual token site.
+      const auto attribute_name = in.names.intern(region.spelling(tokens[token]));
+      const ast::Attribute node{in.names.intern("gnu"), attribute_name, builder.list(arguments)};
+      attribute_nodes.push_back(builder.add(node, width));
+    };
+    while (is_gnu_attribute(pos)) {
+      if (!open_gnu_attribute()) return failure(pos, invalid_gnu_function_attribute);
+      while (kind(pos) != r_paren) {
+        if (kind(pos) == comma) {
+          ++pos;
+          continue;
+        }
+        const bool gnu_const = kind(pos) == kw_const;
+        if (kind(pos) != identifier && !gnu_const) return failure(pos, invalid_gnu_function_attribute);
+        const u32 attribute = pos++;
+        const auto spelling = region.spelling(tokens[attribute]);
+        if (kind(pos) == coloncolon) return failure(pos, invalid_gnu_function_attribute);
+        const bool gnu_format = spelling == "format" || spelling == "__format__";
+        std::vector<ast::Child> arguments;
+        if (spelling == "nothrow" || spelling == "__nothrow__") {
+          nothrow_tokens.push_back(attribute);
+          if (!no_attribute_arguments()) return failure(pos, gnu_nothrow_arguments);
+        } else if (spelling == "noreturn" || spelling == "__noreturn__") {
+          // Keep GNU spelling and location without inferring a control-flow
+          // contract or applying C23 [[noreturn]] rules (N3096 §6.7.12.6).
+          if (!no_attribute_arguments()) return failure(pos, gnu_noreturn_arguments);
+          noreturn_tokens.push_back(attribute);
+        } else if (spelling == "nonnull" || spelling == "__nonnull__") {
+          if (kind(pos) != l_paren) return failure(attribute, unsupported_gnu_nonnull_arguments);
+          ++pos;
+          // The GNU ordinal is one-based within the adjusted fixed parameters.
+          // This slice takes explicit integer literals and retains their types and source spans.
+          for (;;) {
+            // An empty list has the deferred all-pointer meaning. A
+            // missing ordinal in a comma-separated list is malformed.
+            if (kind(pos) == comma || kind(pos) == semi || kind(pos) == eof ||
+                (kind(pos) == r_paren && !arguments.empty()))
+              return failure(pos, invalid_gnu_function_attribute);
+            const auto type = ordinal_type(pos);
+            if (!type) return failure(pos, unsupported_gnu_nonnull_arguments);
+            const u32 argument = pos++;
+            const auto ordinal = region.literal(tokens[argument]).value;
+            if (ordinal == 0 || ordinal > prototype->parameters.size())
+              return failure(argument, gnu_nonnull_parameter_index);
+            if (!ast::is_pointer(in, prototype->parameters[ordinal - 1].object_type))
+              return failure(argument, gnu_nonnull_parameter_type);
+            // Keep room for the enclosing attribute and the declaration's sequence.
+            if (builder.draft_count() >= ast::max_node_index - 2)
+              return failure(argument, unsupported_gnu_nonnull_arguments);
+            const auto node = sema::integer_literal_node(in, target, *type, ordinal);
+            arguments.push_back({builder.add(node, 1), argument - attribute});
+            if (kind(pos) == r_paren) break;
+            // Adjacent ordinals lack a separator. Operators can instead
+            // continue a valid expression outside the literal subset.
+            if (kind(pos) == int_lit || kind(pos) == semi || kind(pos) == eof)
+              return failure(pos, invalid_gnu_function_attribute);
+            if (kind(pos) != comma) return failure(pos, unsupported_gnu_nonnull_arguments);
+            ++pos;
+          }
+          ++pos;
+          nonnull_tokens.push_back(attribute);
+        } else if (gnu_const || spelling == "pure" || spelling == "__pure__") {
+          if (!no_attribute_arguments()) return failure(pos, gnu_const ? gnu_const_arguments : gnu_pure_arguments);
+          if (ast::is_void(in, return_type))
+            return failure(attribute, gnu_const ? unsupported_gnu_const_void_return : unsupported_gnu_pure_void_return);
+          // GNU Common Attributes, const and pure. Neither implies the
+          // C23 unsequenced type property (N3096 §6.7.12.7).
+          const auto purity = gnu_const ? GnuPurityAttribute::Kind::const_ : GnuPurityAttribute::Kind::pure;
+          if (gnu_purity && gnu_purity->kind != purity) {
+            const auto prior = functions.lookup(name);
+            const auto initial = prior && prior->first_gnu_purity ? *prior->first_gnu_purity : *gnu_purity;
+            const auto at = initial.kind == purity ? gnu_purity->at : ast::Loc{source_item, attribute};
+            const auto type = prototype->function_type;
+            return failure(at.offset, FunctionDeclarationError{FunctionDeclarationProblem::conflicting_gnu_purity,
+                {type, at}, PrototypeSite{type, initial.at}}, initial.at);
+          }
+          if (!gnu_purity) gnu_purity = GnuPurityAttribute{purity, {source_item, attribute}};
+          (gnu_const ? const_tokens : pure_tokens).push_back(attribute);
+        } else if (spelling == "malloc" || spelling == "__malloc__") {
+          // GNU Common Attributes, malloc. Retain the written contract
+          // without inferring aliasing facts or altering the function type.
+          if (!no_attribute_arguments()) return failure(pos, unsupported_gnu_malloc_arguments);
+          if (!ast::is_pointer(in, return_type)) return failure(attribute, unsupported_gnu_malloc_result);
+          malloc_tokens.push_back(attribute);
+        } else if (gnu_format) {
+          const auto format = read_gnu_format(attribute, pos, *prototype);
+          if (!format) return std::unexpected(format.error());
+          formats.push_back(*format);
+        } else if (spelling == "warn_unused_result" || spelling == "__warn_unused_result__") {
+          // Preserve the GNU declaration attribute separately from C23
+          // nodiscard (N3096 §6.7.12.2). Call diagnostics belong to #3421.
+          if (!no_attribute_arguments()) return failure(pos, gnu_warn_unused_result_arguments);
+          if (ast::is_void(in, return_type)) return failure(attribute, unsupported_gnu_warn_unused_result_void_return);
+          warn_unused_result_tokens.push_back(attribute);
+        } else if (is_always_inline(spelling)) {
+          return failure(attribute, unsupported_gnu_always_inline_position);
+        } else {
+          return failure(attribute, unsupported_gnu_function_attribute);
+        }
+        if (builder.draft_count() >= ast::max_node_index - 1)
+          return failure(attribute, unsupported_gnu_function_attribute);
+        // Format metadata retains all three operand sites on the written prototype.
+        if (!gnu_format) retain_attribute(attribute, pos - attribute, arguments);
+        if (kind(pos) == comma) ++pos;
+        else if (kind(pos) != r_paren) return failure(pos, invalid_gnu_function_attribute);
+      }
+      if (!gnu_attribute_parens(r_paren)) return failure(pos, invalid_gnu_function_attribute);
+    }
+    if (kind(pos) == kw_asm) return failure(pos, unsupported_gnu_asm_label_position);
+    const bool definition = kind(pos) == l_brace;
+    if (always_inline && !definition)
+      return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
+    if (definition) {
+      if (grouped_name) return failure(name_token - 1, unsupported_declarator);
+      // Check the written pointer before signature adjustment. A
+      // prederived typedef and an explicit star name the same result.
+      if (record_pointer(in, return_type)) {
+        const auto written = in.canonical(return_type);
+        const auto leaf = in.canonical(ast::pointee_of(in, written));
+        if (!return_record_typedef || named_record_kind(leaf) || !struct_referent(leaf, true) ||
+            ast::cv_of(written) != ast::Cv::none || !sema::Sema::cv_within(ast::cv_of(leaf), ast::Cv::const_))
+          return failure(name_token, FunctionDeclarationError{FunctionDeclarationProblem::unsupported_type,
+                         {prototype->function_type, {source_item, name_token}}, {}});
+      }
+      for (const auto& parameter : prototype->parameters) {
+        if (parameter.written_va_list) {
+          const auto token = parameter.begin;
+          return failure(token, PrototypeError{token, PrototypeProblem::unsupported_va_list_parameter, {}});
+        }
+        if (parameter.callback) {
+          const auto token = parameter.callback->open;
+          return failure(token, PrototypeError{token, PrototypeProblem::unsupported_callback_parameter_definition, {}});
+        }
+        if (parameter.restrict_tokens.empty()) continue;
+        const auto token = parameter.restrict_tokens.front();
+        return failure(token, PrototypeError{token, PrototypeProblem::unsupported_restrict_parameter_definition, {}});
+      }
+    }
+    if (pos != attribute_begin) {
+      const auto prior = functions.lookup(name);
+      if (definition || ((!attribute_nodes.empty() || !formats.empty()) && prior && prior->definition))
+        return failure(attribute_begin, unsupported_gnu_function_attribute_position);
+    }
+    if ((definition && !first) || kind(pos) == l_square) return failure(pos, unsupported_declarator);
+    if (!definition && !declarator_end(pos)) return failure(pos, expected_declaration_end);
+
+    std::optional<ast::Loc> nothrow;
+    if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
+    const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
+                                          storage, definition, nothrow, gnu_purity, asm_label},
+                                         LookupPrototypeEnumInteger{enum_integer}, va_list_parameter);
+    if (!group) {
+      const auto& error = group.error();
+      const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
+      return failure(error.declaration.at.offset, error, previous);
+    }
+
+    // N3096 §§6.2.2/3–5, 6.7.4. A previous static declaration can
+    // confer internal linkage on a plain or extern inline function.
+    if (always_inline) {
+      if (group->linkage != ast::Linkage::internal)
+        return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
+      // #133: preserve the written GNU attribute without requesting
+      // inlining. Definitions cannot have trailing attributes here.
+      retain_attribute(always_inline->token, always_inline->width, {});
+    }
+    if (!inline_tokens.empty() && group->linkage != ast::Linkage::internal)
+      return failure(inline_tokens.front(), unsupported_external_inline);
+
+    std::vector<ast::ParamSema> params;
+    params.reserve(prototype->parameters.size());
+    for (const auto& param : prototype->parameters) {
+      const auto spelling = param.name ? region.name(tokens[*param.name]) : std::string_view{};
+      params.push_back({ast::EntityId::none, param.object_type, in.names.intern(spelling), ast::NodeId::none, 0});
+    }
+    const auto canonical = in.canonical(prototype->function_type);
+    const auto function = in.types.get<ast::TFunction>(canonical);
+    // These bits are part of DeclSema's publication contract. Reuse the definitions
+    // exported by ycxx.sema without invoking its C++ analysis.
+    ast::u16 flags = sema::decl_flag::lang_c;
+    if (definition) flags |= sema::decl_flag::definition;
+    if (function.variadic) flags |= sema::decl_flag::variadic;
+    // Keep scalar-first World identities unchanged when an enum refines
+    // the visible prototype. Enum-first groups are declaration-only.
+    const auto entity = bind && group->first_enum_component != group->first
+        ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
+    auto attributes = in.intern_seq(std::span<const ast::NodeId>{});
+    if (!attribute_nodes.empty())
+      attributes = builder.commit(builder.seq(std::span<const ast::NodeId>(attribute_nodes)));
+    const ast::DeclSema declaration{entity,
+        prototype->function_type, ast::DeclKind::function, group->linkage, storage, ast::Access::none, flags,
+        attributes, ast::NodeId::none, ast::ConstId::none, ast::NodeId::none,
+        in.intern_seq(std::span<const ast::ParamSema>(params)),
+        in.intern_seq(std::span<const ast::TemplateParamSema>{})};
+
+    // The current function's name is visible in its body (N3096 and N3220 §6.2.1/7).
+    // A group containing an enum is declaration-only. Expose its first
+    // nominal spelling so neither calls nor address stores can use it.
+    auto lookup = [&](ast::NameId callee) -> const ast::DeclSema* {
+      if (callee == name) return &declaration;
+      const auto prior = functions.lookup(callee);
+      if (!prior) return nullptr;
+      const auto site = prior->first_enum_component.value_or(prior->first);
+      const auto after = std::ranges::upper_bound(result.functions, site.at.offset, {}, &FileScopeFunction::begin);
+      return &std::prev(after)->declaration;
+    };
+    std::optional<FunctionDefinition> body;
+    if (definition) {
+      const u32 end = body_end(tokens, pos);
+      const bool hosted_main = hosted && group->linkage == ast::Linkage::external &&
+                               in.names.spelling(name) == "main" && supported_main_signature(in, function, hosted);
+      std::vector<std::pair<u32, u32>> static_locals;
+      std::unordered_map<ast::NameId, u32> ordinals;
+      const auto bind_static = [&](ast::NameId local, ast::QualType type, u32 index, u32 token) {
+        // No linkage (§6.2.2/6). The TU owns the storage even for a
+        // declaration in a shared header. Include type for resident edits.
+        static_locals.emplace_back(index, token);
+        const auto origin = ast::mix(owner, in.types.fp(type));
+        auto record = sema::static_local_record(local, type, entity, ordinals[local]++, ast::LangLinkage::c, origin);
+        return register_entity(std::move(record));
+      };
+      const auto positional_record = [&](ast::QualType type, const CompleteRecord& definition) {
+        const auto& fields = result.records[definition.index].members;
+        return LocalStructBinding{type, definition.placement.size, definition.placement.align,
+                                  sema::positional_fields(std::span<const RecordMember>(fields), definition.union_)};
+      };
+      const auto nested_record = [&](ast::QualType type) -> std::optional<LocalStructBinding> {
+        const auto* definition = visible_record(type, true);
+        if (!definition || definition->copy_limits.volatile_member) return std::nullopt;
+        return positional_record(type, *definition);
+      };
+      const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias)
+          -> std::optional<LocalStructBinding> {
+        if (alias) {
+          const auto binding = typedefs.find(name_at(token));
+          if (binding == typedefs.end() || binding->second.type != *alias || !struct_referent(*alias, true))
+            return std::nullopt;
+          result.local_record_typedefs.push_back({token, binding->second.at.offset});
+          // This spelling currently admits only pointers, even for a complete type.
+          return LocalStructBinding{*alias, 0, 0};
+        }
+        const auto tag = prototype_struct(token);
+        if (!tag) return std::nullopt;
+        result.local_struct_tags.emplace_back(token, tag->declaration_token);
+        const auto* definition = visible_record(tag->type);
+        if (!definition) return LocalStructBinding{tag->type, 0, 0};
+        return positional_record(tag->type, *definition);
+      };
+      auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
+                                          NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
+                                          LookupIntObject{lookup_object},
+                                          StaticLocalContext{bind_static, evaluate_scalar, compatibility,
+                                                             remaining_table_bytes, source_item, warn, declare_extern},
+                                          LookupStructMember{complete_struct, lookup_member}, LookupIntEnumerator{body_enumerator},
+                                          va_list_parameter, LookupLocalStruct{local_struct, nested_record});
+      if (!sema) {
+        if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
+            problem && *problem == IntReturnBodyProblem::unknown_local_struct_tag) {
+          if (const auto prior = conflicting_tag(sema.error().token - 1))
+            return failure(sema.error().token, conflicting_tag_kind, prior);
+        }
+        const auto previous = sema.error().prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
+        return failure(sema.error().token, sema.error(), previous);
+      }
+      body = FunctionDefinition{*sema, pos, std::move(static_locals)};
+      pos = end;
+    } else {
+      ++pos;
+    }
+    result.functions.push_back({name, declaration, *group, begin, pos, std::move(body), return_type, inline_sites,
+                                std::move(nothrow_tokens), std::move(nonnull_tokens),
+                                always_inline.transform([](const auto& prefix) { return prefix.token; }), return_struct_tag,
+                                return_record_typedef, std::move(prototype->parameters),
+                                std::move(const_tokens), std::move(pure_tokens), std::move(warn_unused_result_tokens),
+                                std::move(noreturn_tokens), std::move(malloc_tokens), std::move(formats), asm_label,
+                                return_enum_typedef});
+    return {};
+  };
+
+  // N3096 §6.7.10. The enclosing object already pays for the
+  // complete target image. Bound the dense slots before allocating
+  // them, including the fields visited for every record element.
+  const auto zero_array_member = [&](ast::QualType type, u32 at, u32 declaration)
+      -> std::expected<ast::ConstId, TranslationUnitError> {
+    const auto array = types.rec(type);
+    const auto element = in.canonical(array.inner);
+    if (!charge_static_array(in, target, remaining_table_bytes, type, 0))
+      return failure(at, static_record_budget_exceeded);
+    std::vector<ast::ConstId> elements;
+    if (admitted_scalar_object(in, element))
+      return complete_static_array(in, target, type, elements);
+    if (named_record_kind(element) != kw_struct)
+      return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+    const auto found = completed.find(types.class_of(element));
+    if (found == completed.end())
+      return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+    const auto& fields = result.records[found->second.index].members;
+    if (!ast::array_size_fits(fields.size(), array.bound, remaining_table_bytes) ||
+        !charge_dense_initializer(remaining_table_bytes, fields.size() * array.bound, 0))
+      return failure(at, static_record_budget_exceeded);
+    std::vector<ast::ConstId> values;
+    values.reserve(fields.size());
+    for (const auto& field : fields) {
+      const auto leaf = in.canonical(field.type);
+      if (field.bit_width || (!admitted_scalar_object(in, leaf) &&
+          !(record_pointer(in, leaf) && !sema::Types::is_volatile(leaf))))
+        return failure(at, unsupported_object_initializer, ast::Loc{source_item, field.name_token});
+      values.push_back(static_scalar_zero(in, target, leaf));
+    }
+    const auto zero = sema::Values(in, types).aggregate(ast::without_cv(element), values);
+    elements.assign(array.bound, zero);
+    return complete_static_array(in, target, type, elements);
+  };
+
+  // N3096 §§6.6, 6.7.10. A designator changes the current member.
+  // Check even overridden clauses, then publish one shared aggregate
+  // constant in declaration order. No runtime evaluation is reordered.
+  const auto record_initializer = [&](ast::QualType type, u32& next)
+      -> std::expected<ast::ConstId, TranslationUnitError> {
+    const auto found = completed.find(types.class_of(type));
+    if (found == completed.end() || found->second.union_ || kind(next) != l_brace)
+      return failure(next, unsupported_object_initializer);
+    const auto& record = found->second;
+    const auto& members = result.records[record.index].members;
+    if (!charge_dense_initializer(remaining_table_bytes, members.size(), 0) ||
+        record.placement.size > remaining_table_bytes)
+      return failure(next, static_record_budget_exceeded);
+    remaining_table_bytes -= record.placement.size;
+    std::vector<ast::ConstId> values;
+    values.reserve(members.size());
+    for (const auto& member : members) {
+      const auto field = in.canonical(member.type);
+      if (types.is_array(field)) {
+        const auto zero = zero_array_member(field, next, member.name_token);
+        if (!zero) return std::unexpected(zero.error());
+        values.push_back(*zero);
+        continue;
+      }
+      if (member.bit_width || !admitted_scalar_object(in, field))
+        return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
+      values.push_back(static_scalar_zero(in, target, field));
+    }
+    ++next;
+    std::size_t cursor = 0;
+    while (kind(next) != r_brace) {
+      if (kind(next) == period) {
+        if (kind(++next) != identifier) return failure(next, expected_initializer_member);
+        const auto member = record.ordinals.find(name_at(next));
+        if (member == record.ordinals.end()) return failure(next, unknown_initializer_member);
+        cursor = member->second;
+        if (kind(++next) != equal) return failure(next, expected_designator_equal);
+        ++next;
+      }
+      if (cursor >= members.size()) return failure(next, excess_record_initializer_elements);
+      const auto range = scalar_initializer_range(tokens, next);
+      if (!range) return failure(range.error(), unsupported_object_initializer);
+      if (range->next == next) return failure(next, unsupported_object_initializer);
+      const auto field = in.canonical(members[cursor].type);
+      if (types.is_array(field)) {
+        // Only an empty clause is admitted, so even a repeated
+        // designator retains the already constructed typed zero.
+        if (!range->empty_braces()) return failure(next, unsupported_object_initializer);
+      } else {
+        const auto value = file_scalar(field, *range, false);
+        if (!value) return std::unexpected(value.error());
+        values[cursor] = *value;
+      }
+      ++cursor;
+      next = range->next;
+      if (kind(next) == r_brace) break;
+      if (kind(next) != comma) return failure(next, unsupported_object_initializer);
+      ++next;
+    }
+    if (!declarator_end(++next)) return failure(next, unsupported_object_initializer);
+    return sema::Values(in, types).aggregate(type, values);
+  };
+
+  // The translation unit is a sequence of external declarations and definitions
+  // (N3096 §6.9/1, N3220 §6.9.1/1).
+  if (kind(pos) == eof) return failure(pos, empty_translation_unit);
+  while (kind(pos) != eof) {
+    // GNU Alternate Keywords, N3096 §6.9/1. The source item starts
+    // at the first marker. Dispatch and relative offsets (including
+    // static_assert) start at the underlying external declaration.
+    const u32 written_begin = pos;
+    skip_extension_markers(pos);
+    if (kind(pos) == eof) return failure(pos - 1, missing_declaration_after_gnu_extension);
+    const u32 begin = pos;
+    const auto type_keyword = kind(pos) == kw_typedef ? pos + 1 : pos;
+    if (const auto prior = conflicting_tag(type_keyword))
+      return failure(type_keyword + 1, conflicting_tag_kind, prior);
+    const auto key = kind(type_keyword);
+    const bool record_keyed = key == kw_struct || key == kw_union;
+    const bool tagged = record_keyed && kind(type_keyword + 1) == identifier;
+    if (type_keyword == pos && tagged && kind(pos + 2) == semi) {
+      const auto& tag = bind_tag(pos + 1);
+      if (tag.first == pos + 1)
+        result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, tag.first, 0,
+                                  key == kw_union});
+      pos += 3;
+      continue;
+    }
+    const bool tagless = type_keyword != pos && record_keyed && kind(type_keyword + 1) == l_brace;
+    if (tagless || (tagged && kind(type_keyword + 2) == l_brace)) {
+      if (const auto record = record_definition(pos, type_keyword, result.records, std::nullopt, bind_function_type);
+          !record)
+        return std::unexpected(record.error());
+      continue;
+    }
+    // N3096 §§6.7.2.2–3. Tag identity is independent of the
+    // representation selected from the enumerator values in this revision.
+    const bool named_enum = kind(pos) == kw_enum && kind(pos + 1) == identifier;
+    const bool ordinary_definition = named_enum && kind(pos + 2) == l_brace;
+    const auto declare_enum_tag = [&](u32 token) {
+      const auto tag = name_at(token);
+      const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.enum_tag"), owner), in.names.fp(tag));
+      const auto entity = register_entity({.kind = sema::EntityKind::enum_, .name = tag,
+          .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
+      file_tags.emplace(tag, FileTag{entity, token, kw_enum, result.enums.size()});
+      return entity;
+    };
+    if (named_enum && kind(pos + 2) == semi)
+      return failure(pos + 1, unsupported_enum_declarator);
+    if (ordinary_definition) {
+      if (const auto prior = file_tags.find(name_at(pos + 1)); prior != file_tags.end())
+        return failure(pos + 1, unsupported_repeated_enum_definition, ast::Loc{source_item, prior->second.first});
+    }
+    FileScopeEnum* fixed = nullptr;
+    if (named_enum && kind(pos + 2) == colon) {
+      const auto tag_token = pos + 1;
+      const auto tag = name_at(tag_token);
+      pos += 3;
+      const auto base = pos;
+      BuiltinSpecifiers specifiers;
+      while (specifiers.add(kind(pos), pos)) ++pos;
+      const auto written = specifiers.resolve(in);
+      if (!written) return failure(written.error().token, written.error());
+      if (kind(pos) == kw_enum || kind(pos) == kw__BitInt) return failure(pos, invalid_fixed_enum_base);
+      if (!*written) return failure(base, unsupported_fixed_enum_base);
+      const auto builtin = ast::builtin_of(in, **written);
+      if (!builtin || !ast::is_integral(*builtin)) return failure(base, invalid_fixed_enum_base);
+      if (kind(pos) != semi && kind(pos) != l_brace) return failure(pos, unsupported_fixed_enum_declarator);
+
+      // N3096 §§6.7.2.2/5–7,15, 6.7.2.3/6. The first fixed declaration
+      // completes the layout. A later definition fills the same enum.
+      const auto underlying = types.builtin(*builtin);
+      if (const auto earlier = file_tags.find(tag); earlier != file_tags.end()) {
+        fixed = &result.enums[*earlier->second.enum_index];
+        if (!fixed->record.fixed || fixed->record.underlying != underlying)
+          return failure(tag_token, incompatible_fixed_enum_base, ast::Loc{source_item, earlier->second.first});
+      } else {
+        const auto entity = declare_enum_tag(tag_token);
+        result.enums.push_back({.type = types.enum_type(entity), .enum_token = begin,
+                                .record = {.fixed = true, .underlying = underlying, .promotion = {}, .enumerators = {}},
+                                .sources = {}, .tag_token = tag_token});
+        fixed = &result.enums.back();
+      }
+      if (kind(pos) == semi) {
+        ++pos;
+        continue;
+      }
+      if (fixed->definition_token)
+        return failure(tag_token, duplicate_fixed_enum_definition, ast::Loc{source_item, *fixed->definition_token});
+      fixed->definition_token = tag_token;
+      ++pos;
+    }
+    if (fixed || ordinary_definition || (key == kw_enum && kind(type_keyword + 1) == l_brace)) {
+      const bool has_alias = !fixed && type_keyword != pos;
+      const u32 enum_token = type_keyword;
+      if (!native_layout) return failure(enum_token, unsupported_enum_target);
+      if (!fixed) pos = enum_token + (ordinary_definition ? 3 : 2);
+      std::vector<PendingEnumerator> pending;
+      const auto int_type = types.builtin(ast::Builtin::int_);
+      const auto constant_type = fixed ? fixed->type : int_type;
+      const auto representation = fixed ? *fixed->record.underlying : int_type;
+      const auto base = *ast::builtin_of(in, representation);
+      const auto width = ast::width_of(target, base);
+      const auto signed_base = ast::is_signed(target, base);
+      // width_of counts one value bit for bool. Form the maximum in
+      // the shared wide representation without shifting by a host width.
+      const auto maximum = ast::wrap(ast::wide::bit_not({}), width - (signed_base ? 1u : 0u), false);
+      for (;;) {
+        if (kind(pos) != identifier) return failure(pos, expected_enumerator);
+        const u32 token = pos++;
+        const auto name = name_at(token);
+        if (const auto prior = prior_ordinary(name)) return failure(token, enumerator_name_conflict, prior);
+
+        // N3096 §§6.3.1.3, 6.6, 6.7.2.2/3,9–15. Evaluate at the expression's
+        // own width and signedness before testing representability in
+        // the fixed base or, for ordinary enums in this subset, int.
+        ast::Bits128 value{};
+        auto initializer = ast::ConstId::none;
+        u32 value_token = token;
+        if (kind(pos) == equal) {
+          value_token = ++pos;
+          auto scope = file_scope;
+          scope.lookup_enumerator = LookupIntEnumerator{initializer_enumerator};
+          auto constant = evaluate_scalar(std::nullopt, value_token, u32(tokens.size() - 1), scope, &pos);
+          if (!constant) {
+            auto& error = constant.error();
+            if (!error.detail.empty())
+              return failure(error.token, EnumeratorEvaluationError{std::move(error.detail)});
+            const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
+            if (problem && *problem == IntExpressionProblem::unsupported_fixed_enumerator_use)
+              return failure(error.token, unsupported_fixed_enumerator_use);
+            const bool missing = kind(error.token) == comma || kind(error.token) == r_brace;
+            if (problem && (invalid_constant_operand(*problem) ||
+                            *problem == IntExpressionProblem::unsupported_nested_call ||
+                            (*problem == IntExpressionProblem::unsupported_token && missing)))
+              return failure(error.token, invalid_enumerator_value);
+            return failure(error.token, unsupported_enumerator_value);
+          }
+          initializer = *constant;
+          value = ast::int_bits(in, initializer);
+        } else if (!pending.empty()) {
+          if (fixed && pending.back().value == maximum)
+            return failure(token, fixed_enumerator_successor_overflow, ast::Loc{source_item, pending.back().token});
+          value = ast::wide::add(pending.back().value, ast::Bits128{1, 0});
+        }
+        if (ast::wrap(value, width, signed_base) != value)
+          return failure(value_token, fixed ? fixed_enumerator_out_of_range : enumerator_out_of_range);
+        if (kind(pos) != comma && kind(pos) != r_brace) return failure(pos, unsupported_enumerator_value);
+        // Its ordinary scope begins after this defining enumerator (both drafts §6.2.1/7).
+        enumerator_names.emplace(name, FileScopeEnumeratorSource{
+            token, ast::int_value(in, target, representation, value), constant_type, initializer});
+        pending.push_back({name, token, value});
+        if (kind(pos) == r_brace) break;
+        ++pos;
+        if (kind(pos) == r_brace) break;
+      }
+      ++pos;
+      std::optional<u32> alias_token;
+      if (has_alias) {
+        if (kind(pos) != identifier) return failure(pos, unsupported_enum_declarator);
+        alias_token = pos++;
+      }
+      if (kind(pos) != semi)
+        return failure(pos, fixed ? unsupported_fixed_enum_declarator : unsupported_enum_declarator);
+      ++pos;
+
+      if (!fixed) {
+        const auto tag = ordinary_definition ? std::optional<u32>{enum_token + 1} : std::nullopt;
+        const auto entity = [&] {
+          if (tag) return declare_enum_tag(*tag);
+          // The first enumerator identifies an unnamed enumeration
+          // without incorporating its value.
+          const auto scope = ast::mix(ast::seed("ycxx.c23.anonymous_enum"), owner);
+          const auto identity = ast::mix(scope, in.names.fp(pending.front().name));
+          return register_entity({.kind = sema::EntityKind::enum_, .name = in.names.intern(""),
+              .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .head = identity});
+        }();
+        const auto compatible = std::ranges::any_of(pending, [](const PendingEnumerator& member) {
+          return ast::is_negative(member.value);
+        }) ? int_type : ast::builtin(in, ast::Builtin::unsigned_int);
+        result.enums.push_back({.type = types.enum_type(entity), .enum_token = enum_token,
+                                .record = {.underlying = compatible, .promotion = compatible, .enumerators = {}},
+                                .sources = {}, .tag_token = tag, .definition_token = tag});
+        enum_integers.emplace(entity, compatible);
+      }
+      auto& enumeration = fixed ? *fixed : result.enums.back();
+      const auto entity = types.enum_of(enumeration.type);
+      const auto compatible = *enumeration.record.underlying;
+      enumeration.record.defined = true;
+      enumeration.record.enumerators.reserve(pending.size());
+      enumeration.sources.reserve(pending.size());
+      for (const auto& member : pending) {
+        const auto member_entity = register_entity({.kind = sema::EntityKind::enumerator, .name = member.name,
+            .type = constant_type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none, .scope = entity});
+        enumeration.record.enumerators.push_back(
+            {member.name, member_entity, ast::int_value(in, target, compatible, member.value)});
+        enumeration.sources.push_back(enumerator_names.at(member.name));
+      }
+      // N3096 §§6.2.1/7, 6.7.2.3/9, 6.7.8/3. Only the completed
+      // declarator introduces a synonym for this fresh nominal type.
+      if (alias_token) {
+        const auto bound = declare_alias(*alias_token, enumeration.type, true);
+        if (!bound) return std::unexpected(bound.error());
+      }
+      continue;
+    }
+    if (kind(pos) == kw_static_assert) {
+      auto scope = file_scope;
+      scope.lookup_enumerator = LookupIntEnumerator{assertion_enumerator};
+      const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
+                                                      scope);
+      if (!assertion) return std::unexpected(assertion.error());
+      result.static_assertions.emplace_back(begin, assertion->first);
+      pos = assertion->second;
+      continue;
+    }
+    ast::Storage storage = ast::Storage::none;
+    bool is_typedef = false;
+    std::vector<u32> inline_tokens;
+    std::optional<AlwaysInlinePrefix> always_inline;
+    std::optional<u32> alias_specifier;
+    BuiltinSpecifiers specifiers;
+    for (;;) {
+      const auto token = kind(pos);
+      // Storage-class and type specifiers can be interleaved (N3096 §§6.7/1, 6.7.1/2,
+      // N3220 §§6.7.1/1, 6.7.2/2).
+      if (token == kw_extern || token == kw_static || token == kw_typedef) {
+        if (is_typedef || storage != ast::Storage::none) return failure(pos, repeated_storage_class);
+        if (token == kw_typedef) is_typedef = true;
+        else storage = token == kw_extern ? ast::Storage::extern_ : ast::Storage::static_;
+      } else if (token == kw_inline) {
+        // N3096 §6.7.4/5 permits repetition.
+        inline_tokens.push_back(pos);
+      } else if (is_gnu_attribute(pos)) {
+        const auto introducer = pos;
+        if (!open_gnu_attribute()) return failure(pos, invalid_gnu_function_attribute);
+        if (kind(pos) != identifier || !is_always_inline(region.name(tokens[pos])))
+          return failure(introducer, unsupported_declaration_specifier);
+        if (always_inline) return failure(introducer, unsupported_gnu_always_inline_position);
+        const auto attribute = pos++;
+        if (!no_attribute_arguments()) return failure(pos, gnu_always_inline_arguments);
+        always_inline = AlwaysInlinePrefix{introducer, attribute, pos - attribute};
+        if (kind(pos) == comma) return failure(pos, unsupported_gnu_always_inline_position);
+        if (!gnu_attribute_parens(r_paren)) return failure(pos, invalid_gnu_function_attribute);
+        continue;
+      } else if (const auto prior = conflicting_tag(pos)) {
+        return failure(pos + 1, conflicting_tag_kind, prior);
+      } else if ((token == kw_struct || (is_typedef && token == kw_union)) && kind(pos + 1) == identifier) {
+        break;
+      } else if (token == kw_constexpr ||
+                 token == kw_register || token == kw_auto || token == kw_thread_local ||
+                 token == kw_struct || token == kw_union || token == kw_enum || token == kw_static_assert) {
+        return failure(pos, unsupported_declaration_specifier);
+      } else if (!specifiers.add(token, pos, LookupTypedef{file_typedef})) {
+        break;
+      } else if (token == identifier) {
+        alias_specifier = pos;
+      }
+      ++pos;
+    }
+    if (always_inline && (is_typedef || inline_tokens.empty()))
+      return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
+    auto type = specifiers.resolve(in);
+    if (!type) return failure(type.error().token, type.error());
+    // N3096 §§6.2.1, 6.2.3, 6.7.2.3, 6.7.6.1, 6.7.8. A typedef
+    // can introduce a tag. Prototype results use the same visible tag
+    // lookup as parameters, independent of ordinary names and layout.
+    const bool tag_specifier = kind(pos) == kw_struct || kind(pos) == kw_union;
+    // N3096 §§6.2.2/4, 6.7, 6.9.2. A bare extern declaration
+    // needs no layout. Its eventual initializer requires a complete
+    // type at the definition, even when that definition says extern.
+    const auto record_object_name = [&](u32 token, bool single_tagged) {
+      return kind(token) == identifier && (kind(token + 1) == equal ||
+             (single_tagged && storage == ast::Storage::extern_ && kind(token + 1) == semi));
+    };
+    std::optional<PrototypeStructTagUse> return_struct_tag;
+    if (tag_specifier) {
+      if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
+      const auto keyword = pos++;
+      const auto token = pos++;
+      while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
+        specifiers.add(kind(pos), pos);
+        ++pos;
+      }
+      if (is_typedef) {
+        const bool bare = kind(pos) == identifier && specifiers.qualifiers() == ast::Cv::none;
+        if (!bare && (kind(keyword) == kw_union || kind(pos) != star))
+          return failure(pos, unsupported_typedef_declarator);
+        const auto& tag = bind_tag(token);
+        const auto base = types.class_type(tag.entity);
+        if (tag.first == token)
+          result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0, tag.key == kw_union});
+        *type = in.qualified(base, specifiers.qualifiers());
+      } else {
+        if (kind(pos) != star && !record_object_name(pos, true))
+          return failure(pos, unsupported_record_return_type);
+        const auto tag = prototype_struct(token);
+        if (!tag) return failure(token, kind(pos) == star ? unknown_return_struct_tag : unsupported_record_use);
+        *type = in.qualified(tag->type, specifiers.qualifiers());
+        return_struct_tag = PrototypeStructTagUse{token, tag->declaration_token};
+      }
+    }
+    if (!*type) return failure(pos, missing_type_specifier);
+    // N3096 §§6.7/3, 6.7.8/3. Keep the ABI type before any array
+    // adjustment. Only an implicit builtin lacks a prior typedef here.
+    if (alias_specifier) {
+      const auto binding = typedefs.find(name_at(*alias_specifier));
+      if (binding == typedefs.end() || binding->second.va_list_alias) {
+        if (!is_typedef || specifiers.qualifiers() != ast::Cv::none)
+          return failure(*alias_specifier, unsupported_builtin_va_list_use);
+        if (!inline_tokens.empty()) return failure(inline_tokens.front(), inline_requires_function);
+        if (kind(pos) != identifier) return failure(pos, unsupported_builtin_va_list_use);
+        if (kind(pos + 1) != semi) return failure(pos + 1, unsupported_builtin_va_list_use);
+        const auto bound = declare_alias(pos, **type, false, true);
+        if (!bound) return std::unexpected(bound.error());
+        pos += 2;
+        continue;
+      }
+    }
+    // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies the
+    // element qualifiers and bound. Further derivations are separate.
+    const bool array_alias = ast::is_array(in, **type);
+    const bool record_alias = types.is_class(**type);
+    const bool enum_alias = types.is_enum(**type);
+    const bool function_alias = ast::is_function(in, **type);
+    if (function_alias && !is_typedef) return failure(pos, unsupported_declarator);
+    if (function_alias && specifiers.qualifiers() != ast::Cv::none)
+      return failure(begin, unsupported_typedef_declarator);
+    std::optional<PrototypeTypedefUse> return_enum_typedef;
+    if (enum_alias && !is_typedef) {
+      if (!alias_specifier || !enum_integer(**type)) return failure(pos, unsupported_enum_declarator);
+      const auto& alias = typedefs.at(name_at(*alias_specifier));
+      return_enum_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
+    }
+    const auto record_kind = named_record_kind(**type);
+    // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
+    // separately from the nominal result or pointee type.
+    std::optional<PrototypeTypedefUse> return_record_typedef;
+    if ((record_alias || record_pointer(in, **type)) && !is_typedef && !return_struct_tag) {
+      if (!alias_specifier) return failure(begin, unsupported_record_use);
+      const auto& alias = typedefs.at(name_at(*alias_specifier));
+      return_record_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
+    }
+    if (is_typedef && !inline_tokens.empty()) return failure(inline_tokens.front(), inline_requires_function);
+    // N3096 §6.7.6/1,6. Only a single pair around the identifier
+    // is transparent here. A grouped star changes the derivation.
+    const auto grouped_function_name = [&](u32 at) {
+      return kind(at) == l_paren && kind(at + 1) == identifier &&
+             kind(at + 2) == r_paren && kind(at + 3) == l_paren;
+    };
+    // N3096 §§6.7.6.1–2, 6.7.8. An object and its typedef use the
+    // same declarator. Bind grouped stars around the checked row before
+    // deciding whether the declared name itself denotes an array.
+    const auto file_name = [&](ast::QualType& declared, TranslationUnitProblem missing)
+        -> std::expected<u32, TranslationUnitError> {
+      const auto unsupported = is_typedef ? unsupported_typedef_declarator : unsupported_declarator;
+      const auto start = pos;
+      if (!pointer_declarator(in, declared, tokens, pos, RowPointers::bind) || kind(pos) == l_square)
+        return failure(pos, unsupported);
+      if (!is_typedef && grouped_function_name(pos)) {
+        pos += 2;  // Leave pos on the last token, but return the identifier site.
+        return pos - 1;
+      }
+      // N3096 §§6.7.6.1, 6.7.6.3, 6.7.8/3. Form one adjusted C
+      // function type for either typedef. Only a grouped star wraps
+      // that type in a pointer. Leave (*p) and (*p)[n] to object_name.
+      if (is_typedef) {
+        const auto group = grouped_function_pointer(tokens, pos);
+        const bool direct = kind(pos) == identifier && kind(pos + 1) == l_paren &&
+                            !record_alias && !enum_alias && !record_pointer(in, declared);
+        if (direct || (group && group->name)) {
+          const auto name = direct ? pos : *group->name;
+          const auto bound = bind_function_type(pos, declared, name, group, unsupported);
+          if (!bound) return std::unexpected(bound.error());
+          declared = *bound;
+          --pos;  // file_name leaves pos on the last token of the declarator.
+          return name;
+        }
+      }
+      const auto outer = declared;
+      const auto site = object_name(in, declared, tokens, pos);
+      if (!site) return failure(pos, kind(pos) == l_paren || (!is_typedef && pos != start) ? unsupported : missing);
+      if (declared != outer && kind(pos + 1) == l_square) {
+        const auto element = in.canonical(outer);
+        if (!admitted_integer_object(in, element)) return failure(pos + 1, unsupported);
+        auto suffix = pos + 1;
+        const auto row = fixed_array(element, suffix, is_typedef ? ArraySite::alias : ArraySite::object, true);
+        if (!row) return std::unexpected(row.error());
+        if (!declarator_end(suffix) && (is_typedef || kind(suffix) != equal)) return failure(suffix, unsupported);
+        declared = bind_row_pointer(in, declared, *row);
+        pos = suffix - 1;
+      }
+      return *site;
+    };
+    if (is_typedef) {
+      // A typedef introduces a synonym in the ordinary identifier namespace
+      // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
+      // Each comma starts another declarator over the original
+      // specifiers. Pointer qualifiers and bounds apply to that alias alone.
+      const bool named_union = record_kind == kw_union;
+      const auto first = pos;
+      for (;;) {
+        const auto declarator = pos;
+        auto alias_type = **type;
+        // N3096 §§6.7.6.1, 6.7.8. A tag and its typedef supply the
+        // same pointee. Derive each pointer from the original specifiers.
+        if (record_alias && kind(pos) == star) {
+          if (named_union) return failure(pos, unsupported_typedef_declarator);
+          const auto start = pos;
+          if (!pointer_declarator(in, alias_type, tokens, pos, RowPointers::reject, 1))
+            return failure(start, unsupported_typedef_declarator);
+        }
+        const bool pointer_alias = record_pointer(in, alias_type);
+        if ((record_alias || pointer_alias || enum_alias || function_alias) && kind(pos) != identifier)
+          return failure(pos, unsupported_typedef_declarator);
+        const auto site = file_name(alias_type, expected_typedef_name);
+        if (!site) return std::unexpected(site.error());
+        if (array_alias && alias_type != **type &&
+            (kind(pos + 1) == l_square || !admitted_call_pointer(in, in.canonical(alias_type))))
+          return failure(*site, unsupported_typedef_declarator);
+        const u32 name_token = *site;
+        ++pos;
+        if ((pointer_alias || enum_alias || function_alias) && !declarator_end(pos))
+          return failure(pos, unsupported_typedef_declarator);
+        if (tag_specifier && kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
+        if (is_gnu_attribute(pos)) {
+          const auto attribute = pos;
+          if (declarator != first) return failure(attribute, unsupported_typedef_declarator);
+          if (!open_gnu_attribute() || kind(pos) != identifier) return failure(pos, invalid_gnu_typedef_mode_attribute);
+          const auto mode_token = pos++;
+          const auto spelling = region.name(tokens[mode_token]);
+          if (spelling != "mode" && spelling != "__mode__") return failure(attribute, unsupported_typedef_declarator);
+          if (kind(pos) != l_paren) return failure(pos, invalid_gnu_typedef_mode_attribute);
+          ++pos;
+          if (kind(pos) != identifier) return failure(pos, invalid_gnu_typedef_mode_attribute);
+          const auto mode = region.name(tokens[pos]);
+          if (mode != "word" && mode != "__word__") return failure(pos, unsupported_gnu_typedef_mode);
+          ++pos;
+          if (kind(pos) != r_paren) return failure(pos, invalid_gnu_typedef_mode_attribute);
+          ++pos;
+          if (kind(pos) == comma) return failure(pos, unsupported_typedef_declarator);
+          if (!gnu_attribute_parens(r_paren)) return failure(pos, invalid_gnu_typedef_mode_attribute);
+          if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
+
+          // GCC 16.2 Common Attributes, mode. The verified native ABIs
+          // use long rank and alignment. Normalize before checking repeats.
+          const auto int_type = ast::builtin(in, ast::Builtin::int_);
+          if (alias_specifier || name_token != declarator ||
+              (alias_type != int_type && alias_type != ast::builtin(in, ast::Builtin::unsigned_int)))
+            return failure(mode_token, unsupported_gnu_typedef_mode_base);
+          if (!native_layout) return failure(mode_token, unsupported_gnu_typedef_mode_target);
+          alias_type = ast::builtin(in, alias_type == int_type ? ast::Builtin::long_ : ast::Builtin::unsigned_long);
+        } else if (kind(pos) == l_square) {
+          // Naming a volatile integer array does not access an object.
+          const auto element = types.innermost_array_element(in.canonical(alias_type));
+          if (array_alias && !admitted_integer_object(in, element))
+            return failure(name_token, unsupported_typedef_declarator);
+          if (!admitted_integer_value(in, ast::without_cv(element)) && !admitted_array_element(in, element))
+            return failure(pos, unsupported_array_typedef_element);
+          const auto fixed = fixed_array(alias_type, pos, ArraySite::alias, admitted_integer_object(in, element));
+          if (!fixed) return std::unexpected(fixed.error());
+          alias_type = *fixed;
+        }
+        if (!declarator_end(pos)) return failure(pos, unsupported_typedef_declarator);
+        const auto bound = declare_alias(name_token, alias_type);
+        if (!bound) return std::unexpected(bound.error());
+        // A later matching body keeps this first ordinary anchor (#3794).
+        if ((record_alias || pointer_alias) && *bound != ast::EntityId::none) {
+          const auto record = pointer_alias ? ast::pointee_of(in, alias_type) : alias_type;
+          result.records.push_back({in.canonical(record), *bound, name_token, name_token, {}, std::nullopt, name_token,
+                                    named_union});
+        }
+        if (kind(pos++) == semi) break;
+      }
+      continue;
+    }
+    // N3096 §§6.7, 6.7.6.1. Each declarator starts from the original
+    // specifiers. A star and its qualifiers apply only to this name.
+    const u32 first = pos;
+    std::shared_ptr<const std::vector<u32>> inline_sites;
+    if (!inline_tokens.empty()) inline_sites = std::make_shared<const std::vector<u32>>(std::move(inline_tokens));
+    for (;;) {
+      auto object_type = array_alias ? in.canonical(**type) : **type;
+      const auto declarator = pos;
+      const auto base_type = object_type;
+      // Only an ordinary typedef can spell a by-value record result.
+      // A direct pointer result can use the same complete tagless
+      // referent as a parameter (N3096 §§6.7.6.1, 6.7.8/3).
+      const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
+      if (return_enum_typedef) {
+        if (!direct) return failure(pos, unsupported_enum_declarator);
+        // N3096 §6.7.6.3/4. Check even inherited qualifiers before
+        // prototype normalization can erase them.
+        if (ast::cv_of(in.canonical(object_type)) != ast::Cv::none)
+          return failure(return_enum_typedef->use_token, unsupported_qualified_enum_result,
+                         ast::Loc{source_item, return_enum_typedef->declaration_token});
+      }
+      const bool record_object = record_alias && record_kind == kw_struct &&
+                                 record_object_name(pos, tag_specifier && declarator == first);
+      if (record_alias && !record_object && !(return_record_typedef && direct)) {
+        const bool direct_pointer = kind(pos + 1) == identifier && kind(pos + 2) == l_paren;
+        if (return_record_typedef && (kind(pos) != star || !struct_referent(base_type, direct_pointer)))
+          return failure(declarator == first ? begin : pos, unsupported_record_use);
+        if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
+        if (kind(pos + 1) != identifier && !grouped_function_name(pos + 1))
+          return failure(pos + 1, unsupported_declarator);
+      }
+      const auto site = file_name(object_type, declarator == first ? expected_function_name : expected_object_declarator);
+      if (!site) return std::unexpected(site.error());
+      const bool is_function = kind(pos + 1) == l_paren;
+      // N3096 §§6.7.6.1, 6.9.2. A declaration alone needs neither a
+      // pointee layout nor a supported load. Keep the ordinary object
+      // group and its checks for type, linkage and name conflicts.
+      const bool extern_pointer = declarator == first && storage == ast::Storage::extern_ && kind(pos + 1) == semi &&
+          kind(declarator) == star && *site == declarator + 1 &&
+          (record_alias || ast::builtin_of(in, base_type).has_value());
+      if (record_alias && !record_object && !is_function && !extern_pointer) return failure(*site, unsupported_record_use);
+      if (always_inline && !is_function)
+        return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
+      if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
+      // A qualifier after the last star belongs to the result itself.
+      // Earlier ones belong to the object it points to (N3096 §6.7.6.1).
+      const bool extern_array = storage == ast::Storage::extern_ && kind(pos + 1) == l_square;
+      if (!extern_array && object_type != base_type && ast::cv_of(object_type) != ast::Cv::none &&
+          (is_function || !admitted_call_pointer(in, in.canonical(object_type)))) {
+        auto qualifier = *site - 1;
+        while (qualifier > declarator && kind(qualifier - 1) != star) --qualifier;
+        return failure(qualifier, unsupported_declarator);
+      }
+      if (is_function) {
+        if (array_alias) return failure(pos, unsupported_declarator);
+        const auto function = analyze_function(object_type, storage, *site, declarator == first ? written_begin : declarator,
+                                               declarator == first, inline_sites, always_inline, return_struct_tag,
+                                               return_record_typedef, return_enum_typedef);
+        if (!function) return std::unexpected(function.error());
+        if (kind(pos - 1) == comma) continue;
+        break;
+      }
+      const u32 name_token = *site;
+      const auto name = name_at(name_token);
+      if (const auto prior = lookup_enumerator(name)) return failure(name_token, enumerator_name_conflict, prior);
+      ++pos;
+      const bool suffix = kind(pos) == l_square;
+      const bool array = ast::is_array(in, object_type) || suffix;
+      const auto* prior = linked_object(name);
+      const auto linkage = file_scope_linkage(ast::DeclKind::variable, storage,
+                                              prior ? prior->linkage : ast::Linkage::external);
+      if (array) {
+        // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
+        // magnitude before conversion to size_t or native data allocation.
+        const bool internal = linkage == ast::Linkage::internal;
+        const auto element = array_alias ? types.innermost_array_element(object_type) : in.canonical(object_type);
+        const auto base = ast::builtin_of(in, element);
+        // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
+        // layout, not a load. Preserve cv on the element separately
+        // from cv on its pointee. Decay adds one pointer level.
+        const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth &&
+                                   !unsupported_leaf(element);
+        const bool layout_only = pointer_array && !admitted_call_pointer(in, element);
+        // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
+        // element types as block statics, preserving element qualification.
+        const bool integer_array = admitted_integer_object(in, element);
+        if (array_alias && suffix && (!integer_array || types.array_rank(object_type) >= max_fixed_array_rank))
+          return failure(pos, unsupported_declarator);
+        bool character_array = integer_array && base && sema::ordinary_string_element(*base);
+        const bool table = integer_array && ast::cv_of(element) == ast::Cv::const_;
+        if ((!integer_array && !pointer_array) ||
+            (layout_only && (!extern_array || kind(pos + 1) == r_square))) {
+          // Diagnose conflicting elements (including qualification)
+          // before constructing an invalid type such as void[1].
+          if (prior && in.types.is<ast::TArray>(prior->type) &&
+              !in.same_type(types.rec(prior->type).inner, element))
+            return failure(name_token, incompatible_object_type,
+                           ast::Loc{source_item, prior->first_bound.value_or(prior->first_token)});
+          return failure(pos, unsupported_declarator);
+        }
+        if (suffix && kind(pos + 1) == r_square) {
+          // A hidden block declaration constrains compatibility, but
+          // cannot supply a visible file-scope extent (N3096 §6.2.7/4).
+          if (block_only.contains(name)) return failure(pos, unsupported_declarator);
+          const auto open = pos;
+          pos += 2;
+          auto inner = in.canonical(object_type);
+          if (types.is_array(inner)) character_array = false;
+          if (kind(pos) == l_square) {
+            if (!integer_array) return failure(pos, unsupported_declarator);
+            const auto row = fixed_array(inner, pos, ArraySite::object, true, 1);
+            if (!row) return std::unexpected(row.error());
+            inner = *row;
+            character_array = false;
+          }
+          const bool complete = prior && prior->first_bound;
+          // N3096 §6.9.2/3. An internal tentative definition needs a
+          // complete composite type here, before end-of-TU completion.
+          if (internal && !complete && declarator_end(pos))
+            return failure(open, incomplete_internal_tentative_array);
+          object_type = types.array_unknown(inner);
+        } else {
+          const auto start = suffix ? pos + 1 : name_token;
+          if (suffix) {
+            const auto fixed = fixed_array(in.canonical(object_type), pos, ArraySite::object, integer_array);
+            if (!fixed) return std::unexpected(fixed.error());
+            object_type = *fixed;
+          }
+          if (types.is_array(types.rec(object_type).inner)) character_array = false;
+          // Read-only data needs real bytes. Charge each definition once,
+          // sharing the TU storage budget with initialized block statics.
+          if (internal && ast::cv_of(element) == ast::Cv::const_ && !prior && !charge_image(object_type))
+            return failure(start, static_array_budget_exceeded);
+        }
+        // An initializer would turn even an extern declaration into a definition.
+        if (layout_only && !declarator_end(pos)) return failure(pos, unsupported_declarator);
+        if (!declarator_end(pos)) {
+          if (kind(pos) != equal || (!table && !character_array && kind(pos + 1) != l_brace))
+            return failure(pos, unsupported_declarator);
+        }
+      }
+      if (!declarator_end(pos) && kind(pos) != equal) return failure(pos, unsupported_declarator);
+      // For ordinary scalar objects compatibility requires the same type,
+      // including qualification, through typedefs (N3096 §§6.2.7, 6.7/4).
+      // Check the prior declaration even for a currently unsupported scalar.
+      if (prior && !ast::is_void(in, object_type) && !in.same_type(prior->type, object_type) &&
+          !types.differs_only_by_missing_array_bound(prior->type, object_type)) {
+        const auto previous = array ? prior->first_bound.value_or(prior->first_token) : prior->first_token;
+        return failure(name_token, incompatible_object_type, ast::Loc{source_item, previous});
+      }
+      const auto canonical = in.canonical(object_type);
+      if (!array && !extern_pointer && !record_object && !admitted_scalar_object(in, canonical))
+        return failure(pos, unsupported_declarator);
+      // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
+      if (prior && prior->linkage != linkage)
+        return failure(name_token, unsupported_mixed_object_linkage, ast::Loc{source_item, prior->first_token});
+      if (const auto alias = typedefs.find(name); alias != typedefs.end())
+        return failure(name_token, object_name_conflict, alias->second.at);
+      if (const auto function = functions.lookup(name))
+        return failure(name_token, object_name_conflict, function->first.at);
+      auto& declared = declare_object(name, object_type, linkage, name_token);
+      block_only.erase(name);
+      // The composite type keeps the first visible bound in either order
+      // (N3096 §6.2.7/3–4, N3220 §6.2.7/3,5). Earlier uses keep their type.
+      if (array && !declared.first_bound && types.rec(canonical).bound_value != ast::ConstId::none) {
+        declared.type = object_type;
+        declared.first_bound = name_token;
+      }
+      // An initializer defines the object, including with extern. Otherwise
+      // only extern is non-tentative (N3096 §6.9.2/1–2, N3220 §6.9.3/1–2).
+      if (kind(pos) == equal) {
+        if (declared.initializer)
+          return failure(name_token, duplicate_initialized_object,
+                         ast::Loc{source_item, declared.initializer->definition_token});
+        const u32 initializer = ++pos;
+        if (record_object) {
+          const auto value = record_initializer(canonical, pos);
+          if (!value) return std::unexpected(value.error());
+          declared.initializer = FileScopeIntInitializer{name_token, *value};
+        } else if (array && kind(pos) == l_brace && kind(pos + 1) == r_brace) {
+          // N3096 §6.7.10/4,11 and N3220 §6.7.11. The composite type
+          // must be complete here. End-of-TU completion is too late.
+          if (!declared.first_bound) return failure(pos, empty_initializer_for_incomplete_array);
+          pos += 2;
+          if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
+          // A real definition (even with extern), with the same compact
+          // zero-fill storage as a tentative array of the composite type.
+          declared.initializer = FileScopeIntInitializer{name_token, ast::ConstId::none};
+        } else if (array) {
+          const auto value = static_array_list(declared, name_token, pos, declared.type, false, ast::ConstId::none);
+          if (!value) return std::unexpected(value.error());
+          declared.initializer = FileScopeIntInitializer{name_token, *value};
+        } else {
+          const auto range = scalar_initializer_range(tokens, initializer);
+          if (!range) return failure(range.error(), unsupported_object_initializer);
+          pos = range->next;
+          if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
+          const auto value = file_scalar(canonical, *range, false);
+          if (!value) return std::unexpected(value.error());
+          declared.initializer = FileScopeIntInitializer{name_token, *value};
+        }
+      } else if (!declared.first_tentative && storage != ast::Storage::extern_) {
+        declared.first_tentative = name_token;
+      }
+      if (kind(pos++) == semi) break;
+    }
+  }
+  if (earlier_alias_published)
+    std::ranges::sort(result.standalone_aliases, {}, &FileScopeTypeAlias::first_token);
+  // A later declaration can introduce the group's first enum. Preserve
+  // the visible type and location saved at each earlier declaration.
+  if (!enum_integers.empty())
+    for (auto& function : result.functions)
+      function.enum_prototype_group = functions.lookup(function.name)->first_enum_component.has_value();
+  // An internal function used in a call or stored by address needs a definition in this translation unit.
+  // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
+  for (const auto& [name, token] : internal_function_uses) {
+    const auto group = functions.lookup(name);
+    if (group && !group->definition) return failure(token, missing_internal_function_definition, group->first.at);
+  }
+  // Only an unresolved tentative definition acquires the one-element
+  // bound at the end of the TU (N3096 §6.9.2/2,5, N3220 §6.9.3/2,5).
+  for (auto& object : result.objects) {
+    if (!in.types.is<ast::TArray>(object.type)) continue;
+    const auto array = types.rec(object.type);
+    if (object.first_tentative && !object.initializer && array.bound_value == ast::ConstId::none)
+      object.type = types.array(array.inner, 1);
+    // A read-only external table with compact zero initialization needs
+    // real bytes too. Charge only the final definition, after composing
+    // bounds, never a declaration-only extern or an already paid list.
+    if (object.linkage == ast::Linkage::external && (object.first_tentative || object.initializer) &&
+        (!object.initializer || object.initializer->value == ast::ConstId::none) &&
+        ast::cv_of(types.innermost_array_element(object.type)) == ast::Cv::const_ && !charge_image(object.type))
+      return failure(object.first_bound.value_or(object.first_token), static_array_budget_exceeded);
+  }
+  return result;
+}
+
+std::string describe(const TranslationUnitFailure& failure) {
+  if (const auto* format = std::get_if<GnuFormatError>(&failure)) {
+    const auto name = format->family == GnuFormatFamily::printf ? "printf" : "scanf";
+    using enum GnuFormatError::Reason;
+    switch (format->reason) {
+      case string_index: return std::format("GNU {} format string index is outside the fixed parameter list", name);
+      case string_type: return std::format("GNU {} format string index must select a pointer to char", name);
+      case variadic_index:
+        return std::format("a positive C GNU {} format check index must select the first variadic argument", name);
+      case unsupported_va_list:
+        return std::format("C GNU {} format index zero requires a nonvariadic prototype with a supported trailing va_list parameter",
+                           name);
+    }
+  }
+  constexpr auto excess_elements = "excess elements in C array initializer";
+  if (const auto* enumeration = std::get_if<EnumeratorEvaluationError>(&failure))
+    return "C enumerator value is not an integer constant expression: " + enumeration->detail;
+  if (const auto* bound = std::get_if<MemberArrayBoundEvaluationError>(&failure))
+    return "C array member bound is not an integer constant expression: " + bound->detail;
+  if (const auto* initializer = std::get_if<ObjectInitializerError>(&failure)) {
+    if (initializer->address) return "C address initializer: " + initializer->detail;
+    return "C file-scope initializer is not an integer constant expression: " + initializer->detail;
+  }
+  if (const auto* assertion = std::get_if<StaticAssertionError>(&failure)) {
+    using enum StaticAssertionError::Kind;
+    switch (assertion->kind) {
+      case ineligible: return "invalid C integer constant expression in static assertion" + assertion->detail;
+      case unsupported: return "unsupported C integer constant expression in static assertion" + assertion->detail;
+      case evaluation: return "C static assertion is not an integer constant expression: " + assertion->detail;
+      case failed: return "static assertion failed" + diagnostics::display_diagnostic_text(assertion->detail);
+    }
+  }
+  if (const auto* problem = std::get_if<TranslationUnitProblem>(&failure)) {
+    using enum TranslationUnitProblem;
+    switch (*problem) {
+      case expected_assertion_open_paren: return "expected '(' after C static_assert";
+      case expected_assertion_close_paren: return "expected ')' after C static assertion condition or message";
+      case expected_assertion_end: return "expected ';' after C static assertion";
+      case unsupported_assertion_message: return "C static assertion message needs an ordinary string literal";
+      case empty_translation_unit: return "C translation unit requires an external declaration";
+      case missing_type_specifier: return "expected a supported C type specifier";
+      case missing_declaration_after_gnu_extension: return "expected a C external declaration after '__extension__'";
+      case repeated_storage_class: return "repeated C storage-class specifier";
+      case unsupported_declaration_specifier: return "unsupported C declaration specifier";
+      case unsupported_declarator: return "unsupported C declarator";
+      case unsupported_record_member: return "expected a supported C record member type";
+      case function_member_type: return "C record member cannot have function type";
+      case incomplete_record_member: return "C record member has incomplete type";
+      case record_nesting_too_deep: return "C structure nesting by value exceeds 64 levels";
+      case unsupported_unnamed_bit_field: return "unnamed C bit-fields are not supported";
+      case unsupported_union_bit_field: return "C union bit-fields are not supported";
+      case unsupported_bit_field_target: return "C bit-field layout is unavailable on this target";
+      case unsupported_bit_field_type:
+        return "C bit-fields currently require a directly written signed, unsigned or plain int base";
+      case unsupported_bit_field_width: return "C bit-field width currently requires one ordinary integer literal";
+      case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
+      case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
+      case unsupported_flexible_member: return "flexible C array members are not yet supported";
+      case unsupported_member_array_rank: return "unsupported C member array rank for this element type";
+      case expected_member_array_close: return "expected ']' after C array member bound";
+      case unsupported_member_declarator: return "expected one named C record member followed by ';'";
+      case duplicate_member: return "duplicate C record member name";
+      case unsupported_record_layout: return "unsupported C record layout";
+      case conflicting_tag_kind: return "a C tag is used with a different tag kind";
+      case unsupported_fixed_enum_base: return "unsupported C fixed enum underlying type specifier";
+      case invalid_fixed_enum_base: return "C fixed enum underlying type must be an integer type other than an enum or _BitInt";
+      case incompatible_fixed_enum_base: return "incompatible underlying type in a C fixed enum redeclaration";
+      case unsupported_repeated_enum_definition: return "repeated C enum definitions are unsupported";
+      case duplicate_fixed_enum_definition: return "redefinition of C fixed enum tag";
+      case fixed_enumerator_out_of_range: return "C enumerator value is not representable in the fixed underlying type";
+      case fixed_enumerator_successor_overflow: return "implicit C enumerator exceeds the fixed underlying type";
+      case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
+      case unsupported_fixed_enum_declarator: return "only standalone C fixed enum declarations are supported";
+      case unsupported_enum_target: return "the C enum definition is unsupported for this target";
+      case expected_enumerator: return "expected a C enumerator name";
+      case enumerator_name_conflict: return "a C enumerator and another ordinary declaration use the same name";
+      case invalid_enumerator_value: return "invalid C integer constant expression in enumerator";
+      case unsupported_enumerator_value: return "unsupported value or separator in a C enum";
+      case unsupported_qualified_enum_result: return "C enum result qualifiers are unsupported in prototypes";
+      case enumerator_out_of_range: return "this C nonfixed enum currently requires values representable by int";
+      case unsupported_enum_declarator: return "expected a standalone C enum definition or a supported enum typedef";
+      case incompatible_union_definition: return "incompatible definition of C union tag";
+      case incompatible_struct_definition: return "incompatible definition of C structure tag";
+      case unsupported_record_use: return "unsupported use of a C record type";
+      case unsupported_record_return_type: return "unsupported C record return type";
+      case unknown_return_struct_tag: return "C prototype return pointer requires a previously visible struct tag";
+      case expected_typedef_name: return "expected a C typedef name";
+      case restricted_function_pointer: return "restrict cannot qualify a C function pointer";
+      case unsupported_typedef_declarator: return "unsupported C typedef declarator";
+      case invalid_gnu_typedef_mode_attribute: return "malformed GNU C typedef mode attribute";
+      case unsupported_gnu_typedef_mode: return "only GNU word mode is supported on a C typedef";
+      case unsupported_gnu_typedef_mode_base:
+        return "GNU word mode is supported only on a bare C typedef of unqualified int or unsigned int";
+      case unsupported_gnu_typedef_mode_target: return "GNU word-mode C typedefs are unsupported on this target";
+      case unsupported_builtin_va_list_use: return "C builtin va_list is supported only in bare typedefs";
+      case unsupported_array_typedef_element: return "C array typedef requires a supported integer or pointer element type";
+      case expected_array_typedef_bound: return "C array typedef currently requires a written fixed bound";
+      case expected_array_typedef_close_bracket: return "expected ']' after C array typedef bound";
+      case unsupported_array_typedef_bound: return "C array typedef bound needs a supported integer constant expression";
+      case undeclared_array_typedef_bound_name: return "use of an undeclared name in a C array typedef bound";
+      case nonpositive_array_typedef_bound: return "C array typedef bound must be positive";
+      case array_typedef_bound_too_large: return "C array typedef bound exceeds the target object-size limit";
+      case conflicting_typedef_type: return "conflicting types for C typedef";
+      case ordinary_name_conflict: return "C typedef and function use the same name";
+      case expected_object_declarator: return "expected a C object declarator after comma";
+      case expected_function_name: return "expected a C function name";
+      case inline_requires_function: return "C inline requires a function declaration";
+      case hosted_inline_main: return "hosted C main cannot be declared inline";
+      case unsupported_external_inline: return "C inline with external linkage is unsupported";
+      case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
+      case expected_declaration_end: return "expected ';' or a C function body";
+      case invalid_gnu_function_attribute: return "malformed GNU attribute list on a C function";
+      case unsupported_gnu_function_attribute: return "unsupported GNU attribute on a C function";
+      case invalid_gnu_asm_label: return "malformed C function asm label";
+      case invalid_gnu_asm_label_string: return "C function asm label requires an ordinary nonempty string without NUL";
+      case unsupported_gnu_asm_label_position:
+        return "C function prototype accepts one asm label before its trailing attributes";
+      case unsupported_gnu_malloc_arguments: return "GNU malloc with deallocator arguments is not supported on C prototypes";
+      case unsupported_gnu_malloc_result: return "GNU malloc on a nonpointer C prototype is not supported";
+      case gnu_nothrow_arguments: return "the GNU nothrow attribute takes no arguments";
+      case gnu_noreturn_arguments: return "the GNU noreturn attribute takes no arguments";
+      case gnu_warn_unused_result_arguments:
+        return "the GNU warn_unused_result attribute currently takes no arguments";
+      case unsupported_gnu_warn_unused_result_void_return:
+        return "the GNU warn_unused_result attribute requires a non-void result";
+      case gnu_pure_arguments: return "the GNU pure attribute takes no arguments";
+      case unsupported_gnu_pure_void_return: return "GNU pure on a C function returning void is not supported";
+      case gnu_const_arguments: return "the GNU const attribute takes no arguments";
+      case unsupported_gnu_const_void_return: return "GNU const on a C function returning void is not supported";
+      case unsupported_gnu_nonnull_arguments:
+        return "GNU nonnull currently requires explicit integer literal parameter indices";
+      case gnu_nonnull_parameter_index: return "GNU nonnull parameter index is outside the explicit parameter list";
+      case gnu_nonnull_parameter_type: return "GNU nonnull parameter index must select a pointer parameter";
+      case invalid_gnu_format_arguments: return "GNU format requires a selector and two integer literal indices";
+      case unsupported_gnu_format_selector: return "unsupported GNU format selector on a C prototype; use printf or scanf";
+      case unsupported_gnu_function_attribute_position:
+        return "GNU function attributes are supported on C prototypes before a definition";
+      case unsupported_gnu_always_inline_position:
+        return "GNU C always_inline is supported only as one prefix on an explicitly inline definition with internal linkage";
+      case gnu_always_inline_arguments: return "the GNU C always_inline attribute takes no arguments";
+      case object_name_conflict: return "C object and a different ordinary declaration use the same name";
+      case unsupported_mixed_object_linkage:
+        return "mixed internal and external linkage for a C object is unsupported";
+      case incompatible_object_type: return "incompatible declarations of C object";
+      case unsupported_object_array_bound: return "C object array bound requires a supported integer constant expression";
+      case incomplete_internal_tentative_array:
+        return "C static array tentative definition requires a complete type";
+      case empty_initializer_for_incomplete_array: return "an incomplete C array cannot have an empty initializer";
+      case unsupported_string_array_initializer: return "expected an ordinary C string literal initializer";
+      case string_array_too_short: return "C character array is too small for the string contents";
+      case unsupported_static_const_array_initializer:
+        return "C array initializer currently needs a nonempty braced list of integer constant expressions";
+      case expected_array_designator_index: return "expected an integer constant expression in a C array designator";
+      case expected_array_designator_close: return "expected ']' after C array designator index";
+      case expected_array_designator_equal: return "expected '=' after C array designator";
+      case negative_array_designator: return "C array designator index must be nonnegative";
+      case array_designator_out_of_bounds: return "C array designator index exceeds the last array index";
+      case expected_array_initializer_element: return "expected a C array initializer element";
+      case expected_array_initializer_separator: return "expected ',' or '}' after C array initializer element";
+      case expected_array_initializer_end: return "expected ',' or ';' after C array initializer";
+      case excess_array_initializer_elements: return excess_elements;
+      case invalid_object_initializer_literal: return "invalid C integer literal in file-scope initializer";
+      case unsupported_array_initializer_literal: return "unsupported C integer literal in array initializer";
+      case dense_array_initializer_too_large: return "C array initializer exceeds the dense materialization limit";
+      case static_array_budget_exceeded: return "C static array exceeds the remaining translation-unit storage budget";
+      case invalid_object_array_bound: return "a C array bound must be positive";
+      case object_array_bound_too_large: return "C array exceeds the target object-size limit";
+      case static_record_budget_exceeded: return "C struct initializer exceeds the remaining translation-unit storage budget";
+      case expected_initializer_member: return "expected a C member name after '.' in initializer";
+      case unknown_initializer_member: return "no such C struct member in initializer";
+      case expected_designator_equal: return "expected '=' after C member designator";
+      case excess_record_initializer_elements: return "excess elements in C struct initializer";
+      case unsupported_object_initializer: return "unsupported C file-scope initializer";
+      case invalid_object_initializer: return "invalid C constant expression in file-scope initializer";
+      case duplicate_initialized_object: return "redefinition of initialized C object";
+    }
+  }
+  if (const auto* problem = std::get_if<BuiltinSpecifierError>(&failure))
+    return problem->problem == BuiltinSpecifierProblem::repeated
+        ? "repeated C type specifier" : "incompatible C type specifiers";
+  if (const auto* problem = std::get_if<FunctionDeclarationError>(&failure)) {
+    using enum FunctionDeclarationProblem;
+    switch (problem->problem) {
+      case unsupported_type: return "unsupported C function type";
+      case unsupported_storage: return "unsupported C function storage class";
+      case conflicting_linkage: return "conflicting linkage for C function";
+      case incompatible_type: return "incompatible declarations of C function";
+      case unsupported_asm_label_scope: return "C function asm labels are supported only on external prototypes";
+      case conflicting_asm_label: return "conflicting C function asm label";
+      case asm_label_after_use: return "first C function asm label must precede its first use or definition";
+      case duplicate_definition: return "redefinition of C function";
+      case unsupported_enum_prototype_definition:
+        return "C functions with an enum parameter or result are currently supported only in prototypes";
+      case unsupported_enum_prototype_after_use:
+        return "C prototypes with an enum parameter or result are currently unsupported after a use of the function";
+      case conflicting_gnu_purity: return "combining GNU const and pure on the same C function is unsupported";
+    }
+  }
+  if (const auto* problem = std::get_if<PrototypeError>(&failure)) {
+    using enum PrototypeProblem;
+    switch (problem->problem) {
+      case repeated_parameter_name: return "duplicate C parameter name";
+      case invalid_void_parameter: return "invalid void parameter";
+      case invalid_array_element_type: return "invalid C array parameter element type";
+      case array_bound_too_large: return "C array exceeds the target object-size limit";
+      case invalid_array_bound: return "C array parameter bound must be positive";
+      case unsupported_array_bound: return "unsupported C prototype array bound or qualifier";
+      case unsupported_parameter_restrict:
+        return "C restrict is supported only on the outermost pointer in a direct prototype parameter";
+      case unsupported_va_list_parameter:
+        return "C va_list parameters currently require a bare parameter in a direct nonvariadic declaration";
+      case restricted_callback_pointer: return "restrict cannot qualify a C function pointer";
+      case unsupported_callback_signature: return "unsupported C callback signature";
+      case unsupported_callback_parameter_definition:
+        return "C grouped function pointer parameters are currently supported only in declarations";
+      case unsupported_restrict_parameter_definition:
+        return "restrict-qualified parameters are not supported in C function definitions";
+      case unknown_parameter_struct_tag: return "C struct pointer parameter needs a prior visible tag declaration";
+      case unknown_array_bound_parameter: return "C array bound must name an earlier parameter in this prototype";
+      case unsupported_array_bound_parameter_type: return "C array bound parameter requires plain int in this subset";
+      case expected_static_array_bound: return "C static array parameter requires a minimum bound";
+      case expected_array_close_bracket: return "expected ']' after C array parameter bound";
+      case unsupported_array_parameter_definition: return "unsupported array parameter in C function definition";
+      case star_array_parameter_definition: return "C '[*]' array parameter is only allowed in a prototype";
+      default: return "invalid or unsupported C function prototype";
+    }
+  }
+  const auto& body = std::get<IntReturnBodyError>(failure);
+  constexpr auto address_error = "C address-of requires a supported object lvalue";
+  if (const auto* call = std::get_if<DirectIntCallProblem>(&body.problem)) {
+    using enum DirectIntCallProblem;
+    switch (*call) {
+      case unresolved_function: return "call to an undeclared C function";
+      case unsupported_callback_prototype:
+        return "C callback call currently requires an int result and fixed int, void pointer or record pointer parameters";
+      case wrong_argument_count: return "incorrect number of C function arguments";
+      case unsupported_address_operand: return address_error;
+      case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
+      case discarded_pointer_qualifiers: return "C argument discards pointed-to qualifiers";
+      case pointer_argument_requires_address: return "expected a C pointer, nullptr or a zero integer literal";
+      case nonzero_pointer_argument: return "nonzero C integer literal does not convert implicitly to a pointer";
+      case nullptr_requires_pointer: return "C nullptr argument needs a pointer parameter";
+      default: return "invalid or unsupported C function call";
+    }
+  }
+  if (const auto* problem = std::get_if<IntReturnBodyProblem>(&body.problem)) {
+    using enum IntReturnBodyProblem;
+    switch (*problem) {
+      case unknown_local_struct_tag: return "C local declaration requires a prior visible struct tag";
+      case incomplete_local_struct: return "C automatic struct object requires a complete type";
+      case local_struct_storage_limit: return "C automatic struct storage exceeds the 1 MiB function limit";
+      case duplicate_local_name: return "duplicate name in the same C block";
+      case self_initializer: return "reading a C object in its own initializer is unsupported";
+      case missing_record_pointer_return_value: return "expected a pointer name after C return";
+      case unsupported_record_pointer_return_operand:
+        return "C record pointer return currently needs a named pointer parameter or initialized local";
+      case undeclared_record_pointer_return_operand: return "use of an undeclared name in C record pointer return";
+      case incompatible_record_pointer_return_operand: return "incompatible pointer type in C record pointer return";
+      case unsupported_record_pointer_return_qualification:
+        return "adding pointee qualification in a C record pointer return is unsupported";
+      case missing_return_value: return "a return statement in a non-void C function requires a value";
+      case value_in_void_return: return "a void C function cannot return a value";
+      case missing_local_initializer: return "expected an initializer for this C local";
+      case expected_static_array_bound:
+        return "C block static array requires an explicit integer constant bound" +
+               (body.detail.empty() ? std::string{} : ": " + body.detail);
+      case expected_static_array_bound_close: return "expected ']' after C block static array bound";
+      case nonpositive_static_array_bound: return "C block static array bound must be positive";
+      case static_array_bound_too_large: return "C block static array bound exceeds the target object size limit";
+      case dense_static_array_initializer_too_large: return "C block static array initializer exceeds the dense storage limit";
+      case expected_static_array_initializer: return "expected a braced scalar list or compatible ordinary string for C block static array";
+      case excess_local_array_initializer_elements: return excess_elements;
+      case excess_static_array_initializer_elements: return "excess elements in C block static array initializer";
+      case nonconstant_static_array_initializer:
+        return "C block static array requires integer constant initializer elements" +
+               (body.detail.empty() ? std::string{} : ": " + body.detail);
+      case nonconstant_address_initializer: return "C block static address initializer: " + body.detail;
+      case nonconstant_static_initializer:
+        return "C block static initializer requires an integer constant expression" +
+               (body.detail.empty() ? std::string{} : ": " + body.detail);
+      case unsupported_local_declarator: return "unsupported C local declarator";
+      case expected_array_designator_index:
+        return "expected an integer constant expression in a C array designator" +
+               (body.detail.empty() ? std::string{} : ": " + body.detail);
+      case expected_array_designator_close: return "expected ']' after C array designator index";
+      case expected_array_designator_equal: return "expected '=' after C array designator";
+      case negative_array_designator: return "C array designator index must be nonnegative";
+      case array_designator_out_of_bounds: return "C array designator index exceeds the last array index";
+      case excess_record_initializer: return "excess initializer for C structure";
+      case unsupported_local_initializer: return "unsupported C local initializer";
+      case unsupported_statement: return "unsupported C statement";
+      case body_too_large: return "C function body exceeds the syntax tree size limit";
+      case unsupported_pointer_parameter: return "unsupported C pointer parameter in this function body";
+      case missing_indirection_operand: return "expected an operand after C indirection operator";
+      case unsupported_indirection: return "unsupported C indirection expression";
+      case unmodifiable_indexed_target: return "C element update requires a modifiable indexed lvalue";
+      case unmodifiable_pointer_increment: return "C pointer increment requires a modifiable pointer";
+      case indirection_requires_pointer: return "C indirection requires a pointer operand";
+      case expected_for_open_paren: return "expected '(' after C for";
+      case expected_for_header_semicolon: return "expected ';' in C for header";
+      case expected_for_close_paren: return "expected ')' after C for clauses";
+      case expected_for_step_target: return "expected a named C assignment or increment/decrement target";
+      case unsupported_for_step_target: return "C increment or decrement requires a supported modifiable integer or object pointer";
+      case unexpected_for_step_tail: return "unexpected token after C increment or decrement";
+      case expected_switch_open_paren: return "expected '(' after C switch";
+      case expected_switch_close_paren: return "expected ')' after C switch expression";
+      case misplaced_case: return "C case requires an enclosing switch";
+      case misplaced_default: return "C default requires an enclosing switch";
+      case duplicate_case: return "duplicate converted C case value";
+      case duplicate_default: return "duplicate C default label";
+      case expected_case_colon: return "expected ':' after C switch label";
+      case unsupported_case_value:
+        return "C case requires an integer constant expression" +
+               (body.detail.empty() ? std::string{} : ": " + body.detail);
+      case case_entry_too_large: return "C switch dispatch exceeds the function limit of 65536 bypassed automatic elements";
+      case expected_do_while: return "expected while after C do body";
+      case misplaced_break: return "C break requires an enclosing loop or switch";
+      case misplaced_continue: return "C continue requires an enclosing loop";
+      case expected_while_open_paren: return "expected '(' after C while";
+      case expected_while_close_paren: return "expected ')' after C while condition";
+      case statement_nesting_too_deep: return "C statement nested too deeply";
+      case expected_close_brace: return "expected '}' after C block";
+      case unsupported_while_assignment_target: return "C assignment requires a supported modifiable target";
+      case expected_while_assignment: return "expected a C assignment operator";
+      case unsupported_compound_assignment_operand:
+        return "C compound assignment currently requires an ordinary integer right operand";
+      case missing_comma_operand: return "expected a C expression after ','";
+      case too_many_comma_operands: return "C expression exceeds 128 comma operands";
+      case missing_assignment_value: return "expected a value after C assignment operator";
+      default: break;
+    }
+  }
+  if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
+    if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
+    switch (*problem) {
+      using enum IntExpressionProblem;
+      case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
+      case unsupported_comparison_member_base: return "C member comparison requires a visible complete struct";
+      case unsupported_comparison_member_type:
+        return "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";
+      case unsupported_callback_member_base:
+        return "C callback access requires a visible complete structure object or a pointer to one";
+      case unknown_callback_member: return "no such C record member";
+      case unsupported_callback_member_type: return "C callback access requires a nonvolatile function pointer member";
+      case unsupported_callback_null_cast:
+        return "C typed callback null needs a visible unqualified function pointer typedef";
+      case nonzero_callback_null_cast: return "C callback null cast currently requires a zero integer literal";
+      case incompatible_record_pointer_types: return "C equality compares pointers to incompatible record types";
+      case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
+      case unmodifiable_structure_destination: return "C structure assignment requires a modifiable destination";
+      case incompatible_structure_source: return "C structure assignment requires compatible structure types";
+      case unsupported_volatile_structure_copy: return "volatile C structure assignment is not supported";
+      case incomplete_subscript_element: return "C subscript requires a complete structure element type";
+      case unsupported_scalar_member_base: return "C scalar member read requires a visible complete struct";
+      case unsupported_context_member_type: return "C context argument requires a nonvolatile void pointer field";
+      case context_discards_qualifiers: return "C context argument discards pointed-to qualifiers";
+      case unsupported_scalar_member_type:
+        return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short "
+               "or complete nonfixed enum field without a bit width";
+      case unsupported_link_value_base: return "C link value requires a visible complete struct";
+      case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
+      case unsupported_member_assignment_base:
+        return "C member assignment requires a complete tagged struct via a pointer parameter or automatic object";
+      case expected_assignment_member: return "expected a C member name after '.' or '->'";
+      case unknown_assignment_member: return "no such C struct member in assignment";
+      case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
+      case unsupported_assignment_member_type:
+        return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
+               "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";
+      case expected_member_assignment_operator: return "C member assignment currently requires '='";
+      case unsupported_member_assignment_value:
+        return "C pointer member assignment currently requires a null pointer constant";
+      case unsupported_callback_assignment_value:
+        return "C callback member assignment currently requires one visible C function name";
+      case incompatible_callback_assignment_value:
+        return "C callback member assignment currently requires an exactly matching function type";
+      default: break;
+    }
+    if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;
+    if (*problem == IntExpressionProblem::invalid_void_conditional)
+      return "both operands of a C conditional must have void type if either does";
+    if (*problem == IntExpressionProblem::invalid_pointer_conditional)
+      return "C conditional requires compatible pointers, an object and void pointer pair, "
+             "or a pointer and a null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_boolean_pointer_compound)
+      return "C += requires an arithmetic right operand for a bool destination";
+    if (*problem == IntExpressionProblem::invalid_pointer_order)
+      return "C relational comparison requires pointers to compatible object types";
+    if (*problem == IntExpressionProblem::invalid_pointer_equality_operand)
+      return "C pointer equality requires a pointer or a null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_update_target)
+      return "C increment or decrement requires a supported modifiable integer or object pointer";
+    if (*problem == IntExpressionProblem::invalid_pointer_compound)
+      return "C pointer compound assignment requires += or -= with an integer offset";
+    if (*problem == IntExpressionProblem::invalid_assignment_target)
+      return "C assignment requires a supported modifiable integer or pointer lvalue";
+    if (*problem == IntExpressionProblem::nonzero_null_pointer_cast)
+      return "unsupported C cast from a nonzero integer to a pointer";
+    if (*problem == IntExpressionProblem::nonzero_pointer_assignment)
+      return "nonzero C integer literal does not convert implicitly to a pointer";
+    if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
+      return "C pointer assignment requires a compatible pointer or null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
+    if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
+    if (*problem == IntExpressionProblem::unsupported_sizeof_operand)
+      return "C sizeof currently supports integers, object pointers and fixed array expressions";
+    if (*problem == IntExpressionProblem::unsupported_body_int_cast_type)
+      return "unsupported C cast between these types";
+    if (*problem == IntExpressionProblem::expected_conditional_colon)
+      return "expected ':' after the middle operand of C '?:'";
+    if (*problem == IntExpressionProblem::nested_too_deeply) return "C expression nested too deeply";
+    return "invalid or unsupported C expression";
+  }
+  return "invalid or unsupported C function body";
+}
+
+}  // namespace ycxx::c23

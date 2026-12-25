@@ -20,13 +20,30 @@ import os, platform, re, shutil, subprocess, sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-FEATURES = ('syntax', 'preprocess', 'run', 'incremental', 'openmp-experimental')
+C23_STAGES = ('syntax', 'preprocess', 'run')
+C23_FEATURES = tuple(f'c23-{stage}' for stage in C23_STAGES)
+FEATURES = ('syntax', 'preprocess', 'run', 'incremental', 'openmp-experimental', *C23_FEATURES)
 ORACLES = ('clang', 'gcc')
 
 # file:line:col: error: ... (GCC and Clang, and the form ycxx's c++-compatible front emits,
 # DECISIONS §4.7). Notes and warnings are not errors; WARNING finds the warnings.
 DIAG = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): (?:fatal )?error: ', re.M)
 WARNING = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): warning: ', re.M)
+PRIMARY_ERROR = re.compile(rf'(?:{DIAG.pattern}|^ycxx: (?:fatal )?error: )(?P<message>[^\r\n]+)', re.M)
+UNLOCATED_ERROR = re.compile(r'^(?:[^\s:][^:\r\n]*: )?(?:fatal )?error: (?P<message>[^\r\n]+)', re.M)
+LINK_PROCESS_ERROR = re.compile(
+    r'^(?:(?:invalid|unknown|unrecognized|unsupported) (?:command[- ]line )?(?:argument|option)\b'
+    r'|(?:cannot|could not|failed to|unable to) '
+    r'(?:execute|launch|run|spawn|start|find (?:(?:a |the )?linker|[\'\"]?ld))\b'
+    r'|(?:invalid linker name|missing argument|argument to)\b)'
+)
+NATIVE_FRONTEND_GUARDS = (
+    'C23 preprocessing is unavailable',
+    'expected a supported C ',
+    'invalid or unsupported C ',
+    'unsupported C ',
+)
+XFAIL_DIAGNOSTIC = '\tfirst-error: '
 
 
 @dataclass
@@ -40,6 +57,8 @@ class Compiler:
     target_flags: list = field(default_factory=list)  # --target= and --sysroot= of a cross run
     why_lacking: dict = field(default_factory=dict)  # feature -> why this run cannot use it
 
+    standard: str = 'c++26'
+
     @property
     def available(self):
         return self.exe is not None
@@ -51,17 +70,19 @@ class Compiler:
                 'clang': ['-pedantic-errors', '-fno-color-diagnostics']}.get(self.name, [])
 
     def syntax(self, src, flags=()):
-        return [self.exe, '-std=c++26', *self.target_flags, '-fsyntax-only', *self._diag_flags(), *flags, src]
+        return [self.exe, f'-std={self.standard}', *self.target_flags, '-fsyntax-only', *self._diag_flags(), *flags, src]
 
     def preprocess(self, src, flags=()):
-        return [self.exe, '-std=c++26', *self.target_flags, '-E', *flags, src]
+        return [self.exe, f'-std={self.standard}', *self.target_flags, '-E', *flags, src]
 
     def build(self, src, out, flags=()):
         # ycxx: the same c++-compatible command line; its interpreter will sit behind it (§4.6).
-        return [self.exe, '-std=c++26', *self.target_flags, *self._diag_flags(), *flags, src, '-o', out]
+        return [self.exe, f'-std={self.standard}', *self.target_flags, *self._diag_flags(), *flags, src, '-o', out]
 
     def lacks(self, feature):
         """Why this compiler cannot do `feature`, or '' when it can."""
+        if self.standard == 'c23' and feature in C23_FEATURES:
+            feature = feature.removeprefix('c23-')
         if feature in self.why_lacking:
             return self.why_lacking[feature]
         if feature not in self.features:
@@ -82,6 +103,31 @@ def errors_in(text, cwd, pattern=DIAG):
         p = p if p.is_absolute() else Path(cwd) / p
         out.append((os.path.realpath(p), int(m['line']), int(m['col'])))
     return out
+
+
+def first_error(text):
+    match = PRIMARY_ERROR.search(text)
+    return match['message'].strip() if match else None
+
+
+def has_unlocated_process_error(text, compiler_name, *, link_stage=False):
+    """Recognize driver failures. At link time require an option or launch error."""
+    for match in UNLOCATED_ERROR.finditer(text):
+        message = match['message']
+        if compiler_name == 'ycxx' and message.startswith(NATIVE_FRONTEND_GUARDS):
+            continue
+        if compiler_name == 'clang' and message.startswith('too many errors emitted, stopping now'):
+            continue
+        if not link_stage or LINK_PROCESS_ERROR.match(message):
+            return True
+    return False
+
+
+def has_native_frontend_guard(text, compiler_name):
+    if compiler_name != 'ycxx':
+        return False
+    return any(match['message'].startswith(NATIVE_FRONTEND_GUARDS)
+               for pattern in (PRIMARY_ERROR, UNLOCATED_ERROR) for match in pattern.finditer(text))
 
 
 def load_toolchains_env():
@@ -127,6 +173,12 @@ TARGETS = {
     'x86_64-pc-linux-gnu': 'linux-x86_64', 'x86_64-unknown-linux-gnu': 'linux-x86_64',
     'x86_64-linux-gnu': 'linux-x86_64', 'arm64-apple-darwin': 'darwin-arm64',
     'aarch64-apple-darwin': 'darwin-arm64',
+    'wasm32-unknown-unknown': 'wasm32-unknown', 'wasm32': 'wasm32-unknown',
+    'wasm32-wasip1': 'wasm32-wasip1', 'wasm32-wasi': 'wasm32-wasip1',
+    'wasm32-unknown-wasip1': 'wasm32-wasip1', 'wasm32-unknown-wasi': 'wasm32-wasip1',
+    'wasm64-unknown-unknown': 'wasm64-unknown', 'wasm64': 'wasm64-unknown',
+    'wasm64-wasip1': 'wasm64-wasip1', 'wasm64-wasi': 'wasm64-wasip1',
+    'wasm64-unknown-wasip1': 'wasm64-wasip1', 'wasm64-unknown-wasi': 'wasm64-wasip1',
 }
 
 
@@ -137,6 +189,37 @@ def target_host(target):
     if target not in TARGETS:
         raise ValueError(f'unknown --target {target} (known: {", ".join(TARGETS)})')
     return TARGETS[target]
+
+
+def is_freestanding_wasm_host(host):
+    return host in ('wasm32-unknown', 'wasm64-unknown')
+
+
+def normalize_emulator(emulator, host):
+    """Normalize an emulator argv tuple for the target host.
+
+    For `wasmtime` targeting WASI, ensure `--dir=.`, `-W memory64=y` on wasm64, and `--`
+    before the module path unless the caller already supplied those options. Non-wasmtime
+    emulators are returned unchanged.
+    """
+    if not emulator:
+        return ()
+    cmd = list(emulator)
+    if Path(cmd[0]).name != 'wasmtime':
+        return tuple(cmd)
+    sep = cmd.index('--') if '--' in cmd else len(cmd)
+    opts = cmd[:sep]
+    insert = []
+    if host == 'wasm64-wasip1' and not any('memory64' in a for a in opts):
+        insert.extend(['-W', 'memory64=y'])
+    if not any(a == '--dir' or a.startswith('--dir=') for a in opts) and '--invoke' not in opts:
+        insert.append('--dir=.')
+    if insert:
+        cmd[sep:sep] = insert
+        sep += len(insert)
+    if '--' not in cmd:
+        cmd.append('--')
+    return tuple(cmd)
 
 
 def ycxx_features(repo, host=HOST):
@@ -157,22 +240,28 @@ def ycxx_features(repo, host=HOST):
 
 def ycxx_xfails(repo, host=HOST):
     """Read `<test id>[@<host>] <reason>` from tests/features/ycxx.xfail. A host qualifier
-    limits the expected failure to that host using the same names as ycxx.txt."""
+    limits the expected failure to that host using the same names as ycxx.txt. An optional
+    tab followed by `first-error: ` records the expected primary diagnostic."""
     path = repo / 'tests' / 'features' / 'ycxx.xfail'
     out = {}
-    for line in path.read_text().splitlines() if path.is_file() else ():
+    for number, line in enumerate(path.read_text().splitlines() if path.is_file() else (), 1):
+        line, marker, diagnostic = line.partition(XFAIL_DIAGNOSTIC)
         # A comment starts with a `#` that begins the line or follows white space and is not an
         # issue number: a reason keeps its `#123` or `(#123)`.
         line = re.split(r'(?:^|\s)#(?!\d)', line, maxsplit=1)[0].strip()
         if line:
             entry, _, why = line.partition(' ')
             test, qualified, entry_host = entry.partition('@')
+            if marker and not diagnostic.strip():
+                raise ValueError(f'{path}:{number}: first-error needs a diagnostic')
             if not qualified or entry_host == host:
                 out[test] = why.strip() or '(no reason given)'
+                if marker:
+                    out[test] += marker + diagnostic.strip()
     return out
 
 
-def discover(repo, target=None, sysroot=None, emulator=()):
+def discover(repo, target=None, sysroot=None, emulator=(), *, standard='c++26'):
     """{name: Compiler} for ycxx, clang and gcc, compiling for `target` (a triple; the host's
     when None) with `sysroot`. A cross target's programs run only through `emulator`."""
     load_toolchains_env()
@@ -190,17 +279,31 @@ def discover(repo, target=None, sysroot=None, emulator=()):
                 break
         else:
             why = f'set $YCXX or build it ({build / "bin" / "ycxx"})'
-    out['ycxx'] = Compiler('ycxx', exe, ycxx_features(repo, host), ycxx_xfails(repo, host), why_missing=why,
-                           target_flags=target_flags)
+    features = ycxx_features(repo, host)
+    if standard == 'c23':
+        features = {stage for stage in C23_STAGES if f'c23-{stage}' in features}
+    out['ycxx'] = Compiler('ycxx', exe, features, ycxx_xfails(repo, host), why_missing=why,
+                           target_flags=target_flags, standard=standard)
+    if standard == 'c23':
+        out['ycxx'].why_lacking = {
+            stage: f'ycxx cannot do "c23-{stage}" yet (tests/features/ycxx.txt)'
+            for stage in C23_STAGES if stage not in features
+        }
     if cross:
         out['ycxx'].why_lacking['openmp-experimental'] = 'experimental OpenMP requires a native x86-64 Linux build'
-    for name, var, names in (('clang', 'YCXX_CLANGXX', ('clang++-23',)), ('gcc', 'YCXX_GXX', ('g++-16',))):
+    drivers = (('clang', 'YCXX_CLANG', ('clang-23',)), ('gcc', 'YCXX_GCC', ('gcc-16',))) if standard == 'c23' else (
+        ('clang', 'YCXX_CLANGXX', ('clang++-23',)), ('gcc', 'YCXX_GXX', ('g++-16',)))
+    oracle_features = C23_STAGES if standard == 'c23' else ('syntax', 'preprocess', 'run', 'incremental')
+    for name, var, names in drivers:
         exe, why = _find(var, names)
         if name == 'gcc' and cross:
             exe, why = None, f'GCC has no --target, so a run for {target} has no GCC oracle'
-        out[name] = Compiler(name, exe, set(FEATURES) - {'openmp-experimental'}, why_missing=why,
-                             target_flags=target_flags if name == 'clang' else [])
-    if cross and not emulator:
+        out[name] = Compiler(name, exe, set(oracle_features), why_missing=why,
+                             target_flags=target_flags if name == 'clang' else [], standard=standard)
+    if is_freestanding_wasm_host(host):
+        for c in out.values():
+            c.why_lacking['run'] = f'{target} is a freestanding target without a hosted runtime'
+    elif cross and not emulator:
         for c in out.values():
             c.why_lacking['run'] = f'{target} programs do not run on {HOST} without an emulator (--emulator)'
     for c in out.values():

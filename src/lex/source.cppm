@@ -1,4 +1,4 @@
-// Translation phases 1 and 2 ([lex.phases]): a UTF-8 file becomes the logical text the lexer
+// Translation phases 1 and 2 ([lex.phases], C23 §5.1.1.2): a UTF-8 file becomes the logical text the lexer
 // reads, with maps back to the phase-1 text (for raw strings, which revert phase 2) and to
 // physical byte offsets (for locations).
 export module ycxx.lex:source;
@@ -11,6 +11,19 @@ import :diag;
 import :unicode;
 
 export namespace ycxx::lex {
+
+// The selected source standard determines the language. Linkage remains a property of a
+// declaration, and target and compatibility choices remain independent TU inputs.
+enum class SourceLanguage : u8 { cxx, c };
+enum class SourceStandard : u8 { cxx26 = 0, c23 = 1 };
+
+constexpr SourceLanguage source_language(SourceStandard standard) {
+  switch (standard) {
+    case SourceStandard::cxx26: return SourceLanguage::cxx;
+    case SourceStandard::c23: return SourceLanguage::c;
+  }
+  std::unreachable();
+}
 
 // Where bytes were removed: a position `pos` at or after `at` in the shorter text is `pos + shift`
 // in the longer text, up to the next gap.
@@ -31,13 +44,17 @@ struct PreparedSource {
   std::string_view text() const { return mapping ? text_mapped : std::string_view(text_owned); }
 };
 
+// The effective phase-2 splice rule. The C23 specification requires adjacency.
+enum class LineSplicing : u8 { allow_whitespace, adjacent };
+
 class Source {
 public:
   // Phase 1: the file must be well-formed UTF-8 ([lex.phases]/1); each ill-formed sequence is
   // diagnosed and its bytes are kept, so the lexer sees them as stray characters. CR LF and a
-  // lone CR become LF. Phase 2: a leading U+FEFF is deleted, backslash-whitespace-new-line
-  // splices are deleted, and a final new-line is appended to a non-empty file that lacks one.
+  // lone CR become LF. Phase 2: a leading U+FEFF is deleted, splices are removed according
+  // to the selected rule, and a missing final new-line is supplied.
   explicit Source(std::string_view file, std::vector<LexDiagnostic>& diags, bool allow_snapshot = false);
+  Source(std::string_view file, std::vector<LexDiagnostic>& diags, bool allow_snapshot, LineSplicing splicing);
 
   // The logical text, after phase 2.
   std::string_view text() const { return prepared_.text(); }
@@ -71,7 +88,7 @@ namespace source_detail {
 constexpr std::size_t min_snapshot_source = 4 * 1024;
 constexpr std::size_t max_snapshot_source = 8 * 1024 * 1024;
 
-PreparedSource prepare(std::string_view file, std::vector<LexDiagnostic>& diags) {
+PreparedSource prepare(std::string_view file, std::vector<LexDiagnostic>& diags, LineSplicing splicing) {
   PreparedSource data;
   auto& p1_ = data.phase1_owned;
   auto& text_ = data.text_owned;
@@ -121,7 +138,9 @@ PreparedSource prepare(std::string_view file, std::vector<LexDiagnostic>& diags)
   for (std::size_t j = 0; j < p1_.size();) {
     if (p1_[j] == '\\') {
       std::size_t k = j + 1;
-      while (k < p1_.size() && (p1_[k] == ' ' || p1_[k] == '\t' || p1_[k] == '\v' || p1_[k] == '\f')) ++k;
+      if (splicing == LineSplicing::allow_whitespace) {
+        while (k < p1_.size() && (p1_[k] == ' ' || p1_[k] == '\t' || p1_[k] == '\v' || p1_[k] == '\f')) ++k;
+      }
       if (k < p1_.size() && p1_[k] == '\n') {
         spliced += static_cast<u32>(k + 1 - j);
         splices_.push_back({static_cast<u32>(text_.size()), spliced});
@@ -205,11 +224,11 @@ struct [[=engine::input{engine::Durability::low}]] FileBytes {
   using Value = std::string_view;
 };
 struct PrepareFile {
-  using Key = u32;
+  using Key = LineSplicing;
   using Value = PreparedFile;
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
     PreparedFile out;
-    out.source = prepare(cx.fetch<FileBytes>(key), out.diags);
+    out.source = prepare(cx.fetch<FileBytes>(0), out.diags, key);
     co_return out;
   }
 };
@@ -219,7 +238,7 @@ struct SourceCache {
   Fp128 build;
 };
 
-std::optional<PreparedFile> load_or_prepare(std::string_view bytes) {
+std::optional<PreparedFile> load_or_prepare(std::string_view bytes, LineSplicing splicing) {
   if (bytes.size() < min_snapshot_source || bytes.size() > max_snapshot_source) return std::nullopt;
   static const auto config = [] -> std::optional<SourceCache> {
     const char* path = std::getenv("YCXX_ENGINE_SNAPSHOT_DIR");
@@ -229,8 +248,8 @@ std::optional<PreparedFile> load_or_prepare(std::string_view bytes) {
   }();
   if (!config) return std::nullopt;
   const auto content = fingerprint(bytes);
-  const auto path = std::format("{}/{:016x}{:016x}-{:016x}{:016x}.source",
-                                config->directory, config->build.hi, config->build.lo, content.hi, content.lo);
+  const auto path = std::format("{}/{:016x}{:016x}-{:016x}{:016x}-{}.source", config->directory,
+                                config->build.hi, config->build.lo, content.hi, content.lo, std::to_underlying(splicing));
   // The nested DB manages its own execution target. Restore the caller's target when returning
   // the value to the outer query.
   auto* const caller = memory::target();
@@ -238,24 +257,28 @@ std::optional<PreparedFile> load_or_prepare(std::string_view bytes) {
   engine::Db db;
   constexpr engine::q<FileBytes> input{0};
   db.set<FileBytes>(input.key, bytes);
-  const bool imported = db.import_cell<PrepareFile>(path, config->build, 0, input);
-  const auto& value = db.get<PrepareFile>(0);
-  if (!imported || db.runs<PrepareFile>(0) != 0) (void)db.export_cell<PrepareFile>(path, config->build, 0, input);
+  const bool imported = db.import_cell<PrepareFile>(path, config->build, splicing, input);
+  const auto& value = db.get<PrepareFile>(splicing);
+  if (!imported || db.runs<PrepareFile>(splicing) != 0)
+    (void)db.export_cell<PrepareFile>(path, config->build, splicing, input);
   memory::Target retained(caller);
   return value;
 }
 
 }  // namespace source_detail
 
-Source::Source(std::string_view file, std::vector<LexDiagnostic>& diags, bool allow_snapshot) {
+Source::Source(std::string_view file, std::vector<LexDiagnostic>& diags, bool allow_snapshot)
+    : Source(file, diags, allow_snapshot, LineSplicing::allow_whitespace) {}
+
+Source::Source(std::string_view file, std::vector<LexDiagnostic>& diags, bool allow_snapshot, LineSplicing splicing) {
   if (allow_snapshot && diags.empty()) {
-    if (auto cached = source_detail::load_or_prepare(file)) {
+    if (auto cached = source_detail::load_or_prepare(file, splicing)) {
       diags = std::move(cached->diags);
       prepared_ = std::move(cached->source);
       return;
     }
   }
-  prepared_ = source_detail::prepare(file, diags);
+  prepared_ = source_detail::prepare(file, diags, splicing);
 }
 
 u32 Source::to_logical(u32 p1) const {

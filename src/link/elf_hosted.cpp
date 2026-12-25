@@ -6,6 +6,7 @@ module ycxx.link.elf.hosted;
 
 import std;
 import ycxx.diagnostics;
+import ycxx.obj;
 import ycxx.obj.archive;
 import ycxx.link.elf.shared;
 
@@ -46,7 +47,8 @@ constexpr std::uint32_t shn_undef = 0, shn_loreserve = 0xff00, shn_abs = 0xfff1,
 // SHN_XINDEX-extended index of 0xff00 or more is not mistaken for one.
 constexpr std::uint32_t reserved = 0x80000000, sym_abs = reserved | shn_abs, sym_common = reserved | shn_common;
 constexpr std::uint8_t stb_local = 0, stb_global = 1, stb_weak = 2, stb_gnu_unique = 10;
-constexpr std::uint8_t stt_notype = 0, stt_object = 1, stt_func = 2, stt_section = 3, stt_tls = 6, stt_gnu_ifunc = 10;
+constexpr std::uint8_t stt_notype = 0, stt_object = 1, stt_func = 2, stt_section = 3, stt_file = 4,
+                       stt_tls = 6, stt_gnu_ifunc = 10;
 constexpr std::uint8_t stv_default = 0, stv_protected = 3;
 constexpr std::uint32_t grp_comdat = 1;
 
@@ -602,6 +604,7 @@ class linker {
   std::expected<void, std::string> add_object(object o);
   std::expected<void, std::string> add_archive(const input& in);
   std::expected<void, std::string> add_shared(const input& in);
+  std::expected<void, std::string> add_manifest(const abi_manifest& manifest, abi_version target_ver);
   std::expected<void, std::string> drain();
   std::expected<void, std::string> resolve();
   std::expected<void, std::string> scan();
@@ -792,6 +795,46 @@ std::expected<void, std::string> linker::add_shared(const input& in) {
   return drain();
 }
 
+std::expected<void, std::string> linker::add_manifest(const abi_manifest& manifest, abi_version target_ver) {
+  if (manifest.elf_machine != 0) {
+    if (auto same = same_machine(manifest.elf_machine, manifest.target_name); !same) return same;
+  }
+  std::vector<std::string> sonames;
+  for (const abi_symbol& sym : manifest.symbols) {
+    if (!sym.available_in(target_ver)) continue;
+    if (!std::ranges::contains(sonames, sym.soname)) sonames.emplace_back(sym.soname);
+  }
+  for (const std::string& soname : sonames) {
+    shared_object lib;
+    lib.name = std::format("<abi-manifest:{}:{}>", manifest.target_name, soname);
+    lib.soname = soname;
+    lib.machine = manifest.elf_machine != 0 ? manifest.elf_machine : em_x86_64;
+    for (const abi_symbol& sym : manifest.symbols) {
+      if (sym.soname != soname || !sym.available_in(target_ver)) continue;
+      shared_symbol ex;
+      ex.name = std::string(sym.name);
+      ex.supported_function = sym.kind == abi_symbol_kind::function;
+      ex.type = sym.kind == abi_symbol_kind::function ? stt_func : stt_object;
+      ex.size = sym.size;
+      ex.version = std::string(sym.version_name);
+      lib.exports.push_back(std::move(ex));
+    }
+    std::ranges::sort(lib.exports, {}, &shared_symbol::name);
+    const auto index = static_cast<std::uint32_t>(libraries_.size());
+    libraries_.push_back({std::move(lib), /*as_needed=*/true, false});
+    for (const auto& e : libraries_.back().library.exports) {
+      auto& g = globals_[intern(e.name)];
+      if (g.st == state::defined || g.st == state::common) g.shadows_shared = true;
+      const bool unfetched_weak = g.st == state::lazy && g.referenced && !g.strong_reference;
+      if (g.st != state::undefined && !unfetched_weak) continue;
+      g.st = state::shared;
+      g.library = index;
+      g.shared = &e;
+    }
+  }
+  return drain();
+}
+
 // The undefined names of a link, sorted, at most 20 of them.
 std::string undefined_message(std::vector<std::string>& missing) {
   std::ranges::sort(missing);
@@ -823,6 +866,10 @@ std::expected<void, std::string> linker::resolve() {
     }
     if (!added) return added;
   }
+  const abi_manifest* manifest = abi_manifest_for(opts_.manifest);
+  if (manifest) {
+    if (auto added = add_manifest(*manifest, opts_.target_version); !added) return added;
+  }
 
   std::vector<std::string> missing;
   for (auto& g : globals_) {
@@ -836,9 +883,23 @@ std::expected<void, std::string> linker::resolve() {
     }
     // A weak reference with no definition is zero. A shared object leaves a default-visible name
     // to the loader, which binds it in the process's other modules.
-    if (!g.strong_reference || (shared_ && g.visibility == stv_default)) g.st = state::undefined;
-    else missing.push_back(std::format("undefined {}symbol {} (referenced from {})", shared_ ? "hidden " : "",
-        diagnostics::linker_symbol_text(g.name, diagnostics::CxxSymbolFormat::elf), g.first_reference));
+    if (!g.strong_reference || (shared_ && g.visibility == stv_default)) {
+      g.st = state::undefined;
+    } else if (manifest) {
+      auto check = manifest->lookup(g.name, opts_.target_version);
+      if (!check && check.error().status == abi_lookup_status::requires_newer_version && check.error().symbol) {
+        missing.push_back(std::format("symbol {} requires {} {}, but target specifies {} {} (referenced from {})",
+            diagnostics::linker_symbol_text(g.name, diagnostics::CxxSymbolFormat::elf),
+            manifest->platform_label, check.error().symbol->introduced.format(),
+            manifest->platform_label, opts_.target_version.format(), g.first_reference));
+      } else {
+        missing.push_back(std::format("undefined {}symbol {} (referenced from {})", shared_ ? "hidden " : "",
+            diagnostics::linker_symbol_text(g.name, diagnostics::CxxSymbolFormat::elf), g.first_reference));
+      }
+    } else {
+      missing.push_back(std::format("undefined {}symbol {} (referenced from {})", shared_ ? "hidden " : "",
+          diagnostics::linker_symbol_text(g.name, diagnostics::CxxSymbolFormat::elf), g.first_reference));
+    }
   }
   if (!missing.empty()) return std::unexpected(undefined_message(missing));
   for (auto& g : globals_) {
@@ -1463,6 +1524,16 @@ std::expected<bytes, std::string> linker::run() {
     return std::unexpected("hosted ELF linking requires an absolute interpreter path");
   }
   if (auto r = resolve(); !r) return std::unexpected(r.error());
+  obj::module_pairings pairings;
+  for (const auto& object : objects_)
+    for (const auto& symbol : object.symbols) {
+      if (symbol.type == stt_file || symbol.type == stt_section) continue;
+      if (auto error = pairings.add(object.name, symbol.name,
+                                    symbol.bind == stb_local && symbol.shndx != shn_undef &&
+                                    symbol.shndx < object.sections.size()))
+        return std::unexpected(std::move(*error));
+    }
+  if (auto error = pairings.check()) return std::unexpected(std::move(*error));
   if (!m_) return std::unexpected("hosted ELF linking requires an object");
   if (shared_ && m_ != &aarch64_machine)
     return std::unexpected("this linker writes AArch64 shared objects; x86-64 ones are leaf shared objects (#391)");
@@ -2206,6 +2277,12 @@ std::expected<bytes, std::string> linker::emit() {
 }  // namespace
 
 std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const input> inputs, const options& opts) {
+  if (const abi_manifest* manifest = abi_manifest_for(opts.manifest);
+      !opts.soname && opts.interpreter.empty() && manifest && !manifest->interpreter.empty()) {
+    options effective = opts;
+    effective.interpreter = std::string(manifest->interpreter);
+    return linker(inputs, effective).run();
+  }
   return linker(inputs, opts).run();
 }
 

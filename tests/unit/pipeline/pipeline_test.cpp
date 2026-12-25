@@ -4,8 +4,10 @@
 // executables are run (`--run DIR`).
 import std;
 import ycxx.ast;
+import ycxx.engine;
 import ycxx.ir;
 import ycxx.irgen;
+import ycxx.obj;
 import ycxx.pipeline;
 import ycxx.pp;
 import ycxx.unit;
@@ -390,6 +392,166 @@ extern "C" {
   }
 }
 
+// AMD64 psABI §3.1.2 aligns an array variable of at least 16 bytes, without
+// changing its type alignment ([expr.alignof]) or the layout of a member.
+void static_array_placement() {
+  namespace obj = ycxx::obj;
+  using S = obj::standard_section;
+  const std::string source = R"cpp(
+using Row = unsigned short[8];
+struct Packet { char tag; Row row; };
+static_assert(alignof(Row) == 2 && sizeof(Packet) == 18);
+struct Cache { mutable int value; };
+extern "C" {
+  extern const unsigned char prefix[13] = {1};
+  extern const unsigned short table[8] = {};
+  extern const unsigned short matrix[3][3] = {{1}};
+  unsigned char bytes[15] = {1};
+  unsigned char writable[16] = {2};
+  const int *slots[2];
+  extern const volatile int registers[4] = {3};
+  extern const volatile int status = 1;
+  volatile int samples[4] = {5};
+  extern const Cache caches[4] = {{4}, {3}, {2}, {1}};
+  int next_value();
+  extern const int startup[4] = {next_value()};
+}
+)cpp";
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session session;
+    ycxx::pp::Config config;
+    config.target = target;
+    const pl::TuId tu{0};
+    session.set_source(tu, "arrays.cpp", source, "arrays.o", {}, config);
+    const auto& result = session.get<pl::Tu>({tu});
+    check(result.object.has_value(), pl::Tu::errors(result));
+    if (!result.object) continue;
+    const auto& o = *result.object;
+    auto placement = [&](std::string_view name, S kind, unsigned size) {
+      const auto spelled = target == &ast::aarch64_darwin ? std::format("_{}", name) : std::string(name);
+      const auto label = std::format("{}: {}", target->triple, name);
+      const auto sym = std::ranges::find(o.symbols, std::string_view(spelled), &obj::symbol::name_view);
+      check(sym != o.symbols.end() && sym->defined(), label);
+      if (sym == o.symbols.end() || !sym->defined()) return;
+      const auto& section = o.sections[*sym->section];
+      const auto expected = obj::section::standard(kind);
+      check(section.segment == expected.segment && section.name == expected.name &&
+            sym->offset + size <= section.size(), label);
+      if (target == &ast::x86_64_linux && size >= 16)
+        check(section.align_log2 >= 4 && sym->offset % 16 == 0, label);
+    };
+    // A short prefix in each initialized section exposes missing padding.
+    placement("prefix", S::rodata, 13);
+    placement("table", S::rodata, 16);
+    placement("matrix", S::rodata, 18);
+    placement("bytes", S::data, 15);
+    placement("writable", S::data, 16);
+    // [basic.type.qualifier], [dcl.type.cv], [basic.start.dynamic].
+    placement("slots", S::bss, 16);
+    placement("registers", S::rodata, 16);
+    placement("status", S::rodata, 4);
+    placement("samples", S::data, 16);
+    placement("caches", S::data, 16);
+    placement("startup", S::bss, 16);
+  }
+}
+
+void dependent_result_mangling() {
+  const std::string source = R"cpp(
+namespace detail {
+template <class T> struct Identity { using type = T; };
+template <> struct Identity<char> {};
+template <class T> using Result = typename Identity<T>::type;
+template <class T> struct Pair { T first; T second; };
+template <class T> Result<T> probe(T value, int) { return value + 1; }
+template <class T> int probe(T, long) { return 7; }
+template <class T> Pair<Result<T>> pair_of(T value) { return {value, value + 1}; }
+template <class T> Result<T> reuse_prefix(Identity<T>, T value, Identity<T>) { return value; }
+}
+int check() {
+  auto pair = detail::pair_of(41);
+  return detail::probe(41, 0) + detail::probe('x', 0) + pair.second
+      + detail::reuse_prefix(detail::Identity<int>{}, 41, detail::Identity<int>{});
+}
+)cpp";
+  const std::string_view symbols[] = {
+      "_ZN6detail5probeIiEENS_8IdentityIT_E4typeES2_i",
+      "_ZN6detail7pair_ofIiEENS_4PairINS_8IdentityIT_E4typeEEES3_",
+      "_ZN6detail12reuse_prefixIiEENS_8IdentityIT_E4typeES3_S2_S3_",
+      "_ZN6detail5probeIcEEiT_l",
+  };
+  pl::Session session;
+  for (const ast::Target* target : {&ast::aarch64_darwin, &ast::aarch64_linux, &ast::x86_64_linux}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      ycxx::pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      const pl::TuId unit{0};
+      session.set_source(unit, "dependent-result.cpp", source, "dependent-result.o", {}, config);
+      const pl::TuValue& result = session.get<pl::Tu>(pl::Tu::Key{unit});
+      check(result.object.has_value(), pl::Tu::errors(result));
+      if (!result.object) continue;
+      for (auto symbol : symbols) {
+        const auto expected = target == &ast::aarch64_darwin ? std::format("_{}", symbol) : std::string(symbol);
+        const auto found = std::ranges::find(result.object->symbols, std::string_view(expected),
+                                             &ycxx::obj::symbol::name_view);
+        check(found != result.object->symbols.end() && found->defined(), expected);
+      }
+    }
+  }
+}
+
+void configured_importer_inputs() {
+  namespace eng = ycxx::engine;
+  namespace pp = ycxx::pp;
+  const auto depends_on = [](const std::vector<std::vector<eng::CellRef>>& groups, eng::CellRef cell) {
+    return std::ranges::any_of(groups, [&](const auto& group) { return std::ranges::contains(group, cell); });
+  };
+
+  pl::Session session;
+  auto& db = session.db();
+  pp::Config config;
+  config.target = &ast::x86_64_linux;
+  const pl::TuId importer{0}, provider{1};
+  const std::vector inputs{importer, provider};
+  const std::string consumer_text = "import answer;\nint main() { return missing(); }\n";
+  const std::string provider_text = "export module answer;\nexport int value() { return 42; }\n";
+  const std::string importer_path = "/configured-importer.cpp";
+  const std::string provider_path = "/configured-provider.cpp";
+  db.set<pp::FileContent>(pp::path_id(importer_path), consumer_text);
+  db.set<pp::FileContent>(pp::path_id(provider_path), provider_text);
+  session.set_source(importer, importer_path, consumer_text, "consumer.o", {}, config);
+  session.set_source(provider, provider_path, provider_text, "provider.o", {}, config);
+  const auto request = session.request({.units = inputs, .until = pl::Until::syntax});
+  const auto program = session.program({.tus = inputs, .objects = {}, .identifier = "configured"});
+
+  check(session.get<pl::Build>(request).units.front().front_failed, "the deliberately invalid importer fails");
+  const std::array ids{importer.n, provider.n};
+  const pl::ModuleInputs sources{session.interners().intern_seq<ast::u32>(ids)};
+  const auto configured = session.get<pl::ConfiguredModuleUnits>(sources).front();
+  check(configured != importer, "the configured importer has a distinct semantic ID");
+  const auto sema = db.cell_of<pl::TuSema>(configured);
+  const auto runs = db.runs<pl::TuSema>(configured);
+  check(depends_on(db.dependencies<pl::Build>(request), db.cell_of<pl::TuFront>(configured)),
+        "build reads the configured importer front end");
+  check(depends_on(db.dependencies<pl::TuFront>(configured), sema) && runs == 1,
+        "the configured importer front end analyzes the importer once");
+
+  check(!session.get<pl::Link>(program).errors.empty(), "link reports the invalid importer");
+  const pl::Tu::Key code{configured};
+  check(depends_on(db.dependencies<pl::Link>(program), db.cell_of<pl::Tu>(code)),
+        "link reads the configured importer object");
+  check(depends_on(db.dependencies<pl::Tu>(code), db.cell_of<pl::TuUnit>(configured)) &&
+            depends_on(db.dependencies<pl::TuUnit>(configured), sema),
+        "object compilation depends on the configured importer analysis");
+  check(db.runs<pl::TuSema>(configured) == runs, "link reuses the importer analysis from build");
+
+  session.set_source(importer, "/renamed-importer.cpp", consumer_text, "renamed.o", {}, config);
+  const auto& rebound = session.get<pl::TuSourceIn>(configured);
+  check(rebound.name == "renamed.o" && rebound.file == importer.n && rebound.module_inputs == sources,
+        "rebinding an explicit source updates existing configured inputs");
+}
+
 void unsupported_is_an_error() {
   // A variable of a type the α subset has no data for is an error, not a crash.
   World w;
@@ -456,6 +618,9 @@ int main(int argc, char** argv) {
   calls_and_globals();
   hello();
   address_constants();
+  static_array_placement();
+  dependent_result_mangling();
+  configured_importer_inputs();
   unsupported_is_an_error();
   names_only_when_used();
   write_file_keeps_directories();

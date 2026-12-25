@@ -8,12 +8,14 @@ import ycxx.build.rule_worker;
 import ycxx.version;
 import ycxx.daemon;
 import ycxx.client;
+import ycxx.compile;
 import ycxx.driver.archive;
 import ycxx.driver.rewrite;
+import ycxx.driver.runtime;
 
 namespace ycxx::driver {
 
-enum class front { daemon, cxx, build, show, lsp, ctl, archive, rewrite };
+enum class front { daemon, cxx, build, show, lsp, ctl, archive, rewrite, tuning, runtime };
 
 int run_front(front f, std::span<const std::string_view> args) {
   switch (f) {
@@ -25,6 +27,8 @@ int run_front(front f, std::span<const std::string_view> args) {
     case front::ctl: return client::control(args);
     case front::archive: return run_archive(args);
     case front::rewrite: return run_rewrite(args);
+    case front::tuning: return compile::tuning_command(args);
+    case front::runtime: return run_runtime(args);
   }
   std::unreachable();
 }
@@ -67,8 +71,8 @@ export int run(std::span<const std::string_view> argv)
     return 0;
   }
   if (auto f = front_named(args[0])) return run_front(*f, args.subspan(1));
-  // `ycxx -fsyntax-only a.cpp`: an option first means the c++-compatible front.
-  if (args[0].starts_with("-")) return run_front(front::cxx, args);
+  // A compiler option or an inferred source path can start a compiler invocation.
+  if (args[0].starts_with("-") || compile::is_source_path(args[0])) return run_front(front::cxx, args);
   std::println(std::cerr, "ycxx: unknown front '{}'", args[0]);
   usage(std::cerr);
   return 2;

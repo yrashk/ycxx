@@ -81,7 +81,11 @@ struct Value {
   std::variant<std::string, List, Record, Glob, ArtifactRef, InputArg, OutputArg, CxxTool, ProbeRef, ValueRef,
                TargetTriple, HostTriple> data;
   std::optional<SourceRange> field_name{};
-  std::optional<SourceRange> written_string{};  // complete token for a string written in the manifest
+  std::optional<SourceRange> written_value{};
+
+  std::optional<SourceRange> written_string() const {
+    return std::holds_alternative<std::string>(data) ? written_value : std::nullopt;
+  }
 };
 
 struct TargetDecl {
@@ -377,12 +381,15 @@ class Parser {
 
   Value value(int depth) {
     const auto opening = next_point();
+    auto result = value_at(depth, opening);
+    result.written_value = SourceRange{opening.location, opening.first, pos_};
+    return result;
+  }
+
+  Value value_at(int depth, SourceRange opening) {
     const auto at = opening.location;
     if (depth > 64) fail(opening, "value nested too deeply");
-    if (peek() == '"') {
-      auto text = string();
-      return {at, std::move(text), {}, SourceRange{at, at.offset, pos_}};
-    }
+    if (peek() == '"') return {at, string()};
     if (consume('[')) return {at, list(depth, SourceRange{at, pos_ - 1, pos_})};
     if (consume('{')) return {at, record(depth)};
     const auto name = identifier();

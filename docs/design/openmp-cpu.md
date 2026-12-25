@@ -435,6 +435,29 @@ without changing the public handle. The implementation uses libc and POSIX
 threads and links with `-nostdlib++`.
 [OpenMP lock routines](https://www.openmp.org/spec-html/6.1/openmpch35.html)
 
+## Host nestable locks
+
+[#2967](https://github.com/yrashk/ycxx/issues/2967) extends the hosted lock routines with
+`omp_nest_lock_t`. Each initialized lock stores its owner and an acquisition count.
+The owner may acquire it repeatedly. Each release decreases the count, and the last
+release makes the lock available. The test routine returns the updated nesting count
+on success or zero when another owner holds the lock.
+
+Spec and GCC modes bind ownership to the task. Initialization through `<omp.h>` in Clang
+compatibility mode binds it to the executing thread. The lock stores that choice for
+all later calls, including calls from other translation units. Hints are advisory.
+[OpenMP lock routines](https://www.openmp.org/spec-html/6.1/openmpch35.html)
+
+## Default host allocation
+
+[#2971](https://github.com/yrashk/ycxx/issues/2971) provides `omp_alloc`, `omp_calloc`,
+`omp_aligned_alloc`, `omp_aligned_calloc`, and `omp_free` for the default host allocator.
+The allocating routines use libc and POSIX aligned allocation. The aligned forms preserve
+both the requested alignment and the default C object alignment. The calloc forms reject
+an unrepresentable size before allocating and zero the full allocation before returning.
+The packaged header exposes the allocator enumeration and the C++ default arguments.
+[OpenMP memory-allocation routines](https://www.openmp.org/spec-html/6.1/openmpse248.html)
+
 ## Unbraced structured statements
 
 [#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection
@@ -442,6 +465,25 @@ statements as the associated body of standalone `parallel`. The C++ substatement
 the implicit scope. The resulting statement uses the existing OpenMP capture walk and outlining
 path. Validation still checks that control flow cannot branch into or out of the structured block.
 [Structured blocks](https://www.openmp.org/spec-html/6.1/openmpse32.html)
+
+Block-associated `assume` validates the supported `no_openmp_constructs`,
+`no_openmp_routines`, `no_openmp`, and `no_parallelism` clauses and then
+lowers the associated block normally. The assumptions are advisory in this
+implementation. Compatibility mode controls optional operands and whether
+the tested return from the block is accepted.
+
+## Hosted teams and loop binding
+
+Hosted `teams` uses a one-dimensional league and establishes the initial
+team number, league size, and nested worker limit for each league member.
+The compatibility setting controls how the league and child teams use the
+outer thread limit. `distribute` assigns canonical integer iterations to
+league members and uses cyclic ownership for literal static chunks.
+Generic `loop` can use a teams or thread binding for the supported shapes.
+
+An integral `if` on `parallel` is evaluated at encounter. A false condition
+executes a serialized region with the supported inquiry behavior and restores
+the enclosing context before continuing.
 
 ## Direct function calls
 
@@ -536,6 +578,13 @@ through the task-queue mutex. The encountering task can resume with unrelated ch
 still outstanding. The deferrable `nowait` form remains open under #2723.
 [Taskwait construct](https://www.openmp.org/spec-html/6.1/openmpse148.html)
 
+Hosted `affinity` on a task validates named objects, elements, and supported
+contiguous sections as placement hints. Task readiness continues to follow
+its dependencies. For a scalar `mutexinoutset` locator, tied sibling tasks
+with matching addresses reserve that locator while running. Ready tasks with
+unrelated locators can still run, and matching ordinary input and output
+dependencies preserve their required ordering.
+
 ## Literal task conditions
 
 [#2851](https://github.com/yrashk/ycxx/issues/2851) accepts `if` with an optional `task:`
@@ -594,6 +643,21 @@ chunk size apply to those groups. Each body still observes the index value of th
 loop. Full and bare unroll produce no loop for a surrounding worksharing construct.
 [Unroll construct](https://www.openmp.org/spec-html/6.1/openmpse106.html)
 
+## Rectangular loop tiling
+
+Standalone `tile sizes` transforms a supported rectangular integer nest
+into an outer grid of tile starts and inner loops bounded by each tile and
+the original range. Positive literal strides are applied to logical
+iterations. Partial tiles keep the original endpoint and empty axes perform
+no visits. Host worksharing can distribute the outer grid, and supported
+stacked directives tile the generated grid again.
+
+The supported `stripe` forms group canonical iterations according to the
+selected compatibility traversal. `fuse` interleaves matching iterations
+across explicitly selected loops and preserves remaining iterations of
+longer loops. Standalone rectangular `flatten` enumerates the product of its
+axes in nested-loop order and can apply partial unroll to that sequence.
+
 ## Arithmetic loop starts and bounds
 
 [#2837](https://github.com/yrashk/ycxx/issues/2837) accepts invariant signed `int`
@@ -632,19 +696,29 @@ items in the supported subset to be shared in an enclosing lexical parallel regi
 
 ### Taskloop
 
-A host `taskloop` partitions a canonical declared `int` loop with a unit step into
-consecutive tied tasks. Literal `num_tasks` requests up to one task per iteration. The
+A host `taskloop` partitions a canonical automatic `int` loop with a unit step into
+consecutive tied tasks. It accepts an index declared in the loop or an assignment to a
+predeclared index. Literal `num_tasks` requests up to one task per iteration. The
 default requests up to the actual team size. Divide the widened iteration count among
 the selected tasks, giving one extra iteration to each of the first tasks when there is
-a remainder. A zero-trip loop submits no tasks and does not initialize firstprivate
-copies.
+a remainder. This partition also satisfies `num_tasks(strict: n)`. Literal
+`grainsize` chooses consecutive chunks of the requested size with a potentially
+shorter final chunk. This satisfies strict, relaxed, and the default granularity
+rules. The parser rejects a taskloop with both clauses. A zero-trip loop submits
+no tasks and does not initialize firstprivate copies.
+[Grainsize](https://www.openmp.org/spec-html/6.1/openmpsu129.html) · [Num tasks](https://www.openmp.org/spec-html/6.1/openmpsu130.html)
 
 Evaluate both bounds at encounter, including bounds used only in the generating frame.
 Store two widened absolute endpoints followed by the ordinary shared and firstprivate
 captures. Each invocation of the task submission ABI copies the endpoints and captures
 before publishing the task. The worker binds private storage once and executes its
 whole interval. The existing taskgroup encloses the submissions and waits for the
-generated tasks and their descendants.
+generated tasks and their descendants. With `nogroup`, the encounterer submits the
+same tasks directly. They inherit any enclosing taskgroup. The program may use
+`taskwait` for direct children or an enclosing taskgroup for descendants. Shared
+storage and lastprivate destinations must stay alive until the tasks finish.
+`nogroup` and a taskloop `reduction` are mutually exclusive.
+[Nogroup](https://www.openmp.org/spec-html/6.1/openmpse150.html)
 
 Taskloop `if` and `final` accept Boolean values, signed decimal integer literals in
 the `int` range, automatic integral variables, and built-in equality and inequality
@@ -660,6 +734,67 @@ the originals intact. A variable listed in both `firstprivate` and `lastprivate`
 starts with the encounterer's value in every task. Clang mode follows the observed
 preservation of the original value for this mixed form.
 
+Taskloop indices have private storage in each generated task. A nested explicit task
+captures the private index by value when its data-sharing attribute is implicit.
+When a predeclared index appears in `lastprivate`, the terminal task copies the
+sequential post-loop index. Spec mode copies the initializer on an empty range. GCC
+and Clang modes preserve the original on that path.
+
+A signed integer addition reduction on taskloop uses the same runtime group as
+an explicit `taskgroup task_reduction(+: item)`. Explicit tied tasks and taskloops
+can participate through `in_reduction(+: item)`. The encounterer finds the nearest
+matching taskgroup by the original address or the address of a participant's
+reduction copy. The copied task environment retains the group accumulator address.
+The worker initializes its private value to zero, registers its address for nested
+participants, and adds its partial result to the group with a relaxed atomic
+update before completing. After the group joins all descendants, the runtime
+adds the sum to the original. Bounds and task conditions still see the
+encounterer's binding. The standard leaves the number of copies unspecified.
+[Task reduction](https://www.openmp.org/spec-html/6.1/openmpse49.html) · [In reduction](https://www.openmp.org/spec-html/6.1/openmpse50.html)
+
+A participating worker redirects direct reads, writes, and address-taking for a
+listed mutable namespace-scope `int` to its private value. A helper that directly
+names the namespace-scope object still supplies its original address, which
+resolves through the active taskgroup chain.
+
+`parallel masked`, `masked taskloop`, and `parallel masked taskloop` compose the
+same parallel, masked, and taskloop nodes used for separate directives. The
+parallel clauses establish the team, `filter` selects the encounterer, and the
+taskloop clauses control its generated work. Taskloop firstprivate and
+lastprivate use the task's copies and the corresponding original in the parallel
+region. The supported compound `if` form names the `taskloop` constituent.
+GCC and Clang modes also accept the legacy `master` spelling. Clang mode uses
+rank zero for the tested compound masked taskloops with a literal filter.
+[Compound clauses](https://www.openmp.org/spec-html/6.1/openmpse159.html) · [Masked](https://www.openmp.org/spec-html/6.1/openmpse112.html)
+
+The SIMD constituent on hosted taskloops uses one lane per SIMD chunk. Each task
+executes its consecutive interval with the existing loop lowerer. The taskloop
+retains its captures, signed addition reductions, atomic updates, and group
+completion. The parser applies the SIMD nesting restrictions to its associated
+body. The same lowering applies to the supported masked compositions.
+[SIMD construct](https://www.openmp.org/spec-html/6.1/openmpse111.html)
+
+Standalone `simd` executes a supported canonical integer loop with one lane.
+It evaluates the `if` expression once, validates literal lengths and named
+`nontemporal` objects, and applies the nesting rules for `order(concurrent)`.
+The loop keeps a predeclared induction variable private until copy-out. Spec
+and GCC modes copy its post-loop value even when the body is never entered.
+Clang mode preserves the original value on an empty range.
+
+Standalone SIMD also accepts `private` and `lastprivate` for supported
+automatic scalars and one addition reduction on `int`, `float`, or `double`.
+Private objects use separate storage. The final completed iteration supplies
+`lastprivate` values, and the reduction combines its private accumulator with
+the incoming original. An explicitly private induction variable stays in
+private storage in spec and GCC modes. Clang mode publishes its final value
+when the body runs.
+
+Hosted `for simd` and `parallel for simd` run one lane per thread. They keep
+the underlying worksharing schedule, captures, addition reduction, and atomic
+operations. A standalone `for simd` can also distribute a rectangular
+two-dimensional loop. The logical last iteration determines the copy-out for
+predeclared indices.
+
 ### Rectangular collapse
 
 A parallel-bound generic loop with `collapse(1)` uses the one-dimensional loop path.
@@ -673,3 +808,68 @@ The owner of the last logical iteration publishes the selected induction values 
 the worksharing barrier. When the logical iteration space is empty, spec mode uses the
 sequential post-loop values and preserves an inner index that would never be assigned.
 Compatibility modes follow the stable reference behaviors recorded in the ledger.
+
+## Host scope reductions
+
+A compound `scope` region binds to the current team, including when the directive
+appears in a function called by each participant. The host slice supports addition
+reductions on `int` and `float` list items, including local references and static
+storage. Lowering binds each item to zero-initialized private storage and restores
+the original binding after the associated block. The CPU runtime combines each
+partial into the original using a relaxed atomic update. The existing team barrier
+makes the combined result visible unless the region specifies `nowait`.
+[OpenMP 6.1 §19.2](https://www.openmp.org/spec-html/6.1/openmpse114.html)
+
+## Single-region private broadcasts
+
+`single copyprivate` can broadcast scalar and pointer values between the binding
+team's implicit tasks. The selected task publishes the addresses of its private
+items after executing the structured block. The other tasks copy those values into
+their own private storage, including inside orphaned functions. The team completes
+the copies before the selected task can reuse or release its storage. The pinned
+GCC and Clang configurations reject `copyprivate` together with `nowait`. The
+experimental spec mode currently supports the barrier form.
+[OpenMP 6.1 §10.2](https://www.openmp.org/spec-html/6.1/openmpse60.html)
+
+## Lexically nested host parallel regions
+
+An outlined parallel worker can launch another standalone parallel region directly.
+The outer worker forwards the inner region's shared addresses, firstprivate inputs,
+and condition operands. Nested teams use the existing task-local controls and
+contention-group limits, including serialization at the maximum active level.
+GCC and Clang compatibility modes expose the legacy `omp_set_nested` routine. An
+on request in GCC mode selects its maximum of 255 active levels, while Clang
+mode preserves an existing level limit greater than one. The Clang-compatible
+routine emits a deprecation diagnostic.
+[OpenMP 6.1 §18.1](https://www.openmp.org/spec-html/6.1/openmpse107.html)
+
+## Dynamic scheduling on combined host loops
+
+For `parallel for schedule(dynamic)`, the encountering thread creates a shared
+logical iteration cursor initialized to zero. The default chunk is one. A
+worker claims its next chunk with a relaxed atomic fetch-add and clips the tail
+to the loop's logical iteration count. The loop uses the existing integer
+induction and reduction lowering. Each invocation owns its cursor, so concurrent
+or repeated invocations have independent scheduling state.
+[OpenMP 6.1 §19.6.3](https://www.openmp.org/spec-html/6.1/openmpsu126.html)
+
+## Runtime strides on combined host loops
+
+An increasing combined host loop may use an invariant local signed `int` as
+its increment. The encountering task evaluates the stride along with the initial
+value and bound, then passes those values to the workers. The logical trip count
+and index reconstruction use widened arithmetic for both static and dynamic
+chunks. Direct writes to the stride are diagnosed alongside writes to the other
+loop controls.
+[OpenMP 6.1 §6.4.1](https://www.openmp.org/spec-html/6.1/openmpsu48.html)
+
+## Block-associated ordered regions
+
+A combined host loop with `ordered` gives each invocation its own logical
+iteration state. Workers publish the current logical iteration in their running
+team participant, so an `ordered` region in a called function resolves to the same
+loop. The region waits until earlier iterations have completed their ordered
+regions or passed the end of iterations that contain none. The runtime records
+out-of-order completions in a bitset and advances the next ordered iteration under
+the team mutex. Other parts of the loop body can execute concurrently.
+[OpenMP 6.1 §23.10.2](https://www.openmp.org/spec-html/6.1/openmpsu160.html)

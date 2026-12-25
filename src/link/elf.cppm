@@ -34,7 +34,7 @@ std::expected<void, std::string> select_comdat_groups(std::span<obj::object> obj
 // LD64_GOT_LO12_NC, ABS64, ABS32, PREL32 and PREL64 relocations; a GOT access of a definition
 // becomes ADRP and ADD (#2022), and other GOT slots are filled at link time. The caller supplies
 // the entry definition in code and handles process startup and exit, after selecting any COMDAT
-// groups. Standard sections support ABS64, PC32 and PLT32
+// groups. Standard x86-64 sections support ABS64, 32S, PC32 and PLT32
 // relocations. Static links support GOTPCREL and canonical REX_GOTPCRELX address loads.
 // The ET_EXEC image has load segments and a non-executable stack.
 // It has no section table. `entry` names a nonlocal symbol. Dynamic links support direct calls
@@ -1156,17 +1156,19 @@ std::expected<bytes, ycxx::link::error> link_with_details(
           patches.push_back({offset, *value, width, {oi, si}, patch_kind::ordinary, name});
           continue;
         }
-        const bool absolute = r.kind == reloc_kind::abs64;
+        const bool wide_absolute = r.kind == reloc_kind::abs64;
+        const bool signed_absolute = r.kind == reloc_kind::abs32;
+        const bool unsigned_absolute = r.kind == reloc_kind::x86_64_32;
         const bool got_load = r.kind == reloc_kind::x86_64_rex_gotpcrelx;
         const bool plain_got = r.kind == reloc_kind::got_rel32;
         if (r.minus) return section_error(o, s, "ELF symbol-difference relocations are unsupported");
-        if (!absolute && !got_load && !plain_got &&
+        if (!wide_absolute && !signed_absolute && !unsigned_absolute && !got_load && !plain_got &&
             r.kind != reloc_kind::x86_64_pc32 && r.kind != reloc_kind::x86_64_plt32) {
           return section_error(o, s, "unsupported x86-64 ELF relocation kind");
         }
-        if (is_init_array && (!absolute || r.offset % 8 != 0))
+        if (is_init_array && (!wide_absolute || r.offset % 8 != 0))
           return section_error(o, s, ".init_array requires an aligned R_X86_64_64 relocation per slot");
-        const std::size_t width = absolute ? 8 : 4;
+        const std::size_t width = wide_absolute ? 8 : 4;
         if (r.offset > s.size() || width > s.size() - r.offset) {
           return section_error(o, s, "ELF relocation is outside its section");
         }
@@ -1207,9 +1209,19 @@ std::expected<bytes, ycxx::link::error> link_with_details(
           target = layout->thunk_address(index);
         }
         auto value = target + static_cast<std::uint64_t>(r.addend);  // R_X86_64_64: S + A modulo 2^64
-        if (!absolute) {
-          const auto delta = displacement(target, section_address(oi, si) + r.offset, r.addend);
+        if (unsigned_absolute) {
+          // AMD64 psABI §4.4.1: zero-extension must recover S + A. With S below
+          // 2^47 and a signed 64-bit addend, negative sums wrap above UINT32_MAX.
+          if (value > std::numeric_limits<std::uint32_t>::max())
+            return section_error(o, s, std::format("R_X86_64_32 overflows for '{}'", name));
+        } else if (!wide_absolute) {
+          // AMD64 psABI §4.4.1: R_X86_64_32S must sign-extend to S + A.
+          // Use the same checked signed field as PC32, with no place subtraction.
+          const auto place = signed_absolute ? 0 : section_address(oi, si) + r.offset;
+          const auto delta = displacement(target, place, r.addend);
           if (!delta) {
+            if (signed_absolute)
+              return section_error(o, s, std::format("R_X86_64_32S overflows for '{}'", name));
             const auto kind = got_load ? "R_X86_64_REX_GOTPCRELX"
                             : plain_got ? "R_X86_64_GOTPCREL"
                             : r.kind == reloc_kind::x86_64_pc32 ? "R_X86_64_PC32" : "R_X86_64_PLT32";

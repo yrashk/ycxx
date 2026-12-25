@@ -46,7 +46,7 @@ def page(fm):
     how = ('Tile area uses the number of selected test programs on a log scale. Families without selected programs '
            'receive median area. Partial families with at least two checks are scored by their pass rate, capped '
            'between 10% and 90%. Hatched partial tiles use 50% in the score, with the range showing the effect '
-           'of assigning them 0% or 100%.')
+           'of assigning them 0% or 100%. The score can change as test outcomes or tile weights change.')
     body = f'''<div class="label">{escape(label)}</div>
 <h1>OpenMP support in ycxx</h1>
 <p class="lede">Use <code>-fopenmp=experimental</code> for native OpenMP on Linux x86-64.
@@ -57,8 +57,9 @@ Follow <a href="{REPO_URL}/issues/2723">the OpenMP implementation</a> for host c
 {mark}
 <section><h2>Tracked features</h2>
 <p>{how} The weighted score covers the tracked inventory.</p>
-<table><thead><tr><th>Feature</th><th>Status</th><th>Checks {"passed" if measured else "expected to pass"}</th>
-<th>Scope and issues</th></tr></thead><tbody>{''.join(rows)}</tbody></table>
+<div class="lookup" hidden><input type="search" placeholder="Filter OpenMP features and tests" aria-label="Filter OpenMP features and tests"><output aria-live="polite"></output></div>
+<div class="table-wrap"><table class="data omp-results"><thead><tr><th>Feature</th><th>Status</th><th>Checks {"passed" if measured else "expected to pass"}</th>
+<th>Scope and issues</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>
 <p><a href="{manifest}">Coverage inventory in the repository</a> ·
 <a href="{ORACLES}">Published ARB and V&amp;V validation results</a></p></section>'''
     markdown = '\n'.join([f'# {label} support in ycxx', '', 'Use `-fopenmp=experimental` on Linux x86-64.', '',
@@ -69,4 +70,4 @@ Follow <a href="{REPO_URL}/issues/2723">the OpenMP implementation</a> for host c
                           f'[Coverage inventory]({manifest}) · [Published ARB and V&V validation results]({ORACLES}) · '
                           f'[OpenMP implementation]({REPO_URL}/issues/2723)'])
     return Page('openmp/', 'OpenMP', 'Experimental host OpenMP support, weighted coverage, and target offload progress.',
-                'openmp', body, markdown, js=['map.js'], wide=True)
+                'openmp', body, markdown, js=['map.js', 'openmp.js'], wide=True)
