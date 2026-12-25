@@ -101,6 +101,21 @@ struct Build {
   using Key = RequestId;
   using Value = Built;
   static engine::query_task<Value> run(engine::Ctx& cx, RequestId r);
+  // A reused root may be the only query in the trace. Read the
+  // request's inputs in operand order, without fetching any children.
+  static annotations::AnnotatedText show_annotated(const engine::Db& db, const Key& key, const Value&) {
+    const auto* request = db.peek<BuildIn>(key);
+    if (!request) return {};
+    annotations::AnnotatedText out;
+    for (std::size_t i = 0; i < request->units.size(); ++i) {
+      const auto file = peek_tu_file(db, request->units[i]);
+      const auto* source = file ? db.peek<pp::SourceOf>(*file) : nullptr;
+      if (!source) continue;
+      if (!out.text.empty()) out.text += "\n\n";
+      out.text += std::format("source {} {:?}\n{}", i + 1, source->path, pp::SourceOf::show(*source));
+    }
+    return out;
+  }
   static std::string errors(const Value& v, const engine::Tracer& tracer) { return errors(v, &tracer); }
   static std::string errors(const Value& v, const engine::Tracer* tracer = nullptr) {
     std::string out;

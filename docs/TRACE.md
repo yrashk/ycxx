@@ -71,6 +71,29 @@ Prototype detail is limited to 64 KiB per translation unit. A truncation
 notice replaces the first entry that does not fit and all remaining
 entries. Go-to-definition retains the complete set of bindings.
 
+## Source languages on a build
+
+Select `Build` to see the effective language, standard and compatibility
+profile for each source in command order. The JSON event carries the
+same detail in `value`. For example, a mixed build can show
+
+```text
+source 1 "tree.c"
+language C
+standard c23
+compatibility spec
+
+source 2 "main.cpp"
+language C++
+standard c++26
+compatibility spec
+```
+
+Each number is the source position starting at one. The quoted path uses
+the spelling in the source configuration. The details come from the same
+inputs as `SourceOf`. They remain visible when an unchanged request reuses
+a success or a diagnostic without visiting its child queries.
+
 ## Source spans
 
 A cell that corresponds to source says where it is (#638). Its kind's `trace_span` hook
