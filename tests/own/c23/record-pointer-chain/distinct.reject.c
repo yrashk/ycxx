@@ -5,3 +5,5 @@ struct Map { struct First **slot; };
 struct Map { struct Second **slot; };
 //! error[ycxx]@5:8
 //! error[gcc]@5:21
+// Clang normally anchors incompatible record definitions at the second tag.
+//! error[clang]@5:8
