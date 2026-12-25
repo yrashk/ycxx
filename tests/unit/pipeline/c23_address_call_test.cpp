@@ -2992,8 +2992,11 @@ void short_member_additions() {
     if (!generated.body || !ir::verify(*generated.body) || !lowered.body) return false;
     const auto& graph = *generated.body;
     const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
-    if (count(ir::Op::ptr_add) != 2 || count(ir::Op::ptr_member) != 3 ||
-        (cpp ? count(ir::Op::useq__begin) != 0 : count(ir::Op::useq__begin) == 0)) return false;
+    // C groups the assignment operands and, inside the LHS, p versus i++.
+    // C++ sequences both operations.
+    if (count(ir::Op::ptr_add) != 2 || count(ir::Op::ptr_member) != 3) return false;
+    for (auto marker : {ir::Op::useq__begin, ir::Op::useq__next, ir::Op::useq__end})
+      if (count(marker) != (cpp ? 0 : 2)) return false;
     unsigned increments = 0;
     for (auto node : graph.nodes_of(ir::BlockId{0})) {
       if (graph.node(node).op != ir::Op::store) continue;
@@ -3077,6 +3080,36 @@ void short_member_additions() {
   check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, "volatile short += remains deferred");
   source(s, file, first + "int f(struct Row *p) { p[0].key += p; return 0; }");
   check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, "short += rejects a pointer operand");
+  // Indexed int uses the same member selection, without narrowing.
+  const std::string row = "struct Row { int key; int neighbor; }; int f(struct Row *p, int i) { ";
+  source(s, file, row + "p[i++].key += p[1].key; return i; }");
+  const auto indexed = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::ptr_add) != 2 || count(ir::Op::ptr_member) != 2 ||
+        count(ir::Op::add) != 2 || count(ir::Op::useq__begin) != 2 ||
+        count(ir::Op::useq__next) != 2 || count(ir::Op::useq__end) != 2) return false;
+    unsigned writes = 0;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(n).op != ir::Op::store) continue;
+      const auto args = graph.operands_of(n);
+      const auto ptr = graph.value(args[1]);
+      if (ptr.param || graph.node(ir::NodeId(ptr.def)).op != ir::Op::ptr_member) continue;
+      const auto value = graph.value(args.back());
+      if (value.param || graph.node(ir::NodeId(value.def)).op != ir::Op::add ||
+          value.type != ir::Ty::of(ast::builtin(s.interners(), ast::Builtin::int_))) return false;
+      ++writes;
+    }
+    return writes == 1;
+  };
+  check(indexed() && s.get<pl::Tu>({tu}).object, "indexed int += increments once and stores the int sum once");
+  source(s, file, row + "p[i].key -= 1; return i; }");
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
+        "indexed int -= remains outside the supported subset");
 }
 
 // #4549. N3096 §§6.5.2.1, 6.5.2.3, 6.5.3.2 and 6.5.6.

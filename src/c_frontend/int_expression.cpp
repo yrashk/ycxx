@@ -1549,8 +1549,8 @@ private:
         // Keep the qualified lvalue for . and &. Never request a
         // whole-record value from the scalar expression reader.
         if (kind() == Tk::period) {
-          const bool store = discarded_root_ == begin && end_ - pos_ > 2 &&
-                             sema::assignment_operator(region_.tokens[pos_ + 2].kind);
+          const auto after = end_ - pos_ > 2 ? region_.tokens[pos_ + 2].kind : Tk::eof;
+          const bool store = discarded_root_ == begin && (after == Tk::equal || after == Tk::plusequal);
           return field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
         }
         if ((discarded_root_ == begin && kind() == Tk::equal) ||
