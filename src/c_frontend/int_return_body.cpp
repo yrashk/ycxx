@@ -871,7 +871,21 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // integer. Keep its nominal type through assignment conversion.
       const bool enumeration = in.types.is<ast::TEnum>(type);
       std::optional<LocalStructBinding> child;
-      if (in.types.is<ast::TClass>(type)) {
+      const bool array = ast::is_array(in, type);
+      if (array) {
+        // N3096 §§6.7.2.1, 6.7.10. The completed containing record
+        // already accounts for the padded extent. A single ValueInit
+        // covers the array, without synthesizing a list per element.
+        const sema::Types types(in, target);
+        const auto leaf = types.innermost_array_element(type);
+        if (ast::cv_of(leaf) != ast::Cv::none) return failure(unsupported_local_initializer, pos);
+        if (in.types.is<ast::TClass>(leaf)) {
+          if (!types.rec(type).bound || !lookup_struct || !lookup_struct->nested(leaf))
+            return failure(unsupported_local_initializer, pos);
+        } else if (!types.fixed_scalar_placement(type)) {
+          return failure(unsupported_local_initializer, pos);
+        }
+      } else if (in.types.is<ast::TClass>(type)) {
         if (lookup_struct) child = lookup_struct->nested(type);
         if (!child) return failure(unsupported_local_initializer, pos);
       } else if (!(enumeration || admitted_scalar_object(in, type) || callback || record_pointer(in, type))) {
@@ -886,13 +900,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         elements.push_back({builder.add(ast::ValueInit{info}, 1), pos - init});
         continue;
       }
-      if (child) {
+      if (array || child) {
         if (kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
         const auto open = pos;
         if (kind(pos + 1) == r_brace) {
           elements.push_back({empty_initializer(type, open).node, open - init});
           pos += 2;
         } else {
+          if (!child) return failure(unsupported_local_initializer, open);
           const auto field = parse(name, *child, pos);
           if (!field) return std::unexpected(field.error());
           elements.push_back({field->node, open - init});
@@ -982,12 +997,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (tagged && kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7, 6.7.6. In struct S *p, a, *q only a needs a
       // complete type and consumes space in the aggregate storage budget.
-      // A copy initializer runs on each entry, using the enclosing
-      // block's saved bindings and the usual LocalVar lifetime.
-      const bool record_copy = tagged && type == base && kind(pos + 1) == equal && kind(pos + 2) == identifier;
+      // N3096 §§6.2.4, 6.7.10. Copy and list initializers run on each
+      // entry, using the block's saved bindings and LocalVar lifetime.
+      const bool record_init = tagged && type == base && kind(pos + 1) == equal;
+      const bool record_copy = record_init && kind(pos + 2) == identifier;
+      const bool record_list = record_init && kind(pos + 2) == l_brace;
       if (tagged && returns_void && !record_copy) return failure(unsupported_local_declarator, first);
       if (tagged && type == base) {
-        if (scope.nested && !record_copy) return failure(unsupported_local_declarator, pos);
+        if (scope.nested && !record_copy && !record_list) return failure(unsupported_local_declarator, pos);
         if (alias || returns_record_pointer || specs.qualifiers() != ast::Cv::none)
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
@@ -1095,7 +1112,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return error;
       }
       ++pos;
-      const bool record_list = tagged && type == base && kind(pos) == equal && kind(pos + 1) == l_brace;
       const bool record_array = tagged && type == base && kind(pos) == l_square;
       if (tagged && !record_copy && !record_list && !record_array && kind(pos) != semi && kind(pos) != comma &&
           !(kind(pos) == equal && record_pointer(in, type)))
