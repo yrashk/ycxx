@@ -406,14 +406,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     u32 at = 0;
     ast::ConstId constant = ast::ConstId::none;
   };
-  const auto constant_prefix = [&](u32& pos, IntReturnBodyProblem problem, IntReturnBodyProblem missing_delimiter,
+  const auto constant_prefix = [&](u32& pos, const IntCallContext& calls, IntReturnBodyProblem problem,
+                                   IntReturnBodyProblem missing_delimiter,
                                    std::optional<ast::QualType> destination = std::nullopt)
       -> std::expected<ast::ConstId, IntReturnBodyError> {
     auto absolute = begin + pos;
     const auto item = statics ? statics->source_item : ast::ItemId{};
-    // N3096 §6.8.4.2. Case labels see body enumerators before
-    // conversion to the promoted type of the controlling expression.
-    const auto calls = call_context(int_body && problem == unsupported_case_value);
     auto result = integer_prefix(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
                                  calls, problem, missing_delimiter, destination);
     pos = absolute - begin;
@@ -423,7 +421,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // objects share extent checks. Only an object consumes storage.
   const auto block_extent = [&](u32& pos, ast::u64 bytes) -> std::expected<ast::u64, IntReturnBodyError> {
     const auto at = pos;
-    const auto bound = constant_prefix(pos, unsupported_local_declarator, unsupported_local_declarator);
+    const auto bound = constant_prefix(pos, call_context(true), unsupported_local_declarator,
+                                       unsupported_local_declarator);
     if (!bound) return std::unexpected(bound.error());
     const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
     const auto size = fixed_array_count(in, target, mode, *bound, bytes);
@@ -1469,7 +1468,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       u32 pos = at + 1;
       ast::ConstId value = ast::ConstId::none;
       if (is_case) {
-        const auto converted = constant_prefix(pos, unsupported_case_value, expected_case_colon, selection->type);
+        // N3096 §6.8.4.2. Convert to the promoted controlling type.
+        const auto converted = constant_prefix(pos, call_context(int_body), unsupported_case_value,
+                                               expected_case_colon, selection->type);
         if (!converted) return std::unexpected(converted.error());
         value = *converted;
         const auto [prior, inserted] = selection->values.emplace(value, begin + at);

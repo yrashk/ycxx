@@ -8015,6 +8015,108 @@ void narrow_abi() {
   }
 }
 
+// #4610. N3096 §§6.2.1, 6.6, 6.7.2.2, 6.7.6.2 and 6.7.8.
+// The completed declarator starts the new binding, not the identifier token.
+void enumerator_array_bounds() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/local-bounds/width.h";
+  constexpr auto file = "/local-bounds/use.c";
+  const std::string root = "#include \"width.h\"\n"
+      "void scratch(void) { int i, j, a[1 + Width], b[Width + 1]; }\n"
+      "unsigned long stride(void) { typedef int Word; Word matrix[2][Width]; return sizeof matrix[0]; }\n"
+      "int alias(void) { typedef int Row[Width]; Row r = {7}; return r[0]; }\n"
+      "void point(void) { int Width[Width]; }\n";
+  const std::string first = "enum { Width = 3 };\n";
+  const std::string moved = "\n  enum { Width = 7 };\n";
+  const std::string zero = "enum { Width = 0 };\n";
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 4) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto width = layout == first ? 3u : 7u;
+    const auto size = [&](unsigned n) { return ast::int_value(in, target, target.size_type, n); };
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto row = ast::array_of(in, target, integer, size(width));
+    const auto plus_one = ast::array_of(in, target, integer, size(width + 1));
+    const auto matrix = ast::array_of(in, target, row, size(2));
+    for (unsigned i = 0; i < 4; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto locals = in.seqs.elements(fn.body.locals);
+      if (i == 0) {
+        if (locals.size() != 4 || locals[2].type != plus_one || locals[3].type != plus_one) return false;
+      } else if (locals.size() != 1 || in.canonical(locals[0].type) != (i == 1 ? matrix : row)) return false;
+      if (i == 1) {
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto statements = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (statements.empty() || !tree.is<ast::Return>(statements.back().id)) return false;
+        const auto result = tree.get<ast::Return>(statements.back().id).value;
+        if (!tree.is<ast::Literal>(result.id) || tree.get<ast::Literal>(result.id).value != size(4 * width))
+          return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+    }
+    for (auto pos : {root.find("Width]"), root.find("Width +"), root.find("Width]; return sizeof"),
+                     root.find("Width]; Row"), root.rfind("Width]")}) {
+      if (pos == std::string::npos) return false;
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(pos)});
+      if (!site || site->path != header || site->offset != layout.find("Width")) return false;
+    }
+    const auto name = static_cast<ast::u32>(root.find("Width["));
+    const auto declaration = s.get<pl::DefinitionAt>({tu, pp::path_id(file), name});
+    return !declaration || declaration->path != header;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto text : {&first, &moved, &zero, &moved, &first}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &zero)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("Width]; return sizeof"), "zero inner extent at use");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, *target, *text),
+                  "block bounds, aliases, stride and declaration sites track the visible enumerator");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "fixed bound changes and recovery match cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/local-bounds/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), moved);
+      check(!cpp.get<pl::TuFront>(tu).has_errors() && cpp.get<pl::Tu>({tu}).object,
+            "C++ also binds the outer enumerator before the local declarator is complete");
+    }
+  }
+  pl::Session s;
+  source(s, file, "enum { Width = 4096 }; void f(void) { int a[Width]; }");
+  check(!s.get<pl::TuFront>(tu).has_errors(), "an enumerator can supply the last valid automatic extent");
+  // The first three are variable bounds, outside fixed-array support.
+  for (const auto& text : {first + "void f(int Width) { int a[Width]; }",
+                           first + "void f(void) { int Width = 2, a[Width]; }",
+                           first + "void f(int n) { int a[Width ? 2 : n]; }",
+                           std::string("enum { Width = 4097 }; void f(void) { int a[Width]; }"),
+                           std::string("void f(void) { int a[Width]; } enum { Width = 3 };")}) {
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find(text.contains("n]") ? "n]" : "Width]"), text);
+  }
+}
+
 // #4601. N3096 §§6.2.1, 6.5.1, 6.7.2.2, 6.8.4.1 and 6.8.5.
 // The enclosing result type has no bearing on a controlling expression.
 void enumerator_conditions() {
@@ -9107,6 +9209,7 @@ int main(int argc, char** argv) {
     conditional_void_calls();
     conditional_byte_load();
     integer_casts();
+    enumerator_array_bounds();
     enumerator_conditions();
     enumerator_assignment_operands();
     unsigned_int_initializer_calls();
