@@ -193,7 +193,10 @@ struct StructMember {
 struct StructureCopyLimits {
   std::optional<ast::u32> const_member;
   std::optional<ast::u32> volatile_member;
+  bool small_int_record = false;
 };
+bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
+                               const StructureCopyLimits* record);
 struct LookupStructMember {
   std::function_ref<const StructureCopyLimits*(ast::QualType)> complete;
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;

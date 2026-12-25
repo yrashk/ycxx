@@ -3351,7 +3351,7 @@ void record_typedef_parameters(const ast::Target& target) {
     reject(extra_star_definition, unsupported_parameter_declarator, extra_star_definition.rfind('*'),
            extra_star_definition.find("Alias"));
     constexpr std::string_view by_value_definition =
-        "typedef struct H { int member; } Alias; int f(Alias value) { return 0; }";
+        "typedef struct H { unsigned int member; } Alias; int f(Alias value) { return 0; }";
     reject(by_value_definition, unsupported_record_value_parameter_definition, by_value_definition.rfind("Alias"),
            by_value_definition.find("Alias"));
     constexpr std::string_view array = "typedef struct H Alias; int f(Alias *values[]);";
@@ -3513,10 +3513,26 @@ void record_typedef_value_parameters(const ast::Target& target) {
     };
     reject("struct Known; int f(struct Known value) { return 0; }",
            unsupported_record_value_parameter_definition, "Known", "Known");
-    reject("struct Known; struct Known { int x; }; int f(const struct Known value) { return 0; }",
+    // #4607. N3096 §§6.7.6.3 and 6.9.1. Eligibility is checked at
+    // the definition, including earlier tag visibility and ABI limits.
+    reject("struct Known; struct Known { int x; }; int f(volatile struct Known value) { return 0; }",
+           unsupported_record_value_parameter_definition, "Known", "Known");
+    reject("typedef struct Known { volatile int x; } Alias; int f(Alias value) { return 0; }",
+           unsupported_record_value_parameter_definition, "Alias", "Alias");
+    reject("typedef struct Known { int x; } Alias; int f(Alias value, ...) { return 0; }",
+           unsupported_record_value_parameter_definition, "Alias", "Alias");
+    std::string args;
+    for (unsigned i = 0; i < 31; ++i) args += std::format("int x{}, ", i);
+    const auto prefix = "struct Known { int x; }; int f(" + args;
+    const auto limit = prefix + "struct Known last) { return last.x; }";
+    const auto boundary = pp::preprocess(session, limit, path);
+    const auto final_slot = analyze(boundary.region);
+    check(boundary.diags.empty() && final_slot && final_slot->functions.size() == 1 &&
+          final_slot->functions.front().definition, "a record fits in the last by-value mask position");
+    reject(prefix + "struct Known last, int extra) { return 0; }",
            unsupported_record_value_parameter_definition, "Known", "Known");
     reject("struct Known; typedef int (*Fn)(struct Known);", unsupported_parameter_declarator, ")", "Known");
-    reject("typedef struct H { int x; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
+    reject("typedef struct H { int x[5]; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
            unsupported_record_value_parameter_definition, "Alias", "Alias");
     reject("typedef struct H { int x; } Alias; int f(int (*callback)(Alias));",
            unsupported_callback_signature, "Alias", std::nullopt);

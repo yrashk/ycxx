@@ -28,14 +28,15 @@ enum class PrototypeUse { declaration, definition, callback };
 bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse use,
                          std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt,
                          std::set<ast::QualType>* checked_callbacks = nullptr,
-                         std::optional<ast::QualType> va_list_parameter = std::nullopt) {
+                         std::optional<ast::QualType> va_list_parameter = std::nullopt,
+                         std::optional<AdmitsRecordParameter> admits_record = std::nullopt) {
   const bool direct_declaration = use == PrototypeUse::declaration;
   const auto canonical = in.canonical(type);
   if (!in.types.is<ast::TFunction>(canonical)) return false;
   const auto fn = in.types.get<ast::TFunction>(canonical);
   // N3096 §§6.7.6.3/1,4, 6.5.2.2/1, 6.9.1/3. A prototype may
   // use even an incomplete record as a parameter or result. This
-  // admits no aggregate calls, definitions or callback signatures.
+  // alone admits no aggregate calls, definitions or callbacks.
   const auto direct_record = [&](ast::QualType component) {
     return direct_declaration && in.types.is<ast::TClass>(in.canonical(component));
   };
@@ -72,6 +73,8 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     // referent. A pointer to its pointer needs no record layout.
     if (record_parameters && use != PrototypeUse::callback && record_double_pointer(in, parameter)) return true;
     if (direct_record(parameter) || direct_enum(parameter)) return true;
+    if (use == PrototypeUse::definition && in.types.is<ast::TClass>(parameter))
+      return admits_record && (*admits_record)(parameter);
     return direct_callback(parameter);
   });
 }
@@ -92,7 +95,7 @@ ast::Linkage file_scope_linkage(ast::DeclKind kind, ast::Storage storage, ast::L
 
 std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunctions::declare(
     const FunctionDeclaration& declaration, std::optional<LookupPrototypeEnumInteger> lookup_enum_integer,
-    std::optional<ast::QualType> va_list_parameter) {
+    std::optional<ast::QualType> va_list_parameter, std::optional<AdmitsRecordParameter> admits_record) {
   using enum FunctionDeclarationProblem;
   auto failure = [&](FunctionDeclarationProblem problem, std::optional<PrototypeSite> previous = std::nullopt) {
     return std::unexpected(FunctionDeclarationError{problem, declaration.prototype, previous});
@@ -111,7 +114,7 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   const auto enumeration = [&](ast::QualType p) { return in_.types.is<ast::TEnum>(p); };
   const bool enum_component = enumeration(incoming.ret) || std::ranges::any_of(params, enumeration);
   if (enum_component && declaration.definition) return failure(unsupported_enum_prototype_definition);
-  if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_, va_list_parameter))
+  if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_, va_list_parameter, admits_record))
     return failure(unsupported_type);
   const auto storage = declaration.storage;
   if (storage != ast::Storage::none && storage != ast::Storage::extern_ && storage != ast::Storage::static_)

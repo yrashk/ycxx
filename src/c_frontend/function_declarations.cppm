@@ -75,6 +75,9 @@ struct FunctionDeclarationError {
 
 using LookupPrototypeEnumInteger = std::function_ref<std::optional<ast::QualType>(ast::QualType)>;
 
+// The defining TU checks the record visible at the declaration point.
+using AdmitsRecordParameter = std::function_ref<bool(ast::QualType)>;
+
 class FileScopeFunctions {
 public:
   // The owner identifies a TU across edits. It must not be a fingerprint of its source bytes.
@@ -83,7 +86,8 @@ public:
   // Keep the written type separate from the composite visible after each declaration.
   std::expected<FunctionDeclarationGroup, FunctionDeclarationError> declare(const FunctionDeclaration& declaration,
       std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt,
-      std::optional<ast::QualType> va_list_parameter = std::nullopt);
+      std::optional<ast::QualType> va_list_parameter = std::nullopt,
+      std::optional<AdmitsRecordParameter> admits_record = std::nullopt);
   void note_use(ast::NameId name, ast::Loc at);
   std::optional<FunctionDeclarationGroup> lookup(ast::NameId name) const;
 

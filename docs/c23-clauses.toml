@@ -726,6 +726,7 @@ tests = [
   "block-typedefs/static-initializer.run.c",
   "braced-elements/local.run.c",
   "cursor-links/walk.run.c",
+  "declarations/event-definitions/receive.run.c",
   "dot-stores/links.run.c",
   "expressions/nested-structure-links/walk.run.c",
   "expressions/record-result-locals/select.run.c",
@@ -908,6 +909,7 @@ tests = [
   "const-file-arrays/excess.reject.c",
   "const-file-arrays/linkage.run.c",
   "cursor-links/distinct.reject.c",
+  "declarations/event-definitions/distinct.reject.c",
   "declarations/extern-pointers/completion.accept.c",
   "declarations/extern-pointers/distinct.reject.c",
   "declarations/extern-pointers/qualifier.reject.c",
@@ -2095,6 +2097,7 @@ tests = [
   "context-fields/member-arguments.run.c",
   "context-fields/missing.reject.c",
   "context-fields/readonly.accept.c",
+  "declarations/event-definitions/receive.run.c",
   "declarations/gnu-asm-label/redirected-c-peer.run.c",
   "dot-stores/links.run.c",
   "enum-operands/call.run.c",
@@ -2245,6 +2248,8 @@ tests = [
   "cursor-links/both.run.c",
   "cursor-links/missing.reject.c",
   "cursor-links/walk.run.c",
+  "declarations/event-definitions/const.reject.c",
+  "declarations/event-definitions/receive.run.c",
   "dot-stores/links.run.c",
   "dot-stores/locked.reject.c",
   "dot-stores/missing.reject.c",
@@ -3107,6 +3112,7 @@ scope = "leaf"
 owner = 3421
 tests = [
   "cursor-links/const-slot.reject.c",
+  "declarations/event-definitions/const.reject.c",
   "dot-stores/locked.reject.c",
   "expressions/field-compound/const-field.reject.c",
   "expressions/field-compound/const-receiver.reject.c",
@@ -5240,6 +5246,9 @@ tests = [
   "callback-typedefs/signatures.accept.c",
   "const-matrix/parameter.reject.c",
   "const-matrix/parameter.run.c",
+  "declarations/event-definitions/distinct.reject.c",
+  "declarations/event-definitions/late.reject.c",
+  "declarations/event-definitions/receive.run.c",
   "declarations/extern-pointers/function.reject.c",
   "declarations/gnu-asm-label/asm-conflicting-type.reject.c",
   "declarations/gnu-asm-label/asm-header.accept.c",
@@ -5985,6 +5994,7 @@ tests = [
   "constant-comma/conditional.run.c",
   "constant-comma/logical.run.c",
   "constant-comma/nested.run.c",
+  "declarations/event-definitions/receive.run.c",
   "expressions/array-member/bound.reject.c",
   "expressions/array-member/local.run.c",
   "expressions/array-member/whole.run.c",
@@ -6937,6 +6947,7 @@ scope = "leaf"
 owner = 3419
 tags = ["unspecified"]
 tests = [
+  "declarations/event-definitions/receive.run.c",
   "declarations/named-double-formals/binding.run.c",
   "declarations/tagless-record-definition-formals/direct-parameters.run.c",
   "declarations/tagless-record-definition-formals/nominal-definition.reject.c",

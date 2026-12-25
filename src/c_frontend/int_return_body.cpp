@@ -236,7 +236,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const bool callback_parameter = param.name && (returns_void || ast::builtin_of(in, function.ret) == ast::Builtin::int_) &&
         ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type)) &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
-    if (!record_parameter && !callback_parameter && !admitted_scalar_object(in, type)) {
+    const bool record_value = in.types.is<ast::TClass>(type) && lookup_member &&
+        admitted_record_parameter(in, function, type, lookup_member->complete(type));
+    if (!record_parameter && !record_value && !callback_parameter && !admitted_scalar_object(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }

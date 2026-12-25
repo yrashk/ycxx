@@ -1136,8 +1136,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Arrays and by-value records propagate qualifications. Pointers
     // stop the walk, including self-referential links.
     StructureCopyLimits limits;
+    // Record the supported C subset once. Register and memory
+    // classification belongs to the common target ABI lowering.
+    limits.small_int_record = native_layout && tagged && !is_union && !members.empty() && members.size() <= 4;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
+      if (member.bit_width || field != ast::builtin(in, ast::Builtin::int_)) limits.small_int_record = false;
       const auto element = types.innermost_array_element(field);
       if (!limits.const_member && (types.is_const(field) || types.is_const(element)))
         limits.const_member = member.name_token;
@@ -1619,6 +1623,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!gnu_attribute_parens(r_paren)) return failure(pos, invalid_gnu_function_attribute);
     }
     if (kind(pos) == kw_asm) return failure(pos, unsupported_gnu_asm_label_position);
+    const auto canonical = in.canonical(prototype->function_type);
+    const auto function = in.types.get<ast::TFunction>(canonical);
+    // Check before a later tag definition can supply a layout.
+    const auto admits_record = [&](ast::QualType type) {
+      return admitted_record_parameter(in, function, type, complete_struct(type));
+    };
     const bool definition = kind(pos) == l_brace;
     if (always_inline && !definition)
       return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
@@ -1636,7 +1646,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       for (const auto& parameter : prototype->parameters) {
         const auto& record = parameter.struct_tag ? parameter.struct_tag : parameter.record_typedef;
-        if (record && types.is_class(parameter.object_type)) {
+        if (record && types.is_class(parameter.object_type) && !admits_record(parameter.object_type)) {
           return failure(record->use_token, PrototypeError{record->use_token,
                          PrototypeProblem::unsupported_record_value_parameter_definition,
                          record->declaration_token}, ast::Loc{source_item, record->declaration_token});
@@ -1666,7 +1676,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
     const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
                                           storage, definition, nothrow, gnu_purity, asm_label},
-                                         LookupPrototypeEnumInteger{enum_integer}, va_list_parameter);
+                                         LookupPrototypeEnumInteger{enum_integer}, va_list_parameter, AdmitsRecordParameter{admits_record});
     if (!group) {
       const auto& error = group.error();
       const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
@@ -1691,8 +1701,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto spelling = param.name ? region.name(tokens[*param.name]) : std::string_view{};
       params.push_back({ast::EntityId::none, param.object_type, in.names.intern(spelling), ast::NodeId::none, 0});
     }
-    const auto canonical = in.canonical(prototype->function_type);
-    const auto function = in.types.get<ast::TFunction>(canonical);
     // These bits are part of DeclSema's publication contract. Reuse the definitions
     // exported by ycxx.sema without invoking its C++ analysis.
     ast::u16 flags = sema::decl_flag::lang_c;
@@ -2818,7 +2826,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case restricted_callback_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_callback_signature: return "unsupported C callback signature";
       case unsupported_record_value_parameter_definition:
-        return "C function definitions with a by-value record parameter are unsupported";
+        return "unsupported by-value record parameter in C function definition";
       case unsupported_callback_parameter_definition:
         return "C grouped function pointer parameters are currently supported only in declarations";
       case unsupported_restrict_parameter_definition:

@@ -3713,6 +3713,135 @@ void record_copy_initializers() {
   reject(initial + "int f(struct Row *p) { struct Row a = p[0]; { struct Row a = a; } return 0; }", "a;");
 }
 
+// #4607. N3096 §§6.2.4, 6.5.2.2–3, 6.7.6.3 and 6.9.1. Both
+// spellings receive a distinct parameter object, separate from the caller.
+void integer_record_parameters() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/event/push.c";
+  constexpr auto header = "/event/layout.h";
+  const std::string root = "#include \"layout.h\"\n"
+      "int push(struct Ring *, Packet);\n"
+      "int push(struct Ring *r, struct Event e) { e.value = 7; return e.value; }\n"
+      "int inspect(struct Event); int inspect(const Packet e) { return e.value; }\n";
+  const std::string forward = "struct Ring; struct Event; typedef struct Event Packet;\n";
+  const auto one = forward + "struct Event { int value; };\n";
+  const auto two = forward + "struct Event { int id; int value; };\n";
+  const auto three = forward + "struct Event { int id; int tag; int value; };\n";
+  const auto four = forward + "struct Event { int id; int tag; int flag; int value; };\n";
+  const auto five = forward + "struct Event { int id; int tag; int flag; int more; int value; };\n";
+  const auto inspect = [&](pl::Session& s, unsigned ordinal, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    ast::QualType record{};
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body) || generated.body->byval_params != (i ? 1u : 2u))
+        return false;
+      if (cpp) continue;
+      const auto entity = std::ranges::find(unit.entities, fn.entity, &pl::Entity::id);
+      if (entity == unit.entities.end()) return false;
+      const auto type = in.canonical(entity->type);
+      if (!in.types.is<ast::TFunction>(type)) return false;
+      const auto sig = in.types.get<ast::TFunction>(type);
+      const auto params = in.seqs.elements(sig.params);
+      const auto locals = in.seqs.elements(fn.body.locals);
+      if (sig.linkage != ast::LangLinkage::c || sig.ret != integer || params.size() != (i ? 1u : 2u) ||
+          locals.size() != params.size() || !in.types.is<ast::TClass>(params.back())) return false;
+      if (!i) {
+        if (!ast::is_pointer(in, params.front())) return false;
+        record = params.back();
+      }
+      const auto object = i ? ast::with_cv(record, ast::Cv::const_) : record;
+      if (params.back() != record || ast::cv_of(record) != ast::Cv::none ||
+          in.canonical(locals.back().type) != object || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != (i ? 1u : 2u) || !tree.is<ast::Return>(stmts.back().id)) return false;
+      const auto member = [&](ast::NodeId id) {
+        if (!tree.is<ast::Member>(id)) return false;
+        const auto field = tree.get<ast::Member>(id);
+        if (field.arrow || field.field != ordinal || field.info.category != ast::ValueCategory::lvalue ||
+            field.info.type != (i ? ast::with_cv(integer, ast::Cv::const_) : integer) ||
+            !tree.is<ast::LocalRef>(field.object.id)) return false;
+        const auto base = tree.get<ast::LocalRef>(field.object.id);
+        return base.local == (i ? 0u : 1u) && in.canonical(base.info.type) == object;
+      };
+      const auto result = tree.get<ast::Return>(stmts.back().id).value;
+      if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(result.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+          !member(read.operand.id)) return false;
+      if (!i) {
+        if (!tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discarded = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discarded.conversion != ast::ConversionKind::to_void ||
+            !tree.is<ast::ScalarAssign>(discarded.operand.id) ||
+            !member(tree.get<ast::ScalarAssign>(discarded.operand.id).lhs.id)) return false;
+      }
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "push.o", {}, config);
+      for (auto layout : {&one, &two, &three, &four, &five, &forward, &four, &one}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "push.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &five || layout == &forward) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("Event e") && front.messages.front().notes.size() == 1 &&
+                  front.messages.front().notes.front().source && front.messages.front().notes.front().source->file == header &&
+                  front.messages.front().notes.front().source->first.column == forward.find("Event;") + 1,
+                  "definition requires validated parameter layout and points back to the visible tag");
+          } else {
+            const unsigned ordinal = layout == &one ? 0 : layout == &two ? 1 : layout == &three ? 2 : 3;
+            check(!front.has_errors() && native.object && inspect(*s, ordinal, false),
+                  "by-value mask, writable or const slot and selected ordinal track the visible layout");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object &&
+              warm.get<pl::TuFront>(tu).source_declaration_trace == cold.get<pl::TuFront>(tu).source_declaration_trace,
+              "parameter edits, invalidation and repair match cold objects and references");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/event/push.cpp", root, "push.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), four);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, 3, true),
+            "C++ uses the same incoming record mask after a pointer and in the first position");
+    }
+  }
+  pl::Session s;
+  source(s, file, two + "int observe(struct Event *, struct Event *); "
+                        "int save(Packet e) { struct Event saved = e; e.value = 9; return observe(&e, &saved); }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "copy and address the initialized parameter independently of its copy");
+  const auto shadow = one + "int f(Packet e) { { struct Event e = e; } return 0; }";
+  source(s, file, shadow);
+  const auto& bad = s.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !s.get<pl::Tu>({tu}).object && !bad.messages.empty() &&
+        bad.messages.front().offset == shadow.rfind("e;"), "unfinished local hides the initialized parameter");
+  const auto frozen = one + "int f(const struct Event e) { e.value = 7; return 0; }";
+  source(s, file, frozen);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == frozen.rfind("value"), "preserve top-level const in the parameter object");
+}
+
 // #4575. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
 void indexed_record_stores() {
   namespace ast = ycxx::ast;
@@ -8942,6 +9071,7 @@ int main(int argc, char** argv) {
     record_subscript_initializers();
     indexed_record_copy();
     record_copy_initializers();
+    integer_record_parameters();
     indexed_record_stores();
     integer_member_updates();
     integer_member_compound_assignments();
