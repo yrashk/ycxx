@@ -15344,11 +15344,15 @@ int main() {
       "typedef int (*First)(int n); typedef int (*Second)(int values[n]);", "n", {}, [](auto error) {
         return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter;
       });
-  reject.operator()<c23::FunctionDeclarationError>(
-      "typedef int (*Method)(int); int callback_definition(Method method) { return 1; }",
-      "callback_definition", {}, [](auto error) {
-        return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
-      });
+  // #4585. N3096 §§6.7.6.3 and 6.9.1. The grouped definition
+  // declarator remains a separate restriction from a named typedef.
+  for (auto text : {"typedef int (*Method)(int); int callback_definition(Method method) { return 1; }",
+                    "typedef int (*Method)(int); void consume(Method method) { return; }",
+                    "typedef int (*Method)(int); int receive(Method); int f(void) { return receive(0); }"}) {
+    const auto tokens = pp::preprocess(pointer_session, text, "/c23-unit/callback-definition.c");
+    const auto result = analyze(tokens.region, owner);
+    check(tokens.diags.empty() && result && result->size() && (*result)[result->size() - 1].definition, text);
+  }
   reject.operator()<c23::IntReturnBodyError>(
       "typedef int (*F)(int); int receive(F); int f(void) { return receive(1); }", "1", {}, [](auto error) {
         return has_return_problem(error, c23::DirectIntCallProblem::nonzero_pointer_argument);

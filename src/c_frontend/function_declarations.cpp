@@ -40,11 +40,11 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     return direct_declaration && in.types.is<ast::TEnum>(component) && lookup_enum_integer &&
            (*lookup_enum_integer)(component).has_value();
   };
-  // N3096 §§6.7.6.1, 6.7.6.3. A direct declaration may accept or
-  // return a pointer to a first-order C prototype. Check its canonical
+  // N3096 §§6.7.6.1, 6.7.6.3. Direct functions can accept pointers to
+  // first-order C prototypes. Only declarations can return them. Check the
   // signature once per TU, independently of enum representation.
   const auto direct_callback = [&](ast::QualType component) {
-    if (!direct_declaration || !ast::is_pointer(in, component)) return false;
+    if (use == PrototypeUse::callback || !ast::is_pointer(in, component)) return false;
     const auto pointee = in.canonical(ast::pointee_of(in, component));
     if (checked_callbacks && checked_callbacks->contains(pointee)) return true;
     if (!supported_prototype(in, pointee, PrototypeUse::callback)) return false;
@@ -55,7 +55,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
       fn.noexcept_ != ast::bool_value(in, false) ||
       (!record_result && !direct_enum(fn.ret) && !supported_type(in, fn.ret, true, use != PrototypeUse::callback) &&
-       !direct_callback(fn.ret)))
+       !(direct_declaration && direct_callback(fn.ret))))
     return false;
   // A callback typedef can also take an opaque record pointer. It
   // cannot itself accept another callback or return a record pointer.

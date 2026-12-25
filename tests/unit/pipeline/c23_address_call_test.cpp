@@ -5061,6 +5061,118 @@ void pointer_member_arguments() {
   }
 }
 
+// #4585. N3096 §§6.2.1, 6.3.2.1, 6.5.2.2 and 6.9.1.
+// The local callback must hide the incompatible file-scope function.
+void callback_parameter_calls() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/callbacks/method.h";
+  constexpr auto file = "/callbacks/use.c";
+  const std::string root = "#include \"method.h\"\n"
+      "int pick(int, int);\n"
+      "int apply(Method const pick, int n) { return pick(n); }\n"
+      "int invoke(void) { return apply(bump, 9); }\n";
+  const std::string initial = "typedef int (*Method)(int); int bump(int);\n";
+  const std::string pair = "typedef int (*Method)(int, int); int bump(int, int);\n";
+  const std::string mismatch = "typedef int (*Method)(int); int bump(int, int);\n";
+  const auto inspect = [&](pl::Session& s, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto bump = std::ranges::find(unit.entities, std::string_view("bump"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 2 || bump == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 2) return false;
+    const auto slot = in.canonical(slots[0].type);
+    const auto pointer = ast::without_cv(slot);
+    if (ast::cv_of(slot) != ast::Cv::const_ || !ast::is_pointer(in, pointer) ||
+        !in.types.is<ast::TFunction>(ast::pointee_of(in, pointer))) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!cpp) {
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+        const auto result = tree.get<ast::Return>(stmts.front().id).value;
+        if (!tree.is<ast::Call>(result.id)) return false;
+        const auto call = tree.get<ast::Call>(result.id);
+        const auto args = tree.children(call.args);
+        if (call.info.type != integer || args.size() != i + 1 ||
+            (call.function == ast::EntityId::none) != (i == 0)) return false;
+        const auto value = i ? args.front() : call.callee;
+        const auto at = fn.body_offset + stmts.front().at + result.at + value.at;
+        if (!tree.is<ast::ImplicitConversion>(value.id) ||
+            s.byte_offset(tu, {fn.item, at}) != root.find(i ? "bump" : "pick(n)")) return false;
+        const auto convert = tree.get<ast::ImplicitConversion>(value.id);
+        if (in.canonical(convert.info.type) != pointer) return false;
+        if (i == 0) {
+          if (convert.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+              !tree.is<ast::LocalRef>(convert.operand.id) || tree.get<ast::LocalRef>(convert.operand.id).local != 0)
+            return false;
+        } else if (convert.conversion != ast::ConversionKind::function_to_pointer ||
+                   !tree.is<ast::DeclRef>(convert.operand.id) || tree.get<ast::DeclRef>(convert.operand.id).entity != bump->id)
+          return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      if (std::ranges::count(graph.nodes, ir::Op::call_ind, &ir::Node::op) != (i ? 0 : 1) ||
+          std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != (i ? 1 : 0)) return false;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(n).op;
+        if (op != ir::Op::call && op != ir::Op::call_ind) continue;
+        const auto inputs = graph.operands_of(n);
+        if (inputs.size() != 3 || graph.value(inputs[2]).type != ir::Ty::of(integer)) return false;
+        const auto handler = graph.value(inputs[1]);
+        if (handler.param || handler.type != ir::Ty::of(pointer) ||
+            graph.node(ir::NodeId(handler.def)).op != (i ? ir::Op::func_addr : ir::Op::load)) return false;
+      }
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&initial, &pair, &mismatch, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &initial)
+            check(!front.has_errors() && native.object && inspect(*s, false),
+                  "the formal hides pick, while bump decays to the callback argument");
+          else
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == (layout == &pair ? root.find(");", root.find("pick(n)")) : root.find("bump")),
+                  "callback arity and argument mismatch retain their distinct call sites");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "callback declaration changes and repair agree with cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/callbacks/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), initial);
+      check(inspect(cpp, true), "C++ lowers the same parameter call and function decay");
+    }
+  }
+  pl::Session s;
+  for (auto tail : {"int f(Method volatile cb) { return cb(1); }",
+                    "int f(Method cb) { int bump = 7; return f(bump); }",
+                    "int f(Method cb) { return cb(1, 2); }"}) {
+    source(s, file, initial + tail);
+    check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, tail);
+  }
+}
+
 // #4568. N3096 §§6.5.2.2, 6.5.2.3 and 6.5.9. Each call can change
 // the handler through its first argument, so the next call must reload it.
 void automatic_callback_dispatch() {
@@ -7480,6 +7592,7 @@ int main(int argc, char** argv) {
     integer_member_store_sequences();
     guarded_member_stores();
     callback_member_stores();
+    callback_parameter_calls();
     automatic_callback_dispatch();
     callback_member_calls();
     pointer_member_arguments();
