@@ -6,6 +6,7 @@ module ycxx.pipeline;
 import std;
 import ycxx.ast;
 import ycxx.c23.function_declarations;
+import ycxx.c23.int_return_body;
 import ycxx.c23.translation_unit;
 import ycxx.engine;
 import ycxx.hash;
@@ -633,7 +634,11 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   if (!analyzed) {
     const auto& problem = analyzed.error();
     const auto* declaration = std::get_if<c23::FunctionDeclarationError>(&problem.failure);
-    if (declaration && declaration->problem == c23::FunctionDeclarationProblem::conflicting_gnu_purity)
+    const auto* body = std::get_if<c23::IntReturnBodyError>(&problem.failure);
+    const auto* reason = body ? std::get_if<c23::IntReturnBodyProblem>(&body->problem) : nullptr;
+    if (reason && *reason == c23::IntReturnBodyProblem::duplicate_case)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "previous case label is here");
+    else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::conflicting_gnu_purity)
       error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier GNU function attribute is here");
     else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::conflicting_asm_label)
       error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier C function asm label is here");
