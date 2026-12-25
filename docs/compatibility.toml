@@ -4519,6 +4519,25 @@ limits = "This rule covers call selection. Calling a numeric literal operator te
 evidence = ["tests/own/cooked-literals/numeric-overloads.reject.cpp", "tests/own/cooked-literals/numeric.run.cpp"]
 
 [[divergence]]
+id = "nondecimal-size-literal-signed-type"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[lex.icon] Table 8 (#3940)"
+prior = "ycxx gave z/Z literals only the signed size candidate (hardcoded as long), rejecting nondecimal literals above the signed limit in every mode."
+probe = "Compile nondecimal z/Z literals at the signed limit (0x7fffffffffffffffz), the first unsigned-only value (0x8000000000000000z), and the size_t maximum (0xffffffffffffffffZ), plus the decimal overflow control (9223372036854775808z) and the 32-bit wasm32 counterparts."
+spec = "Try the signed integer type corresponding to std::size_t first and std::size_t second for nondecimal z/Z literals; keep the signed type alone for decimal z/Z literals."
+gcc = "Accept nondecimal z/Z literals above the signed limit up to the std::size_t maximum as the signed counterpart of std::size_t, wrapping two's-complement (yielding signed minimum and -1 at the bounds). Reject decimal z/Z literals above the signed limit."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux accepts 0x8000000000000000z and 0xffffffffffffffffZ as long with values LONG_MIN and -1, and rejects 9223372036854775808z."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 on x86-64 Linux and wasm32-unknown-unknown selects std::size_t for nondecimal z/Z literals above the signed limit and rejects out-of-range decimal z/Z literals and values above the std::size_t maximum."
+example = """
+static_assert(__is_same(decltype(0x7fffffffffffffffz), long));
+static_assert(__is_same(decltype(0x8000000000000000z), decltype(sizeof(0))));
+static_assert(__is_same(decltype(0xffffffffffffffffZ), decltype(sizeof(0))));
+"""
+evidence = ["tests/own/size-literals/nondecimal-z.accept.cpp", "tests/own/size-literals/nondecimal-z-gcc.accept.cpp", "tests/own/size-literals/nondecimal-z-wasm32.accept.cpp", "tests/own/size-literals/decimal-z-overflow.reject.cpp", "tests/own/size-literals/wasm32-z-overflow.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "float16-type-name"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

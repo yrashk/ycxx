@@ -6094,6 +6094,60 @@ static_assert(Scale<int>::value() == 8);
                 assert b'a default argument is not allowed here' in warm[2], (mode, target, warm)
 
 
+def nondecimal_size_literals(world):
+    scope = world.scope / 'nondecimal-size-literals'
+    scope.mkdir(exist_ok=True)
+    (scope / 'lp64.cpp').write_text('''\
+using size_t = decltype(sizeof(0));
+static_assert(__is_same(decltype(0x7fffffffffffffffz), long));
+#ifdef GCC_MODE
+static_assert(__is_same(decltype(0x8000000000000000z), long));
+static_assert(0x8000000000000000z == (-9223372036854775807L - 1L));
+static_assert(__is_same(decltype(0xffffffffffffffffZ), long));
+static_assert(0xffffffffffffffffZ == -1L);
+#else
+static_assert(__is_same(decltype(0x8000000000000000z), size_t));
+static_assert(0x8000000000000000z == (size_t{1} << 63));
+static_assert(__is_same(decltype(0xffffffffffffffffZ), size_t));
+static_assert(0xffffffffffffffffZ == ~size_t{0});
+#endif
+''')
+    (scope / 'lp64-decimal-overflow.cpp').write_text('auto v = 9223372036854775808z;\n')
+    (scope / 'wasm32.cpp').write_text('''\
+using size_t = decltype(sizeof(0));
+static_assert(__is_same(decltype(0x7fffffffz), long));
+#ifdef GCC_MODE
+static_assert(__is_same(decltype(0x80000000z), long));
+static_assert(0x80000000z == (-2147483647L - 1L));
+static_assert(__is_same(decltype(0xffffffffZ), long));
+static_assert(0xffffffffZ == -1L);
+#else
+static_assert(__is_same(decltype(0x80000000z), size_t));
+static_assert(0x80000000z == (size_t{1} << 31));
+static_assert(__is_same(decltype(0xffffffffZ), size_t));
+static_assert(0xffffffffZ == ~size_t{0});
+#endif
+''')
+    (scope / 'wasm32-decimal-overflow.cpp').write_text('auto v = 2147483648z;\n')
+    (scope / 'wasm32-hex-overflow.cpp').write_text('auto v = 0x100000000z;\n')
+    for mode in MODES:
+        define = ['-DGCC_MODE'] if mode == 'gcc' else []
+        for target in (LINUX, DARWIN, WASM64):
+            options = [target, '-fcompat=' + mode, *define, '-fsyntax-only', 'lp64.cpp']
+            cold, warm = (world.cxx(options, scope, env, timeout=40) for env in (world.cold, world.daemon))
+            assert cold == warm == (0, b'', b''), (mode, target, cold, warm)
+            reject_options = [target, '-fcompat=' + mode, '-fsyntax-only', 'lp64-decimal-overflow.cpp']
+            cold, warm = (world.cxx(reject_options, scope, env, timeout=40) for env in (world.cold, world.daemon))
+            assert cold == warm and warm[0] == 1 and b'too large' in warm[2], (mode, target, cold, warm)
+        options = [WASM32, '-fcompat=' + mode, *define, '-fsyntax-only', 'wasm32.cpp']
+        cold, warm = (world.cxx(options, scope, env, timeout=40) for env in (world.cold, world.daemon))
+        assert cold == warm == (0, b'', b''), (mode, WASM32, cold, warm)
+        for bad in ('wasm32-decimal-overflow.cpp', 'wasm32-hex-overflow.cpp'):
+            reject_options = [WASM32, '-fcompat=' + mode, '-fsyntax-only', bad]
+            cold, warm = (world.cxx(reject_options, scope, env, timeout=40) for env in (world.cold, world.daemon))
+            assert cold == warm and warm[0] == 1 and b'too large' in warm[2], (mode, WASM32, bad, cold, warm)
+
+
 def throwing_return_cleanup_modes(world, gxx):
     fixtures = Path(__file__).resolve().parents[1] / 'own'
     fixture_dir = Path('block-try-catch')
@@ -6194,6 +6248,7 @@ def general_syntax_tests(world, gxx):
     reference_member_temporaries(world)
     qualified_friend_template_adl(world)
     explicit_class_specialization_member_default(world)
+    nondecimal_size_literals(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
 
@@ -6228,6 +6283,7 @@ def general_mode_tests(world, gxx):
     subscript_expression_lists(world)
     reference_member_temporaries(world)
     explicit_class_specialization_member_default(world)
+    nondecimal_size_literals(world)
     compile_database(world)
     throwing_return_cleanup_modes(world, gxx)
     world.same_daemon('compatibility modes', pid)
