@@ -1302,20 +1302,18 @@ private:
     sema::Types types(in_, target_);
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
     const auto builtin = ast::builtin_of(in_, type);
-    const bool integer = builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_int ||
-                         builtin == ast::Builtin::unsigned_long;
-    // N3096 §§6.3.1.1, 6.3.2.1. Keep the declared width through
-    // lvalue conversion. The consuming operation controls promotion.
-    const bool readable_integer = integer || member->enum_integer ||
-                                  builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
-    // N3096 §§6.3.2.1, 6.5.2.3. A field before an explicit argument
-    // list must still be a function pointer, even in an integer return.
+    // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
+    // for both reads and stores. The consuming operation promotes a
+    // read, and simple assignment converts to the destination type.
+    const bool integer = member->enum_integer || builtin == ast::Builtin::int_ ||
+                         builtin == ast::Builtin::unsigned_int || builtin == ast::Builtin::unsigned_long ||
+                         builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
     // designator without loading its value or choosing a union arm.
     const bool payload = (use == FieldUse::scalar || use == FieldUse::link_value || guard) &&
                          kind() == Tk::period && in_.types.is<ast::TClass>(type);
     const bool scalar = (use == FieldUse::scalar && !payload) ||
-                        (guard && readable_integer && kind() != Tk::l_paren);
+                        (guard && integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
     // element of a field lvalue. Never treat an array as a callee.
     const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context) &&
@@ -1332,7 +1330,7 @@ private:
     } else if (use == FieldUse::context) {
       if (member->field.bit_width || !context_pointer(type)) return reject(unsupported_context_member_type);
     } else if (scalar) {
-      if (!readable_integer || member->field.bit_width || sema::Types::is_volatile(type))
+      if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
       // Negation and indirect calls share member lookup. Only a
@@ -1352,7 +1350,7 @@ private:
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
           !sema::Types::is_volatile(ast::pointee_of(in_, type));
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer && !member->enum_integer && !character_pointer &&
+          (!integer && !character_pointer &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }

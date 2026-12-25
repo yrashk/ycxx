@@ -2518,11 +2518,128 @@ void short_member_reads() {
     }
   }
   pl::Session s;
-  for (auto stmt : {"p->key = 1;", "p->key++;", "p->key += 1;"}) {
+  for (auto stmt : {"p->key++;", "p->key += 1;"}) {
     const auto text = high + "int f(struct Row *p) { " + stmt + " return 0; }";
     source(s, file, text);
     check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, text);
   }
+}
+
+// #4583. N3096 §§6.3.1.3, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
+void short_member_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/half/store.c";
+  constexpr auto header = "/half/key.h";
+  const std::string root = "#include \"key.h\"\n"
+      "int put(struct Row *p, int i, int n) { p->key = n; p[i].key = n; return i; }\n";
+  const std::string first = "typedef short Key; struct Row { char pad; Key key; char tail; };\n";
+  const std::string high = "typedef unsigned short Key; struct Row { char pad; Key key; char tail; };\n";
+  const std::string moved = "typedef unsigned short Key; struct Row { char pad; int extra; Key key; char tail; };\n";
+  const std::string locked = "struct Row { char pad; const unsigned short key; };\n";
+  const std::string unstable = "struct Row { char pad; volatile short key; };\n";
+  const auto inspect = [&](pl::Session& s, const std::string& layout, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!cpp) {
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != 3) return false;
+      const auto type = ast::builtin(in, layout == first ? ast::Builtin::short_ : ast::Builtin::unsigned_short);
+      for (unsigned i = 0; i != 2; ++i) {
+        if (!tree.is<ast::ExprStmt>(stmts[i].id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts[i].id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+          return false;
+        const auto assign = tree.get<ast::ScalarAssign>(discard.operand.id);
+        if (assign.op != ast::AssignOp::assign || assign.info.category != ast::ValueCategory::prvalue ||
+            in.canonical(assign.info.type) != type || in.canonical(assign.computation) != type ||
+            !tree.is<ast::Member>(assign.lhs.id) || !tree.is<ast::ImplicitConversion>(assign.rhs.id)) return false;
+        const auto field = tree.get<ast::Member>(assign.lhs.id);
+        const auto cast = tree.get<ast::ImplicitConversion>(assign.rhs.id);
+        if (field.arrow != (i == 0) || field.field != (layout == moved ? 2u : 1u) ||
+            in.canonical(field.info.type) != type || field.info.category != ast::ValueCategory::lvalue ||
+            cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != type ||
+            !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != ast::builtin(in, ast::Builtin::int_) ||
+            !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 2) return false;
+      }
+    }
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (!generated.body || !ir::verify(*generated.body) || !lowered.body) return false;
+    const auto& body = lowered.body->f;
+    unsigned stores = 0;
+    for (ast::u32 i = 0; i < body.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      if (body.node(id).op != l2::Op::store) continue;
+      const auto value = body.operands_of(id).back();
+      if (body.type(value) != l2::Type::i16) continue;
+      if (body.value(value).param) return false;
+      const auto cast = ir::NodeId(body.value(value).def);
+      if (body.node(cast).op != l2::Op::trunc || body.type(body.operands_of(cast).front()) != l2::Type::i32)
+        return false;
+      ++stores;
+    }
+    return stores == 2;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "store.o", {}, config);
+      for (auto layout : {&first, &high, &moved, &locked, &unstable, &moved, &first}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "store.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &locked || layout == &unstable) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("key =") && front.messages.front().notes.size() == 1 &&
+                  front.messages.front().notes.front().source &&
+                  front.messages.front().notes.front().source->first.column == layout->find("key;") + 1,
+                  "unsupported or readonly halfword store cites the field use and declaration");
+          } else {
+            check(!front.has_errors() && native.object && inspect(*s, *layout, false),
+                  "arrow and indexed short assignments narrow to the current declared type before storing");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "short field signedness, relocation, rejection and repair match cold output");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/half/store.cpp", root, "store.o", {}, config);
+      for (auto layout : {&first, &high}) {
+        cpp.db().set<pp::FileContent>(pp::path_id(header), *layout);
+        check(inspect(cpp, *layout, true), "C++ also truncates the two stores to halfword width");
+      }
+    }
+  }
+  pl::Session s;
+  source(s, file, high + "int f(struct Row *p, int i) { struct Row a; a.key = -1; "
+                         "p->key = 1; p[i++].key = 65537U; return i; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "dot, arrow and updated-index short assignments accept integer literals");
+  const auto bad = first + "int f(const struct Row *p) { p[1].key = -7; return 0; }";
+  source(s, file, bad);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == bad.rfind("key") &&
+        front.messages.front().text == "C assignment requires a modifiable struct member",
+        "const from the indexed receiver prevents a short store");
 }
 
 // #4549. N3096 §§6.5.2.1, 6.5.2.3, 6.5.3.2 and 6.5.6.
@@ -4137,7 +4254,7 @@ void null_pointer_member_stores() {
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "ordinary enum, char pointer, record pointer, or C function pointer field";
+          "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";
       constexpr auto callback_rhs = "C callback member assignment currently requires one visible C function name";
       check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
@@ -4388,7 +4505,7 @@ void integer_member_store_sequences() {
       constexpr auto immutable = "C assignment requires a modifiable struct member";
       constexpr auto wrong_field =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "ordinary enum, char pointer, record pointer, or C function pointer field";
+          "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
@@ -4778,7 +4895,7 @@ void callback_member_stores() {
       check(object(warm).has_value(), "the same callback conversion works outside an if");
       check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
                    "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-                   "ordinary enum, char pointer, record pointer, or C function pointer field"),
+                   "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field"),
             "the volatile field is diagnosed at the store independently of a guarded read");
       check(verify(original, layout, "default_alloc", 1) == first, "repair restores the original callback binding and object");
     }
@@ -7345,6 +7462,7 @@ int main(int argc, char** argv) {
     nested_link_arguments();
     enum_field_promotions();
     short_member_reads();
+    short_member_stores();
     record_subscript_initializers();
     indexed_record_copy();
     indexed_record_stores();
