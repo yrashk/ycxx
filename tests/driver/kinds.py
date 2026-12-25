@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import incremental, pp_tokens, toolchain
-from .discover import directives_of, kind_of, markers_in
+from .discover import c23_peers, directives_of, kind_of, markers_in
 from .transcript import Transcript
 
 
@@ -74,11 +74,11 @@ def rel(ctx, path):
 
 # --- accept / reject --------------------------------------------------------------------------
 
-def expected_errors(files, severity='error', *, compiler=None, pp_literals=False):
+def expected_errors(files, severity='error', *, compiler=None, pp_literals=False, standard='c++26'):
     """{(realpath, line, col or None)} from the `//!` markers of files (paths)."""
     return {(os.path.realpath(f), line, col) for f in files
             for line, col in markers_in(Path(f).read_text(encoding='utf-8', errors='replace'),
-                                        severity, compiler=compiler, pp_literals=pp_literals)}
+                                        severity, compiler=compiler, pp_literals=pp_literals, standard=standard)}
 
 
 def warning_problems(ctx, r, expected, cwd):
@@ -223,7 +223,7 @@ def run_verify(test, ctx, tr, flags, timeout, work=None):
         parts.append((path, src, local_flags, failed, expected, expected_errors(files, 'warning')))
 
     if test.kind == 'accept' and needs_error:
-        raise Unresolved('an accept test has //! error markers (make it a .reject.cpp)')
+        raise Unresolved(f'an accept test has //! error markers (make it a .reject{test.path.suffix})')
     if test.kind == 'reject' and not needs_error:
         raise Unresolved('a reject test needs at least one //! error marker: where must it fail?')
 
@@ -264,40 +264,50 @@ def draft_units(test):
     return units
 
 
-def defer_draft_errors(test, errors_by_path):
+def defer_draft_errors(test, errors_by_path, compiler):
     order = {path: i for i, path in enumerate(errors_by_path)}
     assigned = set()
+    deferred = {}
     for spec in test.directives['DRAFT-DIAGNOSTICS']:
         fields = spec.split()
-        if len(fields) != 2:
-            raise Unresolved(f'DRAFT-DIAGNOSTICS expects a reporting unit and an earlier source: {spec!r}')
-        step, source = (draft_companion(test, name, 'DRAFT-DIAGNOSTICS').resolve() for name in fields)
+        if len(fields) not in (2, 3) or (len(fields) == 3 and fields[2] not in toolchain.ORACLES):
+            raise Unresolved(f'DRAFT-DIAGNOSTICS expects a reporting unit, earlier source, and optional oracle: {spec!r}')
+        step, source = (draft_companion(test, name, 'DRAFT-DIAGNOSTICS').resolve() for name in fields[:2])
         if step not in order or source not in order or order[source] >= order[step]:
             raise Unresolved(f'DRAFT-DIAGNOSTICS needs a DRAFT-UNIT and an earlier DRAFT-UNIT: {spec!r}')
-        if source in assigned:
+        oracle = fields[2] if len(fields) == 3 else None
+        if (source, oracle) in assigned:
             raise Unresolved(f'DRAFT-DIAGNOSTICS assigns {source.name} to more than one step')
-        assigned.add(source)
-        source_errors = errors_by_path[source]
-        own_errors = {error for error in source_errors if error[0] == str(source)}
-        source_errors.difference_update(own_errors)
+        assigned.add((source, oracle))
+        if oracle is not None and oracle != compiler:
+            continue
+        own_errors = deferred.setdefault(source, {error for error in errors_by_path[source] if error[0] == str(source)})
         errors_by_path[step].update(own_errors)
+    for source, own_errors in deferred.items():
+        errors_by_path[source].difference_update(own_errors)
 
 
 def run_draft_units(test, ctx, tr, flags, timeout, work):
     need(ctx.cut, KIND_FEATURE[test.kind])
     work = work.resolve()
     units = []
+    source_files = set()
     for path, module in draft_units(test):
         if module == '@include':
             continue
         files = with_headers(path, flags)
+        source_files.update(files)
         units.append((path, module, expected_errors(files, compiler=ctx.cut.name),
                       expected_errors(files, 'warning')))
     if not any(module != '@header' for _, module, _, _ in units):
         raise Unresolved('DRAFT-UNIT needs a source translation unit')
     if 'DRAFT-DIAGNOSTICS' in test.directives:
-        defer_draft_errors(test, {path: errors for path, _, errors, _ in units})
-    if any(errors for _, _, errors, _ in units) != (test.kind == 'reject'):
+        defer_draft_errors(test, {path: errors for path, _, errors, _ in units}, ctx.cut.name)
+    has_error_marker = any(errors for _, _, errors, _ in units)
+    if test.kind == 'reject' and not has_error_marker:
+        has_error_marker = any(expected_errors(source_files, compiler=name)
+                               for name in ctx.compilers if name != ctx.cut.name)
+    if has_error_marker != (test.kind == 'reject'):
         raise Unresolved('DRAFT-UNIT error markers must agree with the test kind')
 
     cut = ctx.cut
@@ -354,6 +364,24 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
                 raise (Crashed if crashed(r.status) else Failed)(f'{path.name}: object compilation failed (exit {r.status})')
         if not obj.is_file():
             raise Unresolved(f'{step} did not produce an object')
+        if module and cut.name == 'ycxx' and ':' not in module:
+            artifact = work / (module + '.ycmi')
+            previous_error = tr.first_error
+            r = run(tr, f'precompile {path.name}', cut.build(path, artifact, [*compile_flags, '--precompile']),
+                    timeout, cwd=work)
+            if r.status == 0:
+                if not artifact.is_file():
+                    raise Unresolved(f'precompile {path.name} did not produce its module interface')
+                compile_flags = [*compile_flags, f'-fmodule-file={module}={artifact}']
+            elif r.status == 1 and r.stderr.count(': error: ') == 1 and any(line.endswith((
+                    ': error: precompiling requires an import-free primary module interface with supported exports',
+                    ': error: precompiling requires a primary module interface with supported exports and compiled dependencies'))
+                    for line in r.stderr.splitlines()):
+                # Object compilation still observes the source semantics for this projection.
+                tr.first_error = previous_error
+            else:
+                raise (Crashed if crashed(r.status) else Failed)(
+                    f'{path.name}: interface compilation failed (exit {r.status})')
         if module and cut.name == 'gcc' and not (work / 'gcm.cache' / (module.replace(':', '-') + '.gcm')).is_file():
             raise Unresolved(f'{step} did not produce the declared module {module}')
         objects.append(obj)
@@ -399,6 +427,8 @@ def preprocess_run(c, test, tr, flags, timeout, work):
 
 def preprocessed(c, test, ctx, tr, flags, timeout, work, exact):
     r = preprocess_run(c, test, tr, flags, timeout, work)
+    if test.standard == 'c23' and not exact:
+        return r.status, pp_tokens.spellings(r.stdout, preprocessed=True, standard=test.standard)
     return r.status, normalize_pp(r.stdout, exact)
 
 
@@ -438,8 +468,11 @@ def run_preprocess(test, ctx, tr, flags, timeout, work):
         raise Unresolved(f'the oracle {oracle.name} failed to preprocess it (exit {ost})')
     if st != 0:
         raise Failed(f'{ctx.cut.name} -E exit {st}')
-    tr.check(f'-E output vs {oracle.name}: {len(mine)} and {len(theirs)} lines'
-             f' ({"exact" if exact else "normalized whitespace, no line markers"})')
+    if test.standard == 'c23' and not exact:
+        tr.check(f'-E output vs {oracle.name}: {len(mine)} and {len(theirs)} C23 preprocessing tokens')
+    else:
+        tr.check(f'-E output vs {oracle.name}: {len(mine)} and {len(theirs)} lines'
+                 f' ({"exact" if exact else "normalized whitespace, no line markers"})')
     if mine != theirs:
         tr.note(diff_lines(theirs, mine, oracle.name, ctx.cut.name))
         raise Failed(f'-E output differs from {oracle.name}')
@@ -448,11 +481,11 @@ def run_preprocess(test, ctx, tr, flags, timeout, work):
 def run_pp_expected(test, ctx, tr, flags, timeout, work, modules):
     r = preprocess_run(ctx.cut, test, tr, flags, timeout, work)
     files = with_headers(test.path, flags)
-    expected = expected_errors(files, compiler=ctx.cut.name, pp_literals=True)
-    warnings = expected_errors(files, 'warning', pp_literals=True)
+    expected = expected_errors(files, compiler=ctx.cut.name, pp_literals=True, standard=test.standard)
+    warnings = expected_errors(files, 'warning', pp_literals=True, standard=test.standard)
     problems = verify_diagnostics(ctx, tr, expected, warnings, replace(r, stdout=''), test.path.parent)
-    want = pp_tokens.spellings('\n'.join(test.directives['PP-EXPECT']))
-    got = pp_tokens.spellings(r.stdout, preprocessed=True)
+    want = pp_tokens.spellings('\n'.join(test.directives['PP-EXPECT']), standard=test.standard)
+    got = pp_tokens.spellings(r.stdout, preprocessed=True, standard=test.standard)
     if modules and ctx.cut.name == 'clang':
         # Clang spells its processed directive keywords with internal names in -E output.
         spelling = {'__preprocessed_module': 'module', '__preprocessed_import': 'import'}
@@ -509,11 +542,13 @@ def peer_objects(test, ctx, tr, timeout, work):
     """The test's PEER files, each compiled by the peer compiler to an object linked with the
     test: a mixed-object ABI test (DECISIONS §5.4)."""
     objs = []
-    for name in (v.strip() for v in test.directives.get('PEER', [])):
+    for index, entry in enumerate(test.directives.get('PEER', [])):
+        name = entry.strip()
         who, exe = peer_compiler(test, ctx)
-        obj = Path(work) / (Path(name).stem + '.o')
+        obj = Path(work) / f'peer-{index}.o'
+        language = ['-x', 'c', '-std=c23'] if Path(name).suffix == '.c' else ['-std=c++26']
         flags = ctx.compilers['clang'].target_flags if who == 'clang' else []
-        r = run(tr, f'{who} -c {name}', [exe, '-std=c++26', *flags, '-fno-exceptions', '-c', name, '-o', str(obj)], timeout,
+        r = run(tr, f'{who} -c {name}', [exe, *language, *flags, '-fno-exceptions', '-c', name, '-o', str(obj)], timeout,
                 cwd=test.path.parent)
         if r.status != 0:
             raise Unresolved(f'{who} could not compile the peer {name} (exit {r.status})')
@@ -695,6 +730,12 @@ def check_requirements(test, host, lacks):
         elif req in ('darwin', 'linux'):
             if req != host.split('-', 1)[0]:
                 raise Unsupported(f'requires {req}')
+        elif req == 'wasm':
+            if not host.startswith('wasm'):
+                raise Unsupported('requires wasm')
+        elif req == 'wasi':
+            if not host.endswith('-wasip1'):
+                raise Unsupported('requires wasi')
         elif req in toolchain.TARGETS.values():
             if req != host:
                 raise Unsupported(f'requires {req}')
@@ -702,26 +743,70 @@ def check_requirements(test, host, lacks):
             raise Unresolved(f'unknown REQUIRES "{req}"')
 
 
-def execute(test, ctx, *, named_results=None):
-    tr = Transcript()
+C23_FLAG_OPERANDS = {
+    '-I', '-isystem', '-iquote', '-idirafter', '-include', '-imacros',
+    '-D', '-U', '-F', '-iframework', '-L',
+}
+C23_JOINED_FLAG_OPERANDS = ('-I', '-D', '-U', '-F', '-L')
+C23_FLAG_SWITCHES = {
+    '-W', '-w', '-pedantic', '-pedantic-errors', '-nostdinc',
+    '-ffreestanding', '-fhosted', '-fno-builtin', '-fsigned-char', '-funsigned-char',
+    '-fcompat=spec', '-fcompat=gcc', '-fcompat=clang',
+    '-lm', '-latomic', '-pthread',
+}
+C23_SUBJECT_OPTION = re.compile(
+    r'-O(?:[0-3gsz]|fast)?|-g[0-3]?|-W[a-z][a-z0-9_-]+(?:=[a-zA-Z0-9_+-]+)?'
+)
+
+
+def check_c23_fixture_flags(flags):
+    args = iter(flags)
+    for flag in args:
+        if (flag in ('-ansi', '-std', '--std') or
+                flag.startswith(('-std=', '--std=', '-x', '--language', '@', '-fproposal='))):
+            raise Unresolved(f'C23 fixture FLAGS must preserve the test dialect ({flag})')
+        if flag in C23_FLAG_OPERANDS:
+            operand = next(args, None)
+            if operand is None or operand.startswith(('-', '@')):
+                raise Unresolved(f'C23 fixture FLAGS require an operand after {flag}')
+        elif not flag.startswith('-') or flag == '-':
+            raise Unresolved(f'C23 fixture FLAGS cannot add a compiler input ({flag})')
+        elif (flag not in C23_FLAG_SWITCHES and not flag.startswith(C23_JOINED_FLAG_OPERANDS)
+                and not C23_SUBJECT_OPTION.fullmatch(flag)):
+            raise Unresolved(f'C23 fixture FLAGS do not admit compiler option ({flag})')
+
+
+def execute(test, ctx, *, named_results=None, report_details=None):
+    tr = Transcript(ctx.cut.exe if ctx.cut.name == 'ycxx' else None)
     work = ctx.work / test.id
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     flags = ' '.join(test.directives.get('FLAGS', [])).split()
+    if ctx.cut.name != 'ycxx':
+        flags = [f for f in flags if f != f'-fcompat={ctx.cut.name}']
     timeout = int(test.one('TIMEOUT', ctx.timeout))
-    tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name}')
+    tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name} ({ctx.cut.standard})')
     try:
         if checks := test.named_checks(ctx.host):
             if named_results is not None:
                 named_results.update(dict.fromkeys(checks, 'NOTRUN'))
         if 'CHECK-XFAIL' in test.directives:
             check_xfails(test, ctx.cut.name, ctx.host)
+        if test.standard == 'c23':
+            check_c23_fixture_flags(flags)
+            try:
+                c23_peers(test.path, test.kind, test.directives)
+            except (OSError, ValueError) as error:
+                raise Unresolved(str(error)) from error
+            cxx_only = {'DRAFT-PART', 'DRAFT-UNIT', 'DRAFT-DIAGNOSTICS', 'PP-MODULES'}
+            if unsupported := sorted(cxx_only & test.directives.keys()):
+                raise Unresolved(f'C23 fixtures do not support {", ".join(unsupported)}')
         if 'DRAFT-PART' in test.directives and test.kind not in ('accept', 'reject', 'preprocess'):
             raise Unresolved('DRAFT-PART needs an accept, reject or preprocess test')
         if 'DRAFT-DIAGNOSTICS' in test.directives and ('DRAFT-UNIT' not in test.directives or test.kind != 'reject'):
             raise Unresolved('DRAFT-DIAGNOSTICS needs an ordered reject test')
         if test.kind != 'preprocess' and any(key in test.directives for key in ('PP-EXPECT', 'PP-MODULES')):
-            raise Unresolved('PP-EXPECT and PP-MODULES need a .pp.cpp test')
+            raise Unresolved(f'PP-EXPECT and PP-MODULES need a .pp{test.path.suffix} test')
         check_requirements(test, ctx.host, ctx.cut.lacks)
         if 'DRAFT-UNIT' in test.directives:
             if test.kind not in ('accept', 'reject', 'run') or any(
@@ -757,12 +842,21 @@ def execute(test, ctx, *, named_results=None):
     except (OSError, ValueError) as e:
         code = 'UNRESOLVED'
         tr.note(f'UNRESOLVED: {type(e).__name__}: {e}')
-    why = (xfail_reason(test, ctx.cut.name, ctx.host) or ctx.cut.xfail.get(test.id)) if code in ('PASS', 'FAIL') else None
     if code == 'CRASH':
         code = 'FAIL'
-    if why:
-        code = 'XFAIL' if code == 'FAIL' else 'XPASS'
-        tr.note(f'{"expected to fail" if code == "XFAIL" else "XPASS: passed but marked XFAIL"}: {why}')
+    elif code in ('PASS', 'FAIL'):
+        why = xfail_reason(test, ctx.cut.name, ctx.host)
+        expected = ''
+        if not why:
+            why, _, expected = ctx.cut.xfail.get(test.id, '').partition(toolchain.XFAIL_DIAGNOSTIC)
+        if code == 'FAIL' and expected and tr.first_error != expected:
+            found = repr(tr.first_error) if tr.first_error is not None else 'no compiler error'
+            tr.note(f'FAIL: failed for another reason: expected first error {expected!r}, found {found}')
+        elif why:
+            code = 'XFAIL' if code == 'FAIL' else 'XPASS'
+            tr.note(f'{"expected to fail" if code == "XFAIL" else "XPASS: passed but marked XFAIL"}: {why}')
+    if report_details is not None and tr.first_error is not None:
+        report_details['first_error'] = tr.first_error
     if named_results:
         for check, verdict in named_results.items():
             if verdict == 'NOTRUN':

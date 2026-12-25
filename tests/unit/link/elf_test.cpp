@@ -169,6 +169,65 @@ void rejects(std::span<const obj::object> objects, std::string_view reason, std:
   check(!result && result.error().contains(reason), reason);
 }
 
+// AMD64 psABI §4.4.1. Truncating S + A to a word and extending it again
+// (zero for type 10, sign for type 11) must reproduce the original value.
+// P plays no part in the sum.
+void word_relocation(reloc_kind kind) {
+  const bool zero_extend = kind == reloc_kind::x86_64_32;
+  const auto overflow = zero_extend ? "R_X86_64_32 overflows" : "R_X86_64_32S overflows";
+  std::array<obj::object, 1> input;
+  auto& object = input.front();
+  object.arch = obj::target::x86_64_linux;
+  object.name = zero_extend ? "unsigned-word.o" : "signed-word.o";
+  const auto text = object.add_section(standard_section::text);
+  const auto start = object.define("_start", binding::global, text);
+  auto& code = object.sections[text];
+  code.emit32(0x90909090);
+  code.emit32(0);
+  code.relocate(kind, start, 3);
+  code.emit32(0);
+  code.relocate(kind, start, -2);
+
+  const auto image = elf::link(input);
+  check(image && image->size() >= 120, "link two adjacent absolute words");
+  if (!image || image->size() < 120) return;
+  const auto entry = field(*image, 24, 8);
+  const auto base = field(*image, 64 + 16, 8);
+  const auto offset = entry - base;
+  if (offset > image->size() - 12) return check(false, "both words fit the executable segment");
+  check(field(*image, offset, 4) == 0x90909090 && field(*image, offset + 4, 4) == entry + 3 &&
+        field(*image, offset + 8, 4) == entry - 2, "apply S + A independently to each four-byte field");
+
+  const std::int64_t low = zero_extend ? 0 : std::numeric_limits<std::int32_t>::min();
+  const std::int64_t high = zero_extend ? std::numeric_limits<std::uint32_t>::max()
+                                        : std::numeric_limits<std::int32_t>::max();
+  const auto symbol = static_cast<std::int64_t>(entry);
+  auto& first = code.relocs.front().addend;
+  auto& second = code.relocs.back().addend;
+  first = low - symbol;
+  second = high - symbol;
+  const auto limits = elf::link(input);
+  check(limits && limits->size() == image->size() &&
+        field(*limits, offset + 4, 4) == static_cast<std::uint32_t>(low) &&
+        field(*limits, offset + 8, 4) == static_cast<std::uint32_t>(high),
+        zero_extend ? "zero and UINT32_MAX fit R_X86_64_32" : "INT32_MIN and INT32_MAX fit R_X86_64_32S");
+  --first;
+  rejects(input, overflow);
+  ++first;
+  ++second;
+  rejects(input, overflow);
+  second = std::numeric_limits<std::int64_t>::max();
+  rejects(input, overflow);
+  second = std::numeric_limits<std::int64_t>::min();
+  rejects(input, overflow);
+  second = 0;
+  --code.relocs.back().offset;
+  rejects(input, "overlapping ELF relocations are unsupported");
+  ++code.relocs.back().offset;
+  code.bytes.pop_back();
+  rejects(input, "ELF relocation is outside its section");
+}
+
 void initializer_arrays(std::array<obj::object, 2> input) {
   auto& [first, second] = input;
   first.add_section(standard_section::init_array);
@@ -196,6 +255,10 @@ void initializer_arrays(std::array<obj::object, 2> input) {
   change([](auto& a, auto&) { a.sections.back().bytes.pop_back(); }, "invalid .init_array alignment or size");
   change([](auto& a, auto&) { a.sections.back().relocs.clear(); }, ".init_array requires one relocation per slot");
   change([](auto& a, auto&) { a.sections.back().relocs.front().kind = reloc_kind::x86_64_pc32; },
+         ".init_array requires an aligned R_X86_64_64 relocation per slot");
+  change([](auto& a, auto&) { a.sections.back().relocs.front().kind = reloc_kind::abs32; },
+         ".init_array requires an aligned R_X86_64_64 relocation per slot");
+  change([](auto& a, auto&) { a.sections.back().relocs.front().kind = reloc_kind::x86_64_32; },
          ".init_array requires an aligned R_X86_64_64 relocation per slot");
   change([](auto& a, auto&) { a.sections.back().relocs.front().offset = 1; },
          ".init_array requires an aligned R_X86_64_64 relocation per slot");
@@ -407,6 +470,7 @@ void dynamic_calls() {
   };
   constexpr std::string_view direct = "ELF import 'provided' requires a direct call with R_X86_64_PLT32";
   change([](auto& c, auto&) { c.relocs.front().kind = reloc_kind::x86_64_pc32; }, direct);
+  change([](auto& c, auto&) { c.relocs.front().kind = reloc_kind::x86_64_32; }, direct);
   change([](auto& c, auto&) { c.relocs.front().addend = 0; }, direct);
   change([](auto& c, auto&) { c.bytes[4] = 0xe9; }, direct);  // jmp rel32
   change([](auto& c, auto&) { c.relocs.front().offset = 0; }, direct);
@@ -464,6 +528,8 @@ int main(int argc, char** argv) {
   }
   diagnostics(objects);
   alternate_layouts(objects);
+  word_relocation(reloc_kind::abs32);
+  word_relocation(reloc_kind::x86_64_32);
   initializer_arrays(objects);
   relax_data_addresses();
   dynamic_calls();

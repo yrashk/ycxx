@@ -78,6 +78,9 @@ Work that never reaches `main` is lost. Twice, finished and reviewed work landed
 
 ## While working
 
+- For C and C++ semantic work, follow the sharing rule (DECISIONS §4.13). Reuse operations with
+  equivalent contracts, parameterize small differences and replace equivalent C implementations
+  as you revisit them. See the [C23 guidance](docs/design/c23.md#sharing-semantic-operations).
 - For changes to accepted syntax, semantics, preprocessing values or the ABI, check the pinned
   draft or published ABI and run the relevant GCC and upstream Clang black-box probes. When the
   answers differ, update [docs/compatibility.toml](docs/compatibility.toml) with the reference,
@@ -105,6 +108,11 @@ Work that never reaches `main` is lost. Twice, finished and reviewed work landed
     when touching daemon, compatibility, or project-build code. CI confirms; it does not debug.
   - Never run two builds in one build directory. They broke modules and cost 15–37 minutes four
     times (LESSONS, #659, #218, #259, #309).
+- **Supervise daemon tests.** Use the repository's test supervisor for runs that start
+  private daemons. Give each run its own runtime directory. Request graceful shutdown
+  and wait for owned processes on success, failure, timeout, and interruption. Preserve
+  the test's exit status and leave processes outside its tree alone. On Linux, use a
+  child subreaper when testing detached daemon startup.
 - Prefer placing non-template function definitions in C++26 module implementation units (`.cpp`
   files with `module ycxx.<area>;`, like `src/parse/layout_attrs.cpp` and `src/pipeline/groups.cpp`)
   rather than inline inside large `.cppm` module interfaces (`actions.cppm`, `parse.cppm`), so

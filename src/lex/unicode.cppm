@@ -217,6 +217,15 @@ constexpr bool is_identifier_continue(char32_t c) {
   return in(identifier_continue, c);
 }
 
+// C23 N3096 §6.4.2.1 uses XID without the C++ mathematical compatibility additions.
+constexpr bool is_c_identifier_start(char32_t c) {
+  return is_identifier_start(c) && (c < 0x80 || !in(math_only_start, c));
+}
+
+constexpr bool is_c_identifier_continue(char32_t c) {
+  return is_identifier_continue(c) && (c < 0x80 || !in(math_only_continue, c));
+}
+
 // [lex.name]/1: whether `s` is in Normalization Form C. The quick check (UAX #15) settles almost
 // every identifier; a possible composition is settled by normalizing.
 bool is_nfc(std::u32string_view s) {

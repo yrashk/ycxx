@@ -10,8 +10,27 @@ endif()
 
 # The pipeline's cells (#63): what a second build and an edit re-execute, and incremental == cold.
 ycxxc_unit_test(pipeline_incremental incremental_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_zero_fill zero_fill_test.cpp ycxxc_pipeline ycxxc_trace ycxxc_new)
+add_test(NAME unit.tuning_profile_schema
+  COMMAND python3 -B ${PROJECT_SOURCE_DIR}/tools/gen-tuning-profile-schema --check)
 
 ycxxc_unit_test(pipeline_elf_executable elf_executable_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_aarch64_runtime aarch64_runtime_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_c23_array_prototype c23_array_prototype_test.cpp ycxxc_pipeline ycxxc_trace)
+ycxxc_unit_test(pipeline_c23_gnu_printf_format c23_gnu_printf_format_test.cpp ycxxc_pipeline ycxxc_trace)
+ycxxc_unit_test(pipeline_c23_address_call c23_address_call_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_c23_static_assertion c23_static_assertion_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_c23_tentative_object c23_tentative_object_test.cpp ycxxc_pipeline ycxxc_trace)
+ycxxc_unit_test(pipeline_c23_typedef_chain c23_typedef_chain_test.cpp ycxxc_pipeline)
+target_compile_definitions(unit_pipeline_c23_typedef_chain PRIVATE
+  YCXX_C23_COMMON_INCLUDE="${PROJECT_SOURCE_DIR}/resources/common/include")
+ycxxc_unit_test(pipeline_c23_while_assignment c23_while_assignment_test.cpp ycxxc_pipeline)
+add_test(NAME unit.linux_ycxx_static
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_ycxx_static.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(unit.linux_ycxx_static PROPERTIES LABELS "unit;area:pipeline")
+add_test(NAME unit.linux_cross_hosted_elf
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_cross_hosted_elf.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(unit.linux_cross_hosted_elf PROPERTIES LABELS "unit;area:pipeline")
 set(ownership_include ${PROJECT_SOURCE_DIR}/packages/ycxx-policies/include)
 add_test(NAME unit.policies_ownership
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/policies_ownership.py
@@ -42,6 +61,9 @@ add_test(NAME unit.dependent_fabsl
 # Both targets' objects, on every host: the string builtins' C symbols appear once (#248).
 add_test(NAME unit.string_builtin_symbols
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/string_builtin_symbols.py $<TARGET_FILE:ycxxc>)
+add_test(NAME unit.named_module_interface
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/named_module_interface.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(unit.named_module_interface PROPERTIES LABELS "unit;compat;area:pipeline")
 add_test(NAME unit.checked_unsigned_overflow
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/checked_unsigned_overflow.py $<TARGET_FILE:ycxxc>)
 # PARITY: by design: all hosts check the emitted and linked arm64 Mach-O records.
@@ -264,6 +286,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_executable
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_executable.py
             $<TARGET_FILE:ycxxc> ${CMAKE_READELF})
+  # PARITY: by design: execute x86-64 Linux images and reap private daemon descendants.
+  set(_c23_python python3 -B "${PROJECT_SOURCE_DIR}/tests/daemon/supervise.py" python3 -B)
+  add_test(NAME unit.linux_c23_native
+    COMMAND ${_c23_python} ${PROJECT_SOURCE_DIR}/tests/daemon/c23_native_activation.py
+            $<TARGET_FILE:ycxxc> $<TARGET_FILE:unit_pipeline_c23_address_call>)
+  add_test(NAME unit.linux_c23_peers
+    COMMAND ${_c23_python} ${PROJECT_SOURCE_DIR}/tests/daemon/c23_native_peers.py
+            $<TARGET_FILE:ycxxc> ${CMAKE_C_COMPILER} ${CMAKE_READELF})
+  set_tests_properties(unit.linux_c23_native unit.linux_c23_peers PROPERTIES
+    TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 25)
   # Namespace-scope destruction and guards, hosted and freestanding (#400, #655). unit.aarch64_linux
   # runs its programs through the AArch64 startup; macOS takes both from libSystem and libc++abi.
   add_test(NAME unit.linux_exit_runtime
@@ -435,4 +467,85 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
       COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux_shared.py $<TARGET_FILE:ycxxc>
               ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux_shared ${CMAKE_READELF} ${aarch64_linux_args})
   endif()
+endif()
+
+# WebAssembly freestanding execution and bidirectional Clang 23 ABI oracle tests (wasm32 & wasm64).
+find_program(YCXX_WASM_VALIDATE wasm-validate)
+find_program(YCXX_WASM_LD wasm-ld)
+find_program(YCXX_WASMTIME wasmtime)
+find_program(YCXX_WASM_CLANGXX NAMES clang++-23 clang++)
+find_program(YCXX_WASM_AR NAMES ar llvm-ar-23 llvm-ar)
+if(YCXX_WASM_VALIDATE AND YCXX_WASMTIME AND YCXX_WASM_AR)
+  set(_wasm_fs_ld_args)
+  if(YCXX_WASM_LD)
+    set(_wasm_fs_ld_args --wasm-ld ${YCXX_WASM_LD})
+  endif()
+  add_test(NAME unit.wasm_freestanding
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/wasm_freestanding.py
+            --ycxx $<TARGET_FILE:ycxxc> --ar ${YCXX_WASM_AR}
+            --wasm-validate ${YCXX_WASM_VALIDATE} --wasmtime ${YCXX_WASMTIME}
+            ${_wasm_fs_ld_args})
+  set_tests_properties(unit.wasm_freestanding PROPERTIES LABELS "unit;area:pipeline")
+endif()
+set(_wasm_pipe_clang_ok FALSE)
+if(YCXX_WASM_CLANGXX)
+  execute_process(
+    COMMAND ${YCXX_WASM_CLANGXX} --target=wasm64-unknown-unknown -dM -E -x c++ /dev/null
+    RESULT_VARIABLE _wasm_pipe_clang_rc
+    OUTPUT_QUIET ERROR_QUIET)
+  if(_wasm_pipe_clang_rc EQUAL 0)
+    set(_wasm_pipe_clang_ok TRUE)
+  endif()
+endif()
+if(YCXX_WASM_VALIDATE AND YCXX_WASM_LD AND YCXX_WASMTIME AND _wasm_pipe_clang_ok AND YCXX_WASM_AR)
+  add_test(NAME unit.wasm_clang_abi_oracle
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/wasm_clang_oracle.py
+            $<TARGET_FILE:ycxxc> ${YCXX_WASM_CLANGXX}
+            ${YCXX_WASM_VALIDATE} ${YCXX_WASM_LD}
+            ${YCXX_WASMTIME} ${YCXX_WASM_AR})
+  set_tests_properties(unit.wasm_clang_abi_oracle PROPERTIES LABELS "unit;area:pipeline")
+endif()
+
+# Hosted WebAssembly WASI integration tests (wasm32-wasip1 & wasm64-wasip1).
+set(YCXX_WASI_SYSROOT "" CACHE PATH "Optional path to WASI sysroot for hosted WebAssembly tests")
+set(YCXX_WASI_BUILTINS "" CACHE FILEPATH "Optional path to libclang_rt.builtins.a for hosted WebAssembly tests")
+set(YCXX_WASI_LIBYCXX_WASM32 "" CACHE PATH "Optional path to wasm32-wasip1 libycxx build directory")
+set(YCXX_WASI_LIBYCXX_WASM64 "" CACHE PATH "Optional path to wasm64-wasip1 libycxx build directory")
+set(YCXX_WASI_LIBYCXX_SOURCE "" CACHE PATH "Optional path to libycxx source directory for hosted WASI headers")
+if(YCXX_WASM_VALIDATE AND YCXX_WASMTIME)
+  if(YCXX_WASI_SYSROOT)
+    set(_wasi_sysroot "${YCXX_WASI_SYSROOT}")
+  else()
+    set(_wasi_sysroot "${PROJECT_SOURCE_DIR}/../.cache/wasi-sdk/wasi-sysroot-34.0")
+  endif()
+  if(YCXX_WASI_BUILTINS)
+    set(_wasi_builtins "${YCXX_WASI_BUILTINS}")
+  elseif(YCXXC_WASM32_BUILTINS)
+    set(_wasi_builtins "${YCXXC_WASM32_BUILTINS}")
+  else()
+    set(_wasi_builtins "${_wasi_sysroot}/../libclang_rt-34.0/wasm32-unknown-wasip1/libclang_rt.builtins.a")
+  endif()
+  set(_wasi_lib32 "${YCXX_WASI_LIBYCXX_WASM32}")
+  if(NOT _wasi_lib32 AND YCXXC_WASM32_WASIP1_RUNTIME_DIR)
+    set(_wasi_lib32 "${YCXXC_WASM32_WASIP1_RUNTIME_DIR}")
+  endif()
+  set(_wasi_lib64 "${YCXX_WASI_LIBYCXX_WASM64}")
+  if(NOT _wasi_lib64 AND YCXXC_WASM64_WASIP1_RUNTIME_DIR)
+    set(_wasi_lib64 "${YCXXC_WASM64_WASIP1_RUNTIME_DIR}")
+  endif()
+  set(_wasi_src "${YCXX_WASI_LIBYCXX_SOURCE}")
+  if(NOT _wasi_src AND YCXXC_WASM_LIBYCXX_INCLUDE_DIR)
+    set(_wasi_src "${YCXXC_WASM_LIBYCXX_INCLUDE_DIR}")
+  endif()
+  add_test(NAME unit.wasm_wasi_hosted
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/wasm_wasi_hosted.py
+            --ycxx $<TARGET_FILE:ycxxc>
+            --wasm-validate ${YCXX_WASM_VALIDATE}
+            --wasmtime ${YCXX_WASMTIME}
+            --wasi-sysroot "${_wasi_sysroot}"
+            --wasi-builtins "${_wasi_builtins}"
+            --libycxx-wasm32 "${_wasi_lib32}"
+            --libycxx-wasm64 "${_wasi_lib64}"
+            --libycxx-source "${_wasi_src}")
+  set_tests_properties(unit.wasm_wasi_hosted PROPERTIES LABELS "unit;area:pipeline")
 endif()

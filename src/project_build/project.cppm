@@ -11,7 +11,6 @@ import ycxx.ast;
 import ycxx.build.action;
 import ycxx.build.inspection_model;
 import ycxx.build.manifest;
-import ycxx.build.module_providers;
 import ycxx.build.plan;
 import ycxx.build.publication;
 import ycxx.build.rule_protocol;
@@ -176,7 +175,14 @@ struct HostWitnessTool {
   Artifact executable;
   std::vector<HostFileObservation> files;
   std::string error;
+  std::vector<std::string> advisories = {};
 };
+
+void append_advisories(std::vector<std::string>& out, const pipeline::Built& build) {
+  for (const auto& unit : build.units)
+    for (const auto& advisory : unit.advisories)
+      pipeline::render_diagnostic(out.emplace_back(), advisory, "ycxx", false, false, false);
+}
 
 struct HostWitnessImage {
   using Key = pipeline::RequestId;
@@ -207,6 +213,7 @@ struct HostWitnessImage {
       }
     }
     Value result;
+    append_advisories(result.advisories, built);
     for (const auto& [path, contents] : observed) result.files.push_back({path, contents});
     if (built.linked && !built.linked->image.empty()) result.executable = {built.linked->image, true};
     else {
@@ -423,9 +430,7 @@ std::optional<pipeline::ArchiveLinkInputs> archive_link_inputs(
     std::function_ref<LinkArtifact(const LinkInputPlan&)> artifact_at) {
   if (inputs.empty()) return std::nullopt;
   using enum pipeline::LinkOperand::Kind;
-  const auto format = target == &ast::x86_64_linux    ? obj::target::x86_64_linux
-                      : target == &ast::aarch64_linux ? obj::target::aarch64_linux
-                                                      : obj::target::aarch64_macos;
+  const auto format = target ? pipeline::object_target(*target) : obj::target::aarch64_macos;
   pipeline::ArchiveLinkInputs result{.target = format, .operands = {}, .archives = {}};
   for (std::size_t i = 0; i < units; ++i) result.operands.push_back({source, i});
 
@@ -441,6 +446,12 @@ std::optional<pipeline::ArchiveLinkInputs> archive_link_inputs(
   return result;
 }
 
+std::vector<pipeline::ModuleArtifactInput> native_module_artifacts(const ProjectPlan& plan) {
+  return plan.module_files | std::views::transform([](const auto& module) {
+    return pipeline::ModuleArtifactInput{module.name, module.path};
+  }) | std::ranges::to<std::vector>();
+}
+
 Fp128 native_plan_key(const ProjectPlan& plan, const std::vector<std::optional<Fp128>>& keys,
                       LookupActionOutputs output_at) {
   std::vector<std::pair<std::string_view, Fp128>> generated;
@@ -453,7 +464,10 @@ Fp128 native_plan_key(const ProjectPlan& plan, const std::vector<std::optional<F
   }
   // Ordered archive bytes enter the link. A recipe edit with the same output
   // retains the existing native request, irrespective of the action receipt key.
-  return fingerprint(std::tie(plan.sources, generated, archives));
+  const auto key = fingerprint(std::tie(plan.sources, generated, archives, plan.policies));
+  if (plan.module_files.empty()) return key;
+  const auto modules = native_module_artifacts(plan);
+  return fingerprint(std::tie(key, modules));
 }
 
 struct Demand {
@@ -465,60 +479,14 @@ struct Demand {
   std::vector<std::string> errors;
   std::vector<pipeline::Message> link_diagnostics;
   std::string link_report;
+  std::vector<std::string> advisories = {};
 };
 
-void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp::FileId, std::size_t>& units,
-                        pp::FileId file, const std::string& path, const pipeline::ModuleScan& scan) {
-  const auto [first, inserted] = units.try_emplace(file, graph.size());
-  auto& unit = graph.emplace_back(ModuleUnitDependencies{path, scan.complete, {}});
-  if (!inserted) unit.same_unit_as = first->second;
-  for (const auto& directive : scan.directives)
-    unit.directives.emplace_back(directive.kind, directive.name);
-}
-
-struct ModuleGraph {
-  using Key = pipeline::RequestId;
-  using Value = std::vector<ModuleUnitDependencies>;
-
-  static engine::query_task<Value> run(engine::Ctx& cx, Key request) {
-    const auto& build = cx.fetch<pipeline::BuildIn>(request);
-    const auto files = build.units | std::views::transform([](pipeline::TuId unit) { return pp::FileId{unit.n}; });
-    const auto scans = co_await cx.par_map<pipeline::ModuleDirectives>(files);
-    Value result;
-    std::map<pp::FileId, std::size_t> units;
-    for (std::size_t i = 0; i < scans.size(); ++i) {
-      const auto& source = cx.fetch<pp::SourceOf>(files[i]);
-      append_module_unit(result, units, files[i], source.path, scans[i].get());
-    }
-    co_return result;
-  }
-
-  static std::string show(const Value& graph) {
-    std::string text;
-    for (const auto& unit : graph) {
-      for (const auto& [kind, name] : unit.directives)
-        std::format_to(std::back_inserter(text), "{}: {} {}\n", unit.source, pipeline::module_directive_name(kind), name);
-      if (!unit.complete) std::format_to(std::back_inserter(text), "{}: preprocessing incomplete\n", unit.source);
-    }
-    if (text.empty()) return "no named module dependencies";
-    text.pop_back();
-    return text;
-  }
-};
-
-struct ModuleProviders {
-  using Key = ModuleGraph::Key;
-  using Value = ModuleResolution;
-
-  static engine::query_task<Value> run(engine::Ctx& cx, Key request) {
-    co_return resolve_module_providers(co_await cx.fetch<ModuleGraph>(request));
-  }
-
-  static std::string show(const Value& resolution) {
-    return std::format("{} imports, {} conflicts, {} cyclic components ({})", resolution.imports.size(),
-                       resolution.conflicts.size(), resolution.cycles.size(), resolution.complete ? "complete" : "partial");
-  }
-};
+using pipeline::ModuleImportResolution;
+using pipeline::ModuleProviderSite;
+using pipeline::ModuleUnitDependencies;
+using pipeline::append_module_unit;
+using pipeline::resolve_module_providers;
 
 std::string module_path(const fs::path& path, const fs::path& cwd) {
   const auto relative = path.lexically_relative(cwd);
@@ -526,7 +494,9 @@ std::string module_path(const fs::path& path, const fs::path& cwd) {
 }
 
 std::string module_site(const pipeline::ModuleDirective& directive, const fs::path& cwd) {
-  return std::format("{}:{}:{}", module_path(directive.path, cwd), directive.line, directive.column);
+  auto path = module_path(directive.path, cwd);
+  if (directive.line == 0) return path;
+  return std::format("{}:{}:{}", path, directive.line, directive.column);
 }
 
 struct ModuleUnitLabel {
@@ -613,20 +583,26 @@ std::string module_cycle_members(std::span<const ModuleUnitLabel> units, std::sp
 }
 
 struct ModuleProviderReport {
-  using Key = ModuleProviders::Key;
+  using Key = pipeline::RequestId;
   using Value = std::string;
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key request) {
-    const auto& resolution = co_await cx.fetch<ModuleProviders>(request);
+    const auto& build = cx.fetch<pipeline::BuildIn>(request);
+    const auto sources = pipeline::module_inputs(build.units, build.module_artifacts);
+    const auto& resolution = co_await cx.fetch<pipeline::ModuleProviders>(sources);
     if (resolution.imports.empty() && resolution.conflicts.empty())
       co_return resolution.complete ? "no named imports or provider conflicts" : "partial graph";
-    const auto& graph = co_await cx.fetch<ModuleGraph>(request);
-    const auto& build = cx.fetch<pipeline::BuildIn>(request);
+    const auto& graph = co_await cx.fetch<pipeline::ModuleGraph>(sources);
     const auto files = build.units | std::views::transform([](pipeline::TuId unit) { return pp::FileId{unit.n}; });
     const fs::path cwd = cx.fetch<pp::SourceOf>(files[0]).cwd;
     const auto units = module_unit_labels(graph, cwd);
     const auto scans = co_await cx.par_map<pipeline::ModuleDirectives>(files);
+    const auto artifacts = build.module_artifacts | std::views::transform([](const auto& artifact) {
+      return pipeline::ModuleDirective{
+          pipeline::ModuleDirectiveKind::interface_unit, artifact.module, artifact.path, 0, 0};
+    }) | std::ranges::to<std::vector>();
     const auto at = [&](ModuleProviderSite site) -> const pipeline::ModuleDirective& {
+      if (site.unit >= scans.size()) return artifacts[site.unit - scans.size()];
       return scans[site.unit].get().directives[site.directive];
     };
     std::string text;
@@ -634,7 +610,8 @@ struct ModuleProviderReport {
     for (const auto& import : resolution.imports) {
       const auto binding = module_binding(units, import, resolution.complete, at, cwd);
       const auto& directive = at(import.importer);
-      std::format_to(std::back_inserter(text), "{} {} · {} · {}\n", pipeline::module_directive_name(directive.kind),
+      std::format_to(std::back_inserter(text), "{} {} · {} · {}\n",
+                     import.implicit ? "implicit import" : pipeline::module_directive_name(directive.kind),
                      directive.name, binding.value, binding.origin);
     }
     for (const auto& conflict : resolution.conflicts) {
@@ -663,6 +640,7 @@ struct WorkspaceBuild {
     const auto host_builds = co_await cx.par_map<pipeline::Build>(snapshot.host_requests);
     for (const auto& [index, built] : std::views::enumerate(host_builds)) {
       const auto& host = built.get();
+      append_advisories(demand.advisories, host);
       if (!host.linked || host.linked->image.empty()) {
         const auto errors = pipeline::Build::errors(host);
         demand.errors.push_back(std::format("host executable '{}': {}", plan.host_executables[index].name,
@@ -687,6 +665,7 @@ struct WorkspaceBuild {
     }
     (void)co_await cx.fetch<ModuleProviderReport>(prepared->request);
     const auto& native = co_await cx.fetch<pipeline::Build>(prepared->request);
+    append_advisories(demand.advisories, native);
     if (native.linked) {
       demand.image = native.linked->image;
       if (demand.image.empty()) {
@@ -735,15 +714,16 @@ pipeline::TuId register_project_unit(pipeline::Session& session, const std::stri
   pp::Config config;
   config.view = view;
   config.target = target;
-  config.freestanding = target == &ast::x86_64_linux || target == &ast::aarch64_linux;
+  config.freestanding = target == &ast::x86_64_linux || target == &ast::aarch64_linux || (target && target->is_wasm());
   config.host_overlay = std::move(host_overlay);
   for (const auto& include : source.includes) config.angle_dirs.push_back(normalized_include_directory(include));
   config.system_from = config.angle_dirs.size();
+  config.standard = source.standard;
   config.proposals = source.proposals;
   config.compatibility = source.compatibility;
   // A proposal's lowering includes its support header and the standard headers that uses, so
   // a unit that enables one searches ycxx's system directories after its own (#1919).
-  if (!config.proposals.empty() && target)
+  if (!config.source_proposals().empty() && target)
     for (std::string& dir : pp::system_dirs(*target)) config.angle_dirs.push_back(std::move(dir));
   return session.unit({source.path, cwd, std::move(config), source.path + ".o"});
 }
@@ -761,10 +741,18 @@ HostInputOverlay host_overlay_for(const std::vector<std::string>& directories, c
   return std::make_shared<const pp::HostOverlay>(std::move(files));
 }
 
+void register_checks(pipeline::BuildKey& build, std::span<const SourcePlan> sources, pipeline::CheckLevel policies) {
+  build.check_policies = policies == pipeline::CheckLevel::error;
+  build.warn_policies = policies == pipeline::CheckLevel::warning;
+  if (std::ranges::any_of(sources, [](const auto& source) { return !source.checks.empty(); }))
+    for (const auto& source : sources) build.source_checks.push_back(source.checks);
+}
+
 pipeline::RequestId register_host_executable(pipeline::Session& session, const std::string& cwd,
                                              const HostExecutablePlan& executable, const ast::Target* host_target,
                                              const HostInputs& inputs) {
   pipeline::BuildKey build;
+  register_checks(build, executable.sources, executable.policies);
   const auto& overlay = inputs.overlay;
   const auto generated_main_directory = [&](const SourcePlan& source) -> std::optional<std::string> {
     if (overlay && overlay->files().contains(source.path)) return native(fs::path(source.path).parent_path());
@@ -790,7 +778,7 @@ pipeline::RequestId register_host_executable(pipeline::Session& session, const s
     build.units.push_back(register_project_unit(session, cwd, source, host_target, pp::View::disk, std::move(visible)));
   }
   build.program = session.program({.tus = build.units, .objects = {}, .identifier = executable.name,
-                                   .archive_link = inputs.archives});
+                                   .archive_link = inputs.archives, .check_policies = build.check_policies});
   return session.request(std::move(build));
 }
 
@@ -798,14 +786,17 @@ pipeline::RequestId register_native(pipeline::Session& session, const std::strin
                                     const ast::Target* native_target, const ProjectPlan& plan,
                                     LookupActionOutputs output_at, std::string_view native_triple) {
   pipeline::BuildKey build;
+  register_checks(build, plan.sources, plan.policies);
   const auto view = native_triple.empty() ? pp::View::build : pp::View::explicit_target_build;
   for (const auto& source : plan.sources)
     build.units.push_back(register_project_unit(session, cwd, source, native_target, view));
+  build.module_artifacts = native_module_artifacts(plan);
   auto archives = archive_link_inputs(plan.link_inputs, build.units.size(), native_target, [&](const auto& input) {
     return link_artifact(plan, input, output_at, native_triple);
   });
   build.program = session.program({.tus = build.units, .objects = {}, .identifier = target,
-                                   .archive_link = std::move(archives)});
+                                   .archive_link = std::move(archives), .check_policies = build.check_policies,
+                                   .module_artifacts = build.module_artifacts});
   return session.request(std::move(build));
 }
 
@@ -833,7 +824,7 @@ std::vector<ModuleCandidateInspection> module_candidate_ids(std::span<const Modu
 void inspect_modules(PlanInspection& inspection, const ProjectPlan& plan, const fs::path& cwd,
                      const ast::Target* target, std::string_view native_triple) {
   auto& report = inspection.module_graph.emplace(ModuleGraphInspection{.native_target = std::string(target->triple)});
-  if (plan.sources.empty()) return;
+  if (plan.sources.empty() && plan.module_files.empty()) return;
   pipeline::Session session;
   auto& db = session.db();
   std::set<engine::CellId> unavailable;
@@ -895,11 +886,31 @@ void inspect_modules(PlanInspection& inspection, const ProjectPlan& plan, const 
       auto name = std::format("{} · {} {}", shown_source, pipeline::module_directive_name(directive.kind), directive.name);
       const auto ordinal = ++occurrences[{directive.kind, directive.name}];
       if (ordinal > 1) std::format_to(std::back_inserter(name), " #{}", ordinal);
-      names.push_back(name);
+      if (directive.kind == Kind::implementation_unit && !directive.name.contains(':')) {
+        auto import = std::format("{} · implicit import {}", shown_source, directive.name);
+        if (ordinal > 1) std::format_to(std::back_inserter(import), " #{}", ordinal);
+        names.push_back(import);
+        inspection.facts.push_back({"module-import", inspection.target, std::move(import), directive.name,
+                                    module_site(directive, cwd)});
+      } else {
+        names.push_back(name);
+      }
       inspection.facts.push_back({declaration ? "module-unit" : "module-import", inspection.target, std::move(name),
                                   directive.name, module_site(directive, cwd)});
     }
     scans.push_back(std::move(scan));
+  }
+  for (const auto& module : plan.module_files) {
+    const auto unit_id = graph.size();
+    pipeline::append_artifact_module_unit(graph, module.name, module.path);
+    const auto path = module_path(module.path, cwd);
+    pipeline::ModuleDirective directive{pipeline::ModuleDirectiveKind::interface_unit, module.name, "build.ycxx",
+                                        static_cast<std::uint32_t>(module.location.line),
+                                        static_cast<std::uint32_t>(module.location.column)};
+    report.units.push_back({unit_id, path, "configured_artifact",
+                            {{0, "interface_unit", module.name, module_location(directive, cwd)}},
+                            ModuleUnitConfiguration{logical_module_path(path, native_triple), {}}});
+    scans.push_back({{std::move(directive)}, true});
   }
   auto resolution = resolve_module_providers(graph);
   report.complete = resolution.complete;
@@ -919,7 +930,9 @@ void inspect_modules(PlanInspection& inspection, const ProjectPlan& plan, const 
     if (!graph[unit].same_unit_as) {
       const auto& occurrence = at(import.importer);
       const auto status = module_import_status(import.providers.size(), resolution.complete, occurrence.name);
-      report.imports.push_back({unit, directive, std::string(module_directive_kind(occurrence.kind)), occurrence.name,
+      report.imports.push_back({unit, directive,
+                                import.implicit ? "implicit_import" : std::string(module_directive_kind(occurrence.kind)),
+                                occurrence.name,
                                 module_location(occurrence, cwd), std::string(status.code),
                                 module_candidate_ids(import.providers)});
     }
@@ -1062,7 +1075,7 @@ GeneratorSources generator_sources(const fs::path& cwd, Fp128 stamp, std::string
     const auto entry = std::ranges::find(*outputs, output.name, &Record::value_type::first);
     if (entry == outputs->end()) return std::nullopt;
     const auto* filename = std::get_if<std::string>(&entry->second.data);
-    const auto& range = entry->second.written_string;
+    const auto range = entry->second.written_string();
     if (!filename || *filename != output.filename || !range) return std::nullopt;
     return place(range->first, range->end);
   };
@@ -2152,8 +2165,8 @@ std::optional<pipeline::Message> planning_message(std::optional<UnknownManifestF
   if (planning_error) return std::move(planning_error);
   if (!field) return std::nullopt;
 
-  pipeline::Message message{
-      .offset = std::nullopt, .text = std::move(field->message), .where = "ycxx", .code = "build.unknown_field"};
+  pipeline::Message message{.offset = std::nullopt, .text = diagnostics::display_diagnostic_text(field->message),
+                            .where = "ycxx", .code = "build.unknown_field"};
   if (field->snapshot) {
     const pipeline::LineTable lines(*field->snapshot);
     const auto offset = static_cast<std::uint32_t>(field->range ? field->range->first : field->location.offset);
@@ -2183,7 +2196,9 @@ std::expected<PlanInspection, std::string> inspect_built_project(
   RuleCompilerFingerprints fingerprints;
   const auto current = current_expansions(cwd, toolchain, snapshot, fingerprints, native_triple);
   ProjectPlan plan;
-  auto inspection = inspect_project(cwd, target, current, native_triple, plan, syntax, planning_error);
+  std::optional<UnknownManifestField> field;
+  auto inspection = inspect_project(cwd, target, current, native_triple, plan, field, syntax, planning_error);
+  if (field) planning_error = planning_message(field, syntax, planning_error);
   if (dependencies_only) return inspection;
   const auto* native_target = selected_target ? selected_target : pp::native_target;
   if (inspection && native_target) {
@@ -2360,18 +2375,30 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   const auto native_workspace_path = native(state_path);
   const auto native_workspace = fingerprint128(native_workspace_path);
   const RuleToolchain toolchain{executable_, worker_build_, tool_path};
+  std::set<std::string> reported_advisories;
+  std::vector<std::string> pending_advisories;
+  const auto report_advisories = [&](const std::vector<std::string>& advisories) {
+    for (const auto& advisory : advisories)
+      if (reported_advisories.insert(advisory).second) pending_advisories.push_back(advisory);
+  };
+  const auto finish = [&]() {
+    if (!cancelled()) report.diagnostics.append_range(std::move(pending_advisories));
+    return std::move(report);
+  };
   bool superseded = false;
   const auto fail = [&](std::string diagnostic) {
     report.status = 1;
     report.diagnostics.push_back(std::move(diagnostic));
-    return report;
+    return finish();
   };
   const auto* host_target = pp::native_target;
   if (!host_target) return fail("project building is unavailable on this host");
   const auto* native_target = selected_target ? selected_target : host_target;
   if (!native_target->code_generation)
-    return fail(std::format("code generation for '{}' is not implemented yet (#1991); select another target with '--target'",
+    return fail(std::format("code generation for '{}' is not implemented yet; select another target with '--target'",
                             native_target->triple));
+  if (native_target->operating_system == ast::OperatingSystem::wasi)
+    return fail(std::format("hosted WASI project builds for '{}' are not implemented yet", native_target->triple));
   // A witness can now observe different inputs for different target triples. Its
   // logical export is scoped by triple, while action receipts still key actual inputs.
   const auto value_scope = fingerprint(std::tie(workspace_path, native_target->triple));
@@ -2570,7 +2597,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
           batch.error = std::format("host executable '{}': {}", plan.host_executables[i].name, tool->second.error);
       }
       for (const auto& [path, contents] : observed) batch.files.push_back({path, contents});
-      if (consistent && publish(before, check_revision) && current_host_files(batch.files)) return batch;
+      if (consistent && publish(before, check_revision) && current_host_files(batch.files)) {
+        for (const auto& entry : built) report_advisories(entry.second.advisories);
+        return batch;
+      }
     }
     return std::nullopt;
   };
@@ -2817,6 +2847,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   while (!cancelled()) {
     refresh();
     superseded = false;
+    reported_advisories.clear();
+    pending_advisories.clear();
     PreparedProject planned;
     planned.native_triple = native_triple;
     planned.manifest = manifest_stamp(cwd);
@@ -2880,7 +2912,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         }
         report.status = 1;
         report.execution_diagnostic = std::move(*action);
-        return report;
+        return finish();
       }
       if (execution_error) {
         execution_error->finish_trace(tracer, true);
@@ -2908,7 +2940,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       }
       report.status = 1;
       report.planning_diagnostic = std::move(message);
-      return report;
+      return finish();
     }
     const ProjectPlan& plan = planned.plan;
     const Fp128 plan_id = fingerprint(plan);
@@ -2945,7 +2977,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         if (auto* action = std::get_if<pipeline::Message>(&inputs.error())) {
           report.status = 1;
           report.execution_diagnostic = std::move(*action);
-          return report;
+          return finish();
         }
         return fail(std::move(std::get<std::string>(inputs.error())));
       }
@@ -3041,7 +3073,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
             report.status = result.exit_status;
             report.execution_diagnostic = action_failure(cwd, target, "ExternalAction", generator.name, generator.action,
                                                       result, planned.manifest);
-            return report;
+            report_advisories(demand->advisories);
+            return finish();
           }
           if (!result.err.empty()) {
             report.tool_stderr_entries.push_back(report.diagnostics.size());
@@ -3082,7 +3115,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         report.link_diagnostics = std::move(demand->link_diagnostics);
         if (report.diagnostics.empty() && report.link_diagnostics.empty())
           report.diagnostics.push_back("build produced no executable");
-        return report;
+        report_advisories(demand->advisories);
+        return finish();
       }
       phase(BuildPhase::publishing);
       const auto started = std::chrono::steady_clock::now();
@@ -3126,10 +3160,11 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         else if (tracer->values()) event.value = std::format("published {} runtime assets", plan.runtime_assets.size());
         tracer->event(std::move(event));
       }
-      if (!publication) return report;
+      report_advisories(demand->advisories);
+      if (!publication) return finish();
       report.outputs_published = executable_published || *publication;
       report.output = native(output);
-      return report;
+      return finish();
     }
   }
   return fail("build cancelled");

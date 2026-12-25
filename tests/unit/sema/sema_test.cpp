@@ -10,6 +10,7 @@ import ycxx.items;
 import ycxx.lex;
 import ycxx.interp;
 import ycxx.sema;
+import ycxx.sema.binary_operator;
 import ycxx.parse;
 import ycxx.unit;
 
@@ -54,6 +55,25 @@ void prototype_parameters_are_not_body_locals() {
   const auto locals = a.body(1).locals;
   check(a.ins.seqs.size(locals) == 1 && a.ins.names.spelling(a.ins.seqs.at(locals, 0).name) == "value",
         "only the actual parameter belongs to the enclosing body");
+}
+
+void namespace_concept_linkage() {
+  Analysed a("int unrelated;\n"
+             "template<class T> concept Public = true;\n"
+             "namespace { template<class T> concept Hidden = Public<T>; }\n");
+  check(a.diags().empty(), "both namespace concepts are valid");
+  const auto outer = a.its.top.at(1);
+  const auto inner = a.its.items[a.its.top.at(2)].members.at(0);
+  const auto visible = a.decl(outer);
+  const auto hidden = a.decl(inner);
+  check(visible.kind == ast::DeclKind::concept_ && visible.linkage == ast::Linkage::external,
+        "an ordinary namespace concept has external linkage");
+  check(hidden.kind == ast::DeclKind::concept_ && hidden.linkage == ast::Linkage::internal,
+        "a concept in an unnamed namespace has internal linkage");
+  const auto& record = a.w.entities.rec(hidden.entity);
+  check(record.linkage == ast::Linkage::internal && record.first.item == a.p->id(inner) &&
+            record.first.ord == ast::make_decl_ord(ast::DeclClass::syntactic, 0),
+        "the internal concept identity uses its own defining declaration");
 }
 
 void conversions_and_locals() {
@@ -120,6 +140,102 @@ void redeclarations_and_linkage() {
   check(v.kind == sema::ValueKind::string && v.units == std::vector<std::uint32_t>{'h', 'i', 0}, "the string's units");
   check(lit.info.category == ast::ValueCategory::lvalue && a.spell(lit.info.type) == "const char[3]",
         "a string literal is an lvalue array");
+}
+
+void string_literal_elements_and_decay() {
+  // [lex.string]: the qualified element type and bound belong to the literal, before decay.
+  constexpr std::string_view source = R"cpp(
+extern int inspect(const char*, const char*, const char*, const char*, const char16_t*);
+int report() { return inspect("Q", "", "A\0B", "\x41" "\000" "B", u"A\0B"); }
+)cpp";
+  Analysed a(source);
+  const bool clean = a.pre.diags.empty() && a.diags().empty();
+  check(clean, "ordinary, empty, embedded-zero and UTF-16 strings pass to qualified pointers");
+  if (!clean) return;
+
+  const auto stmt = a.children(a.get<ast::Compound>(a.body(1).tree).stmts).front();
+  const auto returned = a.get<ast::Return>(stmt.id);
+  const auto args = a.children(a.get<ast::Call>(returned.value.id).args);
+  const std::array expected_units{std::vector<ast::u32>{'Q', 0}, std::vector<ast::u32>{0},
+                                  std::vector<ast::u32>{'A', 0, 'B', 0}, std::vector<ast::u32>{'A', 0, 'B', 0},
+                                  std::vector<ast::u32>{'A', 0, 'B', 0}};
+  check(args.size() == expected_units.size(), "keep all narrow and UTF-16 arguments");
+  if (args.size() != expected_units.size()) return;
+
+  const auto body_begin = std::ranges::find(a.pre.region.tokens, lex::Tk::l_brace, &lex::Tok::kind);
+  const auto call_at = static_cast<ast::u32>(body_begin - a.pre.region.tokens.begin()) + stmt.at + returned.value.at;
+  const std::array spellings{R"("Q")", R"("")", R"("A\0B")", R"("\x41")", R"(u"A\0B")"};
+  std::vector<ast::ConstId> constants;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const auto element = ast::builtin(a.ins, i == 4 ? Builtin::char16_t_ : Builtin::char_, ast::Cv::const_);
+    const auto decay = a.get<ast::ImplicitConversion>(args[i].id);
+    const auto literal = a.get<ast::Literal>(decay.operand.id);
+    const bool typed = a.ins.types.is<ast::TArray>(literal.info.type) && a.ins.values.is<ast::VString>(literal.value);
+    check(typed && literal.info.category == ast::ValueCategory::lvalue &&
+          decay.conversion == ConversionKind::array_to_pointer && decay.info.type == ast::pointer_to(a.ins, element) &&
+          a.pre.region.site(call_at + args[i].at + decay.operand.at).offset == source.find(spellings[i]), spellings[i]);
+    if (!typed) continue;
+    const auto array = a.ins.types.get<ast::TArray>(literal.info.type);
+    const auto value = a.ins.values.get<ast::VString>(literal.value);
+    check(array.elem == element && value.type == literal.info.type && array.bound != ast::ConstId::none &&
+          ast::int_bits(a.ins, array.bound) == ast::Bits128{expected_units[i].size(), 0} &&
+          std::ranges::equal(a.ins.seqs.elements(value.units), expected_units[i]),
+          "retain the qualified array, exact bound and all decoded units");
+    constants.push_back(literal.value);
+  }
+  check(constants.size() == args.size() && constants[2] == constants[3] && constants[2] != constants[4],
+        "constant identity includes the element type and the full decoded sequence");
+}
+
+void qualified_array_expression_decay() {
+  constexpr std::string_view source = R"cpp(
+using Row = int[3];
+using Matrix = Row[2];
+extern const volatile Matrix grid;
+extern const int unbounded[];
+int inspect(const volatile int (*)[3], const volatile int*, const int*, const char*);
+int probe(int row) { return inspect(grid, grid[row], unbounded, "ok"); }
+)cpp";
+  Analysed a(source);
+  const bool clean = a.pre.diags.empty() && a.diags().empty();
+  check(clean, "qualified arrays and an ordinary string pass to their element pointers");
+  if (!clean) return;
+  const auto stmt = a.children(a.get<ast::Compound>(a.body(a.its.top.back()).tree).stmts).front();
+  const auto returned = a.get<ast::Return>(stmt.id).value;
+  const auto args = a.children(a.get<ast::Call>(returned.id).args);
+  check(args.size() == 4, "all four array arguments are present");
+  if (args.size() != 4) return;
+
+  const auto element = ast::builtin(a.ins, Builtin::int_, ast::Cv::const_volatile);
+  const auto const_int = ast::builtin(a.ins, Builtin::int_, ast::Cv::const_);
+  const auto const_char = ast::builtin(a.ins, Builtin::char_, ast::Cv::const_);
+  const auto bound = ast::int_value(a.ins, a.w.target, Builtin::int_, 3);
+  const auto row = ast::array_of(a.ins, a.w.target, element, bound);
+  const std::array expected{row, element, const_int, const_char};
+  const std::array spellings{"grid,", "grid[row]", "unbounded,", "\"ok\""};
+  const auto brace = std::ranges::find(a.pre.region.tokens, lex::Tk::l_brace, &lex::Tok::kind);
+  const auto call_at = static_cast<ast::u32>(brace - a.pre.region.tokens.begin()) + stmt.at + returned.at;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    check(a.is<ast::ImplicitConversion>(args[i].id), "the argument has an explicit decay");
+    if (!a.is<ast::ImplicitConversion>(args[i].id)) continue;
+    const auto decay = a.get<ast::ImplicitConversion>(args[i].id);
+    check(decay.conversion == ConversionKind::array_to_pointer &&
+          decay.info.category == ast::ValueCategory::prvalue && decay.operand.at == 0 &&
+          a.ins.canonical(decay.info.type) == ast::pointer_to(a.ins, expected[i]) &&
+          a.pre.region.site(call_at + args[i].at).offset == source.find(spellings[i]), spellings[i]);
+    if (i == 1) {
+      check(a.is<ast::Subscript>(decay.operand.id), "the row is selected by the C++ subscript node");
+      if (!a.is<ast::Subscript>(decay.operand.id)) continue;
+      const auto subscript = a.get<ast::Subscript>(decay.operand.id);
+      check(a.ins.canonical(subscript.info.type) == row && subscript.info.category == ast::ValueCategory::lvalue &&
+            subscript.base.at == 0 && subscript.index.at == 2 && a.is<ast::ImplicitConversion>(subscript.base.id),
+            "row selection keeps its qualified array type and located operands");
+      if (!a.is<ast::ImplicitConversion>(subscript.base.id)) continue;
+      const auto outer = a.get<ast::ImplicitConversion>(subscript.base.id);
+      check(outer.conversion == ConversionKind::array_to_pointer &&
+            a.ins.canonical(outer.info.type) == ast::pointer_to(a.ins, row), "the outer array decays to a row pointer");
+    }
+  }
 }
 
 void declaration_annotations() {
@@ -335,6 +451,90 @@ void unsupported_bit_fields() {
   check(Analysed("struct F { unsigned a : 33; };").diags().empty(), "an over-width unsigned bit-field");
   check(Analysed("struct F { long a : 1; };").diags().empty(), "a long bit-field");
   check(Analysed("struct F { unsigned : 1, : 0; char c; };").diags().empty(), "unnamed bit-fields (#307)");
+  check(Analysed("struct F { unsigned a : 3; unsigned b : 5; }; constexpr F f{3, 4}; static_assert(f.a == 3 && f.b == 4);").diags().empty(),
+        "constexpr bit-field evaluation");
+  check(Analysed(R"cpp(
+struct Inner { int a : 3; unsigned b : 3; };
+struct Outer { int x : 5; Inner in; };
+constexpr int test_nested() {
+  Outer o{15, {-1, 7u}};
+  o.in.a = 7;   // 3-bit signed wraps to -1
+  o.in.b = 11u; // 3-bit unsigned masks to 3
+  return o.x * 100 + o.in.a * 10 + static_cast<int>(o.in.b);
+}
+static_assert(test_nested() == 1493);
+constexpr int test_array() {
+  Inner arr[2] = {{-1, 7u}, {3, 5u}};
+  arr[1].a = 4;   // 3-bit signed wraps to -4
+  arr[0].b = 9u;  // 3-bit unsigned masks to 1
+  return arr[0].a * 100 + static_cast<int>(arr[0].b) * 10 + arr[1].a;
+}
+static_assert(test_array() == -94);
+struct Mixed { int a : 3; int b; };
+constexpr int test_mixed() {
+  Mixed arr[2] = {{1, 2}, {3, 4}};
+  return arr[0].a + arr[0].b + arr[1].a + arr[1].b;
+}
+static_assert(test_mixed() == 10);
+struct Mixed2 { int b; int a : 3; };
+constexpr int test_mixed2() {
+  Mixed2 arr[1] = {{1, 2}};
+  return arr[0].b + arr[0].a;
+}
+static_assert(test_mixed2() == 3);
+constexpr int test_partial_zero() {
+  Inner arr[2] = {{1}};
+  return arr[0].a + static_cast<int>(arr[0].b) + arr[1].a + static_cast<int>(arr[1].b);
+}
+static_assert(test_partial_zero() == 1);
+constexpr int test_cross_elem_read() {
+  Inner arr[2] = {{-1, 7u}, {arr[0].a, 5u}};
+  return arr[1].a * 10 + static_cast<int>(arr[1].b);
+}
+static_assert(test_cross_elem_read() == -5);
+struct WithArr { int a : 3; int arr[2]; };
+constexpr int test_with_arr() {
+  WithArr w{1, {2, 3}};
+  return w.a + w.arr[0] + w.arr[1];
+}
+static_assert(test_with_arr() == 6);
+)cpp").diags().empty(),
+        "constexpr nested, array, mixed, partial-zeroed, and cross-element bit-field evaluation");
+  check(!Analysed(R"cpp(
+struct Bf { int a : 3; };
+constexpr int bad_null_bf() {
+  Bf* p = nullptr;
+  p->a = 1;
+  return 0;
+}
+constexpr int v = bad_null_bf();
+)cpp").diags().empty(),
+        "constexpr null-pointer bit-field write is rejected");
+  check(!Analysed(R"cpp(
+struct Bf { int a : 3; };
+constexpr int bad_past_end_bf() {
+  Bf a[2] = {{1}, {2}};
+  (&a[2])->a = 1;
+  return 0;
+}
+constexpr int v = bad_past_end_bf();
+)cpp").diags().empty(),
+        "constexpr past-the-end bit-field write is rejected");
+  check(Analysed(R"cpp(
+struct BiHolder { _BitInt(16) m{}; int g() { return 2; } };
+int test_bitint_locals(_BitInt(16) a) {
+  _BitInt(16) b;
+  b = {};
+  _Complex double c{};
+  unsigned _BitInt(37) d{};
+  BiHolder h{};
+  (void)a; (void)b; (void)c; (void)d;
+  return h.g();
+}
+)cpp").diags().empty(),
+        "_BitInt value-initialization and multiple _BitInt/_Complex locals in one function body");
+  check(!Analysed("alignas(1ULL << 32) int too_aligned = 0;").diags().empty(),
+        "alignas exceeding 2^29 is rejected instead of truncating to zero");
   for (std::string_view source : {
            "unsigned* test(F& f) { return &(f.a); }",
            "unsigned* test(F& f) { return &(f.a = 1); }",
@@ -343,10 +543,183 @@ void unsupported_bit_fields() {
            "unsigned& test(F& f) { return f.a; }",
            "int test(F& f) { const unsigned& r = f.a; return r; }",
            "unsigned test(volatile F& f) { return f.a; }",
-           "constexpr F f{3, 4}; static_assert(f.a == 3);",
            "void test(bool b, F& f) { (b ? f.a : f.b) = 1; }"}) {
     check(!Analysed("struct F { unsigned a : 3; unsigned b : 5; }; " + std::string(source)).diags().empty(), source);
   }
+}
+
+void builtin_type_specifiers() {
+  // [dcl.type.general] and [dcl.type.simple]: the written order leaves the type unchanged.
+  using ast::Cv;
+  constexpr struct {
+    std::string_view spelling;
+    Builtin builtin;
+    Cv cv = Cv::none;
+  } valid[] = {
+      {"unsigned int long long", Builtin::unsigned_long_long},
+      {"long const unsigned long volatile int", Builtin::unsigned_long_long, Cv::const_volatile},
+      {"int long long signed", Builtin::long_long},
+      {"int long unsigned", Builtin::unsigned_long},
+      {"signed long", Builtin::long_},
+      {"int unsigned short", Builtin::unsigned_short},
+      {"short int signed", Builtin::short_},
+      {"unsigned", Builtin::unsigned_int},
+      {"signed", Builtin::int_},
+      {"double long", Builtin::long_double},
+      {"long double", Builtin::long_double},
+      {"float", Builtin::float_},
+      {"double", Builtin::double_},
+      {"void", Builtin::void_},
+      {"char", Builtin::char_},
+      {"char signed", Builtin::signed_char},
+      {"unsigned char", Builtin::unsigned_char},
+      {"bool", Builtin::bool_},
+      {"wchar_t", Builtin::wchar_t_},
+      {"char8_t", Builtin::char8_t_},
+      {"char16_t", Builtin::char16_t_},
+      {"char32_t", Builtin::char32_t_},
+      {"signed __int128", Builtin::int128},
+      {"__int128 unsigned", Builtin::unsigned_int128},
+      {"_Float16", Builtin::float16},
+  };
+  for (const auto& [spelling, builtin, cv] : valid) {
+    Analysed a(std::format("extern {}* value;", spelling));
+    const bool valid_declaration = a.pre.diags.empty() && a.diags().empty();
+    check(valid_declaration && a.decl(0).type == ast::pointer_to(a.ins, ast::builtin(a.ins, builtin, cv)), spelling);
+  }
+
+  Analysed extensions(R"cpp(
+extern long _Complex double complex_value;
+extern _BitInt(17) unsigned bit_value;
+extern signed _BitInt(17) signed_bit_value;
+static_assert(__is_same(decltype(complex_value), long double _Complex));
+static_assert(__is_same(decltype(bit_value), unsigned _BitInt(17)));
+static_assert(__is_same(decltype(signed_bit_value), _BitInt(17)));
+)cpp");
+  check(extensions.pre.diags.empty() && extensions.diags().empty(), "complex and bit-precise type extensions");
+
+  for (std::string_view invalid : {"int const int", "unsigned unsigned int", "long long long", "long double long",
+                                  "long long double", "unsigned signed int", "short long int", "float int",
+                                  "unsigned char16_t", "char32_t long", "long __int128", "__int128 __int128"}) {
+    Analysed a(std::format("extern {} broken;\nextern double long following;\n"
+                           "static_assert(__is_same(decltype(following), long double));", invalid));
+    const auto diagnostics = a.diags();
+    check(diagnostics.size() == 1 && diagnostics.front().id == sema::diag_id(sema::Diag::conflicting_specifiers) &&
+              a.p->byte_offset(diagnostics.front().at) == 0,
+          invalid);
+  }
+
+  Analysed duplicate("extern int const const value;\nstatic_assert(__is_same(decltype(value), const int));");
+  const auto diagnostics = duplicate.diags();
+  check(diagnostics.size() == 1 && diagnostics.front().id == sema::diag_id(sema::Diag::duplicate_specifier) &&
+            duplicate.p->byte_offset(diagnostics.front().at) == 17,
+        "diagnose the second const and recover the qualified type");
+}
+
+void common_binary_operator_table() {
+  using lex::Tk;
+  using Precedence = sema::BinaryPrecedence;
+  using CppOp = sema::Sema::BinOp;
+  using ast::BinaryOp;
+  using ast::OrderedOp;
+  struct Operator {
+    Tk token;
+    Precedence precedence;
+    CppOp cpp;
+    std::variant<BinaryOp, OrderedOp> c;
+  };
+  constexpr std::array operators{
+      Operator{Tk::star, Precedence::multiplicative, CppOp::mul, BinaryOp::mul},
+      Operator{Tk::slash, Precedence::multiplicative, CppOp::div, BinaryOp::div},
+      Operator{Tk::percent, Precedence::multiplicative, CppOp::rem, BinaryOp::rem},
+      Operator{Tk::plus, Precedence::additive, CppOp::add, BinaryOp::add},
+      Operator{Tk::minus, Precedence::additive, CppOp::sub, BinaryOp::sub},
+      Operator{Tk::lessless, Precedence::shift, CppOp::shl, BinaryOp::shl},
+      Operator{Tk::greatergreater, Precedence::shift, CppOp::shr, BinaryOp::shr},
+      Operator{Tk::less, Precedence::relational, CppOp::lt, BinaryOp::lt},
+      Operator{Tk::greater, Precedence::relational, CppOp::gt, BinaryOp::gt},
+      Operator{Tk::lessequal, Precedence::relational, CppOp::le, BinaryOp::le},
+      Operator{Tk::greaterequal, Precedence::relational, CppOp::ge, BinaryOp::ge},
+      Operator{Tk::equalequal, Precedence::equality, CppOp::eq, BinaryOp::eq},
+      Operator{Tk::exclaimequal, Precedence::equality, CppOp::ne, BinaryOp::ne},
+      Operator{Tk::amp, Precedence::bitwise_and, CppOp::bit_and, BinaryOp::bit_and},
+      Operator{Tk::caret, Precedence::bitwise_xor, CppOp::bit_xor, BinaryOp::bit_xor},
+      Operator{Tk::pipe, Precedence::bitwise_or, CppOp::bit_or, BinaryOp::bit_or},
+      Operator{Tk::ampamp, Precedence::logical_and, CppOp::logical_and, OrderedOp::logical_and},
+      Operator{Tk::pipepipe, Precedence::logical_or, CppOp::logical_or, OrderedOp::logical_or},
+  };
+  for (const auto& [token, precedence, cpp, c] : operators) {
+    const auto shared = sema::common_binary_operator(token);
+    check(shared && shared->precedence == precedence && shared->cpp_op == cpp && shared->c_op == c,
+          std::format("the common operator '{}' has the standard rank and both identities", lex::spelling(token)));
+    // [expr.shift], [expr.log.and], [expr.log.or] require sequencing in C++.
+    const auto op = sema::Sema::unsequenced_binary_op(cpp);
+    const auto* expected = precedence == Precedence::shift ? nullptr : std::get_if<BinaryOp>(&c);
+    check(expected ? op == *expected : op == std::nullopt,
+          std::format("the unsequenced AST mapping for '{}'", lex::spelling(token)));
+  }
+  for (auto cpp : {CppOp::comma, CppOp::spaceship, CppOp::dot_star, CppOp::arrow_star})
+    check(sema::Sema::unsequenced_binary_op(cpp) == std::nullopt,
+          "comma, three-way comparison and member-pointer access need separate handling");
+
+  constexpr std::array precedence{
+      Precedence::logical_or, Precedence::logical_and, Precedence::bitwise_or, Precedence::bitwise_xor,
+      Precedence::bitwise_and, Precedence::equality, Precedence::relational, Precedence::three_way,
+      Precedence::shift, Precedence::additive, Precedence::multiplicative, Precedence::member_pointer,
+  };
+  check(std::ranges::adjacent_find(precedence, std::greater_equal{}) == precedence.end(),
+        "the binary operator ranks increase from logical or through C++ member pointers");
+
+  for (auto token : {Tk::periodstar, Tk::arrowstar, Tk::spaceship, Tk::comma, Tk::equal, Tk::plusequal,
+                     Tk::r_paren, Tk::identifier})
+    check(!sema::common_binary_operator(token),
+          std::format("'{}' is outside the common binary operator table", lex::spelling(token)));
+}
+
+void binary_operator_precedence() {
+  // [expr.mul] through [expr.log.or]: adjacent precedence levels and left association.
+  Analysed ordinary(R"cpp(
+static_assert(18 / 3 * 2 % 5 == 2);
+static_assert(9 - 3 - 2 + 1 == 5);
+static_assert((2 + 1 << 2) == 12);
+static_assert((32 >> 2 >> 1) == 4);
+static_assert(!(1 << 2 < 4));
+static_assert(2 < 3 == 1);
+static_assert(!(3 < 3) && 3 <= 3 && !(3 > 3) && 3 >= 3);
+static_assert(3 > 2 && 2 != 3);
+static_assert((2 & 3 == 2) == 0);
+static_assert((2 ^ 3 & 1) == 3);
+static_assert((1 | 1 ^ 1) == 1);
+static_assert(!(2 | 0 && 0));
+static_assert(1 || 0 && 0);
+static_assert(__is_same(decltype(1 < 2), bool));
+static_assert(__is_same(decltype(1 && 2), bool));
+)cpp");
+  check(ordinary.pre.diags.empty() && ordinary.diags().empty(), "standard C++ binary operator precedence and types");
+
+  Analysed cxx_only(R"cpp(
+struct Entry { int number; };
+constexpr Entry entry{3};
+constexpr int Entry::*member = &Entry::number;
+static_assert(__is_same(decltype(entry.*member * 2), int));
+static_assert(__is_same(decltype((&entry)->*member + 2), int));
+
+struct Rank { int value; };
+constexpr int operator<=>(Rank left, Rank right) { return left.value - right.value; }
+static_assert(Rank{1} <=> Rank{2} < 0);
+
+template<int N> struct Count {};
+template<class T> struct Wrap {};
+using Nested = Wrap<Wrap<Count<(16 >> 2)>>>;
+static_assert(__is_same(Nested, Wrap<Wrap<Count<4>>>));
+static_assert((2 bitand 3) == 2 and (2 xor 3) == 1 and (0 or 1));
+)cpp");
+  check(cxx_only.pre.diags.empty() && cxx_only.diags().empty(),
+        "member pointers, spaceship, template closers and alternative spellings");
+
+  Analysed nonmember_operand("struct Entry { int number; }; int bad(Entry entry) { return entry .* 1; }");
+  check(nonmember_operand.pre.diags.empty() && nonmember_operand.diags().size() == 1,
+        "a C++ member-pointer operator rejects an integer right operand");
 }
 
 void gnu_pointer_qualifiers() {
@@ -407,6 +780,61 @@ void constants() {
   check(value(5) == sema::ConstId::none, "zero-initialized");
   check(a.decl(0).linkage == ast::Linkage::internal && a.decl(2).linkage == ast::Linkage::external,
         "a const variable has internal linkage");
+}
+
+void assignment_operators() {
+  using lex::Tk;
+  using AsgOp = sema::Sema::AsgOp;
+  using ast::AssignOp;
+  struct Case {
+    Tk token;
+    AsgOp sema;
+    AssignOp ast;
+  };
+  constexpr Case cases[] = {
+      {Tk::equal, AsgOp::assign, AssignOp::assign},
+      {Tk::starequal, AsgOp::mul, AssignOp::mul},
+      {Tk::slashequal, AsgOp::div, AssignOp::div},
+      {Tk::percentequal, AsgOp::rem, AssignOp::rem},
+      {Tk::plusequal, AsgOp::add, AssignOp::add},
+      {Tk::minusequal, AsgOp::sub, AssignOp::sub},
+      {Tk::lesslessequal, AsgOp::shl, AssignOp::shl},
+      {Tk::greatergreaterequal, AsgOp::shr, AssignOp::shr},
+      {Tk::ampequal, AsgOp::bit_and, AssignOp::bit_and},
+      {Tk::caretequal, AsgOp::bit_xor, AssignOp::bit_xor},
+      {Tk::pipeequal, AsgOp::bit_or, AssignOp::bit_or},
+  };
+
+  // [expr.assign] defines the written operators. Their nonassigning forms remain separate.
+  std::string source = "void f(int left, int right) { ";
+  for (const auto& test : cases) {
+    const auto spelling = lex::spelling(test.token);
+    check(sema::assignment_operator(test.token) == test.sema, spelling);
+    check(sema::Sema::assignment_node_operator(test.sema) == test.ast, spelling);
+    source += std::format("left {} right; ", spelling);
+  }
+  source += '}';
+  for (std::size_t i = 0; i < lex::tk_count; ++i) {
+    const auto token = static_cast<Tk>(i);
+    if (!std::ranges::contains(cases, token, &Case::token))
+      check(!sema::assignment_operator(token), lex::name(token));
+  }
+
+  Analysed a(source);
+  const bool valid = a.pre.diags.empty() && a.diags().empty() && a.its.top.size() == 1;
+  check(valid, "C++ accepts every written assignment operator");
+  if (!valid) return;
+  const auto stmts = a.children(a.get<ast::Compound>(a.body(0).tree).stmts);
+  check(stmts.size() == std::size(cases), "one statement per assignment operator");
+  if (stmts.size() != std::size(cases)) return;
+  for (std::size_t i = 0; i < std::size(cases); ++i) {
+    const auto spelling = lex::spelling(cases[i].token);
+    const bool expression_statement = a.is<ast::ExprStmt>(stmts[i].id);
+    check(expression_statement, spelling);
+    if (!expression_statement) continue;
+    const auto expr = a.get<ast::ExprStmt>(stmts[i].id).expr.id;
+    check(a.is<ast::Assign>(expr) && a.get<ast::Assign>(expr).op == cases[i].ast, spelling);
+  }
 }
 
 void assignments() {
@@ -637,6 +1065,37 @@ void class_trivial_copyability() {
       {"move fallback to a copy a constructor template beats",
        "struct Child { Child(const Child&) = default; template <class T> Child(T&&); }; struct Value { Child child; };",
        1, false, Operations{eligible_trivial, eligible_nontrivial, eligible_trivial, eligible_trivial}},
+      // Constrained and overloaded special members are resolved by eligibility (#2077, [special]/6,
+      // [class.prop]/1).
+      {"constrained move with user-provided destructor",
+       "template <bool B> struct Handle { Handle(const Handle&) = delete; Handle& operator=(const Handle&) = delete; "
+       "Handle(Handle&&) requires B = default; Handle& operator=(Handle&&) requires B = default; ~Handle() {} }; "
+       "struct Value : Handle<true> {};",
+       1, false},
+      {"field with constrained move and user-provided destructor",
+       "template <bool B> struct Handle { Handle(const Handle&) = delete; Handle& operator=(const Handle&) = delete; "
+       "Handle(Handle&&) requires B = default; Handle& operator=(Handle&&) requires B = default; ~Handle() {} }; "
+       "struct Value { Handle<true> h; Value(Value&&) = default; Value& operator=(Value&&) = default; };",
+       1, false},
+      {"constrained move with trivial destructor is trivially copyable",
+       "template <bool B> struct Handle { Handle(const Handle&) = delete; "
+       "Handle(Handle&&) requires B = default; ~Handle() = default; }; "
+       "struct Value { Handle<true> h; };",
+       1, true},
+      {"eligible trivial constrained destructor is trivially copyable",
+       "template <bool B> struct Handle { ~Handle() requires B = default; ~Handle() requires (!B) {} }; "
+       "struct Value { Handle<true> h; };",
+       1, true},
+      {"eligible nontrivial constrained move constructor is not trivially copyable",
+       "template <bool B> struct Sub { Sub(const Sub&) = default; Sub& operator=(const Sub&) = default; "
+       "Sub(Sub&&) requires B {} Sub(Sub&&) requires (!B) = delete; ~Sub() = default; }; "
+       "struct Outer { Sub<true> s; };",
+       1, false},
+      {"eligible nontrivial constrained move assignment is not trivially copyable",
+       "template <bool B> struct Sub { Sub(const Sub&) = default; Sub& operator=(const Sub&) = default; "
+       "Sub& operator=(Sub&&) requires B { return *this; } Sub& operator=(Sub&&) requires (!B) = delete; ~Sub() = default; }; "
+       "struct Outer { Sub<true> s; };",
+       1, false},
   };
   {
     // GCC's facts select no template for an implicit move (#2079).
@@ -809,20 +1268,221 @@ static_assert(*p == 7);
   }
 }
 
+void conditional_lifetime_extension() {
+  Analysed a(R"cpp(
+struct T {
+  int v;
+  T(int x) : v(x) {}
+  ~T() { v = -1; }
+};
+int subobj(bool c) {
+  const int& r = c ? T(1).v : T(2).v;
+  return r;
+}
+int xval(bool c) {
+  const T& r = c ? static_cast<T&&>(T(1)) : static_cast<T&&>(T(2));
+  return r.v;
+}
+)cpp");
+  check(a.pre.diags.empty() && a.diags().empty(), "conditional lifetime extension source analyzes cleanly");
+  auto check_both_arms_extended = [&](ast::u32 top_index, std::string_view label) {
+    const auto stmts = a.children(a.get<ast::Compound>(a.body(a.its.top.at(top_index)).tree).stmts);
+    const auto decl = a.get<ast::DeclStmt>(stmts[0].id);
+    const auto init = a.get<ast::LocalVar>(a.children(decl.decls)[0].id).init.id;
+    const auto cond = a.get<ast::Conditional>(init);
+    auto unwrap_materialize = [&](ast::NodeId id) -> std::optional<ast::Materialize> {
+      while (true) {
+        if (a.is<ast::Materialize>(id)) return a.get<ast::Materialize>(id);
+        if (a.is<ast::Member>(id)) id = a.get<ast::Member>(id).object.id;
+        else if (a.is<ast::ImplicitConversion>(id)) id = a.get<ast::ImplicitConversion>(id).operand.id;
+        else if (a.is<ast::Paren>(id)) id = a.get<ast::Paren>(id).operand.id;
+        else return std::nullopt;
+      }
+    };
+    const auto then_m = unwrap_materialize(cond.then_.id);
+    const auto else_m = unwrap_materialize(cond.else_.id);
+    check(then_m && then_m->extended == 1 && else_m && else_m->extended == 1,
+          std::string(label) + ": both conditional arms mark Materialize as extended");
+  };
+  check_both_arms_extended(1, "conditional member subobject");
+  check_both_arms_extended(2, "conditional static_cast xvalue");
+}
+
+void aggregate_reference_lifetime_extension() {
+  Analysed a(R"cpp(
+struct T {
+  int v;
+  T(int x) : v(x) {}
+  ~T() { v = -1; }
+};
+struct RefBox { const int& r; };
+struct Outer { RefBox b; };
+int sink(RefBox rb);
+int direct_agg(bool c) {
+  RefBox rb{ c ? T(1).v : T(2).v };
+  return rb.r;
+}
+int copylist_agg(bool c) {
+  RefBox rb = { c ? T(1).v : T(2).v };
+  return rb.r;
+}
+int desig_agg(bool c) {
+  RefBox rb{ .r = c ? T(1).v : T(2).v };
+  return rb.r;
+}
+int nested_braced(bool c) {
+  Outer o{ { c ? T(1).v : T(2).v } };
+  return o.b.r;
+}
+int nested_elided(bool c) {
+  Outer o{ c ? T(1).v : T(2).v };
+  return o.b.r;
+}
+int ref_to_agg(bool c) {
+  const RefBox& rr = RefBox{ c ? T(1).v : T(2).v };
+  return rr.r;
+}
+int call_arg_non_extending() {
+  return sink(RefBox{ T(42).v });
+}
+)cpp");
+  check(a.pre.diags.empty() && a.diags().empty(), "aggregate reference lifetime source analyzes cleanly");
+  auto unwrap_materialize = [&](ast::NodeId id) -> std::optional<ast::Materialize> {
+    while (true) {
+      if (a.is<ast::Materialize>(id)) return a.get<ast::Materialize>(id);
+      if (a.is<ast::Member>(id)) id = a.get<ast::Member>(id).object.id;
+      else if (a.is<ast::ImplicitConversion>(id)) id = a.get<ast::ImplicitConversion>(id).operand.id;
+      else if (a.is<ast::Paren>(id)) id = a.get<ast::Paren>(id).operand.id;
+      else return std::nullopt;
+    }
+  };
+  auto unwrap_agg_field = [&](ast::NodeId id) -> ast::NodeId {
+    while (true) {
+      if (a.is<ast::Materialize>(id)) id = a.get<ast::Materialize>(id).operand.id;
+      else if (a.is<ast::InitList>(id)) id = a.children(a.get<ast::InitList>(id).elems)[0].id;
+      else return id;
+    }
+  };
+  auto check_agg_cond_extended = [&](ast::u32 top_index, std::string_view label) {
+    const auto stmts = a.children(a.get<ast::Compound>(a.body(a.its.top.at(top_index)).tree).stmts);
+    const auto decl = a.get<ast::DeclStmt>(stmts[0].id);
+    const auto init = a.get<ast::LocalVar>(a.children(decl.decls)[0].id).init.id;
+    const auto cond = a.get<ast::Conditional>(unwrap_agg_field(init));
+    const auto then_m = unwrap_materialize(cond.then_.id);
+    const auto else_m = unwrap_materialize(cond.else_.id);
+    check(then_m && then_m->extended == 1 && else_m && else_m->extended == 1,
+          std::string(label) + ": both conditional arms mark Materialize as extended");
+  };
+  check_agg_cond_extended(4, "direct aggregate ref member");
+  check_agg_cond_extended(5, "copy-list aggregate ref member");
+  check_agg_cond_extended(6, "designated aggregate ref member");
+  check_agg_cond_extended(7, "nested braced aggregate ref member");
+  check_agg_cond_extended(8, "nested brace-elided aggregate ref member");
+  check_agg_cond_extended(9, "reference to braced aggregate temporary");
+
+  // Non-extending function argument must keep Materialize::extended == 0.
+  const auto stmts = a.children(a.get<ast::Compound>(a.body(a.its.top.at(10)).tree).stmts);
+  const auto call = a.get<ast::Call>(a.get<ast::Return>(stmts[0].id).value.id);
+  const auto arg0 = a.children(call.args)[0].id;
+  const auto mat = unwrap_materialize(unwrap_agg_field(arg0));
+  check(mat && mat->extended == 0, "non-extending call argument keeps Materialize::extended == 0");
+
+  // Direct-init from braced aggregate prvalues ([dcl.init.general]/16.6.1, [class.temporary]/6.1)
+  // and in-class static inline copy-init extend reference-member temporaries, while genuine
+  // parenthesized aggregate initialization ([class.temporary]/6.11) does not.
+  Analysed direct(R"cpp(
+struct T {
+  int v;
+  T(int x) : v(x) {}
+  ~T() { v = -1; }
+};
+struct RefBox { const int& r; };
+template <class U> struct RefBoxT { const U& r; };
+struct P2 { int a; int b; };
+int direct_paren_prval() {
+  RefBox rb(RefBox{ T(42).v });
+  return rb.r;
+}
+int direct_paren_ctad() {
+  RefBoxT rb(RefBoxT<int>{ T(42).v });
+  return rb.r;
+}
+RefBox ns_direct_paren(RefBox{ T(42).v });
+struct StaticHolder {
+  static inline RefBox g = RefBox{ T(42).v };
+};
+int paren_agg_non_extending() {
+  P2 p(T(42).v, 1);
+  return p.a + p.b;
+}
+)cpp");
+  check(direct.pre.diags.empty() && direct.diags().empty(), "direct-init aggregate lifetime source analyzes cleanly");
+  auto unwrap_direct_mat = [&](ast::NodeId id) -> std::optional<ast::Materialize> {
+    while (true) {
+      if (direct.is<ast::Materialize>(id)) return direct.get<ast::Materialize>(id);
+      if (direct.is<ast::InitList>(id)) id = direct.children(direct.get<ast::InitList>(id).elems)[0].id;
+      else if (direct.is<ast::Member>(id)) id = direct.get<ast::Member>(id).object.id;
+      else if (direct.is<ast::ImplicitConversion>(id)) id = direct.get<ast::ImplicitConversion>(id).operand.id;
+      else if (direct.is<ast::Paren>(id)) id = direct.get<ast::Paren>(id).operand.id;
+      else return std::nullopt;
+    }
+  };
+  auto local_init_of = [&](ast::u32 top_index) -> ast::NodeId {
+    const auto body_stmts = direct.children(direct.get<ast::Compound>(direct.body(direct.its.top.at(top_index)).tree).stmts);
+    const auto decl = direct.get<ast::DeclStmt>(body_stmts[0].id);
+    return direct.get<ast::LocalVar>(direct.children(decl.decls)[0].id).init.id;
+  };
+  const auto direct_m = unwrap_direct_mat(local_init_of(4));
+  check(direct_m && direct_m->extended == 1, "local direct-init from braced aggregate prvalue marks Materialize extended");
+  const auto ctad_m = unwrap_direct_mat(local_init_of(5));
+  check(ctad_m && ctad_m->extended == 1, "local CTAD direct-init from braced aggregate prvalue marks Materialize extended");
+  const auto ns_decl = direct.get<ast::Declarator>(
+      direct.children(direct.get<ast::DeclGroup>(direct.item(direct.its.top.at(6)).tree).declarators)[0].id);
+  const auto ns_m = unwrap_direct_mat(ns_decl.init.id);
+  check(ns_m && ns_m->extended == 1, "namespace-scope direct-init from braced aggregate prvalue marks Materialize extended");
+  const auto holder_member = direct.its.items[direct.its.top.at(7)].members.at(0);
+  const auto static_decl = direct.get<ast::Declarator>(
+      direct.children(direct.get<ast::DeclGroup>(direct.item(holder_member).tree).declarators)[0].id);
+  const auto static_m = unwrap_direct_mat(static_decl.init.id);
+  check(static_m && static_m->extended == 1, "in-class static inline copy-init from braced aggregate prvalue marks Materialize extended");
+  const auto paren_m = unwrap_direct_mat(local_init_of(8));
+  check(paren_m && paren_m->extended == 0, "parenthesized aggregate initialization keeps Materialize::extended == 0");
+
+  // Non-template defaulted friend comparison keeps source-order ADL visibility.
+  Analysed nt(R"cpp(
+struct Sub { int x; };
+struct NonTempl {
+  Sub s;
+  friend bool operator==(const NonTempl&, const NonTempl&) = default;
+};
+bool operator==(const Sub& a, const Sub& b) { return a.x == b.x; }
+template <class T> concept eq_c = requires(const T& a, const T& b) { a == b; };
+static_assert(!eq_c<NonTempl>);
+)cpp");
+  check(nt.pre.diags.empty() && nt.diags().empty(), "non-template defaulted friend keeps source-order ADL visibility");
+}
+
 int main() {
   constant_evaluation();
   class_trivial_copyability();
   conversions_and_locals();
   prototype_parameters_are_not_body_locals();
   redeclarations_and_linkage();
+  namespace_concept_linkage();
+  string_literal_elements_and_decay();
+  qualified_array_expression_decay();
   destructor_specialization_declarations();
   declaration_annotations();
   qualified_template_annotation();
   parenthesized_annotation_payloads();
   invalid_declaration_annotations();
   unsupported_bit_fields();
+  builtin_type_specifiers();
+  common_binary_operator_table();
+  binary_operator_precedence();
   gnu_pointer_qualifiers();
   constants();
+  assignment_operators();
   assignments();
   diagnostics();
   control_flow();
@@ -831,5 +1491,7 @@ int main() {
   coroutine_function_try_block();
   group_reads_only_related_specializations();
   undefined_variable_template_constant_use();
+  conditional_lifetime_extension();
+  aggregate_reference_lifetime_extension();
   return unit::result("unit.sema");
 }

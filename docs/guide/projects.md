@@ -15,6 +15,8 @@ targets from C++ source groups and declared external generators. The executable 
 - Use `ycxx build app --watch` to rebuild after workspace edits.
 - An unknown field in `build.ycxx` points at the field name and suggests a replacement when
   there is one clear match among that target's fields.
+- Passing a library or a host tool to `ycxx build` highlights its rule in `build.ycxx`.
+  Build an executable that lists the library in `deps`, or use the host tool as a generator input.
 - A failed native link reports each linker error. In the interactive trace, select the `Link`
   event for a fresh failure or the `WorkspaceBuild` event when the build reuses that result.
   In interactive watch, press `g` for the latest request and its diagnostics.
@@ -35,6 +37,75 @@ Write paths in `sources` from the workspace root. For example, use `"lib/main.cc
 `main.cc` in the workspace's `lib` directory. Absolute paths and `..` components are rejected.
 YCXX reserves `.ycxx` for build state. Refer to a declared generator output with
 `artifact(target, output)`.
+
+Paths ending in lowercase `.c` select C23. Other paths, including `.C`, select C++26.
+The same suffix rule applies to glob matches and generated source paths. A source record
+overrides the suffix, as in `sources = ["main.cc", {path = "bridge.c", language = "c++"}]`.
+The accepted values of `language` are `"c"` and `"c++"`. Included headers use the
+including source's language.
+
+C23 compilation is experimental. The first subset supports direct `int` functions,
+initialized `int` locals, arithmetic and comparisons, an `if` with a return statement,
+and direct calls with integer or local address arguments. For example, a C source
+can define `int twice(int n) { return n + n; }` for a C++ caller declaring
+`extern "C" int twice(int);`. A path through a scalar expression can contain up
+to 128 binary operators and parenthesized groups combined.
+See [#3419](https://github.com/yrashk/ycxx/issues/3419) for scope and verification.
+
+### Run source checks and policies
+
+Select a catalog for a C++ target with `check_catalogs` and set each rule by
+its catalog-qualified ID. Levels are `off`, `warning`, and `error`. Warning
+findings are shown on successful builds. An error prevents publication.
+
+```text
+cpp.executable "app" {
+    sources = ["src/main.cc"]
+    check_catalogs = ["checks.json"]
+    checks = { "app/no-poll-in-loop" = "error" }
+    policies = "warning"
+}
+```
+
+A catalog is a JSON document validated against Draft 2020-12 JSON Schema.
+
+```json
+{
+  "schemaVersion": 1,
+  "catalog": "app",
+  "rules": [
+    {
+      "id": "no-poll-in-loop",
+      "title": "Keep poll calls out of loops",
+      "message": "Move this poll call outside the loop.",
+      "check": {
+        "kind": "match",
+        "query": {
+          "all": [
+            { "callee": "device::poll" },
+            { "ancestor": { "any": [{ "kind": "while" }, { "kind": "for" }, { "kind": "do" }] } }
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+Only rules selected in `checks` run. A target searches analyzed function
+bodies in its own source inputs, including generated sources. The primary
+location of a finding belongs to one of those source files. Libraries can set
+their own selections. Mark a manual or unsupported rule as `unavailable` and
+supply its coverage note. The build rejects attempts to enable it. Edits to a
+catalog participate in resident and watched builds.
+[Semantic node queries](../design/node-queries.md)
+
+`policies = "error"` enables checked ownership and effect verification for
+the executable and its source libraries, including checks at link time.
+`policies = "warning"` reports policy findings from the source inputs and
+permits an ordinary link. A source library can require either level. The
+strongest requirement in the dependency graph applies to the executable.
+Host executable targets also accept these fields.
 
 ### Preview the next build
 
@@ -177,11 +248,18 @@ ambiguity, and cycles for the selected target.
   links from imports to their provider declarations.
 - Use `ycxx show app --format=json` to read these dependencies and their physical source
   locations as a structured `module_graph`.
+- An ordinary implementation unit shows an implicit import at its `module example;` declaration.
+  Its provider is the configured primary interface for the named module.
 - Run `ycxx show app --against before.json --format=html > changes.html` to compare module
   dependencies with a saved JSON plan and follow links into the current graph.
+- Set `module_files = [{ name = "geometry", file = "interfaces/geometry.ycmi" }]` on a native
+  C++ executable or library to load a compiled primary interface. The `file` can also be
+  a declared generator output such as `artifact("geometry_interface", "bmi")`. Link the
+  provider object through the ordinary project link inputs, for example through a provider
+  archive. The module graph links the configured provider to the binding in `build.ycxx`.
 
-Named-module compilation and BMI support are tracked in
-[#319](https://github.com/yrashk/ycxx/issues/319).
+See the [language guide](language.md#named-module-interfaces) for the supported interface subset
+and artifact production, and [#319](https://github.com/yrashk/ycxx/issues/319) for further module work.
 
 ## Compatibility and proposals per target
 

@@ -1,3 +1,12 @@
+["temp.param-7"]
+fingerprint = "964aafa652a5acc6"
+reason = "Compile the equivalent declarations separately and check that both default arguments are available."
+xfail = "The redeclaration of A is rejected even though the earlier declaration supplies T2's default (#1721)."
+parts = [
+  {blocks = [1], append = 'static_assert(__is_same(A<>, A<int, int>));'},
+  {blocks = [2], append = 'static_assert(__is_same(A<>, A<int, int>));'},
+]
+
 ["temp.deduct.call-7"]
 fingerprint = "e66a76bd6d116c05"
 reason = "The opening comment explains the non-deduced context."
@@ -157,6 +166,37 @@ translation_units = [
   ] },
 ]
 xfail = 'Named module compilation is unsupported (#319).'
+
+["temp.dep.candidate-4"]
+fingerprint = "79ffb695a0782104"
+reason = 'Check ADL after a textual global-fragment include and after a translated header-unit include. The textual consumer diagnoses dog in A and the header-unit consumer accepts in spec mode. Pinned GCC also diagnoses dog in the second consumer. Pinned Clang accepts the first consumer, then needs a direct header import in the second.'
+files = { 'temp.dep.candidate-4.clang-direct.cpp' = '''
+#if defined(__clang__)
+import "temp.dep.candidate-4.bar.h";
+#include "temp.dep.candidate-4.unit-8.cpp"
+#endif
+''' }
+translation_units = [
+  { blocks = [1], module = 'A', replace = [
+    { from = 'dog(t, t);            // #2', to = 'dog(t, t);            //! error[ycxx] //! error[gcc]' },
+  ] },
+  { blocks = [2], module = 'B' },
+  { blocks = [3], header = 'foo.h' },
+  { blocks = [4], module = 'C1', replace = [
+    { from = '#include "foo.h"', to = '#include "temp.dep.candidate-4.foo.h"' },
+  ] },
+  { blocks = [5], diagnostics_from = [1], replace = [
+    { from = '//! error: dog not found at #2', to = '// error reported at #2 in A' },
+  ] },
+  { blocks = [6], header_unit = 'bar.h' },
+  { blocks = [7], module = 'C2', replace = [
+    { from = '#include "bar.h"', to = '#include "temp.dep.candidate-4.bar.h"' },
+    { from = 'g(bar{ }, t);', to = 'g(bar{ }, t);        //! error[clang]: definition of bar needs a direct import' },
+  ] },
+  { blocks = [8], diagnostics_from = [7], oracle_diagnostics_from = { gcc = [1] } },
+  { fixture = 'temp.dep.candidate-4.clang-direct.cpp' },
+]
+xfail = 'Named module compilation and header-unit reachability remain incomplete (#319, #320, #3086).'
 
 ["temp.pre-1"]
 fingerprint = "09b9bdcfd08764b6"
@@ -425,11 +465,14 @@ prepend = "template<class> struct Array;\nstruct dcomplex;\ntemplate<class T> vo
 
 ["temp.deduct.general-8"]
 fingerprint = "163bb09c41fd62ff"
-reason = "Put the hard-error calls in functions and observe each substitution failure selecting the fallback."
+reason = "Check the errors at the lambda body expressions, exercise a valid default, and verify that substitution failures select the fallback."
 prepend = "struct Fallback {};\n"
 replace = [
+  {from = 'decltype([]() { T::invalid; } ());', to = "decltype([]() {\n    T::invalid;\n  } ());"},
+  {from = 'sizeof([]() { T::invalid; })>', to = "sizeof([]() {\n  T::invalid;\n})>"},
   {from = 'f(0);', to = 'void check_f() { f(0); }'},
   {from = 'g(0);', to = 'void check_g() { g(0); }'},
+  {from = 'void g(...);', to = 'Fallback g(...);'},
   {from = 'void h(...);', to = 'Fallback h(...);'},
   {from = 'void i(...);', to = 'Fallback i(...);'},
   {from = 'void j(...);', to = 'Fallback j(...);'},
@@ -437,8 +480,11 @@ replace = [
   {from = 'i(0);', to = 'static_assert(__is_same(decltype(i(0)), Fallback));'},
   {from = 'j(0);', to = 'static_assert(__is_same(decltype(j(0)), Fallback));'},
 ]
-errors = [4, 8]
-xfail = "#2349: Lambda body errors during deduction and lambdas in non-type template parameter defaults."
+append = '''
+struct ValidLambdaBody { static constexpr int invalid = 0; };
+static_assert(__is_same(decltype(g(ValidLambdaBody{})), void));
+'''
+errors = [5, 11]
 
 ["temp.deduct.call-1"]
 fingerprint = "4c480b8a463fb4a5"
@@ -630,3 +676,8 @@ append = "\nA<int> instance;\n"
 fingerprint = "4fd59f07cfa13dd7"
 reason = "Check the diagnostic in the default argument that the final call instantiates."
 errors = [1]
+
+["temp.explicit-1"]
+fingerprint = "a088e9e8896a4b06"
+reason = "Supply the omitted member definition before its explicit instantiation, as required by [temp.explicit]."
+replace = [{from = 'template void Array<int>::mf();', to = "template<class T> void Array<T>::mf() {}\ntemplate void Array<int>::mf();"}]

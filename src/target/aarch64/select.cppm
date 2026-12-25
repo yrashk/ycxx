@@ -475,6 +475,13 @@ class Selector {
       case l2::Op::ret: ret(n); return;
       case l2::Op::tail_call_ind: tail_call(n); return;
       case l2::Op::va_start: va_start(n); return;
+      case l2::Op::zero_region: {
+        const auto address = vreg(f_.operands_of(n)[1]);
+        const auto sizes = f_.imms_of(n);
+        emit({Form::ZEROp, true, 3, 3, {MOp::vreg(address), MOp::imm(std::int64_t(sizes[0])),
+                                        MOp::imm(std::int64_t(sizes[1]))}});
+        return;
+      }
       case l2::Op::atomic_load:
       case l2::Op::atomic_store:
       case l2::Op::atomic_rmw:

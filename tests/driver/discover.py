@@ -13,11 +13,13 @@ from . import pp_tokens
 KINDS = {  # file suffix -> kind
     '.accept.cpp': 'accept', '.reject.cpp': 'reject', '.pp.cpp': 'preprocess',
     '.run.cpp': 'run', '.diff.cpp': 'diff', '.incr': 'incremental',
+    '.accept.c': 'accept', '.reject.c': 'reject', '.pp.c': 'preprocess', '.run.c': 'run',
 }
 # The suites (top-level directories of tests/) and the stage of the fail-fast pyramid each
 # belongs to (DECISIONS §9.2): the core oracles, then the wider suites. Others: "rest".
-SUITE_STAGE = {'draft': 'core', 'own': 'core', 'diff': 'wider', 'incremental': 'wider'}
+SUITE_STAGE = {'draft': 'core', 'own': 'core', 'wg14': 'core', 'diff': 'wider', 'incremental': 'wider'}
 NOT_SUITES = {'driver', 'features', 'bootstrap'}  # bootstrap: #4's toolchain smoke test, run by tools/build
+C23_ROOTS = (Path('own', 'c23'), Path('wg14', 'c23'))
 
 DIRECTIVE = re.compile(r'^\s*//\s*(REQUIRES|XFAIL|FLAGS|TIMEOUT|EXIT|STDOUT|CHECKS|STDOUT-CHECKS|PP-COMPARE|'
                        r'PP-EXPECT|PP-MODULES|CHECK-XFAIL|EXIT-CHECK|'
@@ -37,6 +39,10 @@ class Test:
     suite: str
     kind: str
     directives: dict = field(default_factory=dict)  # key -> [values]
+
+    @property
+    def standard(self):
+        return 'c23' if self.path.suffix == '.c' else 'c++26'
 
     @property
     def stage(self):
@@ -90,6 +96,24 @@ def kind_of(path):
     return None
 
 
+def c23_peers(path, kind, directives):
+    """Check every peer before invoking any compiler. C23 flags cannot add other inputs."""
+    if 'PEER' not in directives and 'PEER-WITH' not in directives:
+        return []
+    if kind != 'run' or not directives.get('PEER'):
+        raise ValueError('C23 PEER needs a .run.c test and a companion')
+    if directives.get('PEER-WITH', ['clang']) not in (['clang'], ['apple-clang']):
+        raise ValueError('C23 PEER-WITH requires one peer compiler')
+    names = [v.strip() for v in directives['PEER']]
+    for name in names:
+        if not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.(?:c|C|cpp)', name):
+            raise ValueError(f'invalid C23 PEER filename: {name}')
+        peer = path.parent / name
+        if peer.is_symlink() or not peer.is_file() or peer.samefile(path):
+            raise ValueError(f'C23 PEER must name a separate regular sibling source: {name}')
+    return names
+
+
 def directives_of(text, incremental=False):
     out = {}
     for line in text.splitlines():
@@ -101,11 +125,11 @@ def directives_of(text, incremental=False):
     return out
 
 
-def markers_in(text, severity='error', *, compiler=None, pp_literals=False):
+def markers_in(text, severity='error', *, compiler=None, pp_literals=False, standard='c++26'):
     """[(line, col or None)] of the diagnostic locations expected for the compiler under test."""
     out = []
     if pp_literals:
-        text = pp_tokens.without_literals(text)
+        text = pp_tokens.without_literals(text, standard=standard)
     for n, line in enumerate(text.splitlines(), 1):
         if pp_literals and PP_EXPECT.match(line):
             continue
@@ -121,6 +145,7 @@ def markers_in(text, severity='error', *, compiler=None, pp_literals=False):
 
 def discover(tests_dir):
     out = []
+    resolved_tests_dir = tests_dir.resolve()
     for p in sorted(tests_dir.rglob('*')):
         rel = p.relative_to(tests_dir)
         if not p.is_file() or rel.parts[0] in NOT_SUITES or len(rel.parts) < 2:
@@ -128,6 +153,14 @@ def discover(tests_dir):
         kind = kind_of(p)
         if not kind:
             continue
+        if rel.parts[0] == 'wg14' and p.suffix != '.c':
+            continue
+        if p.suffix == '.c':
+            # Keep C fixtures within their protected roots, including in scratch trees.
+            c23_root = next((root for root in C23_ROOTS if rel.is_relative_to(root)), None)
+            if (c23_root is None or p.is_symlink() or
+                    not p.resolve().is_relative_to(resolved_tests_dir / c23_root)):
+                continue
         text = p.read_text(encoding='utf-8', errors='replace')
         out.append(Test(rel.as_posix(), p, rel.parts[0], kind, directives_of(text, kind == 'incremental')))
     return out

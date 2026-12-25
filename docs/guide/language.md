@@ -63,8 +63,15 @@ to query the timer's resolution in seconds.
 The same mode supports combined `parallel for` with static scheduling and an optional integer
 addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
 An invariant upper bound can use integer addition, subtraction, and parentheses, as in `i < n - 1`.
+Use `schedule(dynamic)` to let workers claim chunks as they finish, optionally with a positive
+decimal chunk size. An increasing combined loop can advance by an invariant signed `int`, such
+as `i += stride`. Add `ordered` to the loop directive and place `#pragma omp ordered` before the
+block that needs to run in iteration order.
 Specify automatic `int`, `float`, or `double` variables in a `private` list on `parallel`, `for`,
 or `parallel for` to give each implicit task its own storage during the construct.
+Use `single copyprivate` to broadcast private scalar or pointer values and `scope reduction`
+to combine contributions from the current team. A standalone `parallel` region can contain
+another standalone `parallel` region. The active-level limit and `OMP_THREAD_LIMIT` still apply.
 On standalone `for`, `lastprivate(i)` copies the final index to the predeclared shared `int`
 variable `i` after the loop.
 Use `reduction(+:sum)` on a standalone `for` to add the team's partial sums to an enclosing
@@ -95,6 +102,16 @@ constructors of class templates, including virtual functions.
 Member defaults and exception specifications of classes and class templates (including member
 templates of ordinary classes, [#1607](https://github.com/yrashk/ycxx/issues/1607)) can refer to
 members declared later in the class.
+
+### Overload ranking
+
+Overload resolution ranks pointer conversions as the draft does. A conversion that does not turn a
+pointer into `bool` beats one that does, the nearest base class wins, and of two sequences that
+differ only in an added qualification the less qualified target wins. So `f(void*)` and
+`f(const void*)`, or `f(bool)` and `f(const void*)`, resolve for an `int*` argument, and
+`std::cout << &i` prints the address ([#1852](https://github.com/yrashk/ycxx/issues/1852)).
+Pointers to members do not convert implicitly to a base's member or to `bool` yet
+([#411](https://github.com/yrashk/ycxx/issues/411)).
 
 ### Argument-dependent lookup and operators
 
@@ -148,6 +165,10 @@ member function calls, `x->operator T()` and `x->~T()` all go through it, as doe
 evaluation with a `constexpr operator->`.
 [#2150](https://github.com/yrashk/ycxx/issues/2150)
 
+Postfix `x++` and `x--` on a class or enumeration call its `operator++(int)` or `operator--(int)`,
+member or free, so standard iterators such as `std::vector<T>::iterator` model the iterator
+concepts. [#3215](https://github.com/yrashk/ycxx/issues/3215)
+
 ### Braced arguments and overload selection
 
 - Overloaded free functions can take braced arguments for scalar parameters and for aggregates
@@ -163,8 +184,12 @@ evaluation with a `constexpr operator->`.
   [#231](https://github.com/yrashk/ycxx/issues/231)
 - A function template takes a braced argument too. `count({1, 2, 3})` deduces `T` for
   `count(std::initializer_list<T>)` from the elements, and `take<int>({})` passes `{}` to a
-  `const T&`. Other parameters do not deduce from a list, as in GCC and Clang.
-  [#231](https://github.com/yrashk/ycxx/issues/231)
+  `const T&`. A `const T (&)[N]` or `T (&&)[N]` parameter deduces `T` and `N`, so
+  `std::to_array({1, 2, 3})` works. Other parameters do not deduce from a list, as in GCC and
+  Clang. [#231](https://github.com/yrashk/ycxx/issues/231),
+  [#3717](https://github.com/yrashk/ycxx/issues/3717)
+- `for (int x : {1, 2, 3})` and `auto il = {5, 6};` deduce `std::initializer_list<int>`; the
+  elements must have one type. [#3717](https://github.com/yrashk/ycxx/issues/3717)
 - A reference initialized from `{}` or from several elements binds a temporary of its referenced
   type, so `const int& r = {}` reads 0.
 - A braced argument to a known function can initialize a class temporary for a reference
@@ -203,6 +228,10 @@ template specializations preserve bare `noexcept` in their function types.
 
 Ordinary constructor declarations and definitions check that their concrete exception
 specifications agree.
+
+An explicit specialization of a namespace function template checks its exception specification
+against the primary after substitution. A different specification is diagnosed on the
+specialization's declaration. [#2148](https://github.com/yrashk/ycxx/issues/2148)
 
 Function templates, member function templates and members of class templates, constructors
 included, substitute a dependent exception specification when it is needed. A function
@@ -278,6 +307,12 @@ The facts in this section apply on macOS unless they name another platform.
 - Single objects of class type, also in templates and with placement `new`, are constructed by
   `new` with each form of initialization and destroyed by `delete`, except through a virtual
   destructor.
+- `new` of a class aligned above `__STDCPP_DEFAULT_NEW_ALIGNMENT__` (16) calls
+  `operator new(std::size_t, std::align_val_t)` with its size and alignment, and `delete` calls
+  `operator delete(void*, std::size_t, std::align_val_t)`. A throwing constructor releases the
+  storage through `operator delete(void*, std::align_val_t)`, as GCC and Clang do. Such a
+  class's own allocation functions, placement `new` of it and a virtual destructor are not
+  supported yet. [#2149](https://github.com/yrashk/ycxx/issues/2149) · [#293](https://github.com/yrashk/ycxx/issues/293)
 
 On Linux, when the initializer throws, scalar or class, the storage is released before the
 exception propagates ([#1135](https://github.com/yrashk/ycxx/issues/1135)). On arm64 Darwin the
@@ -316,6 +351,9 @@ placement argument and a visible written reserved allocation function.
 
 - `new (std::nothrow) T` and `new (std::nothrow) T[n]` call the nothrow allocation functions and
   yield null, without initializing anything, when they fail.
+- On targets with landing pads, a throwing initializer's cleanup reuses the evaluated by-value
+  class placement arguments. Nontrivial argument objects stay alive through the cleanup call
+  and are destroyed afterward during unwinding ([#2558](https://github.com/yrashk/ycxx/issues/2558)).
 - A new-placement can pass several arguments to a user-declared global placement allocation
   function, for a single object or a scalar array. When the initializer throws, its matching
   placement deallocation function receives the storage and the same arguments
@@ -344,7 +382,8 @@ them.
   releases the storage through the class's own `operator delete`.
 
 The remaining allocation work covers destroying `operator delete`, `delete` through a virtual
-destructor in ycxx code, class arrays and over-aligned classes.
+destructor in ycxx code, class arrays, and the class-specific and placement forms for classes
+aligned above 16 bytes.
 [#931](https://github.com/yrashk/ycxx/issues/931) · [#293](https://github.com/yrashk/ycxx/issues/293)
 
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
@@ -368,8 +407,56 @@ A block-scope `using N::E;` makes `E` available as a qualifier in `E::member`.
 
 On macOS, parenthesized direct initialization works from functional conversions such as
 `S b(S(1));` and `Holder h(Tag(n), 2);`. This includes an additive expression inside a grouped
-operand as in `Holder h(Tag(n), Tag(n + 1));`.
-[#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813)
+operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several operands as in
+`T t(S(input, n));`.
+[#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813) ·
+[#3820](https://github.com/yrashk/ycxx/issues/3820)
+
+## Named module interfaces
+
+- Compile an import-free `export module example;` interface to an object with
+  `ycxx cxx -c example.cppm -o example.o`. Ordinary namespace functions and statically initialized
+  namespace objects can use `export`, including inside an export block.
+- A partition can use the same forms supported for its interface or implementation unit.
+  Its declarations use the containing module's symbol names.
+- Put the source of a primary interface and an ordinary importer in the same
+  project target or compiler invocation. A top-level `import example;` makes supported exported
+  namespace functions visible after the import. This covers ordinary functions with builtin parameter and
+  return types. An export from an inline namespace also participates in lookup in its
+  enclosing namespace. [#2852](https://github.com/yrashk/ycxx/issues/2852) ·
+  [#3960](https://github.com/yrashk/ycxx/issues/3960)
+- Use `export import example;` in a configured source primary interface to make
+  the supported namespace functions from `example` visible to its importers. Keep the
+  source of every dependency in the same configuration. An ordinary `import example;`
+  exposes those functions to the importing interface and its same-module implementation
+  units. [#2892](https://github.com/yrashk/ycxx/issues/2892)
+- Put a `module example;` implementation unit in the same configuration as its
+  primary interface. It can define the primary's public functions and call supported ordinary
+  functions with module linkage from that interface. [#2892](https://github.com/yrashk/ycxx/issues/2892)
+- An ordinary implementation unit can load its compiled primary with `-fmodule-file` or a
+  project's `module_files` configuration. The interface records the supported declarations and
+  which functions already have definitions. Version 1 interfaces remain usable for explicit imports.
+  [#3947](https://github.com/yrashk/ycxx/issues/3947)
+- A module interface can use `export using library::Complete;` for an externally linked concept
+  from a header in its global module fragment. The name is usable in that interface. Importing
+  concept definitions follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).
+- `ycxx cxx --precompile example.cppm -o example.ycmi` writes the compiled interface
+  for a supported primary source. Compile the provider to `example.o`, then
+  build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
+  The importer can use the artifact after the provider source has been removed.
+  [#2878](https://github.com/yrashk/ycxx/issues/2878)
+- A primary interface can ordinarily import another compiled primary interface in this
+  function subset. Supply the dependency mapping when building the derived interface and
+  when consuming it. Pass every provider object at link time. The same mappings work in a
+  native project's `module_files`. Each dependency stays outside the importer’s ordinary
+  lookup until the importer names it directly.
+  [#3874](https://github.com/yrashk/ycxx/issues/3874)
+- Write imports directly in named module purview. Spec mode diagnoses an import introduced by
+  including a file there. GCC mode reports it when compiling, and Clang mode permits it.
+  [#3130](https://github.com/yrashk/ycxx/issues/3130)
+
+Additional import forms and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
+Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ## Attributes and GNU extensions
 
@@ -401,6 +488,10 @@ Programs can use:
 - the `__builtin_coro_*` built-ins of `<coroutine>`: a `std::coroutine_handle` resumes, destroys
   and reads the promise of a coroutine that GCC or Clang compiled, and `std::noop_coroutine()`
   works.
+
+An attribute list with a namespace prefix uses unqualified names, as in
+`[[using vendor: opt(1), debug]]`. Parenthesize a lambda call used as a subscript index, as in
+`values[([] { return 0; }())]`, to keep its opening bracket separate from the subscript's.
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
 for references, scalars, enumerations, and bounded arrays of destructible types. They give false
@@ -440,8 +531,11 @@ Both targets support UTF-16, UTF-32 and wide string literals (`u`, `U` and `L`),
 
 ### User-defined literals
 
-Both targets support cooked integer user-defined literals through namespace-scope literal
-operators with an `unsigned long long` parameter, including constant evaluation.
+Both targets support cooked integer and floating-point user-defined literals through
+namespace-scope operators with `unsigned long long` and `long double` parameters, including
+constant evaluation. A matching cooked operator takes precedence over a raw operator. A raw
+numeric operator receives the numeric spelling up to the suffix through a `const char*`.
+Digit separators and exponent signs are preserved. [#3227](https://github.com/yrashk/ycxx/issues/3227)
 Cooked string operators take a pointer to a const code unit of the matching encoding and a
 `size_t` length that excludes the terminating null. Raw strings and adjacent concatenation
 use the same call form. String literal operator template selection remains tracked in
@@ -560,6 +654,9 @@ member functions, function templates, lambdas and generic lambdas, with:
 - the global `operator new` and `operator delete` for the frame;
 - frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
 
+A move-eligible local or parameter named in `co_return` is passed to `promise.return_value`
+as an xvalue. [#2691](https://github.com/yrashk/ycxx/issues/2691)
+
 A promise's own `operator new` and `operator delete` allocate and release the frame: the
 `operator new` that takes the coroutine's arguments after the size when there is one. When the
 promise declares `get_return_object_on_allocation_failure`, the allocation must not throw (the
@@ -593,6 +690,9 @@ names its materialized temporary.
 
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.
+
+A standalone `decltype(e)` can name the target of a parenthesized or braced functional cast.
+A template can use `decltype(value / factor){}` to value-initialize the result type.
 
 Qualified functional casts check access to aliases and typedefs declared directly in an ordinary
 class. A statement that can be a declaration is one: `N::T(x);` declares `x`. In a template,
@@ -740,6 +840,10 @@ The facts in this section apply on macOS unless they name another platform.
 
 `__builtin_addressof`, used by libycxx's `std::addressof`, bypasses overloaded `operator&`. It
 supports runtime addresses and constant expressions such as a scalar global's address.
+
+`__builtin_launder`, used by libycxx's `std::launder`, returns its object-pointer operand with
+the same type and address, at run time and in constant expressions. In `-fcompat=clang` the
+pointee must be complete. [#2951](https://github.com/yrashk/ycxx/issues/2951)
 
 `__builtin_unreachable`, used by libycxx's `std::unreachable`, ends a path in a `[[noreturn]]` or
 value-returning function; reaching it in a constant expression is an error.
@@ -892,7 +996,7 @@ base class, as in `struct D : B {}`. Bit-fields do not bind yet.
 
 ## Preprocessing
 
-ycxx implements all of translation phase 4:
+Translation phase 4 supports:
 
 - includes;
 - object-like and function-like macros;
@@ -902,7 +1006,21 @@ ycxx implements all of translation phase 4:
 - `_Pragma`;
 - the predefined macros.
 
-`ycxx cxx -E` matches Clang's output.
+`ycxx cxx -E` preprocesses explicit header-unit imports using the configured include search
+paths and command-line options. Imported macro definitions are available after the import.
+Spec and Clang modes reconstruct an angle header name such as `import HEADER(unit);` where
+`HEADER(name)` expands to `<name.h>`. For this form GCC mode retains ordinary angle tokens
+and leaves the header macro state inactive. A complete operand such as
+`import <unit.h>;` activates the header macros in every mode.
+[#3945](https://github.com/yrashk/ycxx/issues/3945)
+
+Clang mode compares active definitions in pairs and can expand imported function-like macros
+quietly when their replacement tokens match by spelling or by parameter position.
+Spec and GCC modes check parameter spellings.
+A written macro redefinition checks those spellings in every mode.
+[#3992](https://github.com/yrashk/ycxx/issues/3992)
+
+Compiling declarations from header units is tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ### Targets and system headers
 

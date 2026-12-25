@@ -88,6 +88,14 @@ See [docs/TRACE.md](../TRACE.md#the-interactive-browser).
 `--trace-engine=json` writes the whole trace as JSON Lines, for tools and agents. Cells that come
 from source (a file, a unit, a function's IR and code) carry their file and lines.
 
+### Replay a project tuning profile
+
+Use the engine trace to capture the IR a project tuning rule matches, then replay the rule
+and inspect `TuningDecision` events to see what applied. The tuning guide walks through
+capture, replay, and coverage for both exact and reusable rules.
+
+[Compiler tuning guide](tuning.md)
+
 ### Watch mode
 
 `ycxx cxx --watch` stays attached and builds again whenever a file the build read changes,

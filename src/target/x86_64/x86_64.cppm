@@ -6,6 +6,7 @@ export module ycxx.target.x86_64;
 
 import :encode;
 import std;
+import ycxx.annotations;
 import ycxx.execution;
 import ycxx.ir;
 import ycxx.ir.l2;
@@ -52,6 +53,8 @@ export struct MachineCode {
   // and the `type_info` objects its type table entries name, filter k at k - 1.
   std::vector<std::vector<std::int32_t>> handler_chains{};
   std::vector<ir::EntityId> type_table{};
+  std::uint32_t shortened_constants = 0;
+  std::vector<annotations::CodeOrigin> origins{};
   bool operator==(const MachineCode&) const = default;
 };
 
@@ -59,6 +62,11 @@ export struct DivisionPair {
   ir::NodeId first;
   ir::NodeId second;
   bool operator==(const DivisionPair&) const = default;
+};
+
+export struct CodegenOptions {
+  bool compact_integer_constants = false;
+  bool operator==(const CodegenOptions&) const = default;
 };
 
 export struct DivisionSite {
@@ -83,7 +91,8 @@ group_divisions(const l2::Function& body, ycxx::exec::inplace_stop_token stop);
 export std::expected<MachineCode, std::string> compile_function(const l2::Function& body,
                                                                 std::span<const ir::EntityId> direct_symbols = {},
                                                                 std::span<const ir::EntityId> got_symbols = {},
-                                                                std::span<const DivisionPair> division_pairs = {});
+                                                                std::span<const DivisionPair> division_pairs = {},
+                                                                CodegenOptions options = {});
 
 export struct EhFrameCies {
   std::optional<std::uint32_t> ordinary, handler;
@@ -324,9 +333,9 @@ class Emitter {
  public:
   Emitter(const l2::Function& body, const Frame& frame, std::span<const ir::EntityId> direct_symbols,
           std::span<const ir::EntityId> got_symbols,
-          std::span<const std::optional<NodeId>> division_peers)
+          std::span<const std::optional<NodeId>> division_peers, CodegenOptions options)
       : body_(body), frame_(frame), direct_symbols_(direct_symbols), got_symbols_(got_symbols),
-        division_peers_(division_peers), block_offsets_(body.blocks.size()) {}
+        division_peers_(division_peers), options_(options), block_offsets_(body.blocks.size()) {}
 
   std::expected<MachineCode, std::string> run() {
     for (std::uint32_t n = 0; n < body_.nodes.size(); ++n)
@@ -366,6 +375,7 @@ class Emitter {
         e_.store(rbp, frame_.slots[raw(params[2])], rdx, 8);
       }
       for (NodeId n : body_.nodes_of(b)) {
+        annotations::push_code_origin(out_.origins, static_cast<std::uint32_t>(e_.offset()), ir::raw(n));
         if (auto result = node(n); !result) return std::unexpected(result.error());
       }
     }
@@ -395,6 +405,7 @@ class Emitter {
   std::span<const ir::EntityId> direct_symbols_;
   std::span<const ir::EntityId> got_symbols_;
   std::span<const std::optional<NodeId>> division_peers_;
+  CodegenOptions options_;
   MachineCode out_;
   Encoder e_{out_.bytes};
   std::vector<std::size_t> block_offsets_;
@@ -752,15 +763,21 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
     e_.store_scalar_xmm(rbp, frame_.slots[raw(result)], 0, width);
   };
   switch (op) {
-    case Op::const_:
-      if (body_.type(body_.result(n)) == Type::f32) {
+    case Op::const_: {
+      const auto type = body_.type(body_.result(n));
+      // Writing EAX zero-extends into RAX and preserves the flags. Check the full immediate.
+      const bool compact = options_.compact_integer_constants && type == Type::i64 &&
+                           std::in_range<std::uint32_t>(imms[0]);
+      if (type == Type::f32 || compact) {
         e_.emit({0xb8});  // mov eax, imm32
         e_.immediate(imms[0], 4);
+        if (compact) ++out_.shortened_constants;
       } else {
         e_.emit({0x48, 0xb8});  // mov rax, imm64
         e_.immediate(imms[0], 8);
       }
       break;
+    }
     case Op::symbol: {
       auto target = ir::EntityId(std::uint32_t(imms[0]));
       if (std::ranges::contains(direct_symbols_, target)) {
@@ -981,6 +998,10 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       read(ops[1], rcx);
       read(ops[2]);
       e_.store(rcx, 0, rax, l2::bytes(body_.type(ops[2])));
+      return {};
+    case Op::zero_region:
+      read(ops[1], rdi);
+      e_.zero_region(imms[0]);
       return {};
     case Op::atomic_load:
       // Aligned 1-, 2-, 4- and 8-byte loads are indivisible. TSO provides acquire ordering, and
@@ -1343,7 +1364,8 @@ group_divisions(const l2::Function& body, ycxx::exec::inplace_stop_token stop) {
 std::expected<MachineCode, std::string> compile_function(const l2::Function& body,
                                                          std::span<const ir::EntityId> direct_symbols,
                                                          std::span<const ir::EntityId> got_symbols,
-                                                         std::span<const DivisionPair> division_pairs) {
+                                                         std::span<const DivisionPair> division_pairs,
+                                                         CodegenOptions options) {
   if (auto valid = l2::verify(body); !valid) return std::unexpected(valid.error());
   if (std::ranges::contains(body.values, Type::i128, &l2::Value::type))
     return std::unexpected("an i128 value was not legalized");
@@ -1359,7 +1381,7 @@ std::expected<MachineCode, std::string> compile_function(const l2::Function& bod
   }
   auto frame = layout(body);
   if (!frame) return std::unexpected(frame.error());
-  return Emitter(body, *frame, direct_symbols, got_symbols, division_peers).run();
+  return Emitter(body, *frame, direct_symbols, got_symbols, division_peers, options).run();
 }
 
 std::expected<EhFrameFields, std::string> append_eh_frame(std::vector<std::uint8_t>& section,

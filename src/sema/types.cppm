@@ -57,7 +57,7 @@ constexpr std::string_view spelling(Builtin b) {
 
 enum class TypeKind : u8 {
   builtin, pointer, array, function, class_, reference, enum_, template_param, dep_name, pack_expansion, transform,
-  placeholder, dep_spec, builtin_spec, member_pointer, pack_index, deferred_alias, decltype_, other
+  placeholder, dep_spec, builtin_spec, member_pointer, pack_index, deferred_alias, decltype_, bit_int, complex, other
 };
 
 // The canonical form of a type, read out by value.
@@ -88,7 +88,19 @@ struct TypeRec {
   bool alias_type_default = false;  // a deferred alias in a template type parameter default
   bool decltype_auto = false;  // a placeholder's: `decltype(auto)`, not `auto`
   EntityId deduced_class = EntityId::none;  // a deduced class type placeholder's class template
+  u16 bitint_width = 0;                     // `_BitInt(N)` width
+  bool bitint_signed = false;               // `_BitInt(N)` signedness
 };
+
+// Storage common to C and C++. A C++ reference member occupies pointer
+// storage. The sizeof rules for a reference itself apply to its referent.
+inline std::optional<ast::Placed> scalar_placement(const ast::Target& target, const TypeRec& type) {
+  if (type.kind == TypeKind::pointer || type.kind == TypeKind::reference)
+    return ast::scalar_placed(target.pointer_size, target.pointer_align);
+  if (type.kind != TypeKind::builtin || !target.has(type.builtin) || type.builtin == Builtin::void_)
+    return std::nullopt;
+  return ast::scalar_placed(target[type.builtin].size, target[type.builtin].align);
+}
 
 class Types {
 public:
@@ -97,20 +109,27 @@ public:
 
   QualType builtin(Builtin b) { return ast::builtin(*ins_, b); }
   QualType pointer(QualType pointee) { return ast::pointer_to(*ins_, pointee); }
+  QualType bit_int(u16 width, bool is_signed) { return ins_->intern_type(ast::TBitInt{width, u8(is_signed)}); }
+  QualType complex(QualType elem) { return ins_->intern_type(ast::TComplex{canonical(elem)}); }
   bool valid_member_owner(QualType owner) const { return is_class(owner) || is_dependent(owner); }
   bool valid_member_type(QualType member) const { return !is_void(member) && !is_reference(member); }
-  // [dcl.mptr]: the nested-name-specifier names a possibly incomplete class; no member of that
-  // class need have this type. A typedef to a cv-qualified class still names that class.
-  QualType member_pointer(QualType owner, QualType member) {
+  // [dcl.link]/5: ignore C linkage on the member function itself. Function
+  // types nested in its parameters or return type retain their linkage.
+  QualType member_function_linkage(QualType member) {
     QualType c = ins_->types.canon(member);
     if (ins_->types.is<ast::TFunction>(c)) {
       auto f = ins_->types.get<ast::TFunction>(c);
       if (f.linkage == LangLinkage::c) {
-        // [dcl.link]: C language linkage is ignored for a class member function's type.
         f.linkage = LangLinkage::cxx;
         member = ins_->intern_type(f);
       }
     }
+    return member;
+  }
+  // [dcl.mptr]: the nested-name-specifier names a possibly incomplete class; no member of that
+  // class need have this type. A typedef to a cv-qualified class still names that class.
+  QualType member_pointer(QualType owner, QualType member) {
+    member = member_function_linkage(member);
     return ins_->intern_type(ast::TMemberPtr{unqualified(canonical(owner)), member});
   }
   // An array whose bound is value-dependent ([temp.dep.constexpr]).
@@ -189,20 +208,20 @@ public:
     default: return EntityId::none;
     }
   }
-  // Whether a declared type holds a placeholder still to be deduced ([dcl.type.auto.deduct]): as
-  // the type, or as what it points or refers to, an array's element or a function's return type.
-  bool has_placeholder(QualType q) const {
+  // The placeholder to be deduced in the declared type, if any ([dcl.type.auto.deduct]).
+  std::optional<QualType> placeholder_in(QualType q) const {
     TypeRec r = rec(q);
     switch (r.kind) {
-    case TypeKind::placeholder: return true;
+    case TypeKind::placeholder: return q;
     case TypeKind::pointer:
     case TypeKind::member_pointer:
     case TypeKind::reference:
     case TypeKind::array:
-    case TypeKind::function: return has_placeholder(r.inner);
-    default: return false;
+    case TypeKind::function: return placeholder_in(r.inner);
+    default: return std::nullopt;
     }
   }
+  bool has_placeholder(QualType q) const { return placeholder_in(q).has_value(); }
   // `TT<args>` of a template template parameter, and `__make_integer_seq<args>` while dependent.
   QualType dep_spec(u16 depth, u16 index, bool pack, std::span<const ast::TemplateArg> args) {
     return ins_->intern_type(ast::TDepSpec{depth, index, u8(pack), ins_->intern_seq(args)});
@@ -238,6 +257,14 @@ public:
       r.kind = TypeKind::member_pointer;
       r.inner = p.member;
       r.member_owner = p.cls;
+    } else if (t.is<ast::TBitInt>(c)) {
+      auto bi = t.get<ast::TBitInt>(c);
+      r.kind = TypeKind::bit_int;
+      r.bitint_width = bi.width;
+      r.bitint_signed = bi.is_signed != 0;
+    } else if (t.is<ast::TComplex>(c)) {
+      r.kind = TypeKind::complex;
+      r.inner = t.get<ast::TComplex>(c).elem;
     } else if (t.is<ast::TArray>(c)) {
       auto a = t.get<ast::TArray>(c);
       r.kind = TypeKind::array;
@@ -372,6 +399,19 @@ public:
   QualType add_cv(QualType q, Cv c) { return c == Cv::none ? q : ins_->qualified(q, c); }
   QualType canonical(QualType q) const { return ins_->canonical(q); }
 
+  // An object type's cv-qualifiers; an array's are its elements' ([basic.type.qualifier]/3, N3096 §6.7.3).
+  Cv object_cv(QualType t) {
+    TypeRec r = rec(t);
+    return r.kind == TypeKind::array ? object_cv(r.inner) : cv(canonical(t));
+  }
+  // The canonical object type without them.
+  QualType object_unqualified(QualType t) {
+    TypeRec r = rec(t);
+    if (r.kind == TypeKind::array && object_cv(r.inner) != Cv::none)
+      return canonical(array_dependent(object_unqualified(r.inner), r.bound_value));
+    return canonical(unqualified(canonical(t)));
+  }
+
   bool is(QualType q, Builtin b) const { return ast::builtin_of(*ins_, q) == b; }
   TypeKind kind(QualType q) const { return rec(q).kind; }
   std::optional<Builtin> builtin_of(QualType q) const { return ast::builtin_of(*ins_, q); }
@@ -384,6 +424,9 @@ public:
   }
   bool is_pointer(QualType q) const { return ast::is_pointer(*ins_, q); }
   bool is_member_pointer(QualType q) const { return ins_->types.is<ast::TMemberPtr>(ins_->types.canon(q)); }
+  bool is_bit_int(QualType q) const { return ins_->types.is<ast::TBitInt>(ins_->types.canon(q)); }
+  bool is_complex(QualType q) const { return ins_->types.is<ast::TComplex>(ins_->types.canon(q)); }
+  QualType complex_elem(QualType q) const { return ins_->types.get<ast::TComplex>(ins_->types.canon(q)).elem; }
   bool is_function(QualType q) const { return ast::is_function(*ins_, q); }
   bool is_cvref_function(QualType q) const {
     QualType c = ins_->types.canon(q);
@@ -392,10 +435,36 @@ public:
     return f.cv != Cv::none || f.ref != ast::RefQual::none;
   }
   bool is_array(QualType q) const { return ast::is_array(*ins_, q); }
+  // [basic.link]: one declaration of an array can omit its outermost bound.
+  bool differs_only_by_missing_array_bound(QualType a, QualType b) const {
+    return is_array(a) && is_array(b) && rec(a).inner == rec(b).inner &&
+           (rec(a).bound_value == ConstId::none || rec(b).bound_value == ConstId::none);
+  }
+  // Include dimensions contributed by type aliases.
+  u32 array_rank(QualType type) const {
+    u32 rank = 0;
+    while (is_array(type)) {
+      ++rank;
+      type = canonical(rec(type).inner);
+    }
+    return rank;
+  }
   // Peel every array extent. A non-array type is returned as given.
   QualType innermost_array_element(QualType q) const {
     while (is_array(q)) q = canonical(rec(q).inner);
     return q;
+  }
+  // Storage of a scalar or a fixed array of scalars. Use the same
+  // target limits for sizeof and address-constant strides.
+  std::optional<ast::Placed> fixed_scalar_placement(QualType type) const {
+    auto layout = scalar_placement(*target_, rec(innermost_array_element(type)));
+    if (!layout) return std::nullopt;
+    for (auto r = rec(type); r.kind == TypeKind::array; r = rec(r.inner)) {
+      if (!r.bound) return std::nullopt;
+      layout = ast::array_placed(*layout, r.bound, ast::ptrdiff_max_bytes(*target_));
+      if (layout->overflow) return std::nullopt;
+    }
+    return layout;
   }
   bool is_class(QualType q) const { return ins_->types.is<ast::TClass>(ins_->types.canon(q)); }
   bool is_reference(QualType q) const { return ast::is_reference(*ins_, q); }
@@ -416,7 +485,8 @@ public:
   // [basic.types.general]: arithmetic, enumeration, pointer, pointer-to-member and std::nullptr_t
   // types, cv-qualified or not.
   bool is_scalar(QualType q) const {
-    return is_arithmetic(q) || is_pointer(q) || is_member_pointer(q) || is(q, Builtin::nullptr_t) || is_enum(q);
+    return is_arithmetic(q) || is_pointer(q) || is_member_pointer(q) || is(q, Builtin::nullptr_t) || is_enum(q) ||
+           is_bit_int(q) || is_complex(q);
   }
   // [basic.types.general]: an object type is not a function, reference or void type.
   bool is_object(QualType q) const { return !is_function(q) && !is_void(q) && !ast::is_reference(*ins_, q); }
@@ -427,15 +497,17 @@ public:
   }
 
   // The type as it would be written, for diagnostics.
-  std::string spell(QualType q) const { return spell(q, ""); }
-  std::string spell_declarator(QualType q, std::string name) const { return spell(q, std::move(name)); }
+  std::string spell(QualType q) const { return spell(q, "", class_name); }
+  std::string spell_with_names(QualType q, const std::function<std::string(EntityId)>& names) const { return spell(q, "", names); }
+  std::string spell_declarator(QualType q, std::string name) const { return spell(q, std::move(name), class_name); }
   // How a class is named in diagnostics; set by the world that knows the entities.
   std::function<std::string(EntityId)> class_name;
 
   Fp128 fp(QualType q) const { return ins_->fp(q); }
 
 private:
-  std::string spell(QualType q, std::string inner) const {
+  std::string spell(QualType q, std::string inner, const std::function<std::string(EntityId)>& names) const {
+    const auto nested = [&](QualType type, std::string declarator = {}) { return spell(type, std::move(declarator), names); };
     TypeRec r = rec(q);
     Cv c = cv(ins_->canonical(q));
     std::string cvs;
@@ -444,62 +516,67 @@ private:
     switch (r.kind) {
     case TypeKind::builtin:
       return cvs + std::string(sema::spelling(r.builtin)) + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
+    case TypeKind::bit_int:
+      return cvs + (r.bitint_signed ? "" : "unsigned ") + "_BitInt(" + std::to_string(r.bitint_width) + ")" +
+             (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
+    case TypeKind::complex:
+      return cvs + "_Complex " + nested(r.inner, inner);
     case TypeKind::pointer:
     case TypeKind::member_pointer: {
-      std::string p = r.kind == TypeKind::member_pointer ? spell(r.member_owner) + "::*" : "*";
+      std::string p = r.kind == TypeKind::member_pointer ? nested(r.member_owner) + "::*" : "*";
       p += (cvs.empty() ? "" : " " + cvs.substr(0, cvs.size() - 1)) + inner;
       TypeKind k = kind(r.inner);
       if (k == TypeKind::array || k == TypeKind::function) p = "(" + p + ")";
-      return spell(r.inner, p);
+      return nested(r.inner, std::move(p));
     }
     case TypeKind::array:
-      return spell(r.inner, inner + "[" + (r.bound_value == ConstId::none ? std::string() : std::to_string(r.bound)) + "]");
+      return nested(r.inner, inner + "[" + (r.bound_value == ConstId::none ? std::string() : std::to_string(r.bound)) + "]");
     case TypeKind::function: {
       std::string ps;
-      for (std::size_t i = 0; i < r.params.size(); ++i) ps += (i ? ", " : "") + spell(r.params[i]);
+      for (std::size_t i = 0; i < r.params.size(); ++i) ps += (i ? ", " : "") + nested(r.params[i]);
       if (r.variadic) ps += r.params.empty() ? "..." : ", ...";
       std::string q = (std::to_underlying(r.fn_cv) & 1) ? " const" : "";
       if (std::to_underlying(r.fn_cv) & 2) q += " volatile";
       if (r.fn_ref != ast::RefQual::none) q += r.fn_ref == ast::RefQual::lvalue ? " &" : " &&";
       if (r.fn_noexcept) q += " noexcept";
-      return spell(r.inner, inner + "(" + ps + ")" + q);
+      return nested(r.inner, inner + "(" + ps + ")" + q);
     }
     case TypeKind::reference: {
       std::string p = std::string(r.rvalue_ref ? "&&" : "&") + inner;
       TypeKind k = kind(r.inner);
       if (k == TypeKind::array || k == TypeKind::function) p = "(" + p + ")";
-      return spell(r.inner, p);
+      return nested(r.inner, std::move(p));
     }
     case TypeKind::enum_:
     case TypeKind::class_:
-      return cvs + (class_name ? class_name(r.entity) : "<class>") + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
+      return cvs + (names ? names(r.entity) : "<class>") + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     case TypeKind::dep_name:
-      return cvs + "typename " + spell(r.inner) + "::" + (r.dep_form == ast::DepNameForm::plain ? "" : "template ") +
+      return cvs + "typename " + nested(r.inner) + "::" + (r.dep_form == ast::DepNameForm::plain ? "" : "template ") +
              (dep_name_spelling ? dep_name_spelling(r.name) : "<name>") +
              (r.dep_form == ast::DepNameForm::template_id ? "<…>" : "") + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     case TypeKind::template_param:
       // Parameters are positional in the type (ast.md §5.1).
       return cvs + std::format("type-parameter-{}-{}", r.depth, r.index) + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
-    case TypeKind::pack_expansion: return spell(r.inner) + "..." + (inner.empty() ? "" : " " + inner);
+    case TypeKind::pack_expansion: return nested(r.inner) + "..." + (inner.empty() ? "" : " " + inner);
     case TypeKind::pack_index: {
       std::string i = ins_->values.is<ast::VDepParam>(r.bound_value)
                           ? std::format("value-parameter-{}-{}", ins_->values.get<ast::VDepParam>(r.bound_value).depth,
                                         ins_->values.get<ast::VDepParam>(r.bound_value).index)
                       : ins_->values.is<ast::VInt>(r.bound_value) ? std::to_string(ast::int_bits(*ins_, r.bound_value).lo)
                                                                   : std::string("…");
-      std::string p = r.pack ? std::string("<…>") : spell(r.inner);
+      std::string p = r.pack ? std::string("<…>") : nested(r.inner);
       return cvs + p + "...[" + i + "]" + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     }
     case TypeKind::transform:
-      return cvs + std::string(lex::type_trait_info(lex::TypeTrait(r.trait)).name) + "(" + spell(r.inner) + ")" +
+      return cvs + std::string(lex::type_trait_info(lex::TypeTrait(r.trait)).name) + "(" + nested(r.inner) + ")" +
              (inner.empty() ? "" : " " + inner);
     case TypeKind::placeholder:
-      return cvs + (r.deduced_class != EntityId::none ? (class_name ? class_name(r.deduced_class) : "<template>")
+      return cvs + (r.deduced_class != EntityId::none ? (names ? names(r.deduced_class) : "<template>")
                     : r.decltype_auto                    ? "decltype(auto)"
                                                          : "auto") +
              (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     case TypeKind::deferred_alias:
-      return cvs + (class_name ? class_name(r.entity) : "<alias>") + "<…>" + (inner.empty() ? "" : " " + inner);
+      return cvs + (names ? names(r.entity) : "<alias>") + "<…>" + (inner.empty() ? "" : " " + inner);
     case TypeKind::decltype_: return cvs + "decltype(…)" + (inner.empty() ? "" : " " + inner);
     case TypeKind::dep_spec:
     case TypeKind::builtin_spec: {
@@ -614,6 +691,36 @@ private:
   const ast::Target* target_;
 };
 
+// [dcl.init.string]/1 and N3096 §§6.2.5, 6.7.10/15 agree on the
+// destination types for an ordinary string, independently of its bound.
+constexpr bool ordinary_string_element(Builtin element) {
+  using enum Builtin;
+  return element == char_ || element == signed_char || element == unsigned_char;
+}
+
+// [dcl.init.string]/2 requires space for the final null. N3096
+// §6.7.10/15 permits omitting just that unit in an exact fit.
+// The literal extent includes its terminator, independent of embedded nulls.
+enum class StringTerminator { required, if_room };
+
+inline std::optional<u64> string_initializer_count(u64 extent, u64 bound, StringTerminator terminator) {
+  if (extent <= bound) return extent;
+  if (terminator == StringTerminator::if_room && extent - 1 == bound) return bound;
+  return std::nullopt;
+}
+
+struct StringLiteralValue {
+  QualType type;
+  ConstId value = ConstId::none;
+};
+
+// The caller supplies the qualified element type and decoded units before termination.
+inline StringLiteralValue make_string_literal(Types& types, Values& values, QualType element, std::vector<u32> units) {
+  units.push_back(0);
+  const auto type = types.array(element, units.size());
+  return {type, values.string(type, units)};
+}
+
 // ---------------------------------------------------------------- entities (stand-in for #33)
 
 // `data_member` is a non-static data member ([class.mem]).
@@ -694,9 +801,21 @@ struct EntityRec {
   u16 lambda_constraint_depth = 0;
   Fp128 lambda_signature{};
   bool static_closure = false;
+  std::optional<NameId> named_module{};
 
   bool has_class_tag(NameId expected) const { return !typedef_class_name && name == expected; }
 };
+
+// A static local has no linkage. C supplies an origin to distinguish translation
+// units even when the enclosing function has external linkage (N3096 §6.2.2).
+inline EntityRec static_local_record(NameId name, QualType type, EntityId scope, u32 ordinal,
+                                     LangLinkage language, Fp128 origin = {}) {
+  EntityRec record{EntityKind::variable, name, type, language, ast::Linkage::none, {}, scope};
+  record.head = ast::mix(ast::seed("ycxx.sema.static-local"), u64(ordinal));
+  if (origin != Fp128{}) record.head = ast::mix(record.head, origin);
+  record.ordinal = ordinal;
+  return record;
+}
 
 class Entities {
 public:
@@ -712,6 +831,7 @@ public:
     if (a.kind == ast::TemplateArgKind::template_ && a.templ != EntityId::none) return ast::mix(f, ins_->entities.fp(a.templ));
     f = ast::mix(f, types_->fp(types_->canonical(a.type)));
     if (a.value != ConstId::none) f = ast::mix(f, ins_->values.fp(a.value));
+    if (a.kind == ast::TemplateArgKind::value && a.elems.index != 0) f = ast::mix(f, ins_->seqs.fp(a.elems));
     return f;
   }
   explicit Entities(ast::Interners& ins, Types& types) : ins_(&ins), types_(&types) {}
@@ -724,6 +844,8 @@ public:
     f = ast::mix(f, std::to_underlying(r.kind));
     f = ast::mix(f, ins_->names.fp(r.name));
     if (r.scope != EntityId::none) f = ast::mix(f, ins_->entities.fp(r.scope));
+    if (r.named_module)
+      f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.named-module")), ins_->names.fp(*r.named_module));
     // A variable's type is not part of its identity; a function's is ([basic.link]).
     // A data member is never redeclared with a different type in the same class, and two units or
     // revisions in a shared World may define distinct classes of the same name with different
@@ -768,6 +890,8 @@ public:
         f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.constrained-partial")), r.constraints);
     }
     if (r.kind == EntityKind::template_parameter_object) f = mix_arg(f, r.args.front());
+    // A compound type's descriptor is the one of its type ([expr.typeid], `compound_type_info_entity`).
+    if (r.kind == EntityKind::type_info && !r.args.empty()) f = mix_arg(f, r.args.front());
     if (r.kind == EntityKind::this_adjusting_entry) f = ast::mix(ast::mix(f, u64(r.ordinal)), u64(r.vcall_offset));
     f = ast::mix(f, std::to_underlying(r.linkage));
     if (r.linkage == ast::Linkage::internal)
@@ -829,6 +953,29 @@ struct FieldRec {
   u8 wide_bit_width = 0;
 };
 
+// [dcl.init.aggr]/16 and C23 N3096 §6.7.10. Positional lists
+// follow declaration order. A union offers just its first member.
+// Both field lists already exclude unnamed bit-fields.
+template<class Field>
+std::span<const Field> positional_fields(std::span<const Field> fields, bool is_union) {
+  return is_union && !fields.empty() ? fields.first(1) : fields;
+}
+
+// [expr.ref] and C23 N3096 §6.5.2.3/4. Qualification flows from
+// the object, not the pointer used to reach it. Only C++ has reference
+// and mutable members.
+inline QualType field_access_type(Types& types, const FieldRec& field, QualType object) {
+  if (types.is_reference(field.type)) return types.referee(field.type);
+  Cv cv = Types::cv(object);
+  if (field.mutable_) cv = Types::is_volatile(object) ? Cv::volatile_ : Cv::none;
+  return types.add_cv(field.type, cv);
+}
+
+inline ast::Member field_access_node(ast::ExprInfo info, const FieldRec& field, u32 index,
+                                     bool arrow, bool reference, ast::Child object) {
+  return {info, field.entity, index, arrow ? 1u : 0u, reference ? 1u : 0u, object};
+}
+
 // An unnamed bit-field ([class.bit]/2). It is not a member, so aggregate initialization, defaulted
 // comparison and copies pass it by ([dcl.init.aggr]/2, [class.compare.default]); only the layout
 // sees it, before the field `before` (`fields.size()` after the last).
@@ -884,9 +1031,10 @@ struct MemberDeclRec {
   // Its first parameter is its explicit object parameter ([dcl.fct]/6): the call's object
   // expression is its first argument ([over.match.funcs.general]/4, [expr.call]/7).
   bool explicit_object = false;
-  // A non-template member function's trailing requires-clause in normal form, the specialization's
-  // in a class template specialization; none without one ([class.mem.general]). A candidate only
-  // while satisfied ([over.match.viable]/3).
+  // A non-template member function's trailing requires-clause in normal form, in a class template
+  // specialization the pattern's with the specialization's arguments, substituted where the member
+  // is used (`ast::VBoundConstraint`, [temp.inst]/17); none without one ([class.mem.general]). A
+  // candidate only while satisfied ([over.match.viable]/3).
   ast::ConstId constraints = ast::ConstId::none;
   // A special member that is not eligible ([special]/6): its constraints are not satisfied, or
   // another of its kind is more constrained. Still user-declared, it is no candidate and does not
@@ -976,6 +1124,7 @@ struct GroupTable {
   std::vector<Subobject> overriders;          // parallel to slots
   std::vector<std::optional<u32>> vcalls;     // parallel to slots
   std::vector<Subobject> vcall_overriders;
+  std::vector<Subobject> primary_vcall_overriders;
 };
 
 struct DynamicClass {
@@ -997,6 +1146,7 @@ struct DynamicClass {
   // (§2.5.2), and the final overriders of its own vcall entries, which a construction table of it
   // as a virtual base carries in Clang's form (#2489).
   std::vector<GroupTable> group;
+  std::optional<GroupTable> primary_group;  // a virtual primary can need adjusting entries
   std::vector<Subobject> vcall_overriders;
   std::optional<u32> slot_of(EntityId function, VirtualSlotKind kind = VirtualSlotKind::function) const {
     for (u32 i = 0; i < slots.size(); ++i)
@@ -1005,23 +1155,32 @@ struct DynamicClass {
   }
 };
 
-// The Itanium C++ ABI §2.4 layout of a class with virtual bases (#310): its own vptr at offset
-// zero unless its first nonvirtual dynamic base is primary and shares it; its nonvirtual bases,
-// the primary first; then its virtual bases, direct and indirect, in inheritance graph order.
-// A nearly empty virtual base that would be primary is not supported yet.
+// Itanium C++ ABI §2.4 layout for a class with virtual bases. The primary base supplies the
+// vptr at offset zero. A virtual base that is primary within a base subobject is placed there.
 struct VirtualBaseLayout {
   bool vptr = false;
+  EntityId primary_virtual = EntityId::none;
+  // The virtual base whose vcall offsets are closest to the primary table's address point.
+  EntityId primary_vcall_base = EntityId::none;
+  u32 primary_vcall_count = 0;
   std::vector<u32> nonvirtual;          // indices into `ClassRec::bases`, in allocation order
   std::vector<EntityId> virtual_bases;  // in inheritance graph order
+  // Each virtual base placed within a nonvirtual direct base, by direct base index and local offset.
+  std::vector<std::optional<ast::VirtualBasePlacement>> embedded_virtual_bases;
   // The order a complete object constructs them in ([class.base.init]/13.1): a depth-first
   // left-to-right traversal that reaches a virtual base after its own bases.
   std::vector<EntityId> construction_order;
   // Its tables' vbase offsets ([Itanium §2.5.2]): the primary base's first, then its other
   // virtual bases in inheritance graph order. Entry i is i + 3 words before the address point.
   std::vector<EntityId> vbase_offsets;
+  std::optional<u32> primary_virtual_index() const {
+    if (primary_virtual == EntityId::none) return std::nullopt;
+    const auto at = std::ranges::find(virtual_bases, primary_virtual);
+    return at == virtual_bases.end() ? std::nullopt : std::optional(u32(at - virtual_bases.begin()));
+  }
   std::optional<u32> vbase_index(EntityId base) const {
     const auto at = std::ranges::find(vbase_offsets, base);
-    return at == vbase_offsets.end() ? std::nullopt : std::optional(u32(at - vbase_offsets.begin()));
+    return at == vbase_offsets.end() ? std::nullopt : std::optional(primary_vcall_count + u32(at - vbase_offsets.begin()));
   }
   bool operator==(const VirtualBaseLayout&) const = default;
 };
@@ -1041,9 +1200,11 @@ struct TrivialCopyability {
   std::optional<bool> result() const {
     using enum CopyOperation;
     const std::array operations{copy_constructor, move_constructor, copy_assignment, move_assignment};
+    if (destructor == eligible_nontrivial || destructor == ineligible ||
+        std::ranges::contains(operations, eligible_nontrivial))
+      return false;
     if (destructor == unknown || std::ranges::contains(operations, unknown)) return std::nullopt;
-    return destructor == eligible_trivial && std::ranges::contains(operations, eligible_trivial) &&
-           !std::ranges::contains(operations, eligible_nontrivial);
+    return destructor == eligible_trivial && std::ranges::contains(operations, eligible_trivial);
   }
 };
 
@@ -1831,6 +1992,9 @@ struct World {
     types.class_dependent = [this](EntityId e) {
       for (EntityId cls = e; cls != EntityId::none;) {
         const EntityRec& r = entities.rec(cls);
+        // A local class, including a closure, belongs to the function template's pattern until
+        // its enclosing function is instantiated ([temp.pre], [temp.dep.type]).
+        if (r.kind == EntityKind::function_template) return true;
         if (r.kind != EntityKind::class_) break;
         if (r.closure_pattern || std::ranges::any_of(r.args, [&](const ast::TemplateArg& a) { return arg_dependent(a); })) return true;
         cls = r.scope;
@@ -1994,6 +2158,7 @@ struct World {
   QualType builtin_va_list() {
     switch (target.va_list) {
     case ast::VaList::char_pointer: return types.pointer(types.builtin(Builtin::char_));
+    case ast::VaList::void_pointer: return types.pointer(types.builtin(Builtin::void_));
     case ast::VaList::sysv_x86_64: return types.array(types.class_type(sysv_va_list_tag_), 1);
     case ast::VaList::aapcs64: return types.class_type(sysv_va_list_tag_);
     }
@@ -2037,7 +2202,8 @@ struct World {
   // Whether a template argument depends on a template parameter; a pack, whether an element does.
   bool arg_dependent(const ast::TemplateArg& a) const {
     if (a.kind == ast::TemplateArgKind::type) return types.is_dependent(a.type);
-    if (a.kind == ast::TemplateArgKind::value) return ins.values.is_dependent(a.value);
+    if (a.kind == ast::TemplateArgKind::value)
+      return ins.values.is_dependent(a.value) || (a.elems.index != 0 && arg_dependent(ins.seqs.at(a.elems, 0)));
     if (a.kind == ast::TemplateArgKind::template_) return a.templ == EntityId::none;
     return std::ranges::any_of(ins.seqs.elements(a.elems), [&](const ast::TemplateArg& x) { return arg_dependent(x); });
   }

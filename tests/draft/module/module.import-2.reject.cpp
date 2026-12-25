@@ -3,4 +3,3 @@
 // Harness: Compile a primary interface for M before checking the explicit self-import in its implementation unit.
 // DRAFT-UNIT: module.import-2.interface.cpp M
 // DRAFT-UNIT: module.import-2.unit-2.cpp
-// XFAIL: ycxx Named module compilation is unsupported (#319).

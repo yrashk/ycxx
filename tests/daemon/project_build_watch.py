@@ -280,6 +280,20 @@ def check_watch(scope, watch):
     watch.build('recover after repairing the build definition')
     check_program(executable, 23)
 
+    replace_source(scope, 'build.ycxx', fixed.replace('    deps =', '    dpes ='))
+    summary, events, watched = watch.build('unknown field in edited build definition', succeeds=False)
+    [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+    [diagnostic] = summary['diagnostics']
+    line = fixed[:fixed.index('    deps =')].count('\n') + 1
+    assert event['errors'] == diagnostic and event['span'] == {
+        'file': 'build.ycxx', 'line': line, 'column': 5, 'end_line': line, 'end_column': 9,
+    }, event
+    assert "error: unknown field 'dpes' for cpp.executable" in diagnostic and "did you mean 'deps'?" in diagnostic
+    assert str(scope / 'build.ycxx') in watched and executable.read_bytes() == previous, watched
+    check_program(executable, 23)
+    replace_source(scope, 'build.ycxx', fixed)
+    watch.build('recover after repairing the unknown field')
+
     replace_source(scope, 'modules/extra.cc', 'int extra() { return 42; }\n')
     summary, events, _ = watch.build('new match in an initially empty glob')
     assert summary['actions_executed'] == 0, summary
@@ -341,6 +355,14 @@ def check_plain_watch(ycxx, scope, env):
         rebuilt = next_message()
         assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
 
+        replace_source(scope, 'build.ycxx', manifest.replace('    deps =', '    dpes ='))
+        diagnostic = failure_report()
+        assert "error: unknown field 'dpes' for cpp.executable" in diagnostic and '\x1b' not in diagnostic, diagnostic
+        assert '    dpes = ["core"]' in diagnostic and "help: did you mean 'deps'?" in diagnostic, diagnostic
+        replace_source(scope, 'build.ycxx', manifest)
+        rebuilt = next_message()
+        assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
+
         replace_source(scope, 'schema.txt', 'rejected\n')
         # The failed action's diagnostic spans several lines; the generator's stderr is a note.
         diagnostic = failure_report()
@@ -350,6 +372,39 @@ def check_plain_watch(ycxx, scope, env):
         assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
     finally:
         watch.close()
+
+
+def check_colored_unknown_field_watch(ycxx, scope, env):
+    manifest = scope / 'build.ycxx'
+    valid = manifest.read_text(encoding='utf-8')
+    changed = valid.replace('    deps =', '    dpes =')
+    assert changed != valid
+    executable = scope / '.ycxx' / 'out' / 'app'
+    terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''),
+                   command=['build', 'app', '--watch'])
+    try:
+        assert terminal.read_until(lambda out: b'Ctrl-C to stop' in out, timeout=15), terminal.out
+        previous = executable.read_bytes()
+        replace_source(scope, 'build.ycxx', changed)
+        assert terminal.read_until(lambda out: b'Build failed' in out, timeout=15), terminal.out
+        assert b"\x1b[1;31merror\x1b[0m: unknown field 'dpes' for cpp.executable" in terminal.out, terminal.out
+        assert b'\x1b[1;31m^~~~\x1b[0m' in terminal.out, terminal.out
+        assert b"\x1b[1;32mhelp\x1b[0m: did you mean 'deps'?" in terminal.out, terminal.out
+        assert executable.read_bytes() == previous
+        start = len(terminal.out)
+        replace_source(scope, 'build.ycxx', valid)
+        assert terminal.read_until(lambda out: b'app is up to date' in out[start:] or b'Built app' in out[start:],
+                                   timeout=15), terminal.out
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(terminal.pid, signal.SIGINT)
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+        if manifest.read_text(encoding='utf-8') != valid:
+            replace_source(scope, 'build.ycxx', valid)
+    interrupted = os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGINT
+    exited = os.WIFEXITED(status) and os.WEXITSTATUS(status) in (0, 1)
+    assert cooked and (interrupted or exited), (status, cooked)
 
 
 def check_interactive_watch_diagnostics(ycxx, env):
@@ -449,6 +504,24 @@ generate "notice" {{
             assert terminal.read_until(lambda out: request_closed(out, 'build 5,'), timeout=15)
             terminal.send(b'g')
             assert terminal.read_until(lambda out: shows_success(out, 'build 5,'), timeout=15)
+
+            executable = scope / '.ycxx' / 'out' / 'app'
+            previous = executable.read_bytes()
+            replace_source(scope, 'build.ycxx', manifest.replace('    sources =', '    soruces ='))
+            assert terminal.read_until(lambda out: request_closed(out, 'build 6,'), timeout=15)
+            terminal.send(b'g')
+            unknown = "build.ycxx:2:5: error: unknown field 'soruces' for cpp.executable"
+            assert terminal.read_until(lambda out: shows_report(out, 'request', unknown, '31', 'build 6,'), timeout=15)
+            terminal.send(b'x')
+            assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', unknown, '31'), timeout=15)
+            assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', '^~~~~~~', '31'), timeout=15)
+            assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', "did you mean 'sources'?", '32'), timeout=15)
+            assert executable.read_bytes() == previous
+            check_program(executable, 0)
+            replace_source(scope, 'build.ycxx', manifest)
+            assert terminal.read_until(lambda out: request_closed(out, 'build 7,'), timeout=15)
+            terminal.send(b'g')
+            assert terminal.read_until(lambda out: shows_success(out, 'build 7,'), timeout=15)
         finally:
             terminal.send(b'q')
             status, cooked = terminal.wait()
@@ -484,6 +557,7 @@ def main():
             finally:
                 watch.close()
             check_plain_watch(ycxx, scope, env)
+            check_colored_unknown_field_watch(ycxx, scope, env)
             check_interactive_watch_diagnostics(ycxx, env)
         finally:
             subprocess.run([ycxx, 'ctl', 'shutdown'], cwd=scope, env=env, capture_output=True, timeout=10)
