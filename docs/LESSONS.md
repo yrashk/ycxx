@@ -4723,6 +4723,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   definition can inherit internal linkage from a prior `static` declaration. Check the local symbol,
   its local class members and function-local statics, and the external module names. (#193, #2896)
 
+- **An IR fixture parser and an IR display have different callers.** Check the tracked callers
+  of `ir::parse` before classifying its error results. The pinned parser's callers are all unit
+  tests. Trace displays use `ir::print` and carry their own reporting routes.
+  - Learned on #3291.
+
 - **A readable function signature can represent several linker names.** The Itanium ABI gives
   constructor and destructor variants distinct names even when they demangle to the same signature.
   - Do: place the readable name first in a native link error and retain the exact linker name
