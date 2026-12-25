@@ -1803,7 +1803,7 @@ void record_link_initializers() {
   // Guard against uninitialized reads in this subset. Do not execute them.
   reject("struct Node *self = self;", "self", "unsupported C local initializer");
   reject("struct Node *raw; struct Node *p = raw;", "raw", "unsupported C local initializer");
-  // #4537 admits nested pointers, but keeps by-value declarations and
+  // #4537 and #4594 still keep uninitialized nested records and
   // switch entries that can bypass an initializer outside this subset.
   reject("{ struct Node local; }", "local");
   const auto nested = initial + "int f(int n) { switch (n) { case 1: struct Node *p = nullptr; "
@@ -3334,6 +3334,123 @@ void indexed_record_copy() {
   }
   source(s, "copy.c", initial + "int f(Source *p, int i) { p[i] = p[i]; return i; }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "exact self-assignment is permitted");
+}
+
+// #4594. N3096 §§6.2.1, 6.2.4, 6.3.2.1, 6.5.2.1, 6.5.16.1 and 6.7.10.
+// The initializer reads the selected object once. Each declaration starts
+// a distinct lifetime, while only the last copy is an assignment.
+void record_copy_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/copy-init/use.c";
+  constexpr auto header = "/copy-init/row.h";
+  const std::string root = "#include \"row.h\"\n"
+      "int shift(struct Row *dst, const struct Row *src, int i, int j) {\n"
+      "  struct Row row = src[i++]; { struct Row other = row; dst[j] = other; } return i; }\n";
+  const std::string initial = "struct Row { int key; int value; };\n";
+  const std::string wide = "struct Row { int key; unsigned long value; };\n";
+  const std::string locked = "struct Row { int key; const int value; };\n";
+  const std::string unstable = "struct Row { int key; volatile int value; };\n";
+  const auto inspect = [](pl::Session& s, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 6) return false;
+    const auto record = ast::pointee_of(in, locals[0].type);
+    const auto qualified = ast::with_cv(record, ast::Cv::const_);
+    if (!in.types.is<ast::TClass>(record) || ast::pointee_of(in, locals[1].type) != qualified) return false;
+    if (!cpp) {
+      for (unsigned i : {4u, 5u}) {
+        if (locals[i].type != record || (locals[i].flags & ast::local_flag::indeterminate) ||
+            !tree.is<ast::LocalVar>(locals[i].decl)) return false;
+        const auto decl = tree.get<ast::LocalVar>(locals[i].decl);
+        if (decl.local != i || !tree.is<ast::ImplicitConversion>(decl.init.id)) return false;
+        const auto value = tree.get<ast::ImplicitConversion>(decl.init.id);
+        if (value.conversion != ast::ConversionKind::lvalue_to_rvalue || value.info.type != record ||
+            value.info.category != ast::ValueCategory::prvalue) return false;
+        if (i == 4) {
+          if (!tree.is<ast::Unary>(value.operand.id)) return false;
+          const auto element = tree.get<ast::Unary>(value.operand.id);
+          if (element.op != ast::UnaryOp::deref || element.info.type != qualified ||
+              element.info.category != ast::ValueCategory::lvalue || !tree.is<ast::Binary>(element.operand.id) ||
+              tree.get<ast::Binary>(element.operand.id).op != ast::BinaryOp::add) return false;
+        } else if (!tree.is<ast::LocalRef>(value.operand.id) ||
+                   tree.get<ast::LocalRef>(value.operand.id).local != 4) return false;
+      }
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::ptr_add) != 2 || count(ir::Op::add) != 1 || count(ir::Op::copy) != 3) return false;
+    std::vector<ir::ValueId> slots;
+    const auto nodes = graph.nodes_of(ir::BlockId{0});
+    for (auto n : nodes) {
+      if (graph.node(n).op != ir::Op::alloc) continue;
+      const auto args = graph.imms_of(n);
+      if (!args.empty() && args.front() == std::to_underlying(record)) slots.push_back(graph.results_of(n).back());
+    }
+    if (slots.size() != 2 || slots[0] == slots[1]) return false;
+    unsigned copy = 0;
+    for (auto n : nodes) {
+      if (graph.node(n).op != ir::Op::copy) continue;
+      const auto args = graph.operands_of(n);
+      if (std::ranges::contains(args, slots[0]) != (copy != 2) ||
+          std::ranges::contains(args, slots[1]) != (copy != 0)) return false;
+      ++copy;
+    }
+    return copy == 3;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto text : {&initial, &wide, &locked, &unstable, &wide, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &locked || text == &unstable) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == (text == &locked ? root.rfind('=') : root.find("src[")),
+                  "const subobjects block only assignment, volatile subobjects prevent the initial read");
+          } else {
+            check(!front.has_errors() && native.object && inspect(*s, false),
+                  "indexed read, nested local initialization and final assignment preserve distinct storage");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "copy layout and qualification edits agree cold and resident through repair");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/copy-init/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), wide);
+      check(inspect(cpp, true), "C++ trivial initialization and assignment use the same three copies");
+    }
+  }
+  pl::Session s;
+  source(s, file, locked + "void f(const struct Row *p) { struct Row a = p[0]; { struct Row b = a; } }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "const members can be initialized in both void body scopes");
+  const auto reject = [&](const std::string& text, std::string_view site) {
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(site), text);
+  };
+  reject(initial + "struct Peer { int key; int value; }; int f(struct Peer *p) { struct Row a = p[0]; return 0; }", "p[");
+  reject(initial + "int f(volatile struct Row *p) { struct Row a = p[0]; return 0; }", "p[");
+  // Compile-only guard: the inner name is already in scope in its initializer.
+  reject(initial + "int f(struct Row *p) { struct Row a = p[0]; { struct Row a = a; } return 0; }", "a;");
 }
 
 // #4575. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
@@ -8285,6 +8402,7 @@ int main(int argc, char** argv) {
     short_member_additions();
     record_subscript_initializers();
     indexed_record_copy();
+    record_copy_initializers();
     indexed_record_stores();
     integer_member_updates();
     integer_member_compound_assignments();
