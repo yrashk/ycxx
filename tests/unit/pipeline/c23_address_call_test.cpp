@@ -5986,6 +5986,162 @@ void callback_parameter_calls() {
   }
 }
 
+// #4603. N3096 §§6.5.2.1–2, 6.5.3.2, 6.5.6 and 6.5.13.
+// Element addresses passed to callbacks do not read the selected objects.
+void callback_element_addresses() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/compare/dispatch.c";
+  constexpr auto header = "/compare/rules.h";
+  const std::string root = "#include \"rules.h\"\n"
+      "int pair(Before before, const struct Row *rows, int i) { int j = i;\n"
+      "  return before(&rows[j + 1], &rows[j - 1]); }\n"
+      "int guarded(struct Rules *rules, const struct Row *rows, int j) {\n"
+      "  return j > 0 && rules->before(&rows[j], &rows[j - 1]); }\n";
+  const std::string row = "struct Row { int key; int tag; };\n";
+  const std::string rules = "typedef int (*Before)(const struct Row *, const struct Row *);\n"
+                            "struct Rules { Before before; };\n";
+  const auto first = row + rules;
+  const auto wide = "struct Row { int key; int tag; int extra; };\n" + rules;
+  const auto opaque = "struct Row;\n" + rules;
+  const auto lost = row + "typedef int (*Before)(const struct Row *, struct Row *);\n"
+                          "struct Rules { Before before; };\n";
+  const auto wrong = row + "struct Other { int key; int tag; };\n"
+                           "typedef int (*Before)(const struct Row *, const struct Other *);\n"
+                           "struct Rules { Before before; };\n";
+  const auto inspect = [&](pl::Session& s, unsigned stride, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto locals = in.seqs.elements(fn.body.locals);
+      if (locals.size() < 3) return false;
+      const auto pointer = in.canonical(locals[1].type);
+      const auto element = ast::pointee_of(in, pointer);
+      if (!in.types.is<ast::TClass>(element) || ast::cv_of(element) != ast::Cv::const_) return false;
+      if (!cpp && !i) {
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 2 || !tree.is<ast::Return>(stmts.back().id)) return false;
+        const auto value = tree.get<ast::Return>(stmts.back().id).value;
+        if (!tree.is<ast::Call>(value.id)) return false;
+        const auto call = tree.get<ast::Call>(value.id);
+        const auto args = tree.children(call.args);
+        if (call.function != ast::EntityId::none || args.size() != 2) return false;
+        for (unsigned n = 0; n < 2; ++n) {
+          const auto at = fn.body_offset + stmts.back().at + value.at + args[n].at;
+          if (s.byte_offset(tu, {fn.item, at}) != root.find(n ? "&rows[j -" : "&rows[j +") ||
+              !tree.is<ast::Unary>(args[n].id)) return false;
+          const auto address = tree.get<ast::Unary>(args[n].id);
+          if (address.op != ast::UnaryOp::address_of || address.info.type != pointer ||
+              !tree.is<ast::Unary>(address.operand.id)) return false;
+          const auto selected = tree.get<ast::Unary>(address.operand.id);
+          if (selected.op != ast::UnaryOp::deref || selected.info.type != element ||
+              !tree.is<ast::Binary>(selected.operand.id)) return false;
+          const auto add = tree.get<ast::Binary>(selected.operand.id);
+          if (add.op != ast::BinaryOp::add || add.info.type != pointer || !tree.is<ast::Binary>(add.rhs.id) ||
+              tree.get<ast::Binary>(add.rhs.id).op != (n ? ast::BinaryOp::sub : ast::BinaryOp::add)) return false;
+        }
+      }
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      if (std::ranges::count(graph.nodes, ir::Op::ptr_add, &ir::Node::op) != 2 ||
+          std::ranges::count(graph.nodes, ir::Op::call_ind, &ir::Node::op) != 1) return false;
+      ir::BlockId block{0};
+      if (i) {
+        const auto branch = graph.terminator(block);
+        if (graph.node(branch).op != ir::Op::cond_br || graph.succs_of(branch).size() != 2) return false;
+        block = graph.succs_of(branch)[0].target;
+      }
+      unsigned addresses = 0, calls = 0;
+      for (auto n : graph.nodes_of(block)) {
+        const auto op = graph.node(n).op;
+        if (op == ir::Op::ptr_add) ++addresses;
+        if (op == ir::Op::load) {
+          const auto input = graph.value(graph.operands_of(n)[1]);
+          if (!input.param && graph.node(ir::NodeId(input.def)).op == ir::Op::ptr_add) return false;
+        }
+        if (op != ir::Op::call_ind) continue;
+        const auto inputs = graph.operands_of(n);
+        if (inputs.size() != 4 || inputs[2] == inputs[3]) return false;
+        for (auto arg : {inputs[2], inputs[3]}) {
+          const auto input = graph.value(arg);
+          if (input.param || input.type != ir::Ty::of(pointer) ||
+              graph.node(ir::NodeId(input.def)).op != ir::Op::ptr_add) return false;
+        }
+        ++calls;
+      }
+      if (addresses != 2 || calls != 1) return false;
+      const auto& lowered = s.get<pl::Lower>(key);
+      if (!lowered.body) return false;
+      const auto& body = lowered.body->f;
+      bool scaled = false;
+      for (ast::u32 n = 0; n < body.nodes.size(); ++n) {
+        if (body.nodes[n].op != l2::Op::mul) continue;
+        for (auto arg : body.operands_of(ir::NodeId(n))) {
+          const auto v = body.value(arg);
+          if (v.param || body.nodes[v.def].op != l2::Op::const_) continue;
+          const auto imms = body.imms_of(ir::NodeId(v.def));
+          if (!imms.empty() && imms.front() == stride) scaled = true;
+        }
+      }
+      if (!scaled) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "dispatch.o", {}, config);
+      for (auto text : {&first, &wide, &lost, &wrong, &opaque, &wide, &first}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "dispatch.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &first || text == &wide)
+            check(!front.has_errors() && native.object && inspect(*s, text == &first ? 8 : 12, false),
+                  "indirect calls receive typed element addresses only on the evaluated path");
+          else
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find(text == &opaque ? "[" : "&rows[j -"),
+                  "incomplete element or incompatible callback argument at its source operand");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "callback address layout and signature edits recover identically to cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/compare/dispatch.cpp", root, "dispatch.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), wide);
+      check(inspect(cpp, 12, true), "C++ also guards address calculation and uses the current element stride");
+    }
+  }
+  pl::Session s;
+  const auto prefix = first + "int f(Before before, struct Row *p) { ";
+  source(s, file, prefix + "return before(&p[0], &p[2 + 1]); }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "add const and permit the one-past address for three rows");
+  for (const auto& body : {"int i = 1; return before(&p[0], &p[i++]); }",
+                           "int i; return before(&p[0], &p[i]); }",
+                           "volatile int i = 1; return before(&p[0], &p[i]); }"}) {
+    const auto text = prefix + body;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind('['), text);
+  }
+}
+
 // #4568. N3096 §§6.5.2.2, 6.5.2.3 and 6.5.9. Each call can change
 // the handler through its first argument, so the next call must reload it.
 void automatic_callback_dispatch() {
@@ -8663,6 +8819,7 @@ int main(int argc, char** argv) {
     guarded_member_stores();
     callback_member_stores();
     callback_parameter_calls();
+    callback_element_addresses();
     automatic_callback_dispatch();
     callback_member_calls();
     pointer_member_arguments();

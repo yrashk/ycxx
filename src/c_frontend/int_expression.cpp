@@ -653,13 +653,7 @@ private:
   // parameter conversion still go through the ordinary call path.
   std::optional<u32> callback_argument(ast::QualType param) const {
     const auto& tokens = region_.tokens;
-    if (record_pointer(in_, param)) {
-      if (kind() == Tk::amp && end_ - pos_ >= 2 && tokens[pos_ + 1].kind == Tk::identifier) return pos_ + 2;
-      if (kind() == Tk::identifier || kind() == Tk::int_lit) return pos_ + 1;
-      return std::nullopt;
-    }
     const auto integer = ast::builtin(in_, ast::Builtin::int_);
-    if (param != integer) return std::nullopt;
     const auto ordinary = [&](u32 at, bool array) {
       if (!array && tokens[at].kind == Tk::int_lit) return true;
       if (tokens[at].kind != Tk::identifier || !calls_->find_slot) return false;
@@ -676,6 +670,23 @@ private:
       }
       return !sema::Types::is_volatile(type) && ast::without_cv(type) == integer;
     };
+    if (record_pointer(in_, param)) {
+      if (kind() == Tk::identifier || kind() == Tk::int_lit) return pos_ + 1;
+      if (kind() != Tk::amp || end_ - pos_ < 2 || tokens[pos_ + 1].kind != Tk::identifier)
+        return std::nullopt;
+      // N3096 §§6.5.2.1–2, 6.5.3.2. Limit the index to effect-free
+      // operands. The ordinary subscript checks completeness and builds
+      // the address once, without reading the selected element.
+      const auto bracket = pos_ + 2;
+      if (end_ - bracket < 3 || tokens[bracket].kind != Tk::l_square || !ordinary(bracket + 1, false))
+        return bracket;
+      auto close = bracket + 2;
+      const auto op = tokens[close].kind;
+      if ((op == Tk::plus || op == Tk::minus) && end_ - close >= 3 && tokens[close + 1].kind == Tk::int_lit)
+        close += 2;
+      return tokens[close].kind == Tk::r_square ? close + 1 : bracket;
+    }
+    if (param != integer) return std::nullopt;
     if (ordinary(pos_, false)) return pos_ + 1;
     if (end_ - pos_ >= 4 && tokens[pos_ + 1].kind == Tk::l_square && tokens[pos_ + 3].kind == Tk::r_square &&
         ordinary(pos_, true) && ordinary(pos_ + 2, false)) return pos_ + 4;
