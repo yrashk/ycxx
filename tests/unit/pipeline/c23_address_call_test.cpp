@@ -608,11 +608,30 @@ void automatic_record_initializers() {
     }
     const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
     if (!generated.body || !ir::verify(*generated.body)) return false;
-    const auto& nodes = generated.body->nodes;
-    return std::ranges::count(nodes, ir::Op::func_addr, &ir::Node::op) == 1 &&
-           std::ranges::count(nodes, ir::Op::call, &ir::Node::op) == 0 &&
-           std::ranges::count(nodes, ir::Op::obj__begin, &ir::Node::op) == 2 &&
-           std::ranges::count(nodes, ir::Op::obj__end, &ir::Node::op) == 2;
+    const auto& graph = *generated.body;
+    if (std::ranges::count(graph.nodes, ir::Op::func_addr, &ir::Node::op) != 1 ||
+        std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 0) return false;
+    // Field initializers also begin subobject lifetimes. Track the two
+    // records by their allocation results, excluding field addresses.
+    std::vector<ir::ValueId> roots;
+    const auto nodes = graph.nodes_of(ir::BlockId{0});
+    for (auto n : nodes) {
+      if (graph.node(n).op != ir::Op::alloc) continue;
+      const auto imms = graph.imms_of(n);
+      if (!imms.empty() && imms.front() == std::to_underlying(locals[0].type))
+        roots.push_back(graph.results_of(n).back());
+    }
+    if (roots.size() != 2 || roots[0] == roots[1]) return false;
+    for (auto root_address : roots) {
+      std::vector<ir::Op> lifetime;
+      for (auto n : nodes) {
+        const auto op = graph.node(n).op;
+        if (op != ir::Op::obj__begin && op != ir::Op::obj__end && op != ir::Op::dealloc) continue;
+        if (graph.operands_of(n)[1] == root_address) lifetime.push_back(op);
+      }
+      if (lifetime != std::vector{ir::Op::obj__begin, ir::Op::obj__end, ir::Op::dealloc}) return false;
+    }
+    return true;
   };
   for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
@@ -1848,7 +1867,8 @@ void fixed_array_member_lvalues() {
       config.compatibility = mode;
       pl::Session warm;
       warm.set_source(tu, file, root, "use.o", {}, config);
-      std::optional<ast::Fp128> original;
+      ast::Fp128 original{};
+      bool have_original = false;
       for (auto text : {&initial, &moved, &wider, &missing, &initial}) {
         pl::Session cold;
         cold.set_source(tu, file, root, "use.o", {}, config);
@@ -1863,8 +1883,11 @@ void fixed_array_member_lvalues() {
             continue;
           }
           const auto id = inspect(*session, *target, *text, text == &wider ? 5 : 3);
-          if (!original) original = id;
-          check(native.object && native.errors.empty() && id && original && (id != original) == (text == &wider),
+          if (id && !have_original) {
+            original = *id;
+            have_original = true;
+          }
+          check(native.object && native.errors.empty() && id && have_original && (*id != original) == (text == &wider),
                 "array lvalues retain their base, qualification and source site; only the extent changes field identity");
         }
         check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
@@ -2368,14 +2391,24 @@ void enum_field_promotions() {
         check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
               "enum range, layout, error and restoration match cold compilation");
       }
-      const auto duplicate = first + "int f(struct Expr *p) { switch(p->op) { case -1: return 1; "
-                                     "case 4294967295U: return 2; } return 0; }";
-      warm.set_source(tu, file, duplicate, "use.o", {}, config);
-      const auto& front = warm.get<pl::TuFront>(tu);
-      check(front.has_errors() && !warm.get<pl::Tu>({tu}).object && !front.messages.empty() &&
-            front.messages.front().offset == duplicate.find("case 429") &&
-            front.messages.front().text.contains("duplicate converted C case value"),
-            "the second label duplicates -1 after conversion to unsigned int");
+      for (const auto gap : {" ", "\n    ", " "}) {
+        const auto duplicate = first + "int f(struct Expr *p) { switch(p->op) {" + gap +
+            "case -1: return 1; case 4294967295U: return 2; } return 0; }";
+        warm.set_source(tu, file, duplicate, "use.o", {}, config);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        check(front.has_errors() && !warm.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+              front.messages.front().offset == duplicate.find("case 429") &&
+              front.messages.front().text.contains("duplicate converted C case value"),
+              "the second label duplicates -1 after conversion to unsigned int");
+        if (front.messages.empty()) continue;
+        const auto& notes = front.messages.front().notes;
+        const auto at = duplicate.find("case -1");
+        check(notes.size() == 1 && notes.front().text == "previous case label is here" &&
+              notes.front().source && notes.front().source->file == file &&
+              notes.front().source->first.line == (gap[0] == '\n' ? 3u : 2u) &&
+              notes.front().source->first.column == at - duplicate.rfind('\n', at),
+              "the previous case note follows the first case keyword through relocation and restoration");
+      }
     }
   }
 }
@@ -5631,7 +5664,7 @@ void callback_member_null_comparisons() {
       for (const auto expression : {"!(state->open)[0]", "!(state->open)()"}) {
         const auto postfix = comparison_source(expression);
         install(resident, postfix);
-        rejects(postfix, "state->", "invalid or unsupported C expression");
+        rejects(postfix, "open", "C scalar member read requires a nonvolatile int", 5, 13);
       }
       const auto nonzero = comparison_source("state->open == 1");
       install(resident, nonzero);

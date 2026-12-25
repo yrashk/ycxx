@@ -3901,7 +3901,8 @@ void tagged_union_structure_members(const ast::Target& target, ast::Compatibilit
   };
   pl::Session warm;
   open(warm);
-  std::optional<std::array<ast::Fp128, 2>> original;
+  std::array<ast::Fp128, 2> original{};
+  bool have_original = false;
   for (const auto* text : std::array<const std::string*, 4>{&initial, &changed, &incomplete, &initial}) {
     pl::Session cold;
     open(cold);
@@ -3929,8 +3930,11 @@ void tagged_union_structure_members(const ast::Target& target, ast::Compatibilit
       const auto pair = in.intern_type(ast::TClass{records[0].entity});
       const auto& fields = records[1].fields;
       const std::array ids{in.entities.fp(records[0].entity), in.entities.fp(records[1].entity)};
-      if (!original) original = ids;
-      check(ids == *original && ids[0] != ids[1] && fields[0] == in.qualified(pair, ast::Cv::const_) &&
+      if (!have_original) {
+        original = ids;
+        have_original = true;
+      }
+      check(ids == original && ids[0] != ids[1] && fields[0] == in.qualified(pair, ast::Cv::const_) &&
             in.types.is<ast::STypedef>(fields[1]) &&
             in.canonical(fields[1]) == in.qualified(pair, ast::Cv::volatile_) &&
             fields[2] == ast::builtin(in, ast::Builtin::unsigned_long),
@@ -3969,7 +3973,8 @@ void structure_union_members(const ast::Target& target, ast::Compatibility mode)
   config.target = &target;
   pl::Session warm;
   warm.set_source(tu, file, root, "use.o", {}, config);
-  std::optional<std::array<ast::Fp128, 2>> identity;
+  std::array<ast::Fp128, 2> identity{};
+  bool have_identity = false;
   for (auto text : {&initial, &changed, &forward, &initial}) {
     pl::Session cold;
     cold.set_source(tu, file, root, "use.o", {}, config);
@@ -3997,8 +4002,11 @@ void structure_union_members(const ast::Target& target, ast::Compatibility mode)
       const auto type = in.intern_type(ast::TClass{classes[0].entity});
       const auto& fields = classes[1].fields;
       const std::array ids{in.entities.fp(classes[0].entity), in.entities.fp(classes[1].entity)};
-      if (!identity) identity = ids;
-      check(ids == *identity && ids[0] != ids[1] && fields[1] == in.qualified(type, ast::Cv::const_) &&
+      if (!have_identity) {
+        identity = ids;
+        have_identity = true;
+      }
+      check(ids == identity && ids[0] != ids[1] && fields[1] == in.qualified(type, ast::Cv::const_) &&
             in.types.is<ast::STypedef>(fields[2]) &&
             in.canonical(fields[2]) == in.qualified(type, ast::Cv::volatile_),
             "direct and typedef members preserve qualification and the same nominal union across edits");
