@@ -673,6 +673,177 @@ void automatic_record_initializers() {
         front.messages.front().offset == excess.find("99"), "reject the first excess initializer at its expression");
 }
 
+// #4589. N3096 §§6.2.1, 6.7.2.2 and 6.7.10. The inactive member
+// changes the enclosing layout but must never acquire an initializer.
+void nested_record_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/payload-init/build.c";
+  constexpr auto header = "/payload-init/layout.h";
+  const std::string root = "#include \"layout.h\"\n"
+      "int build(void) { struct Expr x = {literal, {-2}, {7}}; struct Expr y = {literal, {5}};\n"
+      "  struct Expr z = {literal, {}}; return 0; }\n";
+  const std::string tail = "struct Meta { int a; int b; };\n"
+      "struct Expr { enum Op op; union Value value; struct Meta meta; };\n";
+  const auto first = "enum Op { literal = 1 }; union Value { int number; int other; };\n" + tail;
+  auto padded = tail;
+  padded.replace(padded.find("int b;"), 6, "unsigned long b;");
+  const auto wide = "enum Op { literal = -3 }; union Value { int number; unsigned long other; };\n" + padded;
+  const auto missing = "enum Op { retired = 1 }; union Value { int number; int other; };\n" + tail;
+  const auto inspect = [](pl::Session& s, const auto& target, bool larger) {
+    const auto& front = s.get<pl::TuFront>(tu);
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || front.declared.empty()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 3) return false;
+    ast::QualType payload{}, meta{};
+    for (unsigned i = 0; i < 3; ++i) {
+      if (!tree.is<ast::LocalVar>(locals[i].decl) || (locals[i].flags & ast::local_flag::indeterminate)) return false;
+      const auto init = tree.get<ast::LocalVar>(locals[i].decl).init;
+      if (!tree.is<ast::InitList>(init.id)) return false;
+      const auto outer = tree.get<ast::InitList>(init.id);
+      const auto fields = tree.children(outer.elems);
+      if (outer.info.type != locals[i].type || fields.size() != 3 || fields[0].at != 1 ||
+          fields[1].at != 3 || !tree.is<ast::ImplicitConversion>(fields[0].id)) return false;
+      const auto tag = tree.get<ast::ImplicitConversion>(fields[0].id);
+      if (tag.conversion != ast::ConversionKind::integral || !in.types.is<ast::TEnum>(tag.info.type) ||
+          in.types.get<ast::TEnum>(tag.info.type).entity != front.declared.front().first ||
+          !tree.is<ast::Literal>(tag.operand.id)) return false;
+      const auto value = tree.get<ast::Literal>(tag.operand.id);
+      if (value.info.type != integer || value.value != ast::int_value(in, target, integer, larger ? -3 : 1))
+        return false;
+      if (i < 2) {
+        if (!tree.is<ast::InitList>(fields[1].id)) return false;
+        const auto selected = tree.get<ast::InitList>(fields[1].id);
+        const auto arm = tree.children(selected.elems);
+        if (!i) payload = selected.info.type;
+        if (selected.info.type != payload || !in.types.is<ast::TClass>(payload) ||
+            arm.size() != 1 || arm[0].at != 1) return false;
+        auto scalar = arm[0].id;
+        int expected = i ? 5 : -2;
+        if (!i && tree.is<ast::Unary>(scalar)) {
+          const auto minus = tree.get<ast::Unary>(scalar);
+          if (minus.op != ast::UnaryOp::minus) return false;
+          scalar = minus.operand.id;
+          expected = 2;
+        }
+        if (!tree.is<ast::Literal>(scalar) ||
+            tree.get<ast::Literal>(scalar).value != ast::int_value(in, target, integer, expected)) return false;
+      } else if (!tree.is<ast::ValueInit>(fields[1].id) ||
+                 tree.get<ast::ValueInit>(fields[1].id).info.type != payload) return false;
+      if (!i) {
+        if (fields[2].at != 8 || !tree.is<ast::InitList>(fields[2].id)) return false;
+        const auto nested = tree.get<ast::InitList>(fields[2].id);
+        meta = nested.info.type;
+        const auto pair = tree.children(nested.elems);
+        if (meta == payload || !in.types.is<ast::TClass>(meta) || pair.size() != 2 || pair[0].at != 1 ||
+            !tree.is<ast::Literal>(pair[0].id) || !tree.is<ast::ValueInit>(pair[1].id) ||
+            tree.get<ast::ValueInit>(pair[1].id).info.type !=
+                (larger ? ast::builtin(in, ast::Builtin::unsigned_long) : integer)) return false;
+      } else if (!tree.is<ast::ValueInit>(fields[2].id) ||
+                 tree.get<ast::ValueInit>(fields[2].id).info.type != meta) return false;
+    }
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (!generated.body || !ir::verify(*generated.body) || !lowered.body) return false;
+    // In the wide layout z has an explicitly empty union and an omitted
+    // Meta with four bytes of internal padding. Scalar stores alone cannot
+    // initialize the padding required by N3096 §6.7.10.
+    if (larger) {
+      const auto& graph = *generated.body;
+      unsigned records = 0;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(n).op != ir::Op::alloc) continue;
+        const auto args = graph.imms_of(n);
+        if (args.size() < 3 || args[0] != std::to_underlying(locals[2].type) ||
+            args[1] != std::to_underlying(ir::Storage::automatic)) continue;
+        if (++records == 3 && (args[2] & 0xffu) != std::to_underlying(ir::Init::zero)) return false;
+      }
+      if (records != 3 || in.names.spelling(locals[2].name) != "z") return false;
+    }
+    const auto& body = lowered.body->f;
+    unsigned slots = 0;
+    for (ast::u32 n = 0; n < body.nodes.size(); ++n) {
+      if (body.nodes[n].op != l2::Op::alloca) continue;
+      const auto imms = body.imms_of(ir::NodeId(n));
+      if (imms.size() < 2 || imms[0] != (larger ? 32u : 16u) || imms[1] != (larger ? 8u : 4u)) return false;
+      ++slots;
+    }
+    return slots == 3;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "build.o", {}, config);
+      for (auto text : {&first, &wide, &missing, &wide, &first}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "build.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &missing)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("literal"), "missing initializer enumerator at use");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, *target, text == &wide),
+                  "nested positional lists retain nominal tag, active arm, relative sites and typed zeros");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "payload layout and enumerator changes agree cold and resident through restoration");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "defaults.cpp",
+          "union Payload { int number = 7; int other; }; struct Expr { Payload value; };\n"
+          "constexpr Expr a{}; constexpr Expr b{{-2}};\n"
+          "static_assert(a.value.number == 7 && b.value.number == -2);\n", "defaults.o", {}, config);
+      check(!cpp.get<pl::TuFront>(tu).has_errors() && cpp.get<pl::Tu>({tu}).object,
+            "C++ [dcl.init.aggr] nested union defaults and explicit overrides");
+    }
+  }
+  pl::Session s;
+  // 64 parent slots plus 64 * 63 normalized children, including all
+  // implicitly initialized fields. One more omitted parent field exceeds
+  // the per-initializer budget even though the object fits on the stack.
+  std::string rows = "struct Row {";
+  for (unsigned i = 0; i < 63; ++i) rows += std::format("int f{};", i);
+  rows += "}; struct Sheet {";
+  std::string init = "}; int f(void) { struct Sheet sheet = {";
+  for (unsigned i = 0; i < 64; ++i) {
+    rows += std::format("struct Row row{};", i);
+    init += i ? ",{1}" : "{1}";
+  }
+  init += "}; return 0; }";
+  source(s, file, rows + init);
+  check(!s.get<pl::TuFront>(tu).has_errors(), "4096 normalized slots fit across nested lists");
+  source(s, file, rows + "int extra;" + init);
+  check(s.get<pl::TuFront>(tu).has_errors(), "nested lists share the enclosing initializer budget");
+  const auto excess = first + "int f(void) { struct Expr x = {literal, {5, 99}}; return 0; }";
+  source(s, file, excess);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == excess.find("99"), "no positional clause for a second union arm");
+  // Valid C forms beyond the explicit, effect-free subset. A parameter hides the enumerator.
+  for (auto body : {"int f(int literal) { struct Expr x = {literal, {5}}; return 0; }",
+                    "int f(void) { struct Expr x = {literal, 5}; return 0; }",
+                    "int f(void) { struct Expr x = {literal, {.other = 5}}; return 0; }",
+                    "int get(void); int f(void) { struct Expr x = {literal, {get()}}; return 0; }"}) {
+    source(s, file, first + body);
+    check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, body);
+  }
+}
+
 // #4578. N3096 §§6.2.4, 6.3.2.1, 6.5.2.1 and 6.7.10.
 void automatic_record_arrays() {
   namespace ast = ycxx::ast;
@@ -7923,6 +8094,7 @@ int main(int argc, char** argv) {
     record_link_value_arguments();
     automatic_record_stores();
     automatic_record_initializers();
+    nested_record_initializers();
     automatic_record_arrays();
     automatic_record_limits();
     record_pointer_locals();

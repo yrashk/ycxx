@@ -477,7 +477,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     };
     // N3096 §§6.2.1/7, 6.3.1.3, 6.7.10/12. Resolve a visible
     // enumerator at its own type before the assignment conversion.
-    auto calls = call_context(admitted_integer_object(in, type));
+    auto calls = call_context(admitted_integer_object(in, type) || in.types.is<ast::TEnum>(type));
     calls.destination = type;
     const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
                                               ResolveIntLocal{read}, &calls);
@@ -847,12 +847,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
 
     return automatic_initializer(name, type, *range);
   };
-  // N3096 §6.7.10. Normalize a flat, positional structure list in
-  // declaration order. Only effect-free scalar clauses are admitted.
-  const auto record_initializer = [&](ast::NameId name, const LocalStructBinding& record, u32& pos)
+  // N3096 §6.7.10. Each brace pair owns its child offsets. Positional
+  // union lists expose only the first member. Restrict scalar clauses to
+  // effect-free values so declaration order is a permitted evaluation.
+  const auto record_initializer = [&](this auto&& parse, ast::NameId name, const LocalStructBinding& record, u32& pos)
       -> std::expected<Initializer, IntReturnBodyError> {
-    const auto init = ++pos;  // Skip '='.
+    const auto init = pos;
     if (kind(init) != l_brace) return failure(unsupported_local_initializer, init);
+    // Completed by-value record paths already have a bounded depth.
+    if (stack::deep()) return failure(statement_nesting_too_deep, init);
     ++pos;
     if (record.members.size() > remaining_elements) return failure(unsupported_local_initializer, init);
     remaining_elements -= u32(record.members.size());
@@ -862,9 +865,18 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto type = in.canonical(member.type);
       const bool pointer = ast::is_pointer(in, type);
       const bool callback = pointer && ast::is_function(in, ast::pointee_of(in, type));
-      if (member.bit_width || ast::cv_of(type) != ast::Cv::none ||
-          !(admitted_scalar_object(in, type) || callback || record_pointer(in, type)))
+      if (member.bit_width || ast::cv_of(type) != ast::Cv::none)
         return failure(unsupported_local_initializer, pos);
+      // The record declaration checked the nonfixed enum's compatible
+      // integer. Keep its nominal type through assignment conversion.
+      const bool enumeration = in.types.is<ast::TEnum>(type);
+      std::optional<LocalStructBinding> child;
+      if (in.types.is<ast::TClass>(type)) {
+        if (lookup_struct) child = lookup_struct->nested(type);
+        if (!child) return failure(unsupported_local_initializer, pos);
+      } else if (!(enumeration || admitted_scalar_object(in, type) || callback || record_pointer(in, type))) {
+        return failure(unsupported_local_initializer, pos);
+      }
       if (kind(pos) == r_brace) {
         // Omitted clauses have no source token of their own. Charge
         // each synthesized node and anchor it to the closing brace.
@@ -874,22 +886,36 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         elements.push_back({builder.add(ast::ValueInit{info}, 1), pos - init});
         continue;
       }
-      const auto range = scalar_initializer_range(tokens, pos);
-      if (!range) return failure(unsupported_local_initializer, range.error());
-      if (!range->empty_braces()) {
-        auto token = range->begin;
-        if (kind(token) == plus || kind(token) == minus) ++token;
-        const bool literal = kind(token) == int_lit;
-        const bool single = token == range->begin;
-        if (token + 1 != range->end ||
-            !(literal || (single && ((pointer && kind(token) == kw_nullptr) ||
-                                    (callback && kind(token) == identifier)))))
-          return failure(unsupported_local_initializer, pos);
+      if (child) {
+        if (kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
+        const auto open = pos;
+        if (kind(pos + 1) == r_brace) {
+          elements.push_back({empty_initializer(type, open).node, open - init});
+          pos += 2;
+        } else {
+          const auto field = parse(name, *child, pos);
+          if (!field) return std::unexpected(field.error());
+          elements.push_back({field->node, open - init});
+        }
+      } else {
+        const auto range = scalar_initializer_range(tokens, pos);
+        if (!range) return failure(unsupported_local_initializer, range.error());
+        if (!range->empty_braces()) {
+          auto token = range->begin;
+          if (kind(token) == plus || kind(token) == minus) ++token;
+          const bool literal = kind(token) == int_lit;
+          const bool single = token == range->begin;
+          const bool named = single && kind(token) == identifier &&
+              (callback || (!pointer && !hidden(name_at(token))));
+          if (token + 1 != range->end ||
+              !(literal || named || (single && pointer && kind(token) == kw_nullptr)))
+            return failure(unsupported_local_initializer, pos);
+        }
+        const auto field = automatic_initializer(name, type, *range);
+        if (!field) return std::unexpected(field.error());
+        elements.push_back({field->node, field->at - init});
+        pos = range->next;
       }
-      const auto field = automatic_initializer(name, type, *range);
-      if (!field) return std::unexpected(field.error());
-      elements.push_back({field->node, field->at - init});
-      pos = range->next;
       if (kind(pos) == comma) ++pos;
       else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
     }
@@ -933,7 +959,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           (!returns_record_pointer && function.ret != ast::builtin(in, ast::Builtin::int_)))
         return failure(unsupported_local_declarator, pos);
       if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
-      const auto found = lookup_struct ? (*lookup_struct)(begin + pos, alias) : std::nullopt;
+      const auto found = lookup_struct ? lookup_struct->named(begin + pos, alias) : std::nullopt;
       if (!found) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
       record_binding = *found;
       tagged = &record_binding;
@@ -1097,6 +1123,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (scope.nested) scope.previous.emplace_back(name, prior);
       if (!array) slots.insert_or_assign(name, Binding{name_token, index});
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
+      if (record_list) ++pos;  // Skip the assignment token.
       const auto init = record_list ? record_initializer(name, *tagged, pos)
                       : array ? array_initializer(index, name_token, pos, is_static, alias_bound, tagged)
                               : scalar_initializer(name, type, pos, is_static);
