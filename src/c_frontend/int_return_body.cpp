@@ -320,7 +320,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // the duration of one expression.
   // N3096 §§6.2.1, 6.7.10. Integer initializers select ordinary
   // enumerator lookup by destination, independently of the enclosing
-  // function result. Keep the int-body limit for returns and conditions.
+  // function result. Keep the int-body limit for returns and switch.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
   const auto call_context = [&](bool body_enumerators = false) {
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
@@ -1363,7 +1363,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
   };
   const auto condition = [&](u32 condition_at, u32 close_paren) -> std::expected<ast::NodeId, IntReturnBodyError> {
-    const auto calls = call_context(int_body);
+    // N3096 §§6.8.4.1, 6.8.5. Scalar conditions use ordinary names
+    // regardless of the enclosing function's return type.
+    const auto calls = call_context(true);
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);
     if (!test) return std::unexpected(expression_error(test.error()));
