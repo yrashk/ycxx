@@ -469,6 +469,23 @@ int main() {
   if (const auto both = logical(normalize("1 && 2 && 3"), ast::OrderedOp::logical_and, 5))
     logical(truth(both->lhs.id), ast::OrderedOp::logical_and, 3);
 
+  // #4588. The standalone expression reader can have a local resolver
+  // without a call context or file-scope enumerator lookup.
+  {
+    const auto local = in.names.intern("x");
+    const auto resolve = [&](ast::NameId name) -> std::expected<ast::u32, IntExpressionProblem> {
+      if (name == local) return 0;
+      return std::unexpected(IntExpressionProblem::unresolved_identifier);
+    };
+    const auto tokens = preprocessed("x = missing");
+    ast::Builder builder(in);
+    const auto result = c23::analyze_int_expression(in, builder, target, tokens.region, begin, begin + 3,
+                                                    c23::ResolveIntLocal{resolve});
+    check(tokens.diags.empty() && !result && result.error().token == begin + 2 &&
+          result.error().problem == IntExpressionProblem::unresolved_identifier,
+          "a missing assignment operand is diagnosed without a call context");
+  }
+
   // N3096 §6.3.2.1. A local must be read before its truth value is tested.
   {
     const auto pp = preprocessed("0 || x");

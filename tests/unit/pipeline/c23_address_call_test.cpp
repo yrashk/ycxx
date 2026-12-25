@@ -6883,6 +6883,136 @@ void narrow_abi() {
   }
 }
 
+// #4588. N3096 §§6.2.1, 6.5.1, 6.5.15, 6.5.16 and 6.7.2.2.
+// The two uses of Bias name the file enumerator; the third is a parameter.
+void enumerator_assignment_operands() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/enum-store/expr.h";
+  constexpr auto file = "/enum-store/use.c";
+  const std::string root = "#include \"expr.h\"\n"
+      "int apply(const struct Expr *e, int *out, int n) { *out = e->op == Add ? Bias : n; return n; }\n"
+      "int scatter(unsigned int *out, int n) { *out = n = Bias; return n; }\n"
+      "int shadow(int *out, int Bias) { *out = Bias; return 0; }\n";
+  const std::string first = "enum Op { Add = 2, Bias = 2 }; struct Expr { enum Op op; };\n";
+  const std::string edited = "\nenum Op { Add = 3, Bias = -7 }; struct Expr { enum Op op; };\n";
+  const std::string missing = "enum Op { Add = 2, Base = 2 }; struct Expr { enum Op op; };\n";
+  const auto inspect = [&](pl::Session& s, const auto& target, const std::string& layout, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
+    for (unsigned i = 0; i != 3; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      // The pointer destination has the same stored type in both languages,
+      // independent of the language-specific value category of assignment.
+      const auto& graph = *generated.body;
+      unsigned indirect = 0;
+      for (ast::u32 n = 0; n < graph.nodes.size(); ++n) {
+        if (graph.nodes[n].op != ir::Op::store) continue;
+        const auto inputs = graph.operands_of(ir::NodeId(n));
+        const auto destination = graph.value(inputs[1]);
+        if (destination.param || graph.node(ir::NodeId(destination.def)).op != ir::Op::load) continue;
+        if (graph.value(inputs.back()).type != ir::Ty::of(i == 1 ? word : integer)) return false;
+        ++indirect;
+      }
+      if (indirect != 1) return false;
+      if (cpp) continue;
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (store.info.category != ast::ValueCategory::prvalue || store.info.type != (i == 1 ? word : integer))
+        return false;
+      auto at = fn.body_offset + stmts.front().at + expr.at + discard.operand.at + store.rhs.at;
+      auto id = store.rhs.id;
+      if (i == 0) {
+        if (!tree.is<ast::Conditional>(id)) return false;
+        const auto choice = tree.get<ast::Conditional>(id);
+        if (choice.info.type != integer) return false;
+        at += choice.then_.at;
+        id = choice.then_.id;
+      } else if (i == 1) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(id);
+        if (cast.conversion != ast::ConversionKind::integral || cast.info.type != word ||
+            !tree.is<ast::ScalarAssign>(cast.operand.id)) return false;
+        const auto inner = tree.get<ast::ScalarAssign>(cast.operand.id);
+        if (inner.info.type != integer || inner.info.category != ast::ValueCategory::prvalue) return false;
+        at += cast.operand.at + inner.rhs.at;
+        id = inner.rhs.id;
+      } else {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+            tree.get<ast::LocalRef>(read.operand.id).local != 1) return false;
+        continue;
+      }
+      if (!tree.is<ast::Literal>(id) || tree.width(id) != 1 ||
+          s.byte_offset(tu, {fn.item, at}) != root.find(i ? "Bias;" : "Bias :")) return false;
+      const auto literal = tree.get<ast::Literal>(id);
+      if (literal.info.type != integer || literal.value != ast::int_value(in, target, integer, layout == first ? 2 : -7))
+        return false;
+    }
+    if (cpp) return true;
+    for (const auto spelling : {"Add", "Bias :", "Bias;"}) {
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find(spelling))});
+      if (!site || site->path != header || site->offset != layout.find(spelling[0] == 'A' ? "Add" : "Bias")) return false;
+    }
+    const auto hidden = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.rfind("Bias"))});
+    return !hidden || hidden->path != header;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto text : {&first, &edited, &missing, &edited, &first}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &missing)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("Bias"), "missing enumerator in a conditional store");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, *target, *text, false),
+                  "typed enumerator references survive chained conversion and respect parameter hiding");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "enumerator value edits and recovery match cold compilation");
+      }
+      // In both languages the inner destination is int and only the outer
+      // assignment converts the stored negative value to unsigned int.
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/enum-store/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), edited);
+      check(inspect(cpp, *target, edited, true), "C++ lowers the conditional and chained stores with signed Bias");
+    }
+  }
+  pl::Session s;
+  const std::string late = "int f(int *p) { *p = Later; return 0; } enum { Later = 4 };";
+  source(s, file, late);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == late.find("Later"), "assignment lookup cannot see a later enumerator");
+}
+
 // #4016. N3096 §§6.5, 6.5.2.2, 6.5.12 and 6.7.10. Adapt the
 // independent 12d4b7242 typed call and repair checks to current C support.
 void unsigned_int_initializer_calls() {
@@ -7716,6 +7846,7 @@ int main(int argc, char** argv) {
     conditional_void_calls();
     conditional_byte_load();
     integer_casts();
+    enumerator_assignment_operands();
     unsigned_int_initializer_calls();
     unsigned_int_declarations_in_int_bodies();
     narrow_locals();
