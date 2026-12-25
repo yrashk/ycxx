@@ -1089,6 +1089,144 @@ void automatic_record_arrays() {
   }
 }
 
+// #4604. N3096 §§6.2.1, 6.7.6.2 and 6.7.10. Each written row
+// has its own list, while each unmentioned trailing row is one typed zero.
+void positional_record_arrays() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/positional/use.c";
+  constexpr auto header = "/positional/row.h";
+  const std::string root = "#include \"row.h\"\n"
+      "int read(int i) { struct Row rows[] = {{-2, 3}, {}, {5},};\n"
+      "  struct Row tail[4] = {{7, 11},}; return rows[i].key; }\n";
+  const std::string first = "struct Row { int key; int tag; };\n";
+  const std::string larger = "struct Row { int key; int tag; int extra; };\n";
+  const std::string missing = "struct Row;\n";
+  const auto inspect = [](pl::Session& s, const ast::Target& target, unsigned fields) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 3) return false;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    ast::QualType element{};
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& local = locals[i + 1];
+      if (!in.types.is<ast::TArray>(local.type) || (local.flags & ast::local_flag::indeterminate) ||
+          !tree.is<ast::LocalVar>(local.decl)) return false;
+      const auto type = in.types.get<ast::TArray>(local.type);
+      if (!i) element = type.elem;
+      if (!in.types.is<ast::TClass>(element) || element != type.elem || type.bound == ast::ConstId::none ||
+          ast::int_bits(in, type.bound) != ast::Bits128{3u + i, 0}) return false;
+      const auto init = tree.get<ast::LocalVar>(local.decl).init;
+      if (!tree.is<ast::InitList>(init.id)) return false;
+      const auto list = tree.get<ast::InitList>(init.id);
+      const auto rows = tree.children(list.elems);
+      if (list.info.type != local.type || rows.size() != 3u + i) return false;
+      constexpr std::array starts{1u, 8u, 11u};
+      for (unsigned j = 0; j < rows.size(); ++j) {
+        if (i && j) {
+          if (!tree.is<ast::ValueInit>(rows[j].id) || tree.get<ast::ValueInit>(rows[j].id).info.type != element)
+            return false;
+          continue;
+        }
+        if (!tree.is<ast::InitList>(rows[j].id) || rows[j].at != starts[j]) return false;
+        const auto row = tree.get<ast::InitList>(rows[j].id);
+        const auto values = tree.children(row.elems);
+        if (row.info.type != element || values.size() != fields) return false;
+        for (unsigned k = 0; k < fields; ++k) {
+          auto id = values[k].id;
+          if (j == 1 || k >= (j == 2 ? 1u : 2u)) {
+            if (!tree.is<ast::ValueInit>(id) || tree.get<ast::ValueInit>(id).info.type != integer) return false;
+            continue;
+          }
+          if (values[k].at != (k == 0 ? 1u : i ? 3u : 4u)) return false;
+          int expected = i ? (k ? 11 : 7) : j ? 5 : k ? 3 : -2;
+          if (expected == -2 && tree.is<ast::Unary>(id)) {
+            const auto sign = tree.get<ast::Unary>(id);
+            if (sign.op != ast::UnaryOp::minus) return false;
+            id = sign.operand.id;
+            expected = 2;
+          }
+          if (!tree.is<ast::Literal>(id) || tree.get<ast::Literal>(id).value != ast::int_value(in, target, integer, expected))
+            return false;
+        }
+      }
+    }
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (!generated.body || !ir::verify(*generated.body) || !lowered.body) return false;
+    const auto& body = lowered.body->f;
+    std::vector<ast::u32> sizes;
+    for (ast::u32 n = 0; n < body.nodes.size(); ++n) {
+      if (body.nodes[n].op != l2::Op::alloca) continue;
+      const auto args = body.imms_of(ir::NodeId(n));
+      if (args.size() < 2 || args[1] != 4) return false;
+      if (args[0] > 4) sizes.push_back(static_cast<ast::u32>(args[0]));
+    }
+    std::ranges::sort(sizes);
+    return sizes == std::vector<ast::u32>{3u * fields * 4, 4u * fields * 4};
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto text : {&first, &larger, &missing, &larger, &first}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &missing)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("rows"), "incomplete element at inferred array name");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, *target, text == &first ? 2 : 3),
+                  "inferred and fixed row lists preserve relative sites, signed fields, zero fill and storage");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "row layout edits, incomplete tag and restoration agree cold and resident");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "rows.cpp", larger +
+          "constexpr Row rows[] = {{-2, 3}, {}, {5},}; constexpr Row tail[4] = {{7, 11},};\n"
+          "static_assert(sizeof(rows) == 3 * sizeof(Row) && rows[0].key == -2 && rows[1].tag == 0);\n"
+          "static_assert(rows[2].extra == 0 && tail[0].tag == 11 && tail[3].key == 0);\n", "rows.o", {}, config);
+      check(!cpp.get<pl::TuFront>(tu).has_errors() && cpp.get<pl::Tu>({tu}).object,
+            "C++ aggregate controls infer three rows and zero omitted members and rows");
+    }
+  }
+  pl::Session s;
+  const auto reject = [&](std::string_view declaration, std::string_view site) {
+    const auto text = first + "int f(void) { struct Row r" + std::string(declaration) + "; return 0; }";
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find(site), text);
+  };
+  reject("[1] = {{1}, {2}}", "{2}");
+  reject("[] = {}", "]");
+  reject("[0] = {{1}}", "0]");
+  reject("[] = {{1, 2, 77}}", "77");
+  const auto budget = larger + "int f(void) { struct Row r[";
+  const std::string end = "] = {{1}}; return 0; }";
+  // Every row costs one slot plus three field slots, including omitted rows.
+  source(s, file, budget + "1024" + end);
+  check(!s.get<pl::TuFront>(tu).has_errors(), "exactly 4096 normalized slots fit");
+  source(s, file, budget + "1025" + end);
+  check(s.get<pl::TuFront>(tu).has_errors(), "omitted row work participates in the expansion budget");
+}
+
 void automatic_record_limits() {
   constexpr auto file = "/c23-jobs/budget.c";
   const std::string types = "struct Block { long words[65536]; }; struct Pad { char bytes[524287]; }; "
@@ -1120,7 +1258,7 @@ void automatic_record_limits() {
   source(session, file, local + " = {3}; return item.id; }");
   check(!session.get<pl::TuFront>(tu).has_errors() && session.get<pl::Tu>({tu}).object,
         "a positional initializer now supplies the automatic int field");
-  // #4578 requires an empty initializer for this array form.
+  // #4578 and #4604 still require an initializer for this array form.
   reject(local + "[2]; return 0; }", "[2]");
   const std::string duplicate = "struct Job { int id; }; int f(void) { struct Job one; struct Job one; return 0; }";
   reject(duplicate, "one;");
@@ -8783,6 +8921,7 @@ int main(int argc, char** argv) {
     nested_record_initializers();
     empty_array_members();
     automatic_record_arrays();
+    positional_record_arrays();
     automatic_record_limits();
     record_pointer_locals();
     named_record_pointer_formals();
