@@ -746,12 +746,12 @@ enum class EntityKind : u8 {
   vtt  // an Itanium VTT, with its class as `scope`
 };
 
-// The structure behind an entity id (§4.3): for a function `(scope, name, canonical type)`, with
-// `::` as the scope of a function with C language linkage ([dcl.link]); for a variable
-// `(scope, name, language linkage)`: redeclarations must agree on the language linkage
-// ([dcl.link]/6), and so its record never holds a stale one (#115); for an entity with internal
-// linkage, also its first
-// declaration. `scope` is the enclosing class, or none for the global namespace. A function
+// The structure behind an entity id (§4.3): for a function
+// `(scope, name, canonical type, name language linkage)`. A C function uses `::` as its scope and
+// adds a C-linkage fingerprint independently of the canonical type. A variable uses
+// `(scope, name, language linkage)`. Redeclarations agree on the language linkage ([dcl.link]/6),
+// which keeps the first published record current across edits (#115, #3954). The first declaration
+// also identifies entities with internal linkage. `scope` can name an enclosing class. A function
 // template's identity also has its template-head (`head`, a fingerprint of the parameters' kinds and
 // types); a specialization's is its template and its canonical template arguments (§B1.5).
 // An unnamed namespace's `head` is its unit's: each unit has its own ([namespace.unnamed]), so its
@@ -856,6 +856,9 @@ public:
         r.kind == EntityKind::base_object_constructor)
       f = ast::mix(f, types_->fp(types_->canonical(r.type)));
     if (r.kind == EntityKind::variable) f = ast::mix(f, std::to_underlying(r.lang));
+    // Name linkage stays distinct when a compatibility mode merges the function types.
+    if (r.kind == EntityKind::function && r.lang == LangLinkage::c)
+      f = ast::mix(f, ast::seed("ycxx.sema.c-function"));
     // A static local's number among its function's statics of its name ([stmt.dcl]/3).
     if (r.kind == EntityKind::variable && r.head != Fp128{}) f = ast::mix(f, r.head);
     if (r.kind == EntityKind::function_template || r.kind == EntityKind::class_template ||
