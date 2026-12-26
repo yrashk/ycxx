@@ -2812,6 +2812,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Close and reopen the cycle in the same daemon to check both rejection and recovery.
   Learned on #2892 and #2874.
 
+- **Header operand whitespace can change which file is found.** Give each spelling a
+  different macro value and check that textual includes, header imports and `__has_include`
+  resolve the same reconstructed name in each mode. Keep a written header name as a control.
+  Learned on #3949.
+
 - **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
   can have a different provider set while the group cache still sees the same source and
   preprocessing configuration. Keep preprocessing shared and scope semantic reuse to the
