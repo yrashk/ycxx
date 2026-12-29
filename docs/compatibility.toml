@@ -5646,3 +5646,18 @@ spec = "Accept the common prototype form and preserve the chosen native symbol. 
 gcc = "The common form is supported. GCC 16.2 warns and keeps the first differing label and permits a first label after use. These extensions are pending."
 clang = "The common form is supported. Clang 23.1 rejects differing labels and first labels after use, and accepts a label after a trailing attribute. The latter placement is pending."
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_address_call_test.cpp", "tests/own/c23/declarations/gnu-asm-label"]
+
+[[divergence]]
+id = "c23-darwin-packed-record-arguments"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "unverified", clang = "unverified" }
+reference = "Apple arm64 calling convention, stack arguments, AAPCS64 §6.8 stages B and C, N3096 §6.5.2.2 (#4628, #4656)"
+probe = "After nine int arguments, pass a structure containing int[1], an int, a structure containing int[3] and a final int. Check every field in a separately compiled function."
+prior = "The C frontend did not accept these by-value structure parameters."
+spec = "Use shared target lowering. On Apple arm64 the ninth int starts at SP and the structures occupy one and two eight-byte pieces at SP+8 and SP+24."
+gcc = "Use the same lowering. Interoperation with the Darwin GCC stack convention is unverified."
+clang = "Use the same lowering. Verify the packed positions in both directions against Clang."
+gcc_observed = "On Apple arm64, Homebrew GCC 16.2.0 linked with Clang 23.1.5 failed all four mixed C and C++ probes in hosted oracle job 162875937457. Exit 7 identifies a mismatch in the first structure or the following integer. Both directions passed on Linux x86-64."
+clang_observed = "The corresponding Clang 23.1.5 caller and callee passed on Apple arm64. Clang 23.1.6 targeting Apple arm64 used offsets 8, 16, 24 and 40 after the ninth int in the independent layout probe."
+limits = "The mixed result alone does not establish which offset GCC uses. Track independent measurements and any required ABI selection under #4656. Only the four GCC and Clang mixed stack cases have an expected failure on Darwin arm64."
+evidence = ["tests/own/c23/declarations/array-record-parameters/packed-caller.run.c", "tests/own/c23/declarations/array-record-parameters/packed-check.run.c", "tests/own/c23/declarations/array-record-parameters/packed-caller-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-check-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-local.run.c", "tests/own/c23/declarations/array-record-parameters/packed-local-control.run.cpp"]
