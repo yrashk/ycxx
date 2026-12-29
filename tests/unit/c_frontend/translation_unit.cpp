@@ -3433,12 +3433,38 @@ void record_typedef_value_parameters(const ast::Target& target) {
     };
     const auto input = pp::preprocess(session, source, path);
     const auto parsed = analyze(input.region);
-    check(input.diags.empty() && parsed && parsed->functions.size() == 3 && parsed->records.size() == 3 &&
+    check(input.diags.empty() && parsed && parsed->functions.size() == 3 && !parsed->records.empty() &&
           parsed->record_parameter_typedefs.size() == 3,
           "reuse an opaque record parameter and its synonyms across completion");
-    if (parsed && parsed->functions.size() == 3 && parsed->records.size() == 3 &&
+    if (parsed && parsed->functions.size() == 3 && !parsed->records.empty() &&
         parsed->record_parameter_typedefs.size() == 3) {
       const auto nominal = parsed->records.front().type;
+      // Like #3641, distinguish the forward anchor, the later shape
+      // and each ordinary alias without assuming they share an entry.
+      const auto tag = in.types.get<ast::TClass>(nominal).entity;
+      unsigned declarations = 0, definitions = 0;
+      std::vector<std::pair<ast::EntityId, ast::u32>> aliases;
+      for (const auto& entry : parsed->records) {
+        check(entry.type == nominal, "all entries refer to the same nominal record");
+        if (entry.declaration_token) {
+          ++declarations;
+          check(input.region.site(*entry.declaration_token).offset == source.find("Handle"),
+                "the original forward declaration owns the tag");
+        }
+        if (!entry.members.empty()) {
+          ++definitions;
+          check(entry.members.size() == 1 &&
+                input.region.site(entry.members.front().name_token).offset == source.find("payload;"),
+                "completion supplies the payload field at its declaration");
+        }
+        if (entry.alias != ast::EntityId::none) aliases.emplace_back(entry.alias, entry.alias_token);
+      }
+      check(declarations == 1 && definitions == 1 && aliases.size() == 2 &&
+            aliases[0].first != tag && aliases[1].first != tag && aliases[0].first != aliases[1].first &&
+            input.region.site(aliases[0].second).offset == source.find("Argument;") &&
+            input.region.site(aliases[1].second).offset == source.find("View;"),
+            "Argument and View have distinct anchors around the single tag completion");
+      if (aliases.size() != 2) continue;
       const auto common_type = ast::function_type(in, ast::builtin(in, ast::Builtin::int_),
                                                  std::array{nominal}, {.linkage = ast::LangLinkage::c});
       const auto& group = parsed->functions.front().group;
@@ -3447,19 +3473,19 @@ void record_typedef_value_parameters(const ast::Target& target) {
       for (std::size_t i = 0; i < uses.size(); ++i) {
         const auto& function = parsed->functions[i];
         const auto& reference = parsed->record_parameter_typedefs[i];
-        const auto& alias = parsed->records[i == 1 ? 2 : 1];
+        const auto& [alias, token] = aliases[i == 1 ? 1 : 0];
         check(function.declaration.type == common_type && function.group.identity == group.identity &&
-              function.written_parameters.size() == 1 && !function.definition && alias.alias != ast::EntityId::none &&
-              reference.declaration_token == alias.alias_token &&
+              function.written_parameters.size() == 1 && !function.definition && alias != ast::EntityId::none &&
+              reference.declaration_token == token &&
               input.region.site(reference.use_token).offset == source.find(uses[i]),
               "preserve the group, C signature and source spelling of each declaration");
         if (function.written_parameters.size() == 1) {
           const auto& parameter = function.written_parameters.front();
           check(bool(parameter.name) == (i != 0) && parameter.record_typedef &&
                 parameter.record_typedef->use_token == reference.use_token &&
-                parameter.record_typedef->declaration_token == alias.alias_token &&
+                parameter.record_typedef->declaration_token == token &&
                 in.types.is<ast::STypedef>(parameter.object_type) &&
-                in.types.get<ast::STypedef>(parameter.object_type).alias == alias.alias &&
+                in.types.get<ast::STypedef>(parameter.object_type).alias == alias &&
                 in.canonical(parameter.object_type) == in.qualified(nominal, qualifiers[i]),
                 "keep the written alias, parameter naming and top-level qualifiers before adjustment");
         }
@@ -16056,6 +16082,10 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(volatile int *) { return 0; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_pointer_parameter);
   }, 3);
+  // #4578. N3096 §§6.3.2.1 and 6.5.3.2. Array decay supplies a
+  // pointer, but the selected structure cannot supply the int result.
+  reject_forward("struct Cell { int id; }; int f(void) { struct Cell cells[3] = {}; return *cells; }",
+                 "cells", c23::IntReturnBodyProblem::unsupported_indirection);
   reject.operator()<c23::IntReturnBodyError>("int f(int n) { return *n; }", "*", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::indirection_requires_pointer) &&
            c23::describe(error) == "C indirection requires a pointer operand";

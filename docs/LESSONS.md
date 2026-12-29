@@ -182,6 +182,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   feature data and let the browser add tooltips and filter dimming. This keeps links and labels
   available before the script runs. Learned on #2209.
 
+- **Keep the measured draft map online while its replacement builds.** A push can reach Pages
+  before the macOS shards publish a matching draft snapshot. Allow the build to finish and hold
+  deployment until the generated draft report has every verdict. The completed CI run triggers
+  Pages again. Learned on #2712.
+
 - **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
@@ -4717,6 +4722,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   component and put `L` on an ordinary namespace static function's unqualified name. A qualified
   definition can inherit internal linkage from a prior `static` declaration. Check the local symbol,
   its local class members and function-local statics, and the external module names. (#193, #2896)
+
+- **An IR fixture parser and an IR display have different callers.** Check the tracked callers
+  of `ir::parse` before classifying its error results. The pinned parser's callers are all unit
+  tests. Trace displays use `ir::print` and carry their own reporting routes.
+  - Learned on #3291.
 
 - **A readable function signature can represent several linker names.** The Itanium ABI gives
   constructor and destructor variants distinct names even when they demangle to the same signature.
