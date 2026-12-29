@@ -1632,8 +1632,13 @@ private:
       // N3096 §§6.3.2.1, 6.5.2.1. Preserve the row stride through
       // array decay. Only the final integer undergoes lvalue conversion.
       if (member_read) {
-        if (left->array_type && kind() == Tk::l_square) continue;
-        if (left->array_type || unevaluated_) return left;
+        if (left->array_type) {
+          // A grouped row could otherwise bypass the member store checks.
+          if (kind() != Tk::l_square)
+            return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+          continue;
+        }
+        if (unevaluated_) return left;
         return integer_member_value(*left);
       }
       // N3096 §§6.5.2.1, 6.5.16.1. Use the ordinary subscript lvalue

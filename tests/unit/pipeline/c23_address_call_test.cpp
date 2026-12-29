@@ -3884,15 +3884,27 @@ void integer_array_member_reads() {
   pl::Session s;
   source(s, file, "struct Row { short cells[3]; }; int read(int i) { struct Row a = {}; return a.cells[i]; }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "dot reads a narrow integer array element");
-  // Valid C outside the supported subset. Preserve both sources of volatile qualification.
+  source(s, file, initial + "int read(const struct Grid *p) { return (p->keys[1][2]); }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "parenthesizing the fully indexed element preserves the read");
+  // Valid C outside the supported subset. Only fully indexed reads are admitted.
+  // Grouping an intermediate row must not bypass the restrictions on matrix writes.
   for (const auto text : {
+           "struct Grid { unsigned char keys[2][3]; }; int f(const struct Grid *p) { return (p->keys[1])[2]; }",
            "struct Grid { unsigned char keys[2][3]; }; int f(volatile struct Grid *p) { return p->keys[1][2]; }",
            "struct Grid { volatile unsigned char keys[2][3]; }; int f(struct Grid *p) { return p->keys[1][2]; }",
-           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { p->keys[1][2] = 9; return 0; }"}) {
+           "struct Grid { int keys[2][3]; }; int f(volatile struct Grid *p) { return (p->keys[1])[2]; }",
+           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { p->keys[1][2] = 9; return 0; }",
+           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { (p->keys[1])[2] = 9; return 0; }",
+           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { (p->keys[1])[2]++; return 0; }",
+           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { (p->keys[1])[2] += 9; return 0; }"}) {
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
     check(front.has_errors() && !front.messages.empty() && !s.get<pl::Tu>({tu}).object, text);
   }
+  // N3096 §6.7.6.2 requires a complete element type for the outer array.
+  source(s, file, "struct Grid { int keys[2][]; }; int f(struct Grid *p) { return p->keys[1][2]; }");
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
+        "a matrix with an incomplete row cannot supply an element");
 }
 
 // #4594. N3096 §§6.2.1, 6.2.4, 6.3.2.1, 6.5.2.1, 6.5.16.1 and 6.7.10.
