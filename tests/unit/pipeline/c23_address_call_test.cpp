@@ -3804,6 +3804,15 @@ void int_array_member_stores() {
     check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
           "array member store offsets agree with cold emission across layout edits and repair");
   }
+  // Both stores are valid C. Volatile access through either qualifier is outside this subset.
+  for (const auto text : {
+           "struct Shelf { int nums[3]; }; int put(volatile struct Shelf *p) { p->nums[1] = 7; return 0; }",
+           "struct Shelf { volatile int nums[3]; }; int put(struct Shelf *p) { p->nums[1] = 7; return 0; }"}) {
+    pl::Session s;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && !s.get<pl::Tu>({tu}).object, text);
+  }
 }
 
 // #4594. N3096 §§6.2.1, 6.2.4, 6.3.2.1, 6.5.2.1, 6.5.16.1 and 6.7.10.
