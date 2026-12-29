@@ -74,7 +74,7 @@ source dependency forms continue in #2892.
 | 1 | #2844 phase-four tests | Test declarations attached to the global module without leaks into the interface. |
 | 2 | `module.global.frag-2`, #2854 | Test direct and transitive declaration reachability, including default arguments, dependent calls and the effects of deduction guides. |
 | 3 | `module.global.frag-2`, #2854 | Test discarding from later units and ADL. |
-| 4 | `module.global.frag-1` | Test guaranteed dependencies, avoiding observations of unspecified reachability. |
+| 4 | `module.global.frag-1`, `own/templates/dependent-constexpr-return-argument.run.cpp` in #3298 | The pinned example checks the dependent `g(N)` in a return type and exception specification. The runtime fixture instantiates the return type. Pinned GCC and Clang preserve the written call in the specialization symbol. The declaration-reachability checks continue in #2894. |
 | 5 | `module.global.frag-2`, #2854 | Test template-dependent calls in the implementation unit and preserve peer diagnostic source location. |
 
 ### [module.private.frag]

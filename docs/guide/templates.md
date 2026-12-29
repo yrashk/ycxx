@@ -244,6 +244,10 @@ On macOS, programs can use these dependent forms in template arguments:
   templates with explicit type arguments, including fixed namespace-qualified calls. An
   unqualified call to a single ordinary external `consteval` function can also use direct
   integral template-parameter operands. [#209](https://github.com/yrashk/ycxx/issues/209)
+- A return type such as `Result<T, next(N)>` can use an unqualified call to one ordinary
+  external C++ `constexpr` function with direct integral template-parameter operands.
+  Substitution evaluates the call, and the specialization symbol preserves the call
+  expression. [#3298](https://github.com/yrashk/ycxx/issues/3298)
 - Unqualified dependent `bool` variable template-ids as `bool` template arguments, and logical
   negation of a qualified dependent `bool` variable template-id in a `bool` template argument or
   default. [#209](https://github.com/yrashk/ycxx/issues/209)
