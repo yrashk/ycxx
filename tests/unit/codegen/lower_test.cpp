@@ -636,6 +636,146 @@ func @1 {
   }
 }
 
+// AAPCS64 §§6.8–6.9 round up the register allocation. The caller's source object
+// can still end partway through the last word (#4629).
+void test_aarch64_record_loads() {
+  struct RecordLayout : ycxx::unit::TestLayout {
+    std::uint32_t bytes;
+    ir::TypeLayout type(ir::QualType t) const {
+      if (ir::raw(t) != 11) return TestLayout::type(t);
+      ir::TypeLayout layout{ir::TypeKind::record, bytes, bytes % 4 == 0 ? 4u : 1u, false, {}};
+      layout.trivial_calls = true;
+      return layout;
+    }
+  };
+  auto fs = ir::parse(R"(
+func @54 {
+^0(%s: !state, %p: T12):
+  %c: !state = call %s, %p [@55, 0, 1, 0]
+  ret %c
+}
+func @56 {
+^0(%s: !state, %p: T12):
+  %c: !state = call %s, %p [@57, 0, 0, 0]
+  ret %c
+}
+)");
+  check(fs && fs->size() == 2, "AArch64 record argument and result parse");
+  if (!fs || fs->size() != 2) return;
+  // @57 initializes the result object through its address before @56 returns it.
+  fs->back().body.result_param = 1;
+
+  using enum l2::Type;
+  using Read = std::pair<std::uint64_t, l2::Type>;
+  const std::map<std::uint32_t, std::vector<Read>> cases{
+      {3, {{0, i16}, {2, i8}}},
+      {4, {{0, i32}}},
+      {7, {{0, i32}, {4, i16}, {6, i8}}},
+      {8, {{0, i64}}},
+      {11, {{0, i64}, {8, i16}, {10, i8}}},
+      {12, {{0, i64}, {8, i32}}},
+      {16, {{0, i64}, {8, i64}}},
+  };
+  for (const auto& f : *fs) {
+    const bool result = f.body.result_param == 1;
+    check(ir::verify(f.body).has_value(), "AArch64 record L1 verifies");
+    for (bool linux_abi : {false, true}) {
+      ir::LowerConfig cfg{};
+      cfg.aapcs64_even_registers = linux_abi;
+      cfg.eight_byte_stack_slots = linux_abi;
+      for (const auto& [bytes, expected] : cases) {
+        const auto label = std::format("arm64 {} {}-byte {}", linux_abi ? "Linux" : "Darwin", bytes,
+                                       result ? "result" : "argument");
+        auto lowered = ir::lower(f.body, f.name, RecordLayout{{}, bytes}, cfg);
+        check(lowered.has_value(), lowered ? label : label + ": " + lowered.error().message);
+        if (!lowered) continue;
+        const auto& fn = *lowered;
+        auto verified = l2::verify(fn);
+        check(verified.has_value(), verified ? label : label + ": " + verified.error());
+        if (!verified) continue;
+
+        // Follow constant pointer additions from the argument or the local result slot.
+        // Count every load, including any whose value is discarded during packing.
+        std::map<ir::ValueId, std::uint64_t> offsets, constants;
+        if (!result) offsets[fn.params_of(ir::BlockId(0))[1]] = 0;
+        std::vector<Read> reads;
+        for (std::uint32_t i = 0; i < fn.nodes.size(); ++i) {
+          const ir::NodeId id{i};
+          const auto op = fn.node(id).op;
+          const auto args = fn.operands_of(id);
+          if (op == l2::Op::const_) constants[fn.result(id, 0)] = fn.imms_of(id)[0];
+          if (result && op == l2::Op::alloca) offsets[fn.result(id, 0)] = 0;
+          if (op == l2::Op::ptradd && offsets.contains(args[0]) && constants.contains(args[1]))
+            offsets[fn.result(id, 0)] = offsets.at(args[0]) + constants.at(args[1]);
+          if (op == l2::Op::load) {
+            check(offsets.contains(args[1]), label + ": load from known record address");
+            if (offsets.contains(args[1])) reads.emplace_back(offsets.at(args[1]), fn.type(fn.result(id, 0)));
+          }
+        }
+        std::ranges::sort(reads);
+        check(reads == expected, label + ": exact load offsets and widths\n" + l2::print(f.name, fn));
+      }
+    }
+  }
+}
+
+// AAPCS64 §6.8. The 32 source arguments can fill the entire L2 sign mask (#4637).
+void test_aarch64_argument_words() {
+  struct Layout : ycxx::unit::TestLayout {
+    std::uint8_t floats;
+    ir::TypeLayout type(ir::QualType t) const {
+      if (ir::raw(t) != 11 || !floats) return TestLayout::type(t);
+      ir::TypeLayout record{ir::TypeKind::record, 4u * floats, 4, false, {}};
+      record.hfa = floats;
+      record.hfa_bytes = 4;
+      return record;
+    }
+  };
+  for (bool indirect : {false, true}) {
+    auto run = [&](std::string args, std::uint32_t byval, std::uint8_t floats, unsigned words, std::uint64_t sext) {
+      const auto label = std::format("arm64 {} with {} words", indirect ? "call_ind" : "call", words);
+      auto fs = ir::parse(std::format(R"(
+func @58 {{
+^0(%s: !state, %p: T12, %u: T4, %h: T13, %w: T22, %fp: T18):
+  %c: !state = {}{} [{}0, {}, 0]
+  ret %c
+}}
+)", indirect ? "call_ind %s, %fp" : "call %s", args, indirect ? "" : "@59, ", byval));
+      check(fs && fs->size() == 1, label + ": parses");
+      if (!fs || fs->size() != 1) return;
+      const auto& f = fs->front();
+      check(ir::verify(f.body).has_value(), label + ": L1 verifies");
+      auto fn = ir::lower(f.body, f.name, Layout{{}, floats});
+      if (words > 64) {
+        check(!fn && fn.error().message.contains("more than 64"), label + ": rejects overflow");
+        return;
+      }
+      check(fn.has_value(), fn ? label : label + ": " + fn.error().message);
+      if (!fn) return;
+      check(l2::verify(*fn).has_value(), label + ": L2 verifies");
+      for (std::uint32_t i = 0; i < fn->nodes.size(); ++i) {
+        const ir::NodeId id{i};
+        if (fn->node(id).op != (indirect ? l2::Op::call_ind : l2::Op::call)) continue;
+        check(fn->operands_of(id).size() == words + (indirect ? 2 : 1), label + ": argument count");
+        check(fn->imms_of(id)[indirect ? 0 : 1] == sext, label + ": sign mask");
+        return;
+      }
+      check(false, label + ": missing call");
+    };
+    std::string scalars, records, wide;
+    for (int i = 0; i < 30; ++i) {
+      scalars += ", %u";
+      records += ", %p";
+      wide += ", %w";
+    }
+    run(", %p" + scalars + ", %h", 1, 0, 33, std::uint64_t{1} << 32);
+    run(records + ", %p, %p", 0xffffffffu, 0, 64, 0);
+    // Thirty two-word integers and an HFA put the signed short at index 63 or 64.
+    run(wide + ", %p, %h", 1u << 30, 3, 64, std::uint64_t{1} << 63);
+    run(wide + ", %p, %h", 1u << 30, 4, 65, 0);
+  }
+}
+
 void test_wasm_sext_over32() {
   // 16 __int128 args (T22, expanded to 32 i64 L2 params) + signed char (T5, at L2 index 32)
   // + short (T13, at L2 index 33), tested for both direct call and indirect call_ind on wasm32/wasm64.
@@ -945,6 +1085,8 @@ int main() {
   test_errors();
   test_int128();
   test_bulk_memory();
+  test_aarch64_record_loads();
+  test_aarch64_argument_words();
   test_wasm_sext_over32();
   return ycxx::unit::result("unit.lower");
 }
