@@ -3483,14 +3483,15 @@ void record_subscript_initializers() {
   }
 }
 
-// #4570. N3096 §§6.3.2.1, 6.5.2.1, 6.5.16 and 6.5.16.1.
+// #4570, #4618. N3096 §§6.3.2.1, 6.5.2.1, 6.5.3.2, 6.5.16 and 6.5.16.1.
 // A const pointee does not make the pointer field itself immutable.
-void indexed_record_copy() {
+void indexed_record_copy(bool dereferenced_output) {
   namespace ast = ycxx::ast;
   namespace ir = ycxx::ir;
   constexpr auto header = "/copy/layout.h";
-  const std::string root = "#include \"layout.h\"\n"
-      "int move_one(struct Row *dst, const Source *src, int i, int j) { dst[i++] = src[j]; return i; }\n";
+  const std::string root = std::string("#include \"layout.h\"\n") +
+      (dereferenced_output ? "int move_one(struct Row *dst, const Source *src, int j) { *dst = src[j++]; return j; }\n"
+                           : "int move_one(struct Row *dst, const Source *src, int i, int j) { dst[i++] = src[j]; return i; }\n");
   const std::string row = "struct Row { char lead; struct Data data; const int *ref; };\n";
   const std::string alias = "typedef struct Row Source;\n";
   const std::string data = "struct Data { int keys[2]; };\n";
@@ -3509,7 +3510,7 @@ void indexed_record_copy() {
     auto& in = s.interners();
     const auto& tree = in.ast;
     const auto locals = in.seqs.elements(fn.body.locals);
-    if (locals.size() != 4 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    if (locals.size() != (dereferenced_output ? 3u : 4u) || !tree.is<ast::Compound>(fn.body.tree)) return false;
     const auto record = in.canonical(ast::pointee_of(in, locals[0].type));
     const auto qualified = ast::with_cv(record, ast::Cv::const_);
     if (!in.types.is<ast::TClass>(record) || ast::cv_of(record) != ast::Cv::none ||
@@ -3526,21 +3527,26 @@ void indexed_record_copy() {
         in.canonical(copy.info.type) != record || !tree.is<ast::ImplicitConversion>(copy.rhs.id)) return false;
     const auto value = tree.get<ast::ImplicitConversion>(copy.rhs.id);
     if (value.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(value.info.type) != record) return false;
-    const auto element = [&](ast::NodeId id, ast::QualType expected) {
+    const auto element = [&](ast::NodeId id, ast::QualType expected, bool direct) {
       if (!tree.is<ast::Unary>(id)) return false;
       const auto deref = tree.get<ast::Unary>(id);
-      return deref.op == ast::UnaryOp::deref && deref.info.category == ast::ValueCategory::lvalue &&
-             in.canonical(deref.info.type) == expected && tree.is<ast::Binary>(deref.operand.id) &&
-             tree.get<ast::Binary>(deref.operand.id).op == ast::BinaryOp::add;
+      if (deref.op != ast::UnaryOp::deref || deref.info.category != ast::ValueCategory::lvalue ||
+          in.canonical(deref.info.type) != expected) return false;
+      if (!direct) return tree.is<ast::Binary>(deref.operand.id) &&
+                          tree.get<ast::Binary>(deref.operand.id).op == ast::BinaryOp::add;
+      if (deref.operand.at != 1 || !tree.is<ast::ImplicitConversion>(deref.operand.id)) return false;
+      const auto address = tree.get<ast::ImplicitConversion>(deref.operand.id);
+      return address.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+             tree.is<ast::LocalRef>(address.operand.id) && tree.get<ast::LocalRef>(address.operand.id).local == 0;
     };
     const auto start = fn.body_offset + stmts.front().at + expr.at + discard.operand.at;
-    if (!element(copy.lhs.id, record) || !element(value.operand.id, qualified) ||
-        s.byte_offset(tu, {fn.item, start + copy.lhs.at}) != root.find("dst[") ||
+    if (!element(copy.lhs.id, record, dereferenced_output) || !element(value.operand.id, qualified, false) ||
+        s.byte_offset(tu, {fn.item, start + copy.lhs.at}) != root.find(dereferenced_output ? "*dst =" : "dst[") ||
         s.byte_offset(tu, {fn.item, start + copy.rhs.at}) != root.find("src[")) return false;
     const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
     if (!generated.body || !ir::verify(*generated.body)) return false;
     const auto& nodes = generated.body->nodes;
-    return std::ranges::count(nodes, ir::Op::ptr_add, &ir::Node::op) == 2 &&
+    return std::ranges::count(nodes, ir::Op::ptr_add, &ir::Node::op) == (dereferenced_output ? 1 : 2) &&
            std::ranges::count(nodes, ir::Op::add, &ir::Node::op) == 1 &&
            std::ranges::count(nodes, ir::Op::copy, &ir::Node::op) == 1;
   };
@@ -3586,13 +3592,29 @@ void indexed_record_copy() {
            std::tuple{"const Source *dst, Source *src", "=", immutable},
            std::tuple{"volatile Source *dst, Source *src", "=", unsupported},
            std::tuple{"Source *dst, volatile Source *src", "src[", unsupported}}) {
-    const auto text = initial + std::format("int f({}) {{ dst[1] = src[2]; return 0; }}", params);
+    const auto text = initial + std::format("int f({}) {{ {} = src[2]; return 0; }}", params,
+                                            dereferenced_output ? "*dst" : "dst[1]");
     source(s, "copy.c", text);
     const auto& front = s.get<pl::TuFront>(tu);
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
           front.messages.front().offset == text.find(marker) && front.messages.front().text == diagnostic, text);
   }
-  source(s, "copy.c", initial + "int f(Source *p, int i) { p[i] = p[i]; return i; }");
+  if (dereferenced_output) {
+    const std::string opaque = "struct Row; struct Item { int x; }; "
+                               "int f(struct Row *dst, struct Item *src) { *dst = src[0]; return 0; }";
+    source(s, "copy.c", opaque);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == opaque.find("*dst =") &&
+          front.messages.front().text == "C structure assignment requires a complete destination type",
+          "incomplete output type diagnosed at the dereference");
+    source(s, "copy.c", "struct Row { int x; }; int f(struct Row *p) { struct Row *out = p; "
+                        "struct Row value = {7}; *out = value; return (*p).x; }");
+    check(s.get<pl::Tu>({tu}).object.has_value(), "copy a local through an initialized pointer and read the field");
+    source(s, "copy.c", initial + "int f(Source *p) { *p = p[0]; return 0; }");
+  } else {
+    source(s, "copy.c", initial + "int f(Source *p, int i) { p[i] = p[i]; return i; }");
+  }
   check(s.get<pl::Tu>({tu}).object.has_value(), "exact self-assignment is permitted");
 }
 
@@ -9315,7 +9337,8 @@ int main(int argc, char** argv) {
     short_member_stores();
     short_member_additions();
     record_subscript_initializers();
-    indexed_record_copy();
+    indexed_record_copy(false);
+    indexed_record_copy(true);
     record_copy_initializers();
     integer_record_parameters();
     integer_record_arguments();

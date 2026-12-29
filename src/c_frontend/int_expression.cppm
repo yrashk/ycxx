@@ -59,6 +59,7 @@ enum class IntExpressionProblem {
   unsupported_comparison_member_base,
   unsupported_comparison_member_type,
   incomplete_subscript_element,
+  incomplete_structure_destination,
   unmodifiable_structure_destination,
   incompatible_structure_source,
   incompatible_structure_initializer,
