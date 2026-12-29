@@ -1594,8 +1594,8 @@ clauses = ['basic.namespace', 'basic.namespace.general', 'namespace.def', 'names
 std = 'C++98'
 detect = '\bnamespace\b'
 status = 'done'
-issues = [153, 64]
-note = 'Itanium linkage names abbreviate the global std namespace as St.'
+issues = [153, 64, 3948]
+note = 'Itanium linkage names abbreviate the global std namespace as St. Namespace using-declarations support qualified ordinary and allocation operators, including public using-declarations naming global-fragment operators.'
 probe = '''
 namespace a { namespace b { int v = 1; } } namespace { int w = 1; }
 namespace ab = a::b; using ab::v;
