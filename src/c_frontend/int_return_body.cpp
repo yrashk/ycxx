@@ -1013,7 +1013,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     LocalStructBinding record_binding{};
     const LocalStructBinding* tagged = nullptr;
     // N3096 §6.7.8. Once an ordinary name resolves to a structure
-    // synonym, both spellings share pointer declarators and local slots.
+    // synonym, both spellings share pointer and array declarators.
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
     if (alias || kind(pos) == kw_struct) {
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
@@ -1052,10 +1052,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool record_init = tagged && type == base && kind(pos + 1) == equal;
       const bool record_copy = record_init && kind(pos + 2) == identifier;
       const bool record_list = record_init && kind(pos + 2) == l_brace;
-      if (tagged && returns_void && !record_copy) return failure(unsupported_local_declarator, first);
       if (tagged && type == base) {
+        if (returns_void && !record_copy && !record_array) return failure(unsupported_local_declarator, first);
         if (scope.nested && !record_copy && !record_list && !record_array) return failure(unsupported_local_declarator, pos);
-        if (alias || returns_record_pointer || specs.qualifiers() != ast::Cv::none)
+        if ((alias && !record_array) || returns_record_pointer || ast::cv_of(base) != ast::Cv::none)
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
         if (!record_array && !charge_records(*tagged, 1))

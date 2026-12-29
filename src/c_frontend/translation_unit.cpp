@@ -1770,20 +1770,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       };
       const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias)
           -> std::optional<LocalStructBinding> {
+        // N3096 §6.7.8. Resolve the written name in its own namespace,
+        // then look up the visible layout by the same nominal type.
+        ast::QualType type;
         if (alias) {
           const auto binding = typedefs.find(name_at(token));
           if (binding == typedefs.end() || binding->second.type != *alias || !struct_referent(*alias, true))
             return std::nullopt;
           result.local_record_typedefs.push_back({token, binding->second.at.offset});
-          // This spelling currently admits only pointers, even for a complete type.
-          return LocalStructBinding{*alias, 0, 0};
+          type = in.canonical(*alias);
+        } else {
+          const auto tag = prototype_struct(token);
+          if (!tag) return std::nullopt;
+          result.local_struct_tags.emplace_back(token, tag->declaration_token);
+          type = tag->type;
         }
-        const auto tag = prototype_struct(token);
-        if (!tag) return std::nullopt;
-        result.local_struct_tags.emplace_back(token, tag->declaration_token);
-        const auto* definition = visible_record(tag->type);
-        if (!definition) return LocalStructBinding{tag->type, 0, 0};
-        return positional_record(tag->type, *definition);
+        const auto* definition = visible_record(type);
+        if (!definition) return LocalStructBinding{type, 0, 0};
+        return positional_record(type, *definition);
       };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
