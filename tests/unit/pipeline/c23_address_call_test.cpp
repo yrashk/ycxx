@@ -844,6 +844,128 @@ void nested_record_initializers() {
   }
 }
 
+// #4598. N3096 §§6.2.6.1, 6.7.6.2 and 6.7.10. Empty, omitted
+// and explicitly braced arrays use one typed zero, including after edits.
+void empty_array_members() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto header = "/packet/layout.h";
+  constexpr auto file = "/packet/build.c";
+  const std::string root = "#include \"layout.h\"\n"
+      "int build(void) { struct Packet a = {}; struct Packet b = {17};\n"
+      "  struct Packet c = {17, {}, 31}; return c.after; }\n";
+  const std::string initial = "struct Packet { int before; unsigned char bytes[3]; int after; };\n";
+  const std::string wide = "struct Packet { int before; unsigned char bytes[9]; int after; };\n";
+  const std::string unstable = "struct Packet { int before; volatile unsigned char bytes[3]; int after; };\n";
+  const auto inspect = [](pl::Session& s, const ast::Target& target, unsigned bound) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 3) return false;
+    for (unsigned i = 0; i < 3; ++i) {
+      if (!tree.is<ast::LocalVar>(locals[i].decl) || (locals[i].flags & ast::local_flag::indeterminate)) return false;
+      const auto init = tree.get<ast::LocalVar>(locals[i].decl).init;
+      if (!tree.is<ast::InitList>(init.id)) return false;
+      const auto fields = tree.children(tree.get<ast::InitList>(init.id).elems);
+      if (fields.size() != 3 || !tree.is<ast::ValueInit>(fields[1].id)) return false;
+      const auto type = tree.get<ast::ValueInit>(fields[1].id).info.type;
+      if (!in.types.is<ast::TArray>(type)) return false;
+      const auto array = in.types.get<ast::TArray>(type);
+      if (array.elem != ast::builtin(in, ast::Builtin::unsigned_char) || array.bound == ast::ConstId::none ||
+          ast::int_bits(in, array.bound) != ast::Bits128{bound, 0}) return false;
+      if (i == 2 && (fields[0].at != 1 || fields[1].at != 3 || fields[2].at != 6 ||
+                     tree.width(fields[1].id) != 2)) return false;
+      for (auto index : {0u, 2u}) {
+        const auto id = fields[index].id;
+        if (i == 0 || (i == 1 && index == 2)) {
+          if (!tree.is<ast::ValueInit>(id) || tree.get<ast::ValueInit>(id).info.type != integer) return false;
+        } else if (!tree.is<ast::Literal>(id) ||
+                   tree.get<ast::Literal>(id).value != ast::int_value(in, target, integer, index ? 31 : 17))
+          return false;
+      }
+    }
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (!generated.body || !ir::verify(*generated.body) || !lowered.body) return false;
+    // The byte array leaves padding ahead of 'after'. Check the compiler's
+    // allocation policy without requiring a particular observed padding byte.
+    const auto& graph = *generated.body;
+    unsigned zeroed = 0;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(n).op != ir::Op::alloc) continue;
+      const auto args = graph.imms_of(n);
+      if (args.size() < 3 || args[0] != std::to_underlying(locals[0].type) ||
+          args[1] != std::to_underlying(ir::Storage::automatic) ||
+          (args[2] & 0xffu) != std::to_underlying(ir::Init::zero)) return false;
+      ++zeroed;
+    }
+    const auto& body = lowered.body->f;
+    unsigned slots = 0;
+    for (ast::u32 i = 0; i < body.nodes.size(); ++i) {
+      if (body.nodes[i].op != l2::Op::alloca) continue;
+      const auto args = body.imms_of(ir::NodeId(i));
+      if (args.size() < 2 || args[0] != (bound == 3 ? 12u : 20u) || args[1] != 4) return false;
+      ++slots;
+    }
+    return zeroed == 3 && slots == 3;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "build.o", {}, config);
+      for (auto text : {&initial, &wide, &unstable, &wide, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "build.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &unstable)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find('}'), "volatile omitted array at closing brace");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, *target, text == &wide ? 9 : 3),
+                  "array zero initialization preserves adjacent scalars and current allocation sizes");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "automatic array member edits and restoration agree cold and resident");
+      }
+      pl::Session ring;
+      ring.set_source(tu, "ring.c",
+          "struct Event { int x; }; struct Ring { struct Event slots[3]; int head; };\n"
+          "int f(void) { struct Ring q = {}; return q.head; }\n", "ring.o", {}, config);
+      check(!ring.get<pl::TuFront>(tu).has_errors() && ring.get<pl::Tu>({tu}).object,
+            "empty initialization of a validated record array member reaches native emission");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "packet.cpp", wide +
+          "constexpr Packet a{}; constexpr Packet b{17}; constexpr Packet c{17, {}, 31};\n"
+          "static_assert(a.bytes[0] == 0 && b.bytes[8] == 0 && b.after == 0);\n"
+          "static_assert(c.before == 17 && c.bytes[4] == 0 && c.after == 31);\n", "packet.o", {}, config);
+      check(!cpp.get<pl::TuFront>(tu).has_errors() && cpp.get<pl::Tu>({tu}).object,
+            "C++ [dcl.init.aggr] empty and omitted arrays preserve adjacent values");
+    }
+  }
+  pl::Session s;
+  for (const auto& text : {initial + "int f(void) { struct Packet p = {17, {1}, 31}; return 0; }",
+                           unstable + "int f(void) { struct Packet p = {17, {}, 31}; return 0; }"}) {
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind('{'), "unsupported array clause at its opening brace");
+  }
+}
+
 // #4578. N3096 §§6.2.4, 6.3.2.1, 6.5.2.1 and 6.7.10.
 void automatic_record_arrays() {
   namespace ast = ycxx::ast;
@@ -8382,6 +8504,7 @@ int main(int argc, char** argv) {
     automatic_record_stores();
     automatic_record_initializers();
     nested_record_initializers();
+    empty_array_members();
     automatic_record_arrays();
     automatic_record_limits();
     record_pointer_locals();
