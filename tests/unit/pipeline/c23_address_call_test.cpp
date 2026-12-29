@@ -4161,7 +4161,7 @@ void integer_record_arguments() {
   constexpr auto file = "/event-call/use.c";
   constexpr auto header = "/event-call/api.h";
   const std::string root = "#include \"api.h\"\n"
-      "int run(void) { struct Ring q = {}; struct Event e = {7}; return push(&q, e); }\n"
+      "int run(void) { struct Ring q = {}; struct Event e = {}; return push(&q, e); }\n"
       "int relay(int i, const Packet input) { return consume(i++, input); }\n";
   const std::string api = "struct Ring { int count; }; struct Event; typedef struct Event Packet;\n"
                           "int push(struct Ring *, Packet); int consume(int, struct Event);\n";
@@ -4170,7 +4170,13 @@ void integer_record_arguments() {
   const auto five = api + "struct Event { int key; int a; int b; int c; int d; };\n";
   const auto wrong = "struct Other { int key; };\n" +
       std::string(one).replace(one.find("*, Packet"), 9, "*, struct Other");
-  const auto inspect = [&](pl::Session& s, bool cpp) {
+  // #4628. The same declaration sees a different complete type at each
+  // invocation. A different tag is incompatible even with identical lanes.
+  const auto small = api + "struct Event { int lane[2]; };\n";
+  const auto large = api + "struct Event { int lane[6]; };\n";
+  const auto other = "struct Other { int lane[6]; };\n" +
+      std::string(large).replace(large.find("*, Packet"), 9, "*, struct Other");
+  const auto inspect = [&](pl::Session& s, bool cpp, unsigned lanes) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     if (unit.front_failed || unit.functions.size() != 2) return false;
     auto& in = s.interners();
@@ -4184,6 +4190,18 @@ void integer_record_arguments() {
         const auto record = ast::without_cv(type);
         if (!in.types.is<ast::TClass>(record) || ast::cv_of(type) != (i ? ast::Cv::const_ : ast::Cv::none))
           return false;
+        if (!i && lanes) {
+          if (!tree.is<ast::LocalVar>(locals[1].decl)) return false;
+          const auto init = tree.get<ast::LocalVar>(locals[1].decl).init;
+          if (!tree.is<ast::InitList>(init.id)) return false;
+          const auto fields = tree.children(tree.get<ast::InitList>(init.id).elems);
+          if (fields.size() != 1 || !tree.is<ast::ValueInit>(fields.front().id)) return false;
+          const auto field = tree.get<ast::ValueInit>(fields.front().id).info.type;
+          if (!in.types.is<ast::TArray>(field)) return false;
+          const auto array = in.types.get<ast::TArray>(field);
+          if (array.elem != ast::builtin(in, ast::Builtin::int_) || array.bound == ast::ConstId::none ||
+              ast::int_bits(in, array.bound) != ast::Bits128{lanes, 0}) return false;
+        }
         const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
         if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
         const auto result = tree.get<ast::Return>(stmts.back().id).value;
@@ -4206,6 +4224,7 @@ void integer_record_arguments() {
       const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
       if (!generated.body || !ir::verify(*generated.body)) return false;
       const auto& graph = *generated.body;
+      if (graph.byval_params != (i ? 2u : 0u)) return false;
       const auto& nodes = graph.nodes;
       const auto find = [&](ir::Op op) { return std::ranges::find(nodes, op, &ir::Node::op); };
       const auto call = find(ir::Op::call);
@@ -4235,29 +4254,31 @@ void integer_record_arguments() {
       config.compatibility = mode;
       pl::Session warm;
       warm.set_source(tu, file, root, "use.o", {}, config);
-      for (auto text : {&one, &four, &wrong, &five, &four, &one}) {
+      for (auto text : {&one, &four, &wrong, &five, &four, &one, &small, &large, &other, &large, &small}) {
         pl::Session cold;
         cold.set_source(tu, file, root, "use.o", {}, config);
         for (auto s : {&warm, &cold}) {
           s->db().set<pp::FileContent>(pp::path_id(header), *text);
           const auto& front = s->get<pl::TuFront>(tu);
           const auto& native = s->get<pl::Tu>({tu});
-          if (text == &wrong || text == &five)
+          if (text == &wrong || text == &other || text == &five)
             check(front.has_errors() && !native.object && !front.messages.empty() &&
-                  front.messages.front().offset == root.find(text == &wrong ? "e);" : "push("),
+                  front.messages.front().offset == root.find(text == &five ? "push(" : "e);"),
                   "nominal mismatch at actual argument or unsupported wide prototype at callee");
           else
-            check(!front.has_errors() && native.object && inspect(*s, false),
+            check(!front.has_errors() && native.object && inspect(*s, false, text == &small ? 2 : text == &large ? 6 : 0),
                   "materialize a local and a const parameter in the second call position");
         }
         check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
               "by-value layout, parameter tag edits and restoration match cold output");
       }
       config.standard = ycxx::lex::SourceStandard::cxx26;
-      pl::Session cpp;
-      cpp.set_source(tu, "/event-call/use.cpp", root, "use.o", {}, config);
-      cpp.db().set<pp::FileContent>(pp::path_id(header), four);
-      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, true), "C++ shares the second argument copy and mask");
+      for (auto layout : {&four, &small, &large}) {
+        pl::Session cpp;
+        cpp.set_source(tu, "/event-call/use.cpp", root, "use.o", {}, config);
+        cpp.db().set<pp::FileContent>(pp::path_id(header), *layout);
+        check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, true, 0), "C++ shares the second argument copy and mask");
+      }
     }
   }
   pl::Session s;

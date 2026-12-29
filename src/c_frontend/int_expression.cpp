@@ -88,7 +88,7 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
 // The shared by-value mask holds 32 slots for a direct scalar result.
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
                                const StructureCopyLimits* record) {
-  return record && record->small_int_record && !function.variadic && in.seqs.size(function.params) <= 32 &&
+  return record && record->integer_parameter_shape && !function.variadic && in.seqs.size(function.params) <= 32 &&
          function.ret == ast::builtin(in, ast::Builtin::int_) &&
          sema::Sema::cv_within(ast::cv_of(in.canonical(type)), ast::Cv::const_);
 }
