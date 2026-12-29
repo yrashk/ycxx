@@ -3,17 +3,22 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
-## Experimental native C23 (#3414, 2026-12-24)
+## Experimental native C23 (#3414, 2026-12-29)
 
-- The [intrusive list](tests/own/c23/structures/list.c) and
-  [callback state machine](tests/own/c23/structures/machine.c) each passed
-  six x86-64 Linux executions and three edit sequences at
-  [`41935a00f`](https://github.com/yrashk/ycxx/issues/4401#issuecomment-8048618796). Across eight structure workloads that gives
-  12/48 executions and 6/24 edit sequences. The other six stopped during
-  compilation. The mixed library passed 48/96 ABI checks, all with a GCC
-  or Clang C provider and a YCXX C++ consumer. The
-  [stage results](https://github.com/yrashk/ycxx/issues/3425#issuecomment-8048619293) separate native execution from cross-target
-  object emission.
+- Five C structure programs passed on x86-64 Linux at
+  [`407251acb`](https://github.com/yrashk/ycxx/issues/4401#issuecomment-8171051260).
+  The [intrusive list](tests/own/c23/structures/list.c),
+  [callback state machine](tests/own/c23/structures/machine.c),
+  [hash table](tests/own/c23/structures/hash.c),
+  [binary tree](tests/own/c23/structures/tree.c) and
+  [tagged-union evaluator](tests/own/c23/structures/evaluator.c) each
+  passed six executions and three edit sequences. Across all eight
+  programs that gives 30/48 executions and 15/24 edit sequences.
+  The ring buffer, comparator sort and mixed library stopped during
+  compilation. The mixed library passed 48/96 separate ABI checks, all
+  with a GCC or Clang C provider and a YCXX C++ consumer. The
+  [stage results](https://github.com/yrashk/ycxx/issues/3425#issuecomment-8171051635)
+  separate native execution from cross-target object emission.
 - The [C23 guide](docs/guide/c23.md) shows how to run
   [CRC32](tests/own/c23/procedural/crc32.run.c) and a
   [two-file C library with a C++ caller](tests/own/c23/procedural/mixed).
