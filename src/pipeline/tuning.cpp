@@ -712,7 +712,8 @@ std::string capture_tuning_graph(const l2::Function& f, const ast::Interners& in
       for (std::size_t i = 0; i < words.size(); ++i) {
         if (kinds[i] == l2::Imm::entity) return {};
         if (kinds[i] == l2::Imm::alias) {
-          const auto alias = words[i] ? interners.types.fp(ast::QualType(std::uint32_t(words[i]))) : Fp128{};
+          const auto type = l2::alias_type(words[i]);
+          const auto alias = type ? interners.types.fp(*type) : Fp128{};
           immediates.emplace_back(std::format("{:016x}{:016x}", alias.hi, alias.lo));
         } else {
           immediates.emplace_back(std::format("{:016x}", words[i]));

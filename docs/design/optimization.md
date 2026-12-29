@@ -746,7 +746,13 @@ Value types and the `!state` dependencies are explicit. Operation flags are norm
 as a set. The operation definition specifies the order and kind of `attrs.immediates`.
 Each ordinary immediate is a 16-digit lowercase hexadecimal string holding the exact
 64-bit value. An alias tag uses the 32-digit stable type fingerprint, with all zeros for
-the byte-access tag. The encoding includes the indirect result and unwind information.
+the byte-access tag. L2 reserves zero for physical accesses and stores each typed
+access as the widened local type handle plus one. This keeps type handle zero
+distinct from a spill or reload. Lower traces display physical accesses as
+`byte` and typed accesses as `T<n>` using the decoded session-local handle.
+Only the fingerprint enters the tuning graph.
+
+The encoding includes the indirect result and unwind information.
 Captures currently require a unit free of symbol operands, so all type-table entries are
 catch-all sentinels represented by JSON null.
 
