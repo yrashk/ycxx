@@ -3618,6 +3618,134 @@ void indexed_record_copy(bool dereferenced_output) {
   check(s.get<pl::Tu>({tu}).object.has_value(), "exact self-assignment is permitted");
 }
 
+// #4619. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3, 6.5.6 and 6.5.16.1.
+// The member lvalue supplies the array, not a pointer loaded from the first slot.
+void record_slot_copies() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/record-slots/use.c";
+  constexpr auto header = "/record-slots/shelf.h";
+  const std::string root = "#include \"shelf.h\"\n"
+      "int take(struct Shelf *dst, const struct Shelf *src, int i, int j) {\n"
+      "  dst->slots[i++] = src->slots[j]; return i; }\n";
+  const std::string item = "struct Item { int key; char value; };\n";
+  const std::string shelf = "struct Shelf { int before; struct Item slots[3]; int after; };\n";
+  const auto initial = item + shelf;
+  const auto wide = "struct Item { int key; int extra; char value; };\n" + shelf;
+  const auto frozen = item + "struct Shelf { int before; const struct Item slots[3]; int after; };\n";
+  const auto inspect = [&](pl::Session& s, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    if (!cpp) {
+      auto& in = s.interners();
+      const auto& tree = in.ast;
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto copy = tree.get<ast::ScalarAssign>(discard.operand.id);
+      const auto record = in.canonical(copy.info.type);
+      if (copy.op != ast::AssignOp::trivial_class_copy || !in.types.is<ast::TClass>(record) ||
+          !tree.is<ast::ImplicitConversion>(copy.rhs.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(copy.rhs.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != record) return false;
+      const auto slot = [&](ast::NodeId id, ast::QualType type) {
+        if (!tree.is<ast::Unary>(id)) return false;
+        const auto cell = tree.get<ast::Unary>(id);
+        if (cell.op != ast::UnaryOp::deref || cell.info.category != ast::ValueCategory::lvalue ||
+            in.canonical(cell.info.type) != type || !tree.is<ast::Binary>(cell.operand.id)) return false;
+        const auto offset = tree.get<ast::Binary>(cell.operand.id);
+        if (offset.op != ast::BinaryOp::add || !tree.is<ast::ImplicitConversion>(offset.lhs.id)) return false;
+        const auto decay = tree.get<ast::ImplicitConversion>(offset.lhs.id);
+        if (decay.conversion != ast::ConversionKind::array_to_pointer ||
+            in.canonical(decay.info.type) != ast::pointer_to(in, type) || !tree.is<ast::Member>(decay.operand.id))
+          return false;
+        const auto field = tree.get<ast::Member>(decay.operand.id);
+        return field.arrow && field.field == 1 && field.info.category == ast::ValueCategory::lvalue &&
+               in.types.is<ast::TArray>(in.canonical(field.info.type));
+      };
+      const auto start = fn.body_offset + stmts.front().at + expr.at + discard.operand.at;
+      if (!slot(copy.lhs.id, record) || !slot(read.operand.id, ast::with_cv(record, ast::Cv::const_)) ||
+          s.byte_offset(tu, {fn.item, start + copy.lhs.at}) != root.find("dst->") ||
+          s.byte_offset(tu, {fn.item, start + copy.rhs.at}) != root.find("src->")) return false;
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& nodes = generated.body->nodes;
+    const auto count = [&](ir::Op op) { return std::ranges::count(nodes, op, &ir::Node::op); };
+    return count(ir::Op::copy) == 1 && count(ir::Op::ptr_add) == 2 && count(ir::Op::add) == 1;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto text : {&initial, &wide, &frozen, &wide, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &frozen)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find('=') &&
+                  front.messages.front().text == "C structure assignment requires a modifiable destination",
+                  "const element qualification survives decay and prohibits a write");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, false),
+                  "member selection and a single index update feed a qualified record copy");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "record stride edits and repair agree with cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/record-slots/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), wide);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, true), "C++ copies one element and increments once");
+    }
+  }
+  pl::Session s;
+  source(s, file, initial + "int f(struct Item *out) { struct Shelf a = {}; struct Item v = {9}; "
+                            "a.slots[1] = v; a.slots[1] = a.slots[1]; *out = a.slots[1]; return out->key; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "dot access supports stores, self-copy and an output pointer");
+  // N3096 §6.7.10/14. The selected element can also initialize an independent local.
+  source(s, file, initial + "int f(const struct Shelf *q, int i) { struct Item v = q->slots[i]; return v.key; }");
+  const auto initializes = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    return generated.body && ir::verify(*generated.body) &&
+           std::ranges::count(generated.body->nodes, ir::Op::copy, &ir::Node::op) == 1;
+  };
+  check(s.get<pl::Tu>({tu}).object && initializes(), "initialize a local from one const array member element");
+  // This valid scalar store is outside the record-copy subset.
+  const std::string scalar = "struct Shelf { int nums[3]; }; "
+                             "int f(struct Shelf *q, int i, int v) { q->nums[i] = v; return v; }";
+  source(s, file, scalar);
+  const auto& rejected = s.get<pl::TuFront>(tu);
+  check(rejected.has_errors() && !s.get<pl::Tu>({tu}).object && !rejected.messages.empty() &&
+        rejected.messages.front().offset == scalar.rfind("nums") &&
+        rejected.messages.front().text == "C indexed member copy currently requires a fixed array of structures",
+        "unsupported scalar array store identifies the selected member");
+  for (const auto& params : {"const struct Shelf *q", "volatile struct Shelf *q"}) {
+    const auto text = initial + std::format("int f({}) {{ struct Item v = {{7}}; q->slots[0] = v; return 0; }}", params);
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind('='), text);
+  }
+}
+
 // #4594. N3096 §§6.2.1, 6.2.4, 6.3.2.1, 6.5.2.1, 6.5.16.1 and 6.7.10.
 // The initializer reads the selected object once. Each declaration starts
 // a distinct lifetime, while only the last copy is an assignment.
@@ -9343,6 +9471,7 @@ int main(int argc, char** argv) {
     record_subscript_initializers();
     indexed_record_copy(false);
     indexed_record_copy(true);
+    record_slot_copies();
     record_copy_initializers();
     integer_record_parameters();
     integer_record_arguments();
