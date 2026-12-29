@@ -2103,6 +2103,17 @@ void sizeof_typedef_names() {
   // visible at the operand, even if the tag is defined later in this file.
   reject("typedef struct Pending Alias; int probe(void) { return sizeof(Alias); } struct Pending { int n; };",
          "Alias", incomplete_sizeof_type);
+  // #4044. An argument retains the sizeof diagnostic at its operand.
+  for (auto call : {"send", "p->visit"}) {
+    const std::string prefix = "int send(unsigned long); typedef int (*Visit)(unsigned long); "
+                               "struct Dispatch { Visit visit; }; ";
+    const auto body = std::string("int f(struct Dispatch *p, int count) { return ") + call;
+    reject(prefix + "typedef struct Item Sample; " + body + "(sizeof(Sample)); }",
+           "Sample", incomplete_sizeof_type);
+    const auto complete = prefix + "typedef struct Item { int code; } Sample; " + body;
+    reject(complete + "(sizeof(Sample[count])); }", "count", unresolved_identifier);
+    reject(complete + "(sizeof(Sample[count++])); }", "count", unsupported_sizeof_operand);
+  }
   const auto record = pp::preprocess(session,
       "typedef struct { int n; } Record; int probe(void) { return sizeof(Record); }", file);
   const auto record_result = analyze(record.region);

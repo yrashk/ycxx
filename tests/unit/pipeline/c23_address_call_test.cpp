@@ -6300,6 +6300,232 @@ void callback_member_stores() {
   }
 }
 
+// #4044. N3096 §§6.5.2.2 and 6.5.3.4. Adapt 13146dd62 and 57adcf6cf
+// to the current expression diagnostics and direct call sequencing.
+void record_size_call_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-record-size-call/dispatch.c";
+  constexpr auto header = "/c23-record-size-call/layout.h";
+  constexpr std::string_view declaration =
+      "typedef struct Payload { unsigned char tag; unsigned long serial; unsigned short count; } Payload;\n";
+  constexpr std::string_view shared =
+      "typedef Payload Sample;\n"
+      "typedef int (*Visit)(const void *, unsigned long, unsigned long);\n"
+      "struct Dispatch { int marker; Visit visit; void *context; };\n";
+  const std::string layout = std::string(declaration) + std::string(shared);
+  auto enlarged = layout;
+  enlarged.replace(enlarged.find("unsigned short count"), std::string_view("unsigned short count").size(),
+                   "unsigned long history[4]");
+  const auto incomplete = "typedef struct Payload Payload;\n" + std::string(shared);
+  const auto program = [](std::string_view call, bool shadow = false) {
+    return std::format("#include \"layout.h\"\nint deliver(const void *, unsigned long, unsigned long);\n"
+                       "int dispatch(const struct Dispatch *table, {}unsigned long items, unsigned long width) "
+                       "{{ return {}; }}\n", shadow ? "int Sample, " : "", call);
+  };
+  const auto direct = program("deliver(table->context, items * width, sizeof(Sample))");
+  const auto indirect = program("table->visit(table->context, sizeof(Sample), items * width)");
+  const auto shadowed = program("table->visit(table->context, sizeof(Sample), items * width)", true);
+  const auto object = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+  const auto put_layout = [&](pl::Session& session, std::string_view records) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::string(records));
+  };
+
+  const auto inspect = [&](pl::Session& session, const ast::Target& target, const std::string& text,
+                           bool named, bool shadow, unsigned expected_size) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entity = std::ranges::find(unit.entities, std::string_view("dispatch"), &pl::Entity::name);
+    if (entity == unit.entities.end()) return false;
+    const auto def = std::ranges::find(unit.functions, entity->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (def == unit.functions.end() || !tree.is<ast::Compound>(def->body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(def->body.tree).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+    const auto returned = tree.get<ast::Return>(stmts.front().id).value;
+    if (!tree.is<ast::Call>(returned.id)) return false;
+    const auto call = tree.get<ast::Call>(returned.id);
+    const auto args = tree.children(call.args);
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    const auto ulong_type = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto const_pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, ast::Cv::const_));
+    const auto provider = std::ranges::find(unit.entities, std::string_view("deliver"), &pl::Entity::name);
+    if (args.size() != 3 || call.info.type != int_type || call.info.category != ast::ValueCategory::prvalue ||
+        (named ? provider == unit.entities.end() || call.function != provider->id : call.function != ast::EntityId::none))
+      return false;
+
+    const auto size_index = named ? 2u : 1u;
+    const auto product_index = named ? 1u : 2u;
+    if (!tree.is<ast::Literal>(args[size_index].id) || !tree.is<ast::Binary>(args[product_index].id) ||
+        !tree.is<ast::ImplicitConversion>(args[0].id)) return false;
+    const auto size = tree.get<ast::Literal>(args[size_index].id);
+    const auto product = tree.get<ast::Binary>(args[product_index].id);
+    const auto qualify = tree.get<ast::ImplicitConversion>(args[0].id);
+    if (size.info.type != ulong_type || size.value != ast::int_value(in, target, ulong_type, expected_size) ||
+        product.op != ast::BinaryOp::mul || product.info.type != ulong_type ||
+        qualify.conversion != ast::ConversionKind::qualification || in.canonical(qualify.info.type) != const_pointer ||
+        !tree.is<ast::ImplicitConversion>(qualify.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(qualify.operand.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+        !tree.is<ast::Member>(read.operand.id) || tree.get<ast::Member>(read.operand.id).field != 2) return false;
+
+    const auto parameter_read = [&](ast::NodeId operand, ast::u32 slot) {
+      if (!tree.is<ast::ImplicitConversion>(operand)) return false;
+      const auto conversion = tree.get<ast::ImplicitConversion>(operand);
+      return conversion.conversion == ast::ConversionKind::lvalue_to_rvalue && conversion.info.type == ulong_type &&
+          tree.is<ast::LocalRef>(conversion.operand.id) && tree.get<ast::LocalRef>(conversion.operand.id).local == slot;
+    };
+    if (!parameter_read(product.lhs.id, shadow ? 2 : 1) || !parameter_read(product.rhs.id, shadow ? 3 : 2))
+      return false;
+
+    const auto call_at = def->body_offset + stmts.front().at + returned.at;
+    const auto at = [&](ast::u32 offset) { return session.byte_offset(tu, {def->item, call_at + offset}); };
+    const auto written_call = named ? text.rfind("deliver(") : text.find("table->visit(");
+    const auto written_size = text.find("sizeof(Sample)");
+    const auto written_product = text.find("items * width");
+    if (at(0) != written_call || at(tree.width(returned.id) - 1) != text.rfind(");") ||
+        tree.width(args[size_index].id) != 4 || at(args[size_index].at) != written_size ||
+        at(args[size_index].at + 3) != text.find(')', written_size) ||
+        tree.width(args[product_index].id) != 3 || at(args[product_index].at) != written_product ||
+        at(args[product_index].at + product.rhs.at) != text.find("width", written_product)) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, entity->id});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    const auto op = named ? ir::Op::call : ir::Op::call_ind;
+    if (std::ranges::count(body.nodes, op, &ir::Node::op) != 1 ||
+        std::ranges::count(body.nodes, named ? ir::Op::call_ind : ir::Op::call, &ir::Node::op) != 0 ||
+        std::ranges::count(body.nodes, ir::Op::ptr_member, &ir::Node::op) != (named ? 1 : 2)) return false;
+    const auto invoked = std::ranges::find(body.nodes, op, &ir::Node::op);
+    const auto call_node = ir::NodeId(static_cast<ast::u32>(invoked - body.nodes.begin()));
+    const auto inputs = body.operands_of(call_node);
+    const auto results = body.results_of(call_node);
+    const auto argument_start = named ? 1u : 2u;
+    if (inputs.size() != argument_start + args.size() || results.size() != 2 ||
+        body.value(inputs.front()).type != ir::Ty::state() || body.value(results.front()).type != ir::Ty::state() ||
+        body.value(results.back()).type != ir::Ty::of(int_type)) return false;
+    if (named && (body.imms_of(call_node).empty() || body.imms_of(call_node).front() != std::to_underlying(provider->id)))
+      return false;
+    const auto is_member_load = [&](auto value, std::uint32_t field) {
+      auto node = ir::NodeId(body.value(value).def);
+      if (body.node(node).op == ir::Op::ptr_cast) node = ir::NodeId(body.value(body.operands_of(node).front()).def);
+      const auto operands = body.operands_of(node);
+      if (body.node(node).op != ir::Op::load || operands.size() != 2 ||
+          (body.node(node).flags & ir::bit(ir::Flag::volatile_)) != 0) return false;
+      const auto address = ir::NodeId(body.value(operands[1]).def);
+      const auto path = body.imms_of(address);
+      return body.node(address).op == ir::Op::ptr_member && path.size() == 3 && path[1] == 1 &&
+          path[2] == ir::encode({ir::Step::field, field});
+    };
+    if (!is_member_load(inputs[argument_start], 2) || (!named && !is_member_load(inputs[1], 1))) return false;
+    const auto size_input = inputs[argument_start + size_index];
+    const auto product_input = inputs[argument_start + product_index];
+    const auto size_node = ir::NodeId(body.value(size_input).def);
+    const auto product_node = ir::NodeId(body.value(product_input).def);
+    const auto size_imms = body.imms_of(size_node);
+    const auto product_operands = body.operands_of(product_node);
+    if (body.value(size_input).type != ir::Ty::of(ulong_type) || body.value(product_input).type != ir::Ty::of(ulong_type) ||
+        body.node(size_node).op != ir::Op::const_ || size_imms.size() != 1 ||
+        static_cast<ast::ConstId>(size_imms.front()) != size.value ||
+        body.node(product_node).op != ir::Op::mul || product_operands.size() != 2 ||
+        !std::ranges::all_of(product_operands, [&](auto operand) {
+          return body.value(operand).type == ir::Ty::of(ulong_type);
+        })) return false;
+    const auto term = body.terminator(ir::BlockId{0});
+    const auto ret = body.operands_of(term);
+    return body.node(term).op == ir::Op::ret && ret.size() == 2 && ret.back() == results.back();
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.compatibility = profile;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "size-argument.o", {}, config);
+      };
+
+      for (bool named : {false, true}) {
+        const auto& text = named ? direct : indirect;
+        pl::Session warm;
+        put_layout(warm, layout);
+        install(warm, text);
+        const auto original = object(warm);
+        check(original && inspect(warm, *target, text, named, false, 24),
+              "sizeof and one full-width product feed the written argument positions in a single typed call");
+
+        put_layout(warm, enlarged);
+        pl::Session cold;
+        put_layout(cold, enlarged);
+        install(cold, text);
+        const auto edited = object(warm);
+        check(original && edited && edited != original && edited == object(cold) &&
+              inspect(warm, *target, text, named, false, 48) && inspect(cold, *target, text, named, false, 48),
+              "a header layout edit updates the sizeof argument and target object identically cold and resident");
+
+        put_layout(warm, incomplete);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        check(front.has_errors() && front.messages.size() == 1 &&
+              front.messages.front().offset == text.rfind("Sample") &&
+              front.messages.front().text == "C sizeof requires a complete object type" && !object(warm),
+              "an incomplete record argument diagnoses its typedef token and emits no target object");
+
+        put_layout(warm, layout);
+        check(original && object(warm) == original && inspect(warm, *target, text, named, false, 24),
+              "repair restores the written argument positions, record size and target object");
+      }
+
+      pl::Session shadow;
+      put_layout(shadow, enlarged);
+      install(shadow, shadowed);
+      check(object(shadow) && inspect(shadow, *target, shadowed, false, true, 4),
+            "an int parameter hides the record typedef in sizeof without changing the other argument slots");
+
+      for (auto expression : {"table->visit(table->context, 7U, width)",
+                              "deliver(table->context, items * width, 7ULL)"}) {
+        install(shadow, program(expression));
+        check(object(shadow).has_value(), expression);
+      }
+      // The update and the size refer to independent objects. Keep the
+      // argument groups separate without selecting their evaluation order.
+      const auto updated = [&](bool named) {
+        install(shadow, program(named ? "deliver(table->context, items++, sizeof(Sample))"
+                                      : "table->visit(table->context, items++, sizeof(Sample))"));
+        const auto& unit = shadow.get<pl::TuUnit>(tu);
+        if (unit.front_failed || unit.functions.size() != 1 || !object(shadow)) return false;
+        const auto& generated = shadow.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+        if (!generated.body || !ir::verify(*generated.body)) return false;
+        const auto& nodes = generated.body->nodes;
+        const auto find = [&](ir::Op op) { return std::ranges::find(nodes, op, &ir::Node::op); };
+        const auto begin = find(ir::Op::useq__begin);
+        const auto end = find(ir::Op::useq__end);
+        const auto call = find(named ? ir::Op::call : ir::Op::call_ind);
+        return begin < end && end < call && call != nodes.end() &&
+               std::ranges::count(begin, end, ir::Op::add, &ir::Node::op) == 1;
+      };
+      check(updated(true), "a direct call preserves one update beside the folded record size");
+      check(updated(false), "an indirect call preserves one update beside the folded record size");
+
+      const auto reject = [&](std::string_view expression, std::string_view marker, std::string_view diagnostic) {
+        const auto text = program(expression);
+        install(shadow, text);
+        const auto& front = shadow.get<pl::TuFront>(tu);
+        check(front.has_errors() && front.messages.size() == 1 && !object(shadow) &&
+              front.messages.front().offset == text.rfind(marker) && front.messages.front().text == diagnostic,
+              expression);
+      };
+      reject("table->visit(table->context, sizeof(Sample[items++]), width)", "items",
+             "invalid or unsupported C expression");
+      reject("deliver(table->context, width, sizeof(Sample[items++]))", "items",
+             "invalid or unsupported C expression");
+      reject("table->visit(table->context, sizeof(Sample), items * width, 3UL)", "3UL",
+             "incorrect number of C function arguments");
+    }
+  }
+}
+
 // #4043. N3096 §§6.3.2.1 and 6.5.2.2–3. Adapt 9e0e61957 and
 // 64bcb0d08 to the shared direct and indirect call checks.
 void pointer_member_arguments() {
@@ -6859,7 +7085,7 @@ void callback_member_calls() {
   constexpr std::string_view layout_prefix =
       "typedef int (*Evaluate)(int, int, int);\n"
       "typedef unsigned int (*WrongResult)(int, int, int);\n"
-      "typedef int (*WrongFormal)(int, unsigned long, int);\n"
+      "typedef int (*WrongFormal)(int, unsigned int, int);\n"
       "typedef int (*Variadic)(int, ...);\n"
       "#define Accent 9\n"
       "struct DispatchTable {\n"
@@ -7069,7 +7295,7 @@ void callback_member_calls() {
       auto changed = grouped;
       changed.insert(changed.find("int middle"), "unsigned ");
       install_layout(warm, changed);
-      rejects(original, "selected", "C callback call currently requires an int result and fixed int, "
+      rejects(original, "selected", "C callback call currently requires an int result and fixed int, unsigned long, "
                                     "void pointer, record pointer or supported integer structure parameters",
               "selected)", changed);
       install_layout(warm, grouped);
@@ -7080,7 +7306,7 @@ void callback_member_calls() {
         auto wrong = layout;
         wrong.replace(wrong.find("Evaluate const selected"), std::string_view("Evaluate").size(), replacement);
         install_layout(warm, wrong);
-        rejects(original, "selected", "C callback call currently requires an int result and fixed int, "
+        rejects(original, "selected", "C callback call currently requires an int result and fixed int, unsigned long, "
                                     "void pointer, record pointer or supported integer structure parameters",
                 "selected;", wrong);
       }
@@ -9515,6 +9741,7 @@ int main(int argc, char** argv) {
     automatic_callback_dispatch();
     callback_member_calls();
     pointer_member_arguments();
+    record_size_call_arguments();
     resident_null();
     resident_null_header();
     address_cancellation();

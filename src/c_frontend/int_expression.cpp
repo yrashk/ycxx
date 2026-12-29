@@ -765,6 +765,7 @@ private:
     const bool returns_void = ast::is_void(in_, fn.ret);
     const bool discarded_void = returns_void && accepts_void(begin);
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
+    const auto ulong_type = ast::builtin(in_, ast::Builtin::unsigned_long);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
              admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
@@ -773,7 +774,7 @@ private:
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (indirect && (fn.ret != int_type || !std::ranges::all_of(params, [&](auto p) {
           const auto parameter = in_.canonical(p);
-          return p == int_type || context_pointer(p) || record_pointer(in_, p) ||
+          return p == int_type || p == ulong_type || context_pointer(p) || record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
@@ -803,7 +804,10 @@ private:
         const auto parameter_type = in_.canonical(param);
         const bool record = in_.types.is<ast::TClass>(parameter_type);
         // structure_value checks the designator for a by-value structure.
-        if (indirect && !context && !record) {
+        // N3096 §§6.5.2.2, 6.5.3.4. A size or product is a full
+        // assignment-expression. Use the direct call parser and its
+        // argument boundaries, effect tracking and parameter conversion.
+        if (indirect && !context && !record && param != ulong_type) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
@@ -870,6 +874,8 @@ private:
             case E::unsupported_link_value_type:
             case E::unsupported_context_member_type:
             case E::context_discards_qualifiers:
+            case E::incomplete_sizeof_type:
+            case E::unsupported_sizeof_operand:
             case E::incomplete_subscript_element:
             case E::unsupported_scalar_member_base:
             case E::unsupported_scalar_member_type:
