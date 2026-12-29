@@ -1360,7 +1360,7 @@ private:
     return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
   }
 
-  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, record_array };
+  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, indexed_member };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
@@ -1424,14 +1424,19 @@ private:
                         (guard && integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
     // element of a field lvalue. Never treat an array as a callee.
-    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::record_array) &&
+    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::indexed_member) &&
                        kind() != Tk::l_paren && ast::is_array(in_, type);
-    if (use == FieldUse::record_array) {
+    if (use == FieldUse::indexed_member) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
-      if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none ||
-          !types.is_class(types.rec(type).inner))
-        return reject(unsupported_record_array_member);
+      if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none)
+        return reject(unsupported_indexed_member);
+      const auto element = types.rec(type).inner;
+      if (!types.is_class(element)) {
+        if (ast::builtin_of(in_, element) != ast::Builtin::int_ || !types.fixed_scalar_placement(type))
+          return reject(unsupported_indexed_member);
+        if (sema::Types::is_volatile(element)) return reject(unsupported_assignment_member_type);
+      }
     } else if (use == FieldUse::update) {
       if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
         return reject(invalid_update_target);
@@ -1538,7 +1543,7 @@ private:
     // ordinary unary update path. In (*p).field the existing primary
     // parser builds the dereference and parentheses at their own sites.
     std::optional<u32> update_receiver;
-    bool record_array = false;
+    bool indexed_member = false;
     if (!constant_ && end_ - begin >= 2) {
       const auto tokens = std::span{region_.tokens}.subspan(begin, end_ - begin);
       const auto updating = [&](u32 op) {
@@ -1563,7 +1568,7 @@ private:
         // the same subscript as a named array or pointer.
         if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square &&
             (context == PostfixUse::copy_source || discarded_root_ == begin)) {
-          record_array = true;
+          indexed_member = true;
         } else if (updating(1)) {
           update_receiver = 0;
         } else {
@@ -1580,7 +1585,7 @@ private:
         update_receiver = 2;
       }
     }
-    auto left = record_array ? field_path(depth, FieldUse::record_array)
+    auto left = indexed_member ? field_path(depth, FieldUse::indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
     while (left && (kind() == Tk::l_square || step(kind()))) {
       if (step(kind())) {
@@ -1614,10 +1619,16 @@ private:
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
       const auto address = pointer_binary(*left, *right, ast::BinaryOp::add, begin, right_at);
       left = dereference(address, begin, 0);
+      // N3096 §§6.5.2.1, 6.5.16.1. Use the ordinary subscript lvalue
+      // and assignment conversion, evaluating the index just once.
+      if (indexed_member && !record) {
+        if (discarded_root_ == begin && kind() == Tk::equal) return left;
+        return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+      }
       if (record) {
         // Keep the qualified lvalue for . and &. Never request a
         // whole-record value from the scalar expression reader.
-        if (!record_array && kind() == Tk::period) {
+        if (!indexed_member && kind() == Tk::period) {
           const auto after = end_ - pos_ > 2 ? region_.tokens[pos_ + 2].kind : Tk::eof;
           const bool store = discarded_root_ == begin && (after == Tk::equal || after == Tk::plusequal);
           return field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
@@ -1625,7 +1636,7 @@ private:
         if ((discarded_root_ == begin && kind() == Tk::equal) ||
             (context == PostfixUse::copy_source && (kind() == Tk::eof || kind() == Tk::comma)))
           return left;
-        if (!record_array && begin && record_operand_site_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::amp)
+        if (!indexed_member && begin && record_operand_site_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::amp)
           return left;
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
