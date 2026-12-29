@@ -3533,8 +3533,28 @@ void record_typedef_value_parameters(const ast::Target& target) {
            unsupported_record_value_parameter_definition, "Known", "Known");
     reject("struct Known; int f(int (*callback)(struct Known));",
            unsupported_callback_signature, "struct Known", std::nullopt);
-    reject("typedef struct H { int x[5]; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
+    // #4628. The array belongs to the structure. Parameter adjustment
+    // preserves the structure type across the 16-byte ABI threshold.
+    for (unsigned count : {1u, 2u, 4u, 5u, 6u, 8u}) {
+      const auto text = std::format("typedef struct H {{ int x[{}]; }} Alias; int f(struct H); "
+                                    "int f(Alias value) {{ return 0; }}", count);
+      const auto input = pp::preprocess(session, text, path);
+      const auto result = analyze(input.region);
+      check(input.diags.empty() && result && result->functions.size() == 2 && result->functions[1].definition &&
+            result->functions[0].declaration.type == result->functions[1].declaration.type &&
+            result->functions[0].group.identity == result->functions[1].group.identity, text);
+    }
+    reject("typedef struct H { int x[9]; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
            unsupported_record_value_parameter_definition, "Alias", "Alias");
+    for (auto field : {"const int x[2]", "volatile int x[6]", "unsigned int x[2]", "int x[2]; int y"})
+      reject(std::format("typedef struct H {{ {}; }} Alias; int f(Alias value) {{ return 0; }}", field),
+             unsupported_record_value_parameter_definition, "Alias", "Alias");
+    reject("struct H { int x[6]; }; int f(volatile struct H value) { return 0; }",
+           unsupported_record_value_parameter_definition, "H", "H");
+    reject("struct H { int x[2]; }; int f(struct H value, ...) { return 0; }",
+           unsupported_record_value_parameter_definition, "H", "H");
+    reject("struct H; int f(struct H value) { return 0; } struct H { int x[2]; };",
+           unsupported_record_value_parameter_definition, "H value", "H");
     reject("typedef struct H { int x; } Alias; int f(int (*callback)(Alias));",
            unsupported_callback_signature, "Alias", std::nullopt);
 
@@ -15079,6 +15099,11 @@ int main() {
   reject.operator()<c23::TranslationUnitProblem>("int f(void) __attribute__((nothrow, weak));", "weak", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute;
   });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "typedef struct H { int x[5]; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
+      "__attribute__", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute_position;
+      });
   reject.operator()<c23::TranslationUnitProblem>(
       "int f(void) __attribute__((nothrow)) { return 1; }", "__attribute__", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute_position;
