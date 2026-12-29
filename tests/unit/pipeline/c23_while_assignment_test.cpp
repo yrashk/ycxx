@@ -335,6 +335,90 @@ void hosted_main_arguments() {
   check(first && compile(warm, pointer) == first, "repair restores the original argument-aware image");
 }
 
+// #3903. N3096 §§6.5.3.4, 6.7.2.1 and 6.7.8.
+void complete_struct_typedef_sizeof() {
+  namespace ast = ycxx::ast;
+  constexpr auto file = "/c23-record-size/typedef.c";
+  const std::string initial =
+      "typedef struct Parcel { unsigned char tag; unsigned long span; unsigned short count; } Parcel;\n"
+      "typedef Parcel StoredParcel;\n"
+      "static_assert(sizeof(Parcel) == sizeof(StoredParcel));\n"
+      "int size_primary(void) { return sizeof(Parcel); }\n"
+      "int size_synonym(void) { return sizeof(StoredParcel); }\n"
+      "int size_shadow(int StoredParcel) { return sizeof(StoredParcel); }\n";
+  auto edited = "\n" + initial;
+  edited.replace(edited.find("long span"), std::string_view("long").size(), "short");
+  const auto inspect = [&](pl::Session& session, const ast::Target& target, std::string_view text, unsigned size) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    auto& in = session.interners();
+    const auto size_type = ast::builtin(in, target.size_type);
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    for (const std::string_view name : {"size_primary", "size_synonym", "size_shadow"}) {
+      const auto fn = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (fn == unit.entities.end()) return false;
+      const auto def = std::ranges::find(unit.functions, fn->id, &pl::FunctionDef::entity);
+      if (def == unit.functions.end() || !in.ast.is<ast::Compound>(def->body.tree)) return false;
+      const auto statements = in.ast.children(in.ast.get<ast::Compound>(def->body.tree).stmts);
+      if (statements.size() != 1 || !in.ast.is<ast::Return>(statements.front().id)) return false;
+      const auto returned = in.ast.get<ast::Return>(statements.front().id).value;
+      if (!in.ast.is<ast::ImplicitConversion>(returned.id)) return false;
+      const auto convert = in.ast.get<ast::ImplicitConversion>(returned.id);
+      if (convert.conversion != ast::ConversionKind::integral || convert.info.type != int_type ||
+          !in.ast.is<ast::Literal>(convert.operand.id) || in.ast.width(convert.operand.id) != 4) return false;
+      const auto literal = in.ast.get<ast::Literal>(convert.operand.id);
+      const auto size_of_operand = name == "size_shadow" ? 4u : size;
+      const auto at = def->body_offset + statements.front().at + returned.at + convert.operand.at;
+      if (literal.info.type != size_type ||
+          literal.value != ast::int_value(in, target, size_type, size_of_operand) ||
+          session.byte_offset(tu, {def->item, at}) != text.find("sizeof(", text.find(name))) return false;
+    }
+    return true;
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      const auto install = [&](pl::Session& session, std::string_view program) {
+        pp::Config config;
+        config.standard = ycxx::lex::SourceStandard::c23;
+        config.target = target;
+        config.compatibility = profile;
+        session.set_source(tu, file, std::string(program), "record-size.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, initial);
+      const auto original = warm.get<pl::Tu>({tu}).object;
+      check(original && inspect(warm, *target, initial, 24),
+            "sizeof yields the padded record size through both typedefs and the int size for a shadowing parameter");
+      install(warm, edited);
+      pl::Session cold;
+      install(cold, edited);
+      const auto updated = warm.get<pl::Tu>({tu}).object;
+      check(original && updated && updated != original && updated == cold.get<pl::Tu>({tu}).object &&
+            inspect(warm, *target, edited, 6) && inspect(cold, *target, edited, 6),
+            "moving the sizeof expressions and editing a record field both agree with cold layout");
+
+      for (const std::string_view invalid : {
+             "typedef struct Waiting Waiting;\n"
+             "int f(void) { return sizeof(Waiting); }\n",
+             "typedef struct Waiting Waiting;\n"
+             "static_assert(sizeof(Waiting) > 0);\n",
+           }) {
+        install(warm, invalid);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        check(front.has_errors() && front.messages.size() == 1 &&
+              front.messages.front().text == "C sizeof requires a complete object type" &&
+              front.messages.front().offset == invalid.rfind("Waiting") &&
+              !warm.get<pl::Tu>({tu}).object,
+              "an incomplete operand remains a visible typedef and fails at its written use");
+      }
+
+      install(warm, initial);
+      check(original && warm.get<pl::Tu>({tu}).object == original && inspect(warm, *target, initial, 24),
+            "repair recovers the original layout, sizeof spans and object");
+    }
+  }
+}
+
 void write_fixture(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -390,6 +474,7 @@ int main(int argc, char** argv) {
                     "case 5: n += 3; break; default: ; } return n; }");
     equivalent_loop("int l1_computed(int n) { switch (n) { case 2 + 3 * 4: ++n; break; "
                     "case 0 ? 1 : (2 << 3): n += 3; break; default: ; } return n; }");
+    complete_struct_typedef_sizeof();
     resident_cases();
     automatic_storage();
     hosted_main_fallthrough();
