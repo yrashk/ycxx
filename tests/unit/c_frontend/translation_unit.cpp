@@ -14123,6 +14123,57 @@ int main() {
   auto pointer_config = config;
   pointer_config.standard = lex::SourceStandard::c23;
   pp::Session pointer_session(host, pointer_config);
+
+  // #4649. N3096 §§6.3.2.1, 6.5.16.1 and 6.7.10. Empty and omitted
+  // clauses initialize the entire array without dropping element const.
+  for (const std::string_view clause : {"{}", "{11}", "{11, {}, 23}"}) {
+    const auto text = std::format(
+        "int read(const int *); struct Frozen {{ int before; const int values[3]; int after; }}; "
+        "int f(void) {{ struct Frozen r = {}; return read(r.values); }}", clause);
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/frozen.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& fn = *tu->back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    check(slots.size() == 1, text);
+    if (slots.size() != 1) continue;
+    const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init;
+    const auto fields = in.ast.children(in.ast.get<ast::InitList>(init.id).elems);
+    check(fields.size() == 3 && in.ast.is<ast::ValueInit>(fields[1].id), text);
+    if (fields.size() != 3 || !in.ast.is<ast::ValueInit>(fields[1].id)) continue;
+    const auto element = ast::with_cv(ast::builtin(in, ast::Builtin::int_), ast::Cv::const_);
+    const auto array = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 3));
+    const auto written = clause.contains(',');
+    const auto site = input.region.site(fn.begin + 1 + init.at + fields[1].at).offset;
+    check(in.ast.get<ast::ValueInit>(fields[1].id).info.type == array &&
+          site == (written ? text.rfind('{') : text.find('}', text.find("r ="))) &&
+          (!written || in.ast.width(fields[1].id) == 2),
+          "the const array retains its empty braces or the enclosing closing brace");
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
+    const auto args = in.ast.children(call.args);
+    check(args.size() == 1 && in.ast.is<ast::ImplicitConversion>(args[0].id), text);
+    if (args.size() != 1 || !in.ast.is<ast::ImplicitConversion>(args[0].id)) continue;
+    const auto decay = in.ast.get<ast::ImplicitConversion>(args[0].id);
+    check(decay.conversion == ast::ConversionKind::array_to_pointer &&
+          decay.info.type == ast::pointer_to(in, element) && in.ast.is<ast::Member>(decay.operand.id),
+          "the initialized member decays to a pointer to const int");
+  }
+  {
+    const auto reject_at = [&](std::string_view text, std::string_view marker) {
+      const auto input = pp::preprocess(pointer_session, text, "/c23-unit/frozen-error.c");
+      const auto tu = analyze(input.region, owner);
+      check(input.diags.empty() && !tu && tu.error().at.item == item &&
+            tu.error().at.offset < input.region.locs.size() &&
+            input.region.site(tu.error().at.offset).offset == text.rfind(marker), text);
+    };
+    reject_at("struct F { const int a[3]; }; void f(void) { struct F r = {}; r.a[1] = 7; }", "=");
+    reject_at("struct F { const int a[3]; }; void f(void) { struct F r = {}; struct F s = {}; r = s; }", "=");
+    // Valid C outside the current subset. The diagnostic belongs to the initializer clause.
+    reject_at("struct F { volatile int a[3]; }; void f(void) { struct F r = {}; }", "};");
+    reject_at("struct F { volatile int a[3]; }; void f(void) { struct F r = {{}}; }", "{");
+    reject_at("struct F { const int a[3]; }; void f(void) { struct F r = {{1}}; }", "{");
+  }
   for (const auto text : {
            "int f(int *p) { if (p) return 1; return 0; }",
            "int f(const void *p, int *q) { return _Generic(p && q, int: 1) + _Generic(q || p, int: 2); }",
