@@ -3842,6 +3842,150 @@ void integer_record_parameters() {
         front.messages.front().offset == frozen.rfind("value"), "preserve top-level const in the parameter object");
 }
 
+// #4611. N3096 §§6.2.4, 6.3.2.1, 6.5.2.2 and 6.5.16.1.
+// A by-value argument is a separate object even when forwarding a parameter.
+void integer_record_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/event-call/use.c";
+  constexpr auto header = "/event-call/api.h";
+  const std::string root = "#include \"api.h\"\n"
+      "int run(void) { struct Ring q = {}; struct Event e = {7}; return push(&q, e); }\n"
+      "int relay(int i, const Packet input) { return consume(i++, input); }\n";
+  const std::string api = "struct Ring { int count; }; struct Event; typedef struct Event Packet;\n"
+                          "int push(struct Ring *, Packet); int consume(int, struct Event);\n";
+  const auto one = api + "struct Event { int key; };\n";
+  const auto four = api + "struct Event { int key; int a; int b; int c; };\n";
+  const auto five = api + "struct Event { int key; int a; int b; int c; int d; };\n";
+  const auto wrong = "struct Other { int key; };\n" +
+      std::string(one).replace(one.find("*, Packet"), 9, "*, struct Other");
+  const auto inspect = [&](pl::Session& s, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!cpp) {
+        const auto locals = in.seqs.elements(fn.body.locals);
+        if (locals.size() != 2 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto type = in.canonical(locals[1].type);
+        const auto record = ast::without_cv(type);
+        if (!in.types.is<ast::TClass>(record) || ast::cv_of(type) != (i ? ast::Cv::const_ : ast::Cv::none))
+          return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
+        const auto result = tree.get<ast::Return>(stmts.back().id).value;
+        if (i ? !tree.is<ast::UnsequencedCall>(result.id) : !tree.is<ast::Call>(result.id)) return false;
+        const auto args = tree.children(i ? tree.get<ast::UnsequencedCall>(result.id).args
+                                          : tree.get<ast::Call>(result.id).args);
+        if (args.size() != 2 || !tree.is<ast::Materialize>(args[1].id)) return false;
+        const auto at = fn.body_offset + stmts.back().at + result.at + args[1].at;
+        if (s.byte_offset(tu, {fn.item, at}) != root.find(i ? "input);" : "e);")) return false;
+        const auto object = tree.get<ast::Materialize>(args[1].id);
+        if (object.extended != 2 || object.info.category != ast::ValueCategory::xvalue ||
+            in.canonical(object.info.type) != record || !tree.is<ast::ImplicitConversion>(object.operand.id))
+          return false;
+        const auto value = tree.get<ast::ImplicitConversion>(object.operand.id);
+        if (value.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(value.info.type) != record ||
+            !tree.is<ast::LocalRef>(value.operand.id)) return false;
+        const auto local = tree.get<ast::LocalRef>(value.operand.id);
+        if (local.local != 1 || in.canonical(local.info.type) != type) return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto& nodes = graph.nodes;
+      const auto find = [&](ir::Op op) { return std::ranges::find(nodes, op, &ir::Node::op); };
+      const auto call = find(ir::Op::call);
+      const auto copy = find(ir::Op::copy);
+      if (call == nodes.end() || copy >= call) return false;
+      const auto id = ir::NodeId(call - nodes.begin());
+      const auto imms = graph.imms_of(id);
+      const auto inputs = graph.operands_of(id);
+      const auto operands = graph.operands_of(ir::NodeId(copy - nodes.begin()));
+      if (imms.size() < 3 || imms[2] != 2 || inputs.size() != 3 || operands.size() < 3 ||
+          operands[1] == operands[2] || operands[1] != inputs[2]) return false;
+      if (i && !cpp) {
+        const auto first = find(ir::Op::useq__begin);
+        const auto next = find(ir::Op::useq__next);
+        const auto end = find(ir::Op::useq__end);
+        if (!(first < next && next < copy && copy < end && end < call) ||
+            std::ranges::count(first, next, ir::Op::add, &ir::Node::op) != 1) return false;
+      }
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto text : {&one, &four, &wrong, &five, &four, &one}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &wrong || text == &five)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find(text == &wrong ? "e);" : "push("),
+                  "nominal mismatch at actual argument or unsupported wide prototype at callee");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, false),
+                  "materialize a local and a const parameter in the second call position");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "by-value layout, parameter tag edits and restoration match cold output");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/event-call/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), four);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, true), "C++ shares the second argument copy and mask");
+    }
+  }
+  pl::Session s;
+  std::string params, args;
+  for (unsigned i = 0; i < 31; ++i) {
+    params += "int, ";
+    args += std::format("{}, ", i);
+  }
+  const auto boundary = [&](bool extra) {
+    return one + "int final(" + params + "Packet" + (extra ? ", int" : "") +
+           "); int f(void) { struct Event e = {7}; return final(" + args + (extra ? "e, 9" : "e") + "); }";
+  };
+  source(s, file, boundary(false));
+  const auto last_bit = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(n).op != ir::Op::call) continue;
+      const auto imms = graph.imms_of(n);
+      return graph.operands_of(n).size() == 33 && imms.size() >= 3 && imms[2] == (1u << 31);
+    }
+    return false;
+  };
+  check(last_bit() && s.get<pl::Tu>({tu}).object, "record in the final mask position survives register exhaustion");
+  const auto reject = [&](const std::string& text, std::string_view site) {
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(site), text);
+  };
+  reject(boundary(true), "final(");
+  reject(one + "int f(void) { struct Event e = {1}; { int e = 1; return consume(0, e); } }", "e);");
+  reject(one + "int f(void) { return consume(1); }", ");");
+  reject("struct Event; int use(struct Event); int f(void) { return use(0); } struct Event { int x; };", "use(");
+}
+
 // #4575. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
 void indexed_record_stores() {
   namespace ast = ycxx::ast;
@@ -9178,6 +9322,7 @@ int main(int argc, char** argv) {
     indexed_record_copy();
     record_copy_initializers();
     integer_record_parameters();
+    integer_record_arguments();
     indexed_record_stores();
     integer_member_updates();
     integer_member_compound_assignments();
