@@ -495,7 +495,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return Initializer{type, value->node, init};
   };
   const auto array_initializer = [&](u32 index, u32 name_token, u32& pos, bool is_static,
-                                     std::optional<ast::u64> alias_bound, const LocalStructBinding* record)
+                                     std::optional<ast::u64> alias_bound)
       -> std::expected<Initializer, IntReturnBodyError> {
     auto& local = locals[index];
     const auto element = local.type;
@@ -503,26 +503,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // before materializing elements, including a large unwritten tail.
     if (!alias_bound) ++pos;
     sema::Types types(in, target);
-    if (record) {
-      // N3096 §§6.7.6.2, 6.7.10/11. A single ValueInit covers the
-      // complete array, including zeroed padding and null links. Charge
-      // the padded stride before forming the array or binding its name.
-      const auto bound_at = pos;
-      if (kind(pos) == r_square) return failure(unsupported_local_declarator, pos);
-      const auto count = block_extent(pos, record->size);
-      if (!count) return std::unexpected(count.error());
-      if (*count > remaining_elements) return failure(unsupported_local_declarator, bound_at);
-      if (!charge_records(*record, *count)) return failure(local_struct_storage_limit, name_token);
-      ++pos;
-      if (kind(pos) != equal) return failure(unsupported_local_declarator, bound_at - 1);
-      if (kind(pos + 1) != l_brace || kind(pos + 2) != r_brace)
-        return failure(unsupported_local_initializer, pos + 1);
-      remaining_elements -= u32(*count);
-      local.type = types.array(element, *count);
-      slots.insert_or_assign(local.name, Binding{name_token, index});
-      pos += 3;
-      return empty_initializer(local.type, pos - 2);
-    }
     const auto layout = sema::scalar_placement(target, types.rec(types.innermost_array_element(element)));
     if (!layout) return failure(unsupported_local_declarator, name_token);
     const auto bytes = layout->size;
@@ -939,6 +919,66 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const ast::ExprInfo info{record.type, ast::ValueCategory::prvalue, 0};
     return Initializer{record.type, builder.add(ast::InitList{info, builder.list(elements)}, pos - init), init};
   };
+  // N3096 §§6.2.1/7, 6.7.6.2, 6.7.10. The bound sees the outer
+  // name. An unknown bound remains incomplete through the last row.
+  const auto record_array_initializer = [&](u32 index, u32 name_token, u32& pos, const LocalStructBinding& record)
+      -> std::expected<Initializer, IntReturnBodyError> {
+    auto& local = locals[index];
+    const auto element = local.type;
+    const auto bound_at = ++pos;
+    u32 count = 0;
+    if (kind(pos) != r_square) {
+      const auto extent = block_extent(pos, record.size);
+      if (!extent) return std::unexpected(extent.error());
+      if (*extent > remaining_elements) return failure(unsupported_local_declarator, bound_at);
+      if (!charge_records(record, *extent)) return failure(local_struct_storage_limit, name_token);
+      count = u32(*extent);
+      remaining_elements -= count;
+    }
+    ++pos;
+    if (kind(pos) != equal) return failure(unsupported_local_declarator, bound_at - 1);
+    const auto init = ++pos;
+    if (kind(init) != l_brace) return failure(unsupported_local_initializer, init);
+    sema::Types types(in, target);
+    local.type = count ? types.array(element, count) : types.array_unknown(element);
+    slots.insert_or_assign(local.name, Binding{name_token, index});
+    ++pos;
+    if (kind(pos) == r_brace) {
+      if (!count) return failure(unsupported_local_declarator, bound_at);
+      ++pos;
+      return empty_initializer(local.type, init);
+    }
+    std::vector<ast::Child> rows;
+    while (kind(pos) != r_brace) {
+      if (count && rows.size() == count) return failure(excess_local_array_initializer_elements, pos);
+      if (!count) {
+        // Each padded stride is a multiple of the alignment. Charge
+        // inferred storage incrementally before expanding each row.
+        if (!remaining_elements) return failure(unsupported_local_initializer, pos);
+        if (!charge_records(record, 1)) return failure(local_struct_storage_limit, name_token);
+        --remaining_elements;
+      }
+      const auto row = record_initializer(local.name, record, pos);
+      if (!row) return std::unexpected(row.error());
+      rows.push_back({row->node, row->at - init});
+      if (kind(pos) == comma) ++pos;
+      else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
+    }
+    if (!count) {
+      local.type = types.array(element, rows.size());
+    } else if (rows.size() < count) {
+      // The shared zero node still entails field lifetime work for
+      // every omitted row. Bound that work like explicit row clauses.
+      const auto omitted = count - rows.size();
+      if (record.members.size() > remaining_elements / omitted) return failure(unsupported_local_initializer, pos);
+      remaining_elements -= u32(omitted * record.members.size());
+      const auto zero = builder.add(ast::ValueInit{{element, ast::ValueCategory::prvalue, 0}}, 1);
+      rows.resize(count, ast::Child{zero, pos - init});
+    }
+    ++pos;
+    const ast::ExprInfo info{local.type, ast::ValueCategory::prvalue, 0};
+    return Initializer{local.type, builder.add(ast::InitList{info, builder.list(rows)}, pos - init), init};
+  };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
     BuiltinSpecifiers specs;
@@ -999,16 +1039,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // complete type and consumes space in the aggregate storage budget.
       // N3096 §§6.2.4, 6.7.10. Copy and list initializers run on each
       // entry, using the block's saved bindings and LocalVar lifetime.
+      const bool record_array = tagged && type == base && kind(pos + 1) == l_square;
       const bool record_init = tagged && type == base && kind(pos + 1) == equal;
       const bool record_copy = record_init && kind(pos + 2) == identifier;
       const bool record_list = record_init && kind(pos + 2) == l_brace;
       if (tagged && returns_void && !record_copy) return failure(unsupported_local_declarator, first);
       if (tagged && type == base) {
-        if (scope.nested && !record_copy && !record_list) return failure(unsupported_local_declarator, pos);
+        if (scope.nested && !record_copy && !record_list && !record_array) return failure(unsupported_local_declarator, pos);
         if (alias || returns_record_pointer || specs.qualifiers() != ast::Cv::none)
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
-        if (kind(pos + 1) != l_square && !charge_records(*tagged, 1))
+        if (!record_array && !charge_records(*tagged, 1))
           return failure(local_struct_storage_limit, pos);
       }
       const auto outer = type;
@@ -1112,7 +1153,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return error;
       }
       ++pos;
-      const bool record_array = tagged && type == base && kind(pos) == l_square;
       if (tagged && !record_copy && !record_list && !record_array && kind(pos) != semi && kind(pos) != comma &&
           !(kind(pos) == equal && record_pointer(in, type)))
         return failure(unsupported_local_declarator, pos);
@@ -1145,7 +1185,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
       if (record_list) ++pos;  // Skip the assignment token.
       const auto init = record_list ? record_initializer(name, *tagged, pos)
-                      : array ? array_initializer(index, name_token, pos, is_static, alias_bound, tagged)
+                      : record_array ? record_array_initializer(index, name_token, pos, *tagged)
+                      : array ? array_initializer(index, name_token, pos, is_static, alias_bound)
                               : scalar_initializer(name, type, pos, is_static);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
