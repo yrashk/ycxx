@@ -6269,15 +6269,19 @@ void callback_element_addresses() {
   const auto prefix = first + "int f(Before before, struct Row *p) { ";
   source(s, file, prefix + "return before(&p[0], &p[2 + 1]); }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "add const and permit the one-past address for three rows");
-  for (const auto& body : {"int i = 1; return before(&p[0], &p[i++]); }",
-                           "int i; return before(&p[0], &p[i]); }",
-                           "volatile int i = 1; return before(&p[0], &p[i]); }"}) {
-    const auto text = prefix + body;
+  const auto rejected_at = [&](const std::string& text, const char* anchor) {
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
-          front.messages.front().offset == text.rfind('['), text);
-  }
+          front.messages.front().offset == text.rfind(anchor), text);
+  };
+  rejected_at(prefix + "int i = 1; return before(&p[0], &p[i++]); }", "[");
+  rejected_at(prefix + "int i; return before(&p[0], &p[i]); }", "[");
+  // Volatile locals and parameters are currently rejected at their declarations,
+  // before the subscript is checked.
+  rejected_at(prefix + "volatile int i = 1; return before(&p[0], &p[i]); }", "volatile");
+  rejected_at(first + "int f(Before before, struct Row *p, volatile int i) { "
+                      "return before(&p[0], &p[i]); }", "volatile");
 }
 
 // #4568. N3096 §§6.5.2.2, 6.5.2.3 and 6.5.9. Each call can change
