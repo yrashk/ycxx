@@ -1641,10 +1641,10 @@ private:
         if (unevaluated_) return left;
         return integer_member_value(*left);
       }
-      // N3096 §§6.5.2.1, 6.5.16.1. Use the ordinary subscript lvalue
-      // and assignment conversion, evaluating the index just once.
+      // N3096 §§6.5.2.1, 6.5.16.1–2. Pass the subscript lvalue to
+      // ScalarAssign so a compound operation evaluates its index once.
       if (indexed_member && !record) {
-        if (discarded_root_ == begin && kind() == Tk::equal) return left;
+        if (discarded_root_ == begin && (kind() == Tk::equal || kind() == Tk::plusequal)) return left;
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
       if (record) {
