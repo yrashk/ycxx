@@ -454,6 +454,14 @@ or reject test with any warning marker must get warnings exactly at its warning 
   projection are still checked by their object compilation.
   An ordered reject case can qualify every error marker with compiler names. A compiler with
   no matching marker must successfully compile each unit and produce its required artifacts.
+- An ordered `.pp.cpp` test uses `DRAFT-UNIT` with `PP-MODULES`. Each source with
+  `PP-EXPECT` is preprocessed before the driver builds any artifact it provides. Native tests
+  load the header source during preprocessing. GCC and Clang prepare the listed module
+  interfaces and header units in the test directory.
+  `DRAFT-PP-IMPORTS: source.cpp provider.h` names earlier providers in the order Clang receives
+  their PCM mappings. A generated unit lists those earlier indices in `imports` and puts its
+  token snapshot in `output`. Use `oracle_output = { clang = "..." }` for a measured token
+  difference. The generator emits those lines as `PP-EXPECT[clang]`.
 - `DRAFT-DIAGNOSTICS: importer.cpp provider.cpp` assigns the provider's `//! error` markers
   to the importer's compile step in an ordered reject test. Both files must be listed as
   `DRAFT-UNIT`s, with the provider first. The diagnostics must name the provider's original
