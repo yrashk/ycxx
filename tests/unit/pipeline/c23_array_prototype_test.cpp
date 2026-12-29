@@ -765,7 +765,11 @@ void parameter_tag_references(const ast::Target& target, ast::Compatibility mode
     const std::string tag = "int take(const struct Packet item);\n";
     const std::string alias = "int take(Alias);\n";
     const auto root = "#include \"api.h\"\n" + (tag_first ? tag + alias : alias + tag) +
-                      "int view(struct Packet *);\n";
+                      "int view(struct Packet *);\n"
+                      // #4620. A callback type need not be followed by a direct declaration.
+                      "typedef int (*Visit)(struct Packet arg);\n"
+                      "typedef int Handler(Alias value);\n"
+                      "struct Table { int (*receive)(struct Packet event); };\n";
     const auto install = [&](pl::Session& s) { s.set_source(tu, file, root, "use.o", {}, config); };
     const auto inspect = [&](pl::Session& s, const std::string& layout) {
       const auto& front = s.get<pl::TuFront>(tu);
@@ -780,14 +784,18 @@ void parameter_tag_references(const ast::Target& target, ast::Compatibility mode
       if (front.has_errors() || !native.object || !native.object->symbols.empty()) return false;
       const auto& trace = front.source_declaration_trace;
       for (const auto& [site, line, column] : std::array{
-               std::tuple{"Packet item", tag_first ? 2 : 3, 23}, std::tuple{"Packet *", 4, 17}}) {
+               std::tuple{"Packet item", tag_first ? 2 : 3, 23}, std::tuple{"Packet *", 4, 17},
+               std::tuple{"Packet arg", 5, 29}, std::tuple{"Packet event", 7, 38}}) {
         const auto def = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find(site))});
         if (!def || def->path != header || def->offset != layout.find("Packet;") ||
             !trace.contains(std::format("C parameter struct tag Packet at {}:{}:{} declared at {}:{}:8",
                                         file, line, column, header, layout == opaque ? 1 : 2))) return false;
       }
-      const auto def = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find("Alias"))});
-      return def && def->path == header && def->offset == layout.find("Alias;");
+      for (const auto site : {"Alias)", "Alias value"}) {
+        const auto def = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find(site))});
+        if (!def || def->path != header || def->offset != layout.find("Alias;")) return false;
+      }
+      return true;
     };
     pl::Session warm;
     install(warm);
