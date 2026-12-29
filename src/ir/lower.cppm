@@ -2637,11 +2637,13 @@ class Lowering {
     std::uint32_t align = exact ? l.align : std::max<std::uint32_t>(l.align, 8);
     return emit1(Op2::alloca, T::ptr, {}, {size, align, 0x80000000u + frame_objects_++});
   }
-  // Pack a possibly partial AMD64 eightbyte, keeping every access within the object.
+  // AAPCS64 §6.8 and AMD64 psABI §3.2.3 allocate whole integer words,
+  // but a caller's materialized object may end partway through the last
+  // word. Pack only the bytes present in the object on both targets.
   ValueId load_class_piece(ValueId s, ValueId obj, const ClassPieces& pieces, std::uint32_t i) {
     const auto offset = pieces.offset(i);
     const T type = pieces.type_at(i);
-    if (!config_.sysv_amd64 || pieces.width(i) == 8 || l2::is_float(type))
+    if (config_.wasm_abi || type != T::i64 || pieces.width(i) == 8)
       return emit1(Op2::load, type, {s, add_offset(obj, offset)}, {0});
     ValueId word{};
     const auto size = pieces.width(i);
