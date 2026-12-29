@@ -1404,6 +1404,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                        alias->declaration_token}, ast::Loc{source_item, alias->declaration_token});
       }
       if (parameter.array) result.prototype_arrays.emplace_back(owner_name, *parameter.array);
+      if (parameter.struct_tag) result.parameter_struct_tags.push_back(*parameter.struct_tag);
       if (parameter.record_typedef) result.record_parameter_typedefs.push_back(*parameter.record_typedef);
     }
     cursor = prototype->next_token;
@@ -1420,7 +1421,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     cursor = group ? group->prototype_open : name + 1;
     const auto prototype = parse_prototype(cursor, ret, name_at(name));
     if (!prototype) return std::unexpected(prototype.error());
-    if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(cursor))
+    if (!supported_callback_declaration(in, prototype->function_type) || !declarator_end(cursor))
       return failure(name, unsupported);
     // A pointer typedef can supply the entire parameter without
     // passing through the written-star checks above.

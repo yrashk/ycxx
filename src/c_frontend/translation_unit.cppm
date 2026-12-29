@@ -301,6 +301,7 @@ struct FileScopeDeclarations {
   // Both direct declarations and grouped callback typedefs contribute
   // written references. A callback typedef has no FileScopeFunction.
   std::vector<std::pair<ast::NameId, ParameterArray>> prototype_arrays;
+  std::vector<PrototypeStructTagUse> parameter_struct_tags;
   std::vector<PrototypeTypedefUse> record_parameter_typedefs;
   std::vector<PrototypeTypedefUse> local_record_typedefs;
   std::vector<PrototypeTypedefUse> function_member_typedefs;

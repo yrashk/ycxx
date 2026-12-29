@@ -661,6 +661,10 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     out.prototype_arrays.push_back({owner_name, array.open, array.close, array.bound_token, array.bound_parameter});
   for (const auto& reference : analyzed->function_member_typedefs)
     out.function_member_typedefs.push_back({reference.use_token, reference.declaration_token});
+  // N3096 §§6.2.3, 6.7.6.3. Canonical signatures cannot recover
+  // which redeclaration used the tag instead of a typedef.
+  for (const auto& tag : analyzed->parameter_struct_tags)
+    out.parameter_struct_tags.push_back({tag.use_token, tag.declaration_token});
   for (const auto& reference : analyzed->record_parameter_typedefs)
     out.record_parameter_typedefs.push_back({reference.use_token, reference.declaration_token});
   for (const auto& reference : analyzed->local_record_typedefs)
@@ -838,11 +842,6 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       symbol.asm_label_at = ast::Loc{id, label.at.offset - item->begin};
       out.unit.has_raw_linkage_names = true;
     }
-    // N3096 §§6.2.3, 6.7.6.3. Canonical signatures cannot recover
-    // which redeclaration used the tag instead of a typedef.
-    for (const auto& parameter : function.written_parameters)
-      if (const auto& tag = parameter.struct_tag)
-        out.parameter_struct_tags.push_back({tag->use_token, tag->declaration_token});
     if (function.enum_prototype_group) {
       // Preserve every written type and publish the final composite
       // independently of the stable linkage identity.

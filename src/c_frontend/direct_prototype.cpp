@@ -276,12 +276,12 @@ private:
         record_typedef = use;
       }
     }
-    // N3096 §§6.7.6.1, 6.7.6.3/11, 6.7.8/3. A direct prototype
-    // can name the same incomplete structure by tag or typedef.
-    // Keep callback signatures bounded.
+    // N3096 §§6.7.6.1, 6.7.6.3/11, 6.7.8/3. Direct declarations,
+    // function typedefs and members can name an incomplete structure.
+    // Inline grouped parameters retain their narrower grammar.
     const auto record = struct_tag ? struct_tag : record_typedef;
     const u32 record_pointer_limit = context_ == PrototypeContext::direct_declaration ? 2 : 1;
-    const bool value = record && context_ == PrototypeContext::direct_declaration &&
+    const bool value = record && context_ != PrototypeContext::callback &&
                        (kind() == Tk::identifier || kind() == Tk::comma || kind() == Tk::r_paren);
     if (record && !value && kind() != Tk::star)
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
