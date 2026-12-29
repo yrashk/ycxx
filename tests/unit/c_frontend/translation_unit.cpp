@@ -3531,13 +3531,51 @@ void record_typedef_value_parameters(const ast::Target& target) {
           final_slot->functions.front().definition, "a record fits in the last by-value mask position");
     reject(prefix + "struct Known last, int extra) { return 0; }",
            unsupported_record_value_parameter_definition, "Known", "Known");
-    reject("struct Known; typedef int (*Fn)(struct Known);", unsupported_parameter_declarator, ")", "Known");
+    reject("struct Known; int f(int (*callback)(struct Known));",
+           unsupported_callback_signature, "struct Known", std::nullopt);
     reject("typedef struct H { int x[5]; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
            unsupported_record_value_parameter_definition, "Alias", "Alias");
     reject("typedef struct H { int x; } Alias; int f(int (*callback)(Alias));",
            unsupported_callback_signature, "Alias", std::nullopt);
-    reject("typedef struct H { int x; } Alias; typedef int Fn(Alias);",
-           unsupported_parameter_declarator, ")", "Alias");
+
+    // #4620. N3096 §§6.2.3, 6.7.6.3 and 6.7.8. Completion does
+    // not change the signature. The parameter name hides no tag.
+    constexpr std::string_view callbacks =
+        "struct Entry; typedef struct Entry Value;\n"
+        "typedef int (*Visit)(int Entry, const struct Entry);\n"
+        "int bind(Visit); struct Entry { int code; };\n"
+        "typedef int Handler(int, volatile Value);\n"
+        "struct Table { Handler *first; int (*second)(int, struct Entry item); Visit third; };\n"
+        "typedef int (*Other)(int, Value arg); int bind(Other); Visit choose(void);\n";
+    const auto callback_input = pp::preprocess(session, callbacks, path);
+    const auto unit = analyze(callback_input.region);
+    const auto same_callback = [&] {
+      if (!callback_input.diags.empty() || !unit || unit->functions.size() != 3 ||
+          unit->records.empty() || unit->records.back().members.size() != 3 ||
+          unit->parameter_struct_tags.size() != 2 || unit->record_parameter_typedefs.size() != 2) return false;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const ast::FunctionSpec spec{.linkage = ast::LangLinkage::c};
+      const auto signature = ast::function_type(in, integer, std::array{integer, unit->records.front().type}, spec);
+      const auto pointer = ast::pointer_to(in, signature);
+      const auto outer = ast::function_type(in, integer, std::array{pointer}, spec);
+      const auto& functions = unit->functions;
+      if (functions[0].declaration.type != outer || functions[1].declaration.type != outer ||
+          functions[0].group.identity != functions[1].group.identity ||
+          !in.same_type(functions[2].declaration.type, ast::function_type(in, pointer, {}, spec))) return false;
+      for (const auto& member : unit->records.back().members)
+        if (!in.same_type(member.type, pointer)) return false;
+      const auto& region = callback_input.region;
+      for (unsigned i = 0; i < 2; ++i) {
+        const auto& tag = unit->parameter_struct_tags[i];
+        const auto& alias = unit->record_parameter_typedefs[i];
+        if (region.site(tag.use_token).offset != callbacks.find(i ? "Entry item" : "Entry)") ||
+            region.site(tag.declaration_token).offset != callbacks.find("Entry;") ||
+            region.site(alias.use_token).offset != callbacks.find(i ? "Value arg" : "Value)") ||
+            region.site(alias.declaration_token).offset != callbacks.find("Value;")) return false;
+      }
+      return true;
+    };
+    check(same_callback(), "share callback types across member, function and pointer typedefs with separate use sites");
 
     constexpr std::string_view conflict =
         "typedef struct A { int n; } First; typedef struct B { int n; } Second; "
