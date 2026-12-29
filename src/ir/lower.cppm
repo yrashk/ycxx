@@ -1198,6 +1198,10 @@ class Lowering {
     auto l1ops = f_.operands_of(n);
     if (ind) ops.push_back(in(n, 1));
     Amd64ArgumentOrder amd64_args;
+    // The L1 by-value mask counts source arguments. AAPCS64 §6.8
+    // can expand each into several positions in the L2 sign mask.
+    // Keep the existing SysV scalar path and its separate register limit.
+    const auto sign_slots = config_.sysv_amd64 ? 32u : 64u;
     std::uint64_t sext = 0;
     std::uint64_t byval = imms[ind ? 1 : 2], result_arg = imms[ind ? 2 : 3];
     bool place_amd64 = config_.sysv_amd64 && byval;
@@ -1347,7 +1351,7 @@ class Lowering {
         auto location = amd64_args.add(std::uint32_t(ops.size()), b_.peek().type(v));
         if (location.kind == Amd64ArgumentKind::integer && signed_arg)
           sext |= std::uint64_t{1} << location.index;
-      } else if (at < (config_.wasm_abi ? 64u : 32u) && signed_arg) {
+      } else if (at < sign_slots && signed_arg) {
         sext |= std::uint64_t{1} << at;
       }
       ops.push_back(v);
@@ -1363,8 +1367,8 @@ class Lowering {
       for (std::uint32_t i : std::move(amd64_args).order())
         ordered.push_back(i == none ? constant(T::i64, 0) : ops[i]);
       ops = std::move(ordered);
-    } else if (!config_.wasm_abi && ops.size() - (ind ? 2 : 1) > 32) {
-      return fail("more than 32 argument registers are not in the α subset");
+    } else if (!config_.wasm_abi && ops.size() - (ind ? 2 : 1) > sign_slots) {
+      return fail(std::format("more than {} argument registers are not in the α subset", sign_slots));
     }
     std::vector<T> res{T::state};
     for (std::uint32_t w = 0; w < result_pieces.words; ++w) {
@@ -2637,11 +2641,13 @@ class Lowering {
     std::uint32_t align = exact ? l.align : std::max<std::uint32_t>(l.align, 8);
     return emit1(Op2::alloca, T::ptr, {}, {size, align, 0x80000000u + frame_objects_++});
   }
-  // Pack a possibly partial AMD64 eightbyte, keeping every access within the object.
+  // AAPCS64 §6.8 and AMD64 psABI §3.2.3 allocate whole integer words,
+  // but a caller's materialized object may end partway through the last
+  // word. Pack only the bytes present in the object on both targets.
   ValueId load_class_piece(ValueId s, ValueId obj, const ClassPieces& pieces, std::uint32_t i) {
     const auto offset = pieces.offset(i);
     const T type = pieces.type_at(i);
-    if (!config_.sysv_amd64 || pieces.width(i) == 8 || l2::is_float(type))
+    if (config_.wasm_abi || type != T::i64 || pieces.width(i) == 8)
       return emit1(Op2::load, type, {s, add_offset(obj, offset)}, {0});
     ValueId word{};
     const auto size = pieces.width(i);
