@@ -969,9 +969,10 @@ private:
     const auto callee = indirect ? pointer_value(*indirect).node : decay_function(name, *decl, begin, designator.token);
     const auto entity = indirect ? ast::EntityId::none : decl->entity;
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
-    // A nested call, update or assignment can change a value read by another
+    // A nested call, update or assignment can change a value read by
+    // the indirect designator (even with one argument) or another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
-    const bool interleaved = args.size() > 1 && effects_ != prior_effects;
+    const bool interleaved = (indirect || args.size() > 1) && effects_ != prior_effects;
     if (!unevaluated_) ++effects_;
     const auto make = [&]<class Node>() {
       return builder_.add(Node{info, entity, {callee, 0}, builder_.list(args)}, pos_ - begin);

@@ -6516,10 +6516,12 @@ void record_size_call_arguments() {
               front.messages.front().offset == text.rfind(marker) && front.messages.front().text == diagnostic,
               expression);
       };
-      reject("table->visit(table->context, sizeof(Sample[items++]), width)", "items",
-             "invalid or unsupported C expression");
-      reject("deliver(table->context, width, sizeof(Sample[items++]))", "items",
-             "invalid or unsupported C expression");
+      for (auto bound : {"items", "items++"}) {
+        reject(std::format("table->visit(table->context, sizeof(Sample[{}]), width)", bound), "items",
+               "invalid or unsupported C function call");
+        reject(std::format("deliver(table->context, width, sizeof(Sample[{}]))", bound), "items",
+               "invalid or unsupported C function call");
+      }
       reject("table->visit(table->context, sizeof(Sample), items * width, 3UL)", "3UL",
              "incorrect number of C function arguments");
     }
