@@ -755,10 +755,16 @@ private:
     const bool returns_void = ast::is_void(in_, fn.ret);
     const bool discarded_void = returns_void && accepts_void(begin);
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
+    const auto supported_record = [&](ast::QualType parameter) {
+      return calls_->lookup_member &&
+             admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
+    };
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (indirect && (fn.ret != int_type || !std::ranges::all_of(params, [&](auto p) {
-          return p == int_type || context_pointer(p) || record_pointer(in_, p);
+          const auto parameter = in_.canonical(p);
+          return p == int_type || context_pointer(p) || record_pointer(in_, p) ||
+                 (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
@@ -784,7 +790,10 @@ private:
         const bool context = fn.ret == int_type && context_pointer(param) && whole_field_argument(false);
         const bool link = !indirect && record_pointer(in_, param) && admits_record_forwarding(in_, fn.ret) &&
                           whole_field_argument(true);
-        if (indirect && !context) {
+        const auto parameter_type = in_.canonical(param);
+        const bool record = in_.types.is<ast::TClass>(parameter_type);
+        // structure_value checks the designator for a by-value structure.
+        if (indirect && !context && !record) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
@@ -795,12 +804,9 @@ private:
         // or an existing pointer value still needs the supported subset.
         const bool pointer_param = ast::is_pointer(in_, param);
         const bool null_only = pointer_param && !admitted_call_pointer(in_, param);
-        const auto parameter_type = in_.canonical(param);
-        const bool record = in_.types.is<ast::TClass>(parameter_type);
         if (record) {
-          if (indirect || !calls_->lookup_member ||
-              !admitted_record_parameter(in_, fn, parameter_type, calls_->lookup_member->complete(parameter_type)))
-            return fail(designator.token, unsupported_prototype);
+          // Check indirect signatures above to retain the callback declaration note.
+          if (!indirect && !supported_record(parameter_type)) return fail(designator.token, unsupported_prototype);
         } else if (!pointer_param && !admitted_integer_value(in_, param)) {
           return fail(designator.token, unsupported_prototype);
         }

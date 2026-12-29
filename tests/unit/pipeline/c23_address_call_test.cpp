@@ -7067,7 +7067,7 @@ void callback_member_calls() {
       changed.insert(changed.find("int middle"), "unsigned ");
       install_layout(warm, changed);
       rejects(original, "selected", "C callback call currently requires an int result and fixed int, "
-                                    "void pointer or record pointer parameters",
+                                    "void pointer, record pointer or supported integer structure parameters",
               "selected)", changed);
       install_layout(warm, grouped);
       check(first && object(warm) == first && inspect(warm, *target, grouped, 1),
@@ -7078,7 +7078,7 @@ void callback_member_calls() {
         wrong.replace(wrong.find("Evaluate const selected"), std::string_view("Evaluate").size(), replacement);
         install_layout(warm, wrong);
         rejects(original, "selected", "C callback call currently requires an int result and fixed int, "
-                                    "void pointer or record pointer parameters",
+                                    "void pointer, record pointer or supported integer structure parameters",
                 "selected;", wrong);
       }
 
