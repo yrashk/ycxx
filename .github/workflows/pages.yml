@@ -2,10 +2,9 @@ name: pages
 
 # Publishes ycxx.org (#1989) to GitHub Pages: tools/site/build writes build/site/ from the
 # repository, the issues and PRs (gh api), and CI's pipeline traces and draft results (artifacts
-# from main). It deploys on pushes to main that change what the site is built
-# from, when verified feature coverage is published, after each ci run on main (new traces), daily
-# (issues change without commits) and by
-# hand. A pull request that changes those inputs builds the site without deploying it, from the
+# from main). It builds on pushes that change site inputs, on coverage publication, after each ci
+# run on main, daily and by hand. Production deploys once the build has complete draft results.
+# A pull request that changes those inputs builds the site without deploying it, from the
 # checkout alone, so a broken page shows before the merge. Repository settings: Pages source
 # "GitHub Actions", custom domain ycxx.org (site/CNAME).
 on:
@@ -56,6 +55,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      draft-ready: ${{ steps.draft.outputs.ready }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -88,16 +89,26 @@ jobs:
             tools/site/build --fetch
           fi
 
-      - if: github.event_name != 'pull_request'
+      - name: Check the draft map is ready to publish
+        id: draft
+        if: github.event_name != 'pull_request'
+        run: |
+          if jq -e '.revision != null and .unmeasured == 0' build/site/data/draft-coverage.json > /dev/null; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Keeping the deployed site live while this checkout waits for matching draft results.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: steps.draft.outputs.ready == 'true'
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
-      - if: github.event_name != 'pull_request'
+      - if: steps.draft.outputs.ready == 'true'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: build/site
 
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.draft-ready == 'true'
     needs: build
     runs-on: ubuntu-24.04
     environment:
