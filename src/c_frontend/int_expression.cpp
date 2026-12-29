@@ -84,6 +84,23 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)));
 }
 
+// N3096 §§6.7.6.3/11, 6.9.1. A definition needs the visible layout.
+// The shared by-value mask holds 32 slots for a direct scalar result.
+bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
+                               const StructureCopyLimits* record) {
+  return record && record->small_int_record && !function.variadic && in.seqs.size(function.params) <= 32 &&
+         function.ret == ast::builtin(in, ast::Builtin::int_) &&
+         sema::Sema::cv_within(ast::cv_of(in.canonical(type)), ast::Cv::const_);
+}
+
+// A parameter has an incoming object. A local under construction
+// hides outer declarations but cannot yet supply a record operand.
+static bool bound_record_object(const ast::Interners& in, const ast::LocalRec& local) {
+  return in.types.is<ast::TClass>(in.canonical(local.type)) &&
+         ((local.flags & sema::local_flag::parameter) ||
+          (local.decl != ast::NodeId::none && ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>()));
+}
+
 // N3096 §§6.2.4, 6.3.2.1/2. A parameter has an incoming value.
 // An automatic pointer's slot exists even during its initializer.
 // Require a completed declaration whose initialization cannot be skipped.
@@ -1129,9 +1146,7 @@ private:
             const bool dot = record_operand_site_ == pos_ &&
                              pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period;
             const bool record = record_operand_site_ == pos_ && (address_name_ == pos_ || dot) &&
-                                local.decl != ast::NodeId::none &&
-                                ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
-                                in_.types.is<ast::TClass>(in_.canonical(type));
+                                bound_record_object(in_, local);
             if (record || address || (unevaluated_ &&
                             (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type)))) {
               ++pos_;
@@ -1981,7 +1996,7 @@ private:
   enum class CopyUse { initialization, assignment };
 
   // N3096 §§6.2.1/7, 6.3.2.1, 6.5.16.1, 6.7.10/14. Only a
-  // compatible copy can consume a bare local or indexed record here.
+  // compatible copy can consume a local, parameter or indexed record.
   // A slot without a declaration already hides any outer binding.
   Expression structure_value(ast::QualType type, u32& depth, CopyUse use) {
     using enum IntExpressionProblem;
@@ -1995,8 +2010,7 @@ private:
         const auto slot = (*calls_->find_slot)(name);
         if (!slot || *slot >= calls_->locals.size()) return failure(mismatch);
         const auto& local = calls_->locals[*slot];
-        if (local.decl == ast::NodeId::none || ast::kind_of(local.decl) != ast::Nodes::index_of<ast::LocalVar>() ||
-            !in_.types.is<ast::TClass>(in_.canonical(local.type))) return failure(mismatch);
+        if (!bound_record_object(in_, local)) return failure(mismatch);
         ++pos_;
         depth = 1;
         return int_local_designator(builder_, local.type, *slot);
