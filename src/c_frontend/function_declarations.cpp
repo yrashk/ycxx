@@ -23,7 +23,7 @@ bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_vo
       ast::is_standard_floating(*builtin);
 }
 
-enum class PrototypeUse { declaration, definition, callback };
+enum class PrototypeUse { declaration, definition, callback, callback_declaration };
 
 bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse use,
                          std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt,
@@ -31,6 +31,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
                          std::optional<ast::QualType> va_list_parameter = std::nullopt,
                          std::optional<AdmitsRecordParameter> admits_record = std::nullopt) {
   const bool direct_declaration = use == PrototypeUse::declaration;
+  const bool callback = use == PrototypeUse::callback || use == PrototypeUse::callback_declaration;
   const auto canonical = in.canonical(type);
   if (!in.types.is<ast::TFunction>(canonical)) return false;
   const auto fn = in.types.get<ast::TFunction>(canonical);
@@ -46,23 +47,25 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   };
   // N3096 §§6.7.6.1, 6.7.6.3. Direct functions can accept pointers to
   // first-order C prototypes. Only declarations can return them. Check the
-  // signature once per TU, independently of enum representation.
+  // signature once per TU and use. Forming a callback type in a
+  // declaration does not establish support for its use in a definition.
   const auto direct_callback = [&](ast::QualType component) {
-    if (use == PrototypeUse::callback || !ast::is_pointer(in, component)) return false;
+    if (callback || !ast::is_pointer(in, component)) return false;
     const auto pointee = in.canonical(ast::pointee_of(in, component));
     if (checked_callbacks && checked_callbacks->contains(pointee)) return true;
-    if (!supported_prototype(in, pointee, PrototypeUse::callback)) return false;
+    const auto nested = direct_declaration ? PrototypeUse::callback_declaration : PrototypeUse::callback;
+    if (!supported_prototype(in, pointee, nested)) return false;
     if (checked_callbacks) checked_callbacks->insert(pointee);
     return true;
   };
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
       fn.noexcept_ != ast::bool_value(in, false) ||
-      (!direct_record(fn.ret) && !direct_enum(fn.ret) && !supported_type(in, fn.ret, true, use != PrototypeUse::callback) &&
+      (!direct_record(fn.ret) && !direct_enum(fn.ret) && !supported_type(in, fn.ret, true, !callback) &&
        !(direct_declaration && direct_callback(fn.ret))))
     return false;
   // A callback typedef can also take an opaque record pointer. It
   // cannot itself accept another callback or return a record pointer.
-  const bool record_parameters = direct_declaration || use == PrototypeUse::callback ||
+  const bool record_parameters = direct_declaration || callback ||
       (use == PrototypeUse::definition && (admits_record_forwarding(in, fn.ret) || record_pointer(in, fn.ret)));
   return std::ranges::all_of(in.seqs.elements(fn.params), [&](ast::QualType parameter) {
     if (ast::is_pointer(in, parameter) && ast::is_array(in, ast::pointee_of(in, parameter)))
@@ -71,8 +74,9 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     if (supported_type(in, parameter, false, record_parameters)) return true;
     // N3096 §§6.7.6.1, 6.7.6.3. The written declarator checks the
     // referent. A pointer to its pointer needs no record layout.
-    if (record_parameters && use != PrototypeUse::callback && record_double_pointer(in, parameter)) return true;
+    if (record_parameters && !callback && record_double_pointer(in, parameter)) return true;
     if (direct_record(parameter) || direct_enum(parameter)) return true;
+    if (use == PrototypeUse::callback_declaration && in.types.is<ast::TClass>(parameter)) return true;
     if (use == PrototypeUse::definition && in.types.is<ast::TClass>(parameter))
       return admits_record && (*admits_record)(parameter);
     return direct_callback(parameter);
@@ -83,6 +87,10 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
 
 bool supported_scalar_prototype(ast::Interners& in, ast::QualType type) {
   return supported_prototype(in, type, PrototypeUse::callback);
+}
+
+bool supported_callback_declaration(ast::Interners& in, ast::QualType type) {
+  return supported_prototype(in, type, PrototypeUse::callback_declaration);
 }
 
 // N3096 and N3220 §6.2.2/3–5. With no storage class only a function
@@ -114,7 +122,8 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   const auto enumeration = [&](ast::QualType p) { return in_.types.is<ast::TEnum>(p); };
   const bool enum_component = enumeration(incoming.ret) || std::ranges::any_of(params, enumeration);
   if (enum_component && declaration.definition) return failure(unsupported_enum_prototype_definition);
-  if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_, va_list_parameter, admits_record))
+  auto& checked = declaration.definition ? definition_callbacks_ : declaration_callbacks_;
+  if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked, va_list_parameter, admits_record))
     return failure(unsupported_type);
   const auto storage = declaration.storage;
   if (storage != ast::Storage::none && storage != ast::Storage::extern_ && storage != ast::Storage::static_)

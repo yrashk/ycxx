@@ -6,7 +6,9 @@ import ycxx.ast;
 
 export namespace ycxx::c23 {
 
-// Recognize the first-order C signatures used in grouped function-pointer typedefs.
+// N3096 §6.7.6.3/4. A callback declaration can take an incomplete
+// structure by value. Inline grouped formals still require scalar types.
+bool supported_callback_declaration(ast::Interners& in, ast::QualType type);
 bool supported_scalar_prototype(ast::Interners& in, ast::QualType type);
 
 // File-scope functions and objects share the static and extern rules.
@@ -101,7 +103,7 @@ private:
     std::optional<ast::Loc> first_use{};
   };
   std::unordered_map<ast::NameId, State> groups_;
-  std::set<ast::QualType> checked_callbacks_;
+  std::set<ast::QualType> declaration_callbacks_, definition_callbacks_;
 };
 
 }  // namespace ycxx::c23
