@@ -2099,6 +2099,33 @@ void sizeof_typedef_names() {
   reject("int probe(void) { return sizeof((void)0 + 1); }", "void", unsupported_body_int_cast_type);
   reject("int probe(void) { return sizeof((void)missing, (char)1); }", "missing", unresolved_identifier);
   reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
+  // #3903. N3096 §§6.2.1, 6.5.3.4 and 6.7.8. Completion must be
+  // visible at the operand, even if the tag is defined later in this file.
+  reject("typedef struct Pending Alias; int probe(void) { return sizeof(Alias); } struct Pending { int n; };",
+         "Alias", incomplete_sizeof_type);
+  const auto record = pp::preprocess(session,
+      "typedef struct { int n; } Record; int probe(void) { return sizeof(Record); }", file);
+  const auto record_result = analyze(record.region);
+  check(record.diags.empty() && record_result && record_result->size() == 1 &&
+        record_result->front().definition, "accept sizeof of the completed record typedef");
+  if (record_result && record_result->size() == 1 && record_result->front().definition) {
+    const auto expression = returned_expression(in, *record_result->front().definition);
+    const bool converted = in.ast.is<ast::ImplicitConversion>(expression);
+    check(converted, "the int return converts the size_t record size");
+    if (converted) {
+      const auto conversion = in.ast.get<ast::ImplicitConversion>(expression);
+      const auto literal = conversion.operand.id;
+      const auto size_type = ast::builtin(in, target.size_type);
+      check(conversion.conversion == ast::ConversionKind::integral &&
+            conversion.info.type == ast::builtin(in, ast::Builtin::int_) &&
+            in.ast.is<ast::Literal>(literal) && in.ast.width(literal) == 4 &&
+            in.ast.get<ast::Literal>(literal).info.type == size_type &&
+            in.ast.get<ast::Literal>(literal).value == ast::int_value(in, target, size_type, ast::Bits128{4, 0}),
+            "fold sizeof(Record) to a target size_t value with its written extent");
+    }
+  }
+  reject("typedef struct { int n; } Record; typedef const Record Qualified;"
+         "int probe(void) { return sizeof(Qualified); }", "Qualified", unsupported_sizeof_operand);
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
   reject("int probe(void) { return sizeof(Row); } typedef int Row[3];", "Row", unresolved_identifier);

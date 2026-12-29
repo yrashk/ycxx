@@ -1664,6 +1664,14 @@ private:
     if (ast::is_void(in_, type)) return failure_at(operand_at, incomplete_sizeof_type);
     if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
       return failure_at(operand_at, incomplete_sizeof_type);
+    // N3096 §§6.5.3.4, 6.7.8. Consult the same completed layout
+    // used for member lookup, without evaluating a record operand.
+    if (types.is_class(type) && calls_ && calls_->lookup_member && bounds.empty() &&
+        !grouped_pointer && ast::cv_of(type) == ast::Cv::none) {
+      const auto record = calls_->lookup_member->placement(type);
+      if (!record) return failure_at(operand_at, record.error());
+      return integer_literal(target_.size_type, record->size, pos_ - begin);
+    }
     auto layout = types.fixed_scalar_placement(type);
     if (!layout) return failure_at(operand_at, unsupported_sizeof_operand);
     // N3096 §§6.7.6.2, 6.7.7. Apply abstract declarator suffixes
@@ -1758,7 +1766,7 @@ private:
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
     // As for a named array object, sizeof preserves the complete
     // array type supplied by a typedef (N3096 §§6.5.3.4, 6.7.8).
-    if (grouped_pointer || ast::is_array(in_, operand))
+    if (grouped_pointer || ast::is_array(in_, operand) || in_.types.is<ast::TClass>(operand))
       return sizeof_value(operand, begin, type_at, bounds, grouped_pointer);
     auto element = operand;
     while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);

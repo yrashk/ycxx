@@ -1270,6 +1270,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto& member = result.records[definition.index].members[index->second];
     return StructMember{member, index->second, member.name_token, enum_integer(in.canonical(member.type))};
   };
+  // N3096 §§6.2.1, 6.5.3.4. The nominal type survives a forward
+  // declaration but only a visible definition supplies its padded size.
+  const auto record_placement = [&](ast::QualType type) -> std::expected<ast::Placed, IntExpressionProblem> {
+    const auto* definition = visible_record(type, true);
+    if (!definition) return std::unexpected(IntExpressionProblem::incomplete_sizeof_type);
+    if (definition->union_) return std::unexpected(IntExpressionProblem::unsupported_sizeof_operand);
+    return definition->placement;
+  };
+  const LookupStructMember members{complete_struct, lookup_member, record_placement};
   // Only these targets have a distinct ABI record. On Darwin the
   // character pointer must not admit unrelated pointer typedefs.
   const auto prototype_va_list =
@@ -1794,7 +1803,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
                                                              remaining_table_bytes, source_item, warn, declare_extern},
-                                          LookupStructMember{complete_struct, lookup_member}, LookupIntEnumerator{body_enumerator},
+                                          members, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalStruct{local_struct, nested_record},
                                           enum_integer(function.ret));
       if (!sema) {
@@ -2124,6 +2133,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (kind(pos) == kw_static_assert) {
       auto scope = file_scope;
+      scope.lookup_member = members;
       scope.lookup_enumerator = LookupIntEnumerator{assertion_enumerator};
       const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
                                                       scope);
