@@ -14167,12 +14167,12 @@ int main() {
             tu.error().at.offset < input.region.locs.size() &&
             input.region.site(tu.error().at.offset).offset == text.rfind(marker), text);
     };
-    reject_at("struct F { const int a[3]; }; void f(void) { struct F r = {}; r.a[1] = 7; }", "=");
-    reject_at("struct F { const int a[3]; }; void f(void) { struct F r = {}; struct F s = {}; r = s; }", "=");
+    reject_at("struct F { const int a[3]; }; int f(void) { struct F r = {}; r.a[1] = 7; return 0; }", "=");
+    reject_at("struct F { const int a[3]; }; int f(void) { struct F r = {}; struct F s = {}; r = s; return 0; }", "=");
     // Valid C outside the current subset. The diagnostic belongs to the initializer clause.
-    reject_at("struct F { volatile int a[3]; }; void f(void) { struct F r = {}; }", "};");
-    reject_at("struct F { volatile int a[3]; }; void f(void) { struct F r = {{}}; }", "{");
-    reject_at("struct F { const int a[3]; }; void f(void) { struct F r = {{1}}; }", "{");
+    reject_at("struct F { volatile int a[3]; }; int f(void) { struct F r = {}; return 0; }", "};");
+    reject_at("struct F { volatile int a[3]; }; int f(void) { struct F r = {{}}; return 0; }", "{");
+    reject_at("struct F { const int a[3]; }; int f(void) { struct F r = {{1}}; return 0; }", "{");
   }
   for (const auto text : {
            "int f(int *p) { if (p) return 1; return 0; }",
