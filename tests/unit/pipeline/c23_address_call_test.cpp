@@ -3718,6 +3718,25 @@ void record_slot_copies() {
   source(s, file, initial + "int f(struct Item *out) { struct Shelf a = {}; struct Item v = {9}; "
                             "a.slots[1] = v; a.slots[1] = a.slots[1]; *out = a.slots[1]; return out->key; }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "dot access supports stores, self-copy and an output pointer");
+  // N3096 §6.7.10/14. The selected element can also initialize an independent local.
+  source(s, file, initial + "int f(const struct Shelf *q, int i) { struct Item v = q->slots[i]; return v.key; }");
+  const auto initializes = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    return generated.body && ir::verify(*generated.body) &&
+           std::ranges::count(generated.body->nodes, ir::Op::copy, &ir::Node::op) == 1;
+  };
+  check(s.get<pl::Tu>({tu}).object && initializes(), "initialize a local from one const array member element");
+  // This valid scalar store is outside the record-copy subset.
+  const std::string scalar = "struct Shelf { int nums[3]; }; "
+                             "int f(struct Shelf *q, int i, int v) { q->nums[i] = v; return v; }";
+  source(s, file, scalar);
+  const auto& rejected = s.get<pl::TuFront>(tu);
+  check(rejected.has_errors() && !s.get<pl::Tu>({tu}).object && !rejected.messages.empty() &&
+        rejected.messages.front().offset == scalar.rfind("nums") &&
+        rejected.messages.front().text == "C indexed member copy currently requires a fixed array of structures",
+        "unsupported scalar array store identifies the selected member");
   for (const auto& params : {"const struct Shelf *q", "volatile struct Shelf *q"}) {
     const auto text = initial + std::format("int f({}) {{ struct Item v = {{7}}; q->slots[0] = v; return 0; }}", params);
     source(s, file, text);

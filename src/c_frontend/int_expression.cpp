@@ -1431,7 +1431,7 @@ private:
       // subscript below, rather than the scalar placement table.
       if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none ||
           !types.is_class(types.rec(type).inner))
-        return reject(unsupported_assignment_member_type);
+        return reject(unsupported_record_array_member);
     } else if (use == FieldUse::update) {
       if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
         return reject(invalid_update_target);
