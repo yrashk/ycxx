@@ -1360,7 +1360,7 @@ private:
     return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
   }
 
-  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update };
+  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, record_array };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
@@ -1424,9 +1424,15 @@ private:
                         (guard && integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
     // element of a field lvalue. Never treat an array as a callee.
-    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context) &&
+    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::record_array) &&
                        kind() != Tk::l_paren && ast::is_array(in_, type);
-    if (use == FieldUse::update) {
+    if (use == FieldUse::record_array) {
+      // A fixed record array uses the element layout visible at the
+      // subscript below, rather than the scalar placement table.
+      if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none ||
+          !types.is_class(types.rec(type).inner))
+        return reject(unsupported_assignment_member_type);
+    } else if (use == FieldUse::update) {
       if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
         return reject(invalid_update_target);
     } else if (payload) {
@@ -1532,6 +1538,7 @@ private:
     // ordinary unary update path. In (*p).field the existing primary
     // parser builds the dereference and parentheses at their own sites.
     std::optional<u32> update_receiver;
+    bool record_array = false;
     if (!constant_ && end_ - begin >= 2) {
       const auto tokens = std::span{region_.tokens}.subspan(begin, end_ - begin);
       const auto updating = [&](u32 op) {
@@ -1552,13 +1559,19 @@ private:
           return call(depth, {pos_ - 1, pos_}, &*field);
         }
         if (compound(1)) return field_path(depth, FieldUse::store);
-        if (!updating(1)) {
+        // N3096 §§6.5.2.1, 6.5.2.3. Feed the decayed member into
+        // the same subscript as a named array or pointer.
+        if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square &&
+            (context == PostfixUse::copy_source || discarded_root_ == begin)) {
+          record_array = true;
+        } else if (updating(1)) {
+          update_receiver = 0;
+        } else {
           const auto use = comparison_site_ == begin ? FieldUse::comparison
                          : record_operand_site_ == begin && next == Tk::arrow ? FieldUse::callback
                          : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
           return field_path(depth, use);
         }
-        update_receiver = 0;
       } else if (tokens.size() >= 5 && kind() == Tk::l_paren && next == Tk::star &&
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
                  tokens[4].kind == Tk::period) {
@@ -1567,7 +1580,8 @@ private:
         update_receiver = 2;
       }
     }
-    auto left = update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
+    auto left = record_array ? field_path(depth, FieldUse::record_array)
+              : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
     while (left && (kind() == Tk::l_square || step(kind()))) {
       if (step(kind())) {
         const auto at = pos_++;
@@ -1603,7 +1617,7 @@ private:
       if (record) {
         // Keep the qualified lvalue for . and &. Never request a
         // whole-record value from the scalar expression reader.
-        if (kind() == Tk::period) {
+        if (!record_array && kind() == Tk::period) {
           const auto after = end_ - pos_ > 2 ? region_.tokens[pos_ + 2].kind : Tk::eof;
           const bool store = discarded_root_ == begin && (after == Tk::equal || after == Tk::plusequal);
           return field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
@@ -1611,7 +1625,7 @@ private:
         if ((discarded_root_ == begin && kind() == Tk::equal) ||
             (context == PostfixUse::copy_source && (kind() == Tk::eof || kind() == Tk::comma)))
           return left;
-        if (begin && record_operand_site_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::amp)
+        if (!record_array && begin && record_operand_site_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::amp)
           return left;
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
