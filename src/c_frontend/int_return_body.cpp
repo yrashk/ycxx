@@ -174,7 +174,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
-    std::optional<LookupLocalStruct> lookup_struct) {
+    std::optional<LookupLocalStruct> lookup_struct, std::optional<ast::QualType> enum_result_integer) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -205,12 +205,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto function = in.types.get<ast::TFunction>(function_type);
   const auto params = in.seqs.elements(function.params);
   const bool returns_void = ast::is_void(in, function.ret);
+  const bool returns_enum = in.types.is<ast::TEnum>(function.ret) && enum_result_integer &&
+      (*enum_result_integer == ast::builtin(in, ast::Builtin::int_) ||
+       *enum_result_integer == ast::builtin(in, ast::Builtin::unsigned_int));
   const bool returns_record_pointer = record_pointer(in, function.ret);
   const bool returns_record = in.types.is<ast::TClass>(function.ret) && lookup_member &&
       admitted_record_parameter(in, function, function.ret, lookup_member->complete(function.ret));
   if (function.linkage != ast::LangLinkage::c || function.variadic ||
       params.size() != prototype.parameters.size() ||
-      (!returns_void && !returns_record_pointer && !returns_record &&
+      (!returns_void && !returns_record_pointer && !returns_record && !returns_enum &&
        !admitted_integer_value(in, ast::without_cv(function.ret)) &&
        !admitted_call_pointer(in, function.ret)))
     return failure(unsupported_function_type, 0);
@@ -231,8 +234,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // 6.7.6.3/14, N3220 §§6.3.2.1/2, 6.7.7.4/14). Stores check the slot type.
   for (const auto& param : prototype.parameters) {
     const auto type = in.canonical(param.object_type);
-    const bool record_parameter = param.name && (returns_record_pointer || admits_record_forwarding(in, function.ret)) &&
-        (record_pointer(in, type) || record_double_pointer(in, type)) &&
+    const bool record_parameter = param.name &&
+        ((returns_enum && record_pointer(in, type)) ||
+         ((returns_record_pointer || admits_record_forwarding(in, function.ret)) &&
+          (record_pointer(in, type) || record_double_pointer(in, type)))) &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     // N3096 §§6.7.6.3, 6.9.1. A named callback is a pointer object.
     // Its signature was checked with the prototype. Preserve the slot's cv.
@@ -1276,7 +1281,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return failure(missing_indirection_operand, semicolon_at);
     // Return converts as for assignment (N3096 §6.8.6.4/3, N3220 §6.8.7.5/3).
     // A matching pointer call is already a prvalue of the destination type.
-    auto calls = call_context(int_body);
+    // N3096 §§6.3.1.3, 6.8.6.4. Enumerator lookup yields the integer
+    // operand. Convert to the nominal result as for an enum field store.
+    auto calls = call_context(int_body || returns_enum);
     calls.destination = function.ret;
     const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
                                               ResolveIntLocal{resolve}, &calls, ExpressionUse::returned_value);

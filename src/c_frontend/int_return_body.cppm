@@ -200,6 +200,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupStructMember> lookup_member = std::nullopt,
     std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt,
     std::optional<ast::QualType> va_list_parameter = std::nullopt,
-    std::optional<LookupLocalStruct> lookup_struct = std::nullopt);
+    std::optional<LookupLocalStruct> lookup_struct = std::nullopt,
+    std::optional<ast::QualType> enum_result_integer = std::nullopt);
 
 }  // namespace ycxx::c23

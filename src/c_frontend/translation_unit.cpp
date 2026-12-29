@@ -1718,9 +1718,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::u16 flags = sema::decl_flag::lang_c;
     if (definition) flags |= sema::decl_flag::definition;
     if (function.variadic) flags |= sema::decl_flag::variadic;
-    // Keep scalar-first World identities unchanged when an enum refines
-    // the visible prototype. Enum-first groups are declaration-only.
-    const auto entity = bind && group->first_enum_component != group->first
+    // Bind enum-result providers from their first declaration. A later
+    // composite type never changes the World key of a scalar-first group.
+    const auto first_type = in.types.get<ast::TFunction>(in.canonical(group->first.type));
+    const auto entity = bind && (group->first_enum_component != group->first || types.is_enum(first_type.ret))
         ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
     auto attributes = in.intern_seq(std::span<const ast::NodeId>{});
     if (!attribute_nodes.empty())
@@ -1732,7 +1733,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         in.intern_seq(std::span<const ast::TemplateParamSema>{})};
 
     // The current function's name is visible in its body (N3096 and N3220 §6.2.1/7).
-    // A group containing an enum is declaration-only. Expose its first
+    // Calls through enum signatures remain unsupported. Expose the first
     // nominal spelling so neither calls nor address stores can use it.
     auto lookup = [&](ast::NameId callee) -> const ast::DeclSema* {
       if (callee == name) return &declaration;
@@ -1790,7 +1791,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
                                                              remaining_table_bytes, source_item, warn, declare_extern},
                                           LookupStructMember{complete_struct, lookup_member}, LookupIntEnumerator{body_enumerator},
-                                          va_list_parameter, LookupLocalStruct{local_struct, nested_record});
+                                          va_list_parameter, LookupLocalStruct{local_struct, nested_record},
+                                          enum_integer(function.ret));
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
             problem && *problem == IntReturnBodyProblem::unknown_local_struct_tag) {
@@ -2818,7 +2820,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case asm_label_after_use: return "first C function asm label must precede its first use or definition";
       case duplicate_definition: return "redefinition of C function";
       case unsupported_enum_prototype_definition:
-        return "C functions with an enum parameter or result are currently supported only in prototypes";
+        return "C definitions with enum parameters or mixed integer and enum prototypes are unsupported";
       case unsupported_enum_prototype_after_use:
         return "C prototypes with an enum parameter or result are currently unsupported after a use of the function";
       case conflicting_gnu_purity: return "combining GNU const and pure on the same C function is unsupported";

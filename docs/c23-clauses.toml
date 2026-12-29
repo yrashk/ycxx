@@ -928,6 +928,10 @@ tests = [
   "declarations/callback-record-types/function.reject.c",
   "declarations/callback-record-types/install.accept.c",
   "declarations/callback-record-types/install.reject.c",
+  "declarations/enum-provider/distinct.reject.c",
+  "declarations/enum-provider/later.reject.c",
+  "declarations/enum-provider/provider.run.c",
+  "declarations/enum-provider/qualifier.reject.c",
   "declarations/event-definitions/distinct.reject.c",
   "declarations/extern-pointers/completion.accept.c",
   "declarations/extern-pointers/distinct.reject.c",
@@ -1224,6 +1228,7 @@ tests = [
   "byte-range/byte-conversion.run.c",
   "compound-values/converted.run.c",
   "const-file-arrays/conversions.run.c",
+  "declarations/enum-provider/provider.run.c",
   "expressions/assignment-values/converted-chain.run.c",
   "expressions/indexed-field-stores/put.run.c",
   "expressions/integer-casts/scalar-conversions.run.c",
@@ -4262,6 +4267,7 @@ tests = [
   "assert-enumerators/false-message.reject.c",
   "assert-enumerators/signed.accept.c",
   "declarations/enum-field-tag/fields.accept.c",
+  "declarations/enum-provider/provider.run.c",
   "enum-aliases/constants.accept.c",
   "enum-aliases/progression.accept.c",
   "enum-constants/duplicate.reject.c",
@@ -5348,6 +5354,10 @@ tests = [
   "declarations/callback-record-types/install.accept.c",
   "declarations/callback-record-types/install.reject.c",
   "declarations/callback-record-types/member.accept.c",
+  "declarations/enum-provider/distinct.reject.c",
+  "declarations/enum-provider/later.reject.c",
+  "declarations/enum-provider/provider.run.c",
+  "declarations/enum-provider/qualifier.reject.c",
   "declarations/event-definitions/distinct.reject.c",
   "declarations/event-definitions/late.reject.c",
   "declarations/event-definitions/receive.run.c",
@@ -6969,6 +6979,7 @@ title = "The return statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "declarations/enum-provider/provider.run.c",
   "declarations/record-result-definitions/bare.reject.c",
   "declarations/record-result-definitions/completion.accept.c",
   "declarations/record-result-definitions/distinct.reject.c",
@@ -7066,6 +7077,7 @@ tags = ["unspecified"]
 tests = [
   "declarations/array-record-parameters/caller.run.c",
   "declarations/array-record-parameters/relay.run.c",
+  "declarations/enum-provider/provider.run.c",
   "declarations/event-definitions/receive.run.c",
   "declarations/named-double-formals/binding.run.c",
   "declarations/record-result-definitions/completion.accept.c",
