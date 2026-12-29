@@ -719,6 +719,63 @@ func @56 {
   }
 }
 
+// AAPCS64 §6.8. The 32 source arguments can fill the entire L2 sign mask (#4637).
+void test_aarch64_argument_words() {
+  struct Layout : ycxx::unit::TestLayout {
+    std::uint8_t floats;
+    ir::TypeLayout type(ir::QualType t) const {
+      if (ir::raw(t) != 11 || !floats) return TestLayout::type(t);
+      ir::TypeLayout record{ir::TypeKind::record, 4u * floats, 4, false, {}};
+      record.hfa = floats;
+      record.hfa_bytes = 4;
+      return record;
+    }
+  };
+  for (bool indirect : {false, true}) {
+    auto run = [&](std::string args, std::uint32_t byval, std::uint8_t floats, unsigned words, std::uint64_t sext) {
+      const auto label = std::format("arm64 {} with {} words", indirect ? "call_ind" : "call", words);
+      auto fs = ir::parse(std::format(R"(
+func @58 {{
+^0(%s: !state, %p: T12, %u: T4, %h: T13, %w: T22, %fp: T18):
+  %c: !state = {}{} [{}0, {}, 0]
+  ret %c
+}}
+)", indirect ? "call_ind %s, %fp" : "call %s", args, indirect ? "" : "@59, ", byval));
+      check(fs && fs->size() == 1, label + ": parses");
+      if (!fs || fs->size() != 1) return;
+      const auto& f = fs->front();
+      check(ir::verify(f.body).has_value(), label + ": L1 verifies");
+      auto fn = ir::lower(f.body, f.name, Layout{{}, floats});
+      if (words > 64) {
+        check(!fn && fn.error().message.contains("more than 64"), label + ": rejects overflow");
+        return;
+      }
+      check(fn.has_value(), fn ? label : label + ": " + fn.error().message);
+      if (!fn) return;
+      check(l2::verify(*fn).has_value(), label + ": L2 verifies");
+      for (std::uint32_t i = 0; i < fn->nodes.size(); ++i) {
+        const ir::NodeId id{i};
+        if (fn->node(id).op != (indirect ? l2::Op::call_ind : l2::Op::call)) continue;
+        check(fn->operands_of(id).size() == words + (indirect ? 2 : 1), label + ": argument count");
+        check(fn->imms_of(id)[indirect ? 0 : 1] == sext, label + ": sign mask");
+        return;
+      }
+      check(false, label + ": missing call");
+    };
+    std::string scalars, records, wide;
+    for (int i = 0; i < 30; ++i) {
+      scalars += ", %u";
+      records += ", %p";
+      wide += ", %w";
+    }
+    run(", %p" + scalars + ", %h", 1, 0, 33, std::uint64_t{1} << 32);
+    run(records + ", %p, %p", 0xffffffffu, 0, 64, 0);
+    // Thirty two-word integers and an HFA put the signed short at index 63 or 64.
+    run(wide + ", %p, %h", 1u << 30, 3, 64, std::uint64_t{1} << 63);
+    run(wide + ", %p, %h", 1u << 30, 4, 65, 0);
+  }
+}
+
 void test_wasm_sext_over32() {
   // 16 __int128 args (T22, expanded to 32 i64 L2 params) + signed char (T5, at L2 index 32)
   // + short (T13, at L2 index 33), tested for both direct call and indirect call_ind on wasm32/wasm64.
@@ -1029,6 +1086,7 @@ int main() {
   test_int128();
   test_bulk_memory();
   test_aarch64_record_loads();
+  test_aarch64_argument_words();
   test_wasm_sext_over32();
   return ycxx::unit::result("unit.lower");
 }
