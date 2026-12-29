@@ -1,0 +1,36 @@
+// Changing the presumed filename and caller name changes the same defaults.
+--- main.cpp
+#include "defaults.hpp"
+#include "caller.hpp"
+static_assert(observes_file());
+static_assert(observes_function());
+--- defaults.hpp
+constexpr const char* file(const char* value = __builtin_FILE()) { return value; }
+constexpr const char* function(const char* value = __builtin_FUNCTION()) { return value; }
+--- caller.hpp
+#line 40 "alpha.cpp"
+constexpr bool observes_file() { return file()[0] == 'a'; }
+constexpr bool alpha() { return function()[0] == 'a'; }
+constexpr bool observes_function() { return alpha(); }
+=== edit
+--- main.cpp
+#include "defaults.hpp"
+#include "caller.hpp"
+static_assert(observes_file()); //! error
+static_assert(observes_function()); //! error
+--- caller.hpp
+#line 40 "beta.cpp"
+constexpr bool observes_file() { return file()[0] == 'a'; }
+constexpr bool beta() { return function()[0] == 'a'; }
+constexpr bool observes_function() { return beta(); }
+=== edit
+--- main.cpp
+#include "defaults.hpp"
+#include "caller.hpp"
+static_assert(observes_file());
+static_assert(observes_function());
+--- caller.hpp
+#line 40 "alpha.cpp"
+constexpr bool observes_file() { return file()[0] == 'a'; }
+constexpr bool alpha() { return function()[0] == 'a'; }
+constexpr bool observes_function() { return alpha(); }

@@ -3286,12 +3286,13 @@ coverage_tests = [
   'own/headers/source-location-descriptor.accept.cpp',
   'own/headers/source-location-descriptor.run.cpp',
   'own/builtins/builtin-line.run.cpp',
+  'own/headers/source-text-builtins.run.cpp',
 ]
-note = 'Direct `__builtin_LINE()` and the pinned libycxx descriptor capture ordinary invocation locations. The descriptor is supported on Linux x86-64. More immediate-default contexts and other targets remain in #327.'
+note = 'Direct `__builtin_LINE()`, `__builtin_FILE()`, `__builtin_FUNCTION()` and the pinned libycxx descriptor capture ordinary invocation locations. The descriptor is supported on Linux x86-64. More immediate-default contexts and other targets remain in #327 and #3090.'
 probe = '''
 int main() { return __builtin_LINE() == 1 ? 0 : 1; }
 '''
-issues = [327]
+issues = [327, 3077]
 
 [[feature]]
 id = 'lib-utility-builtins'
