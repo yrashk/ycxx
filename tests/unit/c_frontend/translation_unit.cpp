@@ -8414,13 +8414,57 @@ void automatic_record_array_aliases(const ast::Target& target) {
       check(input.diags.empty() && !unit &&
             (site.empty() || input.region.site(unit.error().at.offset).offset == text.rfind(site)), text);
     };
+    // #4652. N3096 §§6.2.4, 6.7.6.2 and 6.7.10. Only the middle
+    // declarator has an initializer, even when all three share a type name.
+    for (const auto& [prefix, spelling] : std::array{
+             std::pair{row, "struct Entry"}, std::pair{row, "Row"},
+             std::pair{std::string("typedef struct { int key; } Item; typedef Item View; "), "View"}}) {
+      const auto text = prefix + "int f(void) { " + spelling +
+          " first[2], clear[2] = {}, last[3]; first[1].key = 7; return first[1].key; }";
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->records.empty() || unit->functions.size() != 1 ||
+            !unit->functions.front().definition) return false;
+        const auto element = unit->records.front().type;
+        const auto slots = in.seqs.elements(unit->functions.front().definition->body.locals);
+        if (slots.size() != 3) return false;
+        for (unsigned i = 0; i < 3; ++i) {
+          const auto bound = ast::int_value(in, target, target.size_type, i == 2 ? 3 : 2);
+          const auto type = ast::array_of(in, target, element, bound);
+          if (in.canonical(slots[i].type) != type || !in.ast.is<ast::LocalVar>(slots[i].decl) ||
+              bool(slots[i].flags & ast::local_flag::indeterminate) != (i != 1)) return false;
+          const auto init = in.ast.get<ast::LocalVar>(slots[i].decl).init;
+          if (i == 1) {
+            if (!in.ast.is<ast::ValueInit>(init.id) || in.ast.get<ast::ValueInit>(init.id).info.type != type) return false;
+          } else if (init.id != ast::NodeId::none) return false;
+        }
+        return true;
+      };
+      check(inspect(), text);
+      for (auto tail : {"; }", ", next[2]; }"}) {
+        const auto missing = prefix + "void f(void) { " + spelling + " missing[]" + tail;
+        const auto words = pp::preprocess(session, missing, file);
+        const auto failed = analyze(words.region);
+        const auto* error = failed ? nullptr : std::get_if<c23::IntReturnBodyError>(&failed.error().failure);
+        check(words.diags.empty() && error && has_return_problem(*error, c23::IntReturnBodyProblem::missing_local_initializer) &&
+              words.region.site(failed.error().at.offset).offset == missing.rfind(tail), missing);
+      }
+    }
+    const std::string cells = "typedef struct { int key; char pad[508]; } Cell; void f(void) { Cell a[1024], b[1024]";
+    const auto exact = pp::preprocess(session, cells + "; }", file);
+    check(exact.diags.empty() && analyze(exact.region), "two uninitialized arrays share the one MiB storage budget");
+    reject(cells + ", extra[1]; }", "extra");
+    reject("typedef struct Entry Row; void f(void) { Row a[2]; } struct Entry { int key; };", "a[");
+    reject(row + "void f(void) { Row a[0]; }", "0]");
     reject("typedef struct Entry Row; void f(void) { Row a[2] = {}; } struct Entry { int key; };", "a[");
     reject(row + "void f(void) { Row a[] = {}; }", "]");
     reject(row + "void f(void) { Row a[1] = {{1}, {2}}; }", "{2}");
     reject(row + "void f(void) { Row a[] = {{1, 2}}; }", "2}");
     reject(row + "typedef const Row Frozen; void f(void) { Frozen a[2] = {}; }", "");
     reject("typedef struct { int key; char pad[508]; } Cell; void f(void) { Cell a[2049] = {}; }", "a[");
-    for (auto decl : {"Row a[2]", "const Row a[2] = {}", "volatile Row a[2] = {}", "int Row = 0; Row a[2] = {}"})
+    for (auto decl : {"const Row a[2]", "volatile Row a[2]", "const Row a[2] = {}", "volatile Row a[2] = {}",
+                      "int Row = 0; Row a[2] = {}"})
       reject(row + "void f(void) { " + decl + "; }", "");
   }
 }

@@ -1258,8 +1258,11 @@ void automatic_record_limits() {
   source(session, file, local + " = {3}; return item.id; }");
   check(!session.get<pl::TuFront>(tu).has_errors() && session.get<pl::Tu>({tu}).object,
         "a positional initializer now supplies the automatic int field");
-  // #4578 and #4604 still require an initializer for this array form.
-  reject(local + "[2]; return 0; }", "[2]");
+  // #4652. A fixed bound supplies the storage extent without an initializer.
+  source(session, file, local + "[2]; return 0; }");
+  check(!session.get<pl::TuFront>(tu).has_errors() && session.get<pl::Tu>({tu}).object,
+        "an unused fixed array of structures needs no initializer");
+  reject(local + "[]; return 0; }", "; return");
   const std::string duplicate = "struct Job { int id; }; int f(void) { struct Job one; struct Job one; return 0; }";
   reject(duplicate, "one;");
   const auto& front = session.get<pl::TuFront>(tu);

@@ -945,12 +945,18 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       remaining_elements -= count;
     }
     ++pos;
-    if (kind(pos) != equal) return failure(unsupported_local_declarator, bound_at - 1);
-    const auto init = ++pos;
-    if (kind(init) != l_brace) return failure(unsupported_local_initializer, init);
     sema::Types types(in, target);
     local.type = count ? types.array(element, count) : types.array_unknown(element);
     slots.insert_or_assign(local.name, Binding{name_token, index});
+    // N3096 §§6.2.4, 6.7.10. Use the same absent initializer as
+    // other automatic arrays. Only an initializer can infer the bound.
+    if (kind(pos) == semi || kind(pos) == comma) {
+      if (!count) return failure(missing_local_initializer, pos);
+      return Initializer{local.type};
+    }
+    if (kind(pos) != equal) return failure(unsupported_local_declarator, bound_at - 1);
+    const auto init = ++pos;
+    if (kind(init) != l_brace) return failure(unsupported_local_initializer, init);
     ++pos;
     if (kind(pos) == r_brace) {
       if (!count) return failure(unsupported_local_declarator, bound_at);
