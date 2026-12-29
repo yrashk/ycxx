@@ -133,6 +133,47 @@ class Tui:
         return int(m[1]), m[2] == b'1' and m[3] == b'1'
 
 
+def reused_source_configuration(ycxx):
+    """A fully reused Build shows the effective source mode without opening a child (#4613)."""
+    world = Env(ycxx)
+    try:
+        unit = world.scope.resolve() / 'mode.cpp'
+        unit.write_text('int sample(void) { return 3; }\n')
+        for language, standard, profile, fails in (('C', 'c23', 'spec', False),
+                                                    ('C++', 'c++26', 'gcc', False),
+                                                    ('C', 'c23', 'clang', True)):
+            if fails:
+                unit.write_text('int sample(void) { return undeclared_mode_value; }\n')
+            selection = ['-x', 'c'] if language == 'C' else []
+            args = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', f'-fcompat={profile}',
+                    *selection, str(unit)]
+            status, stdout, report = world.cxx(args, world.scope, world.daemon)
+            assert status == int(fails) and not stdout and (b'undeclared_mode_value' in report) == fails, report
+            expected = [f'source 1 "{unit}"', f'language {language}', f'standard {standard}',
+                        f'compatibility {profile}']
+
+            def selected(output):
+                if b'the build has ended' not in output:
+                    return False
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+                return ('Build' in rows and '○ reused' in rows
+                        and any(rows[i:i + len(expected)] == expected for i in range(len(rows)))
+                        and any('undeclared_mode_value' in row for row in rows) == fails)
+
+            trace = Tui(ycxx, world.scope, dict(world.daemon, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
+                        command=['cxx', '--trace-engine=interactive', *args])
+            try:
+                assert trace.read_until(selected, timeout=15), (expected, plain_lines(trace.last_frame()))
+            finally:
+                trace.send(b'q')
+                status, cooked = trace.wait()
+                os.close(trace.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == int(fails) and cooked, (status, cooked)
+    finally:
+        world.close()
+
+
 def resident_failure_summary(ycxx):
     world = Env(ycxx)
     try:
@@ -479,6 +520,7 @@ def incremental_warning_events(ycxx):
 
 
 def main(ycxx):
+    reused_source_configuration(ycxx)
     compiler_warning_events(ycxx)
     resident_failure_summary(ycxx)
     incremental_warning_events(ycxx)

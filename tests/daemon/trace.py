@@ -590,6 +590,73 @@ def prototype_trace(ycxx):
         world.close()
 
 
+def reused_build_trace(world):
+    """#4613: a fully reused Build must describe its own sources, including on errors."""
+    neutral = 'repeat.cpp'
+    (world.scope / neutral).write_text('int sample(void) { return 3; }\n')
+    c_file = 'packet.c'
+    header = world.scope / 'packet.h'
+    good = 'typedef struct Packet Packet; typedef Packet Choice;\n'
+    bad = 'typedef struct Packet Packet; typedef struct Other Choice;\n'
+    (world.scope / c_file).write_text('#include "packet.h"\nint inspect(Packet);\nint inspect(const Choice packet);\n')
+    output = world.scope / 'packet.o'
+
+    def pair(sources, profile='spec', *, emit=False, failure=False, selection=()):
+        args = ['--trace-engine=json', '-ffreestanding', f'-fcompat={profile}']
+        args += ['-c', '-o', output.name] if emit else ['-fsyntax-only']
+        args.extend(selection)
+        args.extend(name for name, _ in sources)
+        results = []
+        for repeat in (False, True):
+            # Do not let the first artifact stand in for the reused request's output.
+            output.unlink(missing_ok=True)
+            status, stdout, stderr = world.cxx(args, world.scope, world.daemon)
+            assert status == int(failure) and not stdout, (args, status, stdout, stderr[-1000:])
+            records = [json.loads(line) for line in stderr.splitlines()]
+            build, = [r for r in records if r.get('kind') == 'Build']
+            end, = [r for r in records if 'exit_status' in r]
+            assert end['exit_status'] == status and 'span' not in build, (args, build, end)
+            if failure:
+                message = 'incompatible declarations of C function'
+                assert message in build['errors'] and message in end['diagnostics'], (build, end)
+            blocks = build.get('value', '').split('\n\n')
+            assert len(blocks) == len(sources), (args, build)
+            for ordinal, ((name, language), block) in enumerate(zip(sources, blocks), 1):
+                line, _, detail = block.partition('\n')
+                prefix = f'source {ordinal} '
+                assert line.startswith(prefix), (args, build)
+                path = json.loads(line[len(prefix):])
+                assert (world.scope / path).resolve() == (world.scope / name).resolve(), (name, block)
+                standard = 'c23' if language == 'C' else 'c++26'
+                expected = f'language {language}\nstandard {standard}\ncompatibility {profile}'
+                assert detail == expected, (expected, block)
+            if repeat:
+                summary, = [r['summary'] for r in records if 'summary' in r]
+                assert build['outcome'] == 'reused' and summary['executed'] == summary['cutoff'] == 0, (args, summary)
+                assert not any(r.get('kind') == 'SourceOf' for r in records), (args, records)
+            assert output.exists() == (emit and not failure), args
+            if output.exists():
+                assert output.stat().st_size > 0, args
+            results.append((build['value'], build.get('errors'), end.get('diagnostics'),
+                            output.read_bytes() if output.exists() else None))
+        assert results[0] == results[1], args
+        return results[0]
+
+    c = (c_file, 'C')
+    cpp = (neutral, 'C++')
+    pair([(neutral, 'C')], 'gcc', selection=('-x', 'c'))
+    pair([cpp], 'clang')
+    header.write_text(good)
+    pair([cpp, c])
+    pair([c, cpp])
+    original = pair([c], emit=True)
+    header.write_text(bad)
+    pair([c], failure=True)
+    pair([c], emit=True, failure=True)
+    header.write_text(good)
+    assert pair([c], emit=True) == original, 'repair restores configuration, diagnostics and object'
+
+
 def source_configuration_trace(ycxx):
     world = Env(ycxx)
     try:
@@ -611,6 +678,7 @@ def source_configuration_trace(ycxx):
                           f'{context} source events show the selected configuration: {sources}')
                     check({'input', 'reused'} <= {source['outcome'] for source in sources},
                           f'{context} trace observes the initial and reused configuration')
+        reused_build_trace(world)
     finally:
         world.close()
 

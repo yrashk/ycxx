@@ -828,6 +828,12 @@ pp::FileId tu_file(engine::Ctx& cx, TuId tu) {
   return pp::FileId{*source.file};
 }
 
+std::optional<pp::FileId> peek_tu_file(const engine::Db& db, TuId tu) {
+  const TuSource* src = db.peek<TuSourceIn>(tu);
+  if (!src || !src->file) return std::nullopt;
+  return pp::FileId{*src->file};
+}
+
 // The cost model of a target (optimization design §8): a stub until #9 measures one; level 0
 // reads none of it, but `optimized` depends on it as later levels will.
 struct CostModel {
@@ -2496,12 +2502,6 @@ const ir::FunctionDebug* peek_function_debug(const engine::Db& db, FnKey k) {
   if (const ir::FunctionDebug* dbg = db.peek<FunctionDebug>(k)) return dbg;
   if (const Generated* gen = db.peek<FunctionGen>(k); gen && gen->ir) return &gen->ir->debug;
   return nullptr;
-}
-
-std::optional<pp::FileId> peek_tu_file(const engine::Db& db, TuId tu) {
-  const TuSource* src = db.peek<TuSourceIn>(tu);
-  if (!src || !src->file) return std::nullopt;
-  return pp::FileId{*src->file};
 }
 
 void shift_unnamed(std::string& text, std::span<annotations::RecordedSpan> spans) {
