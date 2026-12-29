@@ -199,7 +199,7 @@ export enum class Op : std::uint16_t {
   atomic_cmpxchg [[=state({S, V, V, V}, {S, V, V}).imms({order, order}).accepts({volatile_})]],
   fence [[=state({S}, {S}).imms({order})]],
   // Calls. The first mask immediate records the arguments that are signed (up to 64 L2 parameter
-  // positions on WebAssembly, where 128-bit scalars expand to two i64 words): an argument narrower
+  // positions on AArch64 and WebAssembly after ABI expansion): an argument narrower
   // than the slot the calling convention gives it is extended to it, sign-extended where its bit
   // is set. The second is how many of the last arguments the callee's ellipsis matches (L1's). The
   // third is 1 + the index of the argument that is the address of an indirect result, which the
