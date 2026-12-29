@@ -11288,6 +11288,8 @@ void file_scope_enum_typedefs(const ast::Target& target) {
     for (const auto code : {"Status read(void); int read(void); int caller(void) { return read(); }",
                             "int read(void); int caller(void) { return read(); } Status read(void);",
                             "Status read(void); int read(void) { return 0; }",
+                            "Status read(void); int read(void); Status read(void) { return ready; }",
+                            "Status read(void) { return ready; } int read(void);",
                             "int read(void) { return 0; } View read(void);",
                             "typedef enum : int { Off, On } Fixed; Fixed read(void) { return On; }",
                             "Status read(Mode mode) { return 0; }",
