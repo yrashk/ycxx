@@ -4877,6 +4877,22 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
       const auto unit = analyze(words.region);
       check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.rfind(site), text);
     };
+    // The hidden result occupies one of the 32 IR argument slots, even
+    // when the target ultimately returns this small record in a register.
+    for (auto last : {"int tail", "struct Block tail"}) {
+      const auto definition = [&](unsigned count) {
+        auto text = block + "struct Block pass(struct Block first, ";
+        for (unsigned i = 1; i < count - 1; ++i) text += std::format("int x{}, ", i);
+        return text + last + ") { return first; }";
+      };
+      const auto limit = definition(31);
+      const auto words = pp::preprocess(session, limit, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition &&
+            unit->functions.front().written_parameters.size() == 31, limit);
+      reject_result(definition(32), "Block first");
+    }
+
     reject_result(block + "struct Other { int code; }; struct Block f(struct Other b) { return b; }", "b;");
     reject_result(block + "struct Block f(struct Block b) { return 17; }", "17");
     reject_result(block + "struct Block f(volatile struct Block b) { return b; }", "Block b");
