@@ -1435,7 +1435,6 @@ private:
       if (!types.is_class(element)) {
         if (ast::builtin_of(in_, element) != ast::Builtin::int_ || !types.fixed_scalar_placement(type))
           return reject(unsupported_indexed_member);
-        if (sema::Types::is_const(element)) return reject(unmodifiable_assignment_member);
         if (sema::Types::is_volatile(element)) return reject(unsupported_assignment_member_type);
       }
     } else if (use == FieldUse::update) {

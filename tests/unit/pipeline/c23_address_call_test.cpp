@@ -3728,14 +3728,14 @@ void record_slot_copies() {
            std::ranges::count(generated.body->nodes, ir::Op::copy, &ir::Node::op) == 1;
   };
   check(s.get<pl::Tu>({tu}).object && initializes(), "initialize a local from one const array member element");
-  // This valid scalar store is outside the record-copy subset.
-  const std::string scalar = "struct Shelf { int nums[3]; }; "
+  // A short array still falls outside the supported element types.
+  const std::string scalar = "struct Shelf { short nums[3]; }; "
                              "int f(struct Shelf *q, int i, int v) { q->nums[i] = v; return v; }";
   source(s, file, scalar);
   const auto& rejected = s.get<pl::TuFront>(tu);
   check(rejected.has_errors() && !s.get<pl::Tu>({tu}).object && !rejected.messages.empty() &&
         rejected.messages.front().offset == scalar.rfind("nums") &&
-        rejected.messages.front().text == "C indexed member copy currently requires a fixed array of structures",
+        rejected.messages.front().text == "C indexed member access currently requires a fixed array of structures or int",
         "unsupported scalar array store identifies the selected member");
   for (const auto& params : {"const struct Shelf *q", "volatile struct Shelf *q"}) {
     const auto text = initial + std::format("int f({}) {{ struct Item v = {{7}}; q->slots[0] = v; return 0; }}", params);
@@ -3743,6 +3743,66 @@ void record_slot_copies() {
     const auto& front = s.get<pl::TuFront>(tu);
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
           front.messages.front().offset == text.rfind('='), text);
+  }
+}
+
+// #4630. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
+void int_array_member_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/int-slots/use.c";
+  constexpr auto header = "/int-slots/shelf.h";
+  const std::string root =
+      "#include \"shelf.h\"\n"
+      "int put(struct Shelf *p, int i, long v) { p->nums[i++] = v; return i; }\n"
+      "int local(int i, long v) { struct Shelf a; a.nums[i++] = v; return i; }\n";
+  const std::string initial = "struct Shelf { int before; int nums[3]; int after; };\n";
+  const std::string moved = "struct Shelf { int before[4]; int nums[3]; int after; };\n";
+  const std::string frozen = "struct Shelf { int before[4]; const int nums[3]; int after; };\n";
+  const auto inspect = [](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    const auto integer = ir::Ty::of(ast::builtin(s.interners(), ast::Builtin::int_));
+    for (const auto& fn : unit.functions) {
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::copy) || count(ir::Op::add) != 1 || count(ir::Op::ptr_add) != 1) return false;
+      unsigned stores = 0;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(n).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto args = graph.operands_of(n);
+        const auto address = graph.value(args[1]);
+        if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::ptr_add) continue;
+        if (op != ir::Op::store || graph.value(args.back()).type != integer) return false;
+        ++stores;
+      }
+      if (stores != 1) return false;
+    }
+    return true;
+  };
+  pl::Session warm;
+  source(warm, file, root);
+  for (auto text : {&initial, &moved, &frozen, &initial}) {
+    pl::Session cold;
+    source(cold, file, root);
+    for (auto s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(pp::path_id(header), *text);
+      const auto& front = s->get<pl::TuFront>(tu);
+      const auto& native = s->get<pl::Tu>({tu});
+      if (text == &frozen) {
+        check(front.has_errors() && !native.object && !front.messages.empty() &&
+              front.messages.front().offset == root.find('='),
+              "a const element edit rejects the first assignment at its operator");
+      } else {
+        check(!front.has_errors() && native.object && inspect(*s),
+              "dot and arrow each increment once and store one converted int without reading the slot");
+      }
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "array member store offsets agree with cold emission across layout edits and repair");
   }
 }
 
@@ -9468,6 +9528,7 @@ int main(int argc, char** argv) {
     indexed_record_copy(false);
     indexed_record_copy(true);
     record_slot_copies();
+    int_array_member_stores();
     record_copy_initializers();
     integer_record_parameters();
     integer_record_arguments();
