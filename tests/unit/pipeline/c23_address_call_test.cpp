@@ -3815,6 +3815,86 @@ void int_array_member_stores() {
   }
 }
 
+// #4635. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.6.
+// The first subscript selects an entire row. Only the second reads a byte.
+void integer_array_member_reads() {
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/lookup/use.c";
+  constexpr auto header = "/lookup/grid.h";
+  const std::string root =
+      "#include \"grid.h\"\n"
+      "int lookup(const struct Grid *p, int *values, int r, int c) { return values[p->keys[r++][c++]]; }\n";
+  const std::string initial = "struct Grid { int tag; unsigned char keys[2][3]; };\n";
+  const std::string wider = "struct Grid { int tag; unsigned char keys[2][7]; };\n";
+  const std::string missing = "struct Grid { int tag; unsigned char other[2][7]; };\n";
+  const auto inspect = [](pl::Session& s, unsigned stride) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const pl::FnKey key{tu, unit.functions.front().entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    if (std::ranges::count(graph.nodes, ir::Op::add, &ir::Node::op) != 2 ||
+        std::ranges::count(graph.nodes, ir::Op::ptr_add, &ir::Node::op) != 3) return false;
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (!lowered.body) return false;
+    const auto& body = lowered.body->f;
+    unsigned bytes = 0, extensions = 0;
+    bool scaled = false;
+    for (unsigned i = 0; i < body.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      const auto op = body.node(id).op;
+      if (op == l2::Op::load && body.type(body.result(id)) == l2::Type::i8) ++bytes;
+      if (op == l2::Op::zext) {
+        const auto arg = body.operands_of(id).front();
+        const auto value = body.value(arg);
+        if (body.type(arg) == l2::Type::i8 && !value.param && body.nodes[value.def].op == l2::Op::load)
+          ++extensions;
+      }
+      if (op != l2::Op::mul) continue;
+      for (auto arg : body.operands_of(id)) {
+        const auto value = body.value(arg);
+        if (value.param || body.nodes[value.def].op != l2::Op::const_) continue;
+        const auto imms = body.imms_of(ir::NodeId(value.def));
+        if (!imms.empty() && imms.front() == stride) scaled = true;
+      }
+    }
+    return scaled && bytes == 1 && extensions == 1;
+  };
+  pl::Session warm;
+  source(warm, file, root);
+  for (auto text : {&initial, &wider, &missing, &wider, &initial}) {
+    pl::Session cold;
+    source(cold, file, root);
+    for (auto s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(pp::path_id(header), *text);
+      const auto& front = s->get<pl::TuFront>(tu);
+      const auto& native = s->get<pl::Tu>({tu});
+      if (text == &missing)
+        check(front.has_errors() && !native.object && !front.messages.empty() &&
+              front.messages.front().offset == root.find("keys"), "missing matrix diagnosed at its name");
+      else
+        check(!front.has_errors() && native.object && inspect(*s, text == &wider ? 7 : 3),
+              "each index advances once and one zero-extended byte from the selected row indexes values");
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "row stride edits, member removal and repair match cold compilation");
+  }
+  pl::Session s;
+  source(s, file, "struct Row { short cells[3]; }; int read(int i) { struct Row a = {}; return a.cells[i]; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "dot reads a narrow integer array element");
+  // Valid C outside the supported subset. Preserve both sources of volatile qualification.
+  for (const auto text : {
+           "struct Grid { unsigned char keys[2][3]; }; int f(volatile struct Grid *p) { return p->keys[1][2]; }",
+           "struct Grid { volatile unsigned char keys[2][3]; }; int f(struct Grid *p) { return p->keys[1][2]; }",
+           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { p->keys[1][2] = 9; return 0; }"}) {
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && !s.get<pl::Tu>({tu}).object, text);
+  }
+}
+
 // #4594. N3096 §§6.2.1, 6.2.4, 6.3.2.1, 6.5.2.1, 6.5.16.1 and 6.7.10.
 // The initializer reads the selected object once. Each declaration starts
 // a distinct lifetime, while only the last copy is an assignment.
@@ -9538,6 +9618,7 @@ int main(int argc, char** argv) {
     indexed_record_copy(true);
     record_slot_copies();
     int_array_member_stores();
+    integer_array_member_reads();
     record_copy_initializers();
     integer_record_parameters();
     integer_record_arguments();
