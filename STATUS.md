@@ -14,8 +14,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   tagged-union evaluator. Across eight programs, 42/48 executions,
   21/24 edit sequences and 36/36 GCC and Clang controls passed.
   The mixed library passed 48/96 ABI checks, all with a GCC or Clang
-  C provider and a YCXX C++ consumer. YCXX stops compiling the C provider
-  at the callback parameter that takes a structure by value (#4401).
+  C provider and a YCXX C++ consumer. At that checkpoint, YCXX stopped at
+  the callback parameter that takes a structure by value. With #4620,
+  compilation reaches the structure return in `summary` (#4643).
 - Direct C prototypes can declare a structure parameter by value
   through a visible tag or typedef before completion (#3830, #4606).
   Direct nonvariadic definitions and calls returning `int` support
