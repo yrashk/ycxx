@@ -956,7 +956,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // the same saved bindings and slot lifetimes as scalar locals.
       // Keep switch entry out until bypassed pointer initialization is modeled.
       if (*resolved || storage != eof || scope.switch_entry ||
-          (!returns_record_pointer && function.ret != ast::builtin(in, ast::Builtin::int_)))
+          (!returns_record_pointer && !returns_void && function.ret != ast::builtin(in, ast::Builtin::int_)))
         return failure(unsupported_local_declarator, pos);
       if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
       const auto found = lookup_struct ? lookup_struct->named(begin + pos, alias) : std::nullopt;
@@ -982,8 +982,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (tagged && kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7, 6.7.6. In struct S *p, a, *q only a needs a
       // complete type and consumes space in the aggregate storage budget.
+      // A copy initializer runs on each entry, using the enclosing
+      // block's saved bindings and the usual LocalVar lifetime.
+      const bool record_copy = tagged && type == base && kind(pos + 1) == equal && kind(pos + 2) == identifier;
+      if (tagged && returns_void && !record_copy) return failure(unsupported_local_declarator, first);
       if (tagged && type == base) {
-        if (scope.nested) return failure(unsupported_local_declarator, pos);
+        if (scope.nested && !record_copy) return failure(unsupported_local_declarator, pos);
         if (alias || returns_record_pointer || specs.qualifiers() != ast::Cv::none)
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
@@ -1093,7 +1097,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       ++pos;
       const bool record_list = tagged && type == base && kind(pos) == equal && kind(pos + 1) == l_brace;
       const bool record_array = tagged && type == base && kind(pos) == l_square;
-      if (tagged && !record_list && !record_array && kind(pos) != semi && kind(pos) != comma &&
+      if (tagged && !record_copy && !record_list && !record_array && kind(pos) != semi && kind(pos) != comma &&
           !(kind(pos) == equal && record_pointer(in, type)))
         return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies

@@ -61,6 +61,8 @@ enum class IntExpressionProblem {
   incomplete_subscript_element,
   unmodifiable_structure_destination,
   incompatible_structure_source,
+  incompatible_structure_initializer,
+  unsupported_volatile_structure_initializer,
   unsupported_volatile_structure_copy,
   unsupported_scalar_member_base,
   unsupported_scalar_member_type,
@@ -210,7 +212,7 @@ struct IntCallContext {
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
   std::optional<LookupTypedef> lookup_typedef = std::nullopt;
   std::optional<LookupIntObject> lookup_object = std::nullopt;
-  // Apply assignment conversion to the complete scalar initializer or return operand.
+  // Convert the complete initializer or return operand to the destination type.
   std::optional<ast::QualType> destination = std::nullopt;
   ast::Compatibility compatibility = ast::Compatibility::spec;
   std::optional<ReportWarning> warn = std::nullopt;

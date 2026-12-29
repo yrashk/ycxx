@@ -272,6 +272,19 @@ public:
       return result;
     }
     const auto begin = pos_;
+    // N3096 §6.7.10/14. A single compatible expression initializes
+    // the new object directly, including any const subobjects.
+    if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
+        in_.types.is<ast::TClass>(in_.canonical(*calls_->destination))) {
+      using enum IntExpressionProblem;
+      const auto type = in_.canonical(*calls_->destination);
+      const auto* limits = calls_->lookup_member ? calls_->lookup_member->complete(type) : nullptr;
+      if (!limits) return failure(incompatible_structure_initializer);
+      if (sema::Types::is_volatile(type) || limits->volatile_member)
+        return Expression(std::unexpect, pos_, unsupported_volatile_structure_initializer, std::nullopt,
+                          std::nullopt, limits->volatile_member);
+      return structure_value(ast::without_cv(type), depth, CopyUse::initialization);
+    }
     // A named callback decays identically in a field initializer and
     // a later assignment. Nulls use the ordinary pointer conversion.
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
@@ -1954,9 +1967,46 @@ private:
     return IntExpression{decay_function(name, **decl, token, token), destination};
   }
 
-  // N3096 §§6.5.16, 6.5.16.1. Only a discarded whole-object
-  // assignment can consume these indexed designators. Do not let a
-  // record escape into the scalar arithmetic or chained store paths.
+  enum class CopyUse { initialization, assignment };
+
+  // N3096 §§6.2.1/7, 6.3.2.1, 6.5.16.1, 6.7.10/14. Only a
+  // compatible copy can consume a bare local or indexed record here.
+  // A slot without a declaration already hides any outer binding.
+  Expression structure_value(ast::QualType type, u32& depth, CopyUse use) {
+    using enum IntExpressionProblem;
+    const auto rhs = pos_;
+    const bool assignment = use == CopyUse::assignment;
+    const auto mismatch = assignment ? incompatible_structure_source : incompatible_structure_initializer;
+    const auto designator = [&]() -> Expression {
+      if (kind() == Tk::identifier && calls_->find_slot &&
+          (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind == Tk::comma)) {
+        const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
+        const auto slot = (*calls_->find_slot)(name);
+        if (!slot || *slot >= calls_->locals.size()) return failure(mismatch);
+        const auto& local = calls_->locals[*slot];
+        if (local.decl == ast::NodeId::none || ast::kind_of(local.decl) != ast::Nodes::index_of<ast::LocalVar>() ||
+            !in_.types.is<ast::TClass>(in_.canonical(local.type))) return failure(mismatch);
+        ++pos_;
+        depth = 1;
+        return int_local_designator(builder_, local.type, *slot);
+      }
+      return postfix(depth, PostfixUse::copy_source);
+    };
+    const auto source = designator();
+    if (!source) return source;
+    const auto from = in_.canonical(source->type);
+    if (source->category != ast::ValueCategory::lvalue || !same_unqualified(from, type) ||
+        (kind() != Tk::eof && !(assignment && kind() == Tk::comma)))
+      return failure_at(rhs, mismatch);
+    if (sema::Types::is_volatile(from))
+      return failure_at(rhs, assignment ? unsupported_volatile_structure_copy : unsupported_volatile_structure_initializer);
+    if (++depth > max_depth) return failure_at(rhs, nested_too_deeply);
+    const auto read = ast::builtin_conversion(source->node, ast::ConversionKind::lvalue_to_rvalue, type);
+    return IntExpression{builder_.add(read, pos_ - rhs), type};
+  }
+
+  // A discarded whole-object assignment additionally requires a
+  // modifiable destination. Preserve the single unsequenced store.
   Expression structure_copy(IntExpression destination, u32 begin, u32& depth) {
     using enum IntExpressionProblem;
     const auto type = in_.canonical(destination.type);
@@ -1971,19 +2021,12 @@ private:
     const auto op = pos_++;
     const auto rhs = pos_;
     u32 right_depth = 0;
-    const auto source = postfix(right_depth, PostfixUse::copy_source);
+    const auto source = structure_value(type, right_depth, CopyUse::assignment);
     if (!source) return source;
-    const auto from = in_.canonical(source->type);
-    if (source->category != ast::ValueCategory::lvalue || !same_unqualified(from, type) ||
-        (kind() != Tk::eof && kind() != Tk::comma))
-      return failure_at(rhs, incompatible_structure_source);
-    if (sema::Types::is_volatile(from)) return failure_at(rhs, unsupported_volatile_structure_copy);
-    depth = 1 + std::max(depth, right_depth + 1);
+    depth = 1 + std::max(depth, right_depth);
     if (depth > max_depth) return failure_at(op, nested_too_deeply);
-    const auto read = builder_.add(ast::builtin_conversion(source->node, ast::ConversionKind::lvalue_to_rvalue, type),
-                                   pos_ - rhs);
     const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
-    const ast::ScalarAssign copy{info, {destination.node, 0}, {read, rhs - begin}, ast::AssignOp::trivial_class_copy};
+    const ast::ScalarAssign copy{info, {destination.node, 0}, {source->node, rhs - begin}, ast::AssignOp::trivial_class_copy};
     ++effects_;
     return IntExpression{builder_.add(copy, pos_ - begin), type};
   }

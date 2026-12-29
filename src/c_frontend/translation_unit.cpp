@@ -2942,6 +2942,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incompatible_record_pointer_types: return "C equality compares pointers to incompatible record types";
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
       case unmodifiable_structure_destination: return "C structure assignment requires a modifiable destination";
+      case incompatible_structure_initializer: return "C structure initializer requires a compatible structure value";
+      case unsupported_volatile_structure_initializer: return "volatile C structure copy initialization is not supported";
       case incompatible_structure_source: return "C structure assignment requires compatible structure types";
       case unsupported_volatile_structure_copy: return "volatile C structure assignment is not supported";
       case incomplete_subscript_element: return "C subscript requires a complete structure element type";
