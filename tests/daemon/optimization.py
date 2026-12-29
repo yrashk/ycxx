@@ -149,14 +149,17 @@ Item bounce(Item arg) { Item copy = arg; return copy; }
         assert all(len(tag) == 32 and int(tag, 16) != 0 for tag in tags[1:-1]), tags
         lower = event(events, 'Lower', 'bounce')
         assert lower.count('[byte]') == 2, lower
-        return obj, graph, captured['tuning_fingerprint'], lower
+        return obj, graph, lower
 
-    # The daemon already interned types in earlier compilations. A local
-    # QualType index may change, but the graph must use the same fingerprint.
+    # Prime the same target with unrelated types. The unit fingerprint
+    # is session-local, but exact graph matching uses stable type identities.
+    prime = scope / 'prime.cpp'
+    prime.write_text('struct Prior { int n; }; int read_prior(Prior p) { return p.n; }')
+    compile(world.daemon, '-O0', '-ffreestanding', target='--target=arm64-apple-darwin', unit=prime)
     cold = alias_capture(world.cold)
     resident = alias_capture(world.daemon)
-    assert '[T0]' in cold[3], cold[3]
-    assert cold[:3] == resident[:3], (cold[1:], resident[1:])
+    assert '[T0]' in cold[2] and '[T0]' not in resident[2], (cold[2], resident[2])
+    assert cold[:2] == resident[:2], (cold[1:], resident[1:])
 
     def rule(build, codegen=selected, id='fuse-wide-pair'):
         return {
