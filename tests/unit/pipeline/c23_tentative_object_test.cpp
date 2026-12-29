@@ -4806,7 +4806,7 @@ void direct_tag_parameter_edits(const ast::Target& target, ast::Compatibility mo
     const auto& front = session->get<pl::TuFront>(tu);
     check(front.has_errors() && front.messages.size() == 1 &&
           front.messages.front().where.ends_with(std::format("api.h:1:{}", use.find("Frame") + 1)) &&
-          front.messages.front().text == "C struct pointer parameter needs a prior visible tag declaration" &&
+          front.messages.front().text == "C struct parameter needs a prior visible tag declaration" &&
           !session->get<pl::Tu>({tu}).object, "a trailing definition cannot repair missing prototype scope lookup");
   }
   edit(warm, forward + "extern long tick(const struct Frame *);\n");

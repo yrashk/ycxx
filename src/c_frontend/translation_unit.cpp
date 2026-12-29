@@ -1635,10 +1635,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          {prototype->function_type, {source_item, name_token}}, {}});
       }
       for (const auto& parameter : prototype->parameters) {
-        if (const auto alias = parameter.record_typedef; alias && types.is_class(parameter.object_type)) {
-          return failure(alias->use_token, PrototypeError{alias->use_token,
+        const auto& record = parameter.struct_tag ? parameter.struct_tag : parameter.record_typedef;
+        if (record && types.is_class(parameter.object_type)) {
+          return failure(record->use_token, PrototypeError{record->use_token,
                          PrototypeProblem::unsupported_record_value_parameter_definition,
-                         alias->declaration_token}, ast::Loc{source_item, alias->declaration_token});
+                         record->declaration_token}, ast::Loc{source_item, record->declaration_token});
         }
         if (parameter.written_va_list) {
           const auto token = parameter.begin;
@@ -2817,12 +2818,12 @@ std::string describe(const TranslationUnitFailure& failure) {
       case restricted_callback_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_callback_signature: return "unsupported C callback signature";
       case unsupported_record_value_parameter_definition:
-        return "C function definitions with a by-value record typedef parameter are unsupported";
+        return "C function definitions with a by-value record parameter are unsupported";
       case unsupported_callback_parameter_definition:
         return "C grouped function pointer parameters are currently supported only in declarations";
       case unsupported_restrict_parameter_definition:
         return "restrict-qualified parameters are not supported in C function definitions";
-      case unknown_parameter_struct_tag: return "C struct pointer parameter needs a prior visible tag declaration";
+      case unknown_parameter_struct_tag: return "C struct parameter needs a prior visible tag declaration";
       case unknown_array_bound_parameter: return "C array bound must name an earlier parameter in this prototype";
       case unsupported_array_bound_parameter_type: return "C array bound parameter requires plain int in this subset";
       case expected_static_array_bound: return "C static array parameter requires a minimum bound";
