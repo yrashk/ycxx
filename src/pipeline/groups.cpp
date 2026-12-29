@@ -838,6 +838,11 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       symbol.asm_label_at = ast::Loc{id, label.at.offset - item->begin};
       out.unit.has_raw_linkage_names = true;
     }
+    // N3096 §§6.2.3, 6.7.6.3. Canonical signatures cannot recover
+    // which redeclaration used the tag instead of a typedef.
+    for (const auto& parameter : function.written_parameters)
+      if (const auto& tag = parameter.struct_tag)
+        out.parameter_struct_tags.push_back({tag->use_token, tag->declaration_token});
     if (function.enum_prototype_group) {
       // Preserve every written type and publish the final composite
       // independently of the stable linkage identity.

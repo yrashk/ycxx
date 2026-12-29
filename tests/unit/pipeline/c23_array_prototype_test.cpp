@@ -748,6 +748,63 @@ void record_prototype_parameter_header(const ast::Target& target, ast::Compatibi
         "restoring the header recovers the original signature, source site and object");
 }
 
+// #4606. N3096 §§6.2.3, 6.7.2.3 and 6.7.6.3. Navigation follows
+// the written tag even when another declaration uses a typedef instead.
+void parameter_tag_references(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId tu{0};
+  constexpr auto file = "/tag-param/use.c";
+  constexpr auto header = "/tag-param/api.h";
+  const std::string opaque = "struct Packet;\ntypedef struct Packet Alias;\n";
+  const auto complete = "\n" + opaque + "struct Packet { int value; };\n";
+  const std::string other = "struct Packet { int value; };\ntypedef struct Peer { int value; } Alias;\n";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.compatibility = mode;
+  config.target = &target;
+  for (bool tag_first : {true, false}) {
+    const std::string tag = "int take(const struct Packet item);\n";
+    const std::string alias = "int take(Alias);\n";
+    const auto root = "#include \"api.h\"\n" + (tag_first ? tag + alias : alias + tag) +
+                      "int view(struct Packet *);\n";
+    const auto install = [&](pl::Session& s) { s.set_source(tu, file, root, "use.o", {}, config); };
+    const auto inspect = [&](pl::Session& s, const std::string& layout) {
+      const auto& front = s.get<pl::TuFront>(tu);
+      const auto& native = s.get<pl::Tu>({tu});
+      if (layout == other) {
+        if (native.object || front.messages.size() != 1) return false;
+        const auto& error = front.messages.front();
+        return error.text == "incompatible declarations of C function" && error.source &&
+               error.source->first.line == 3 && error.notes.size() == 1 && error.notes.front().source &&
+               error.notes.front().source->first.line == 2;
+      }
+      if (front.has_errors() || !native.object || !native.object->symbols.empty()) return false;
+      const auto& trace = front.source_declaration_trace;
+      for (const auto& [site, line, column] : std::array{
+               std::tuple{"Packet item", tag_first ? 2 : 3, 23}, std::tuple{"Packet *", 4, 17}}) {
+        const auto def = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find(site))});
+        if (!def || def->path != header || def->offset != layout.find("Packet;") ||
+            !trace.contains(std::format("C parameter struct tag Packet at {}:{}:{} declared at {}:{}:8",
+                                        file, line, column, header, layout == opaque ? 1 : 2))) return false;
+      }
+      const auto def = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find("Alias"))});
+      return def && def->path == header && def->offset == layout.find("Alias;");
+    };
+    pl::Session warm;
+    install(warm);
+    for (auto text : {&opaque, &complete, &other, &complete, &opaque}) {
+      pl::Session cold;
+      install(cold);
+      for (auto s : {&warm, &cold}) {
+        s->db().set<pp::FileContent>(pp::path_id(header), *text);
+        check(inspect(*s, *text), "mixed value declarations retain separate tag, pointer and typedef sites");
+      }
+      check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object &&
+            warm.get<pl::TuFront>(tu).source_declaration_trace == cold.get<pl::TuFront>(tu).source_declaration_trace,
+            "parameter tag relocation, nominal conflict and repair agree with cold output");
+    }
+  }
+}
+
 // #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. A by-value result
 // declaration may precede completion without requiring an ABI lowering.
 void record_prototype_result_header(const ast::Target& target, ast::Compatibility mode) {
@@ -1446,6 +1503,7 @@ int main() {
       record_typedef_references(*target, mode);
       record_prototype_result_header(*target, mode);
       record_prototype_parameter_header(*target, mode);
+      parameter_tag_references(*target, mode);
       enum_tag_record_members(*target, mode);
       enum_member_bound_edits(*target, mode);
       body_enumerator_edits(*target, mode);

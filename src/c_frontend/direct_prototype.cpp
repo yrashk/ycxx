@@ -277,11 +277,11 @@ private:
       }
     }
     // N3096 §§6.7.6.1, 6.7.6.3/11, 6.7.8/3. A direct prototype
-    // can name an incomplete struct typedef by value. Check its tag
-    // in the translation unit and keep callback signatures bounded.
+    // can name the same incomplete structure by tag or typedef.
+    // Keep callback signatures bounded.
     const auto record = struct_tag ? struct_tag : record_typedef;
     const u32 record_pointer_limit = context_ == PrototypeContext::direct_declaration ? 2 : 1;
-    const bool value = record_typedef && context_ == PrototypeContext::direct_declaration &&
+    const bool value = record && context_ == PrototypeContext::direct_declaration &&
                        (kind() == Tk::identifier || kind() == Tk::comma || kind() == Tk::r_paren);
     if (record && !value && kind() != Tk::star)
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
