@@ -255,8 +255,8 @@ private:
       return result;
     }
     // N3096 §§6.7.6.1/1–2, 6.7.8/3, 6.9.1. Preserve the ordinary
-    // typedef spelling. Structs require a pointer and enums a direct
-    // by-value declarator in a nondefining prototype.
+    // typedef spelling. Enums require a direct by-value declarator
+    // in a nondefining prototype.
     std::optional<PrototypeTypedefUse> record_typedef, enum_typedef;
     const bool enumeration = in_.types.is<ast::TEnum>(in_.canonical(type));
     if (!struct_tag && (enumeration || in_.types.is<ast::TClass>(in_.canonical(type)))) {
@@ -276,11 +276,14 @@ private:
         record_typedef = use;
       }
     }
-    // N3096 §§6.7.6.1, 6.7.8/3. A visible tag and its typedef
-    // support the same derivations. Keep callback signatures bounded.
+    // N3096 §§6.7.6.1, 6.7.6.3/11, 6.7.8/3. A direct prototype
+    // can name an incomplete struct typedef by value. Check its tag
+    // in the translation unit and keep callback signatures bounded.
     const auto record = struct_tag ? struct_tag : record_typedef;
     const u32 record_pointer_limit = context_ == PrototypeContext::direct_declaration ? 2 : 1;
-    if (record && kind() != Tk::star)
+    const bool value = record_typedef && context_ == PrototypeContext::direct_declaration &&
+                       (kind() == Tk::identifier || kind() == Tk::comma || kind() == Tk::r_paren);
+    if (record && !value && kind() != Tk::star)
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
     // N3096 §§6.7.6.1–3, 6.7.7. In (*p)[n] and (*)[n], bind
     // the same pointer layers around the completed row instead of

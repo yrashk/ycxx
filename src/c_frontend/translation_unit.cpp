@@ -1393,6 +1393,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (parameter.array || !allow_grouped_callback || !struct_referent(leaf, true))
           return failure(parameter.begin, PrototypeError{parameter.begin, PrototypeProblem::unsupported_parameter_type, {}});
       }
+      if (const auto alias = parameter.record_typedef; alias && types.is_class(parameter.object_type) &&
+          named_record_kind(parameter.object_type) != kw_struct) {
+        const auto token = parameter.name.value_or(parameter.end);
+        return failure(token, PrototypeError{token, PrototypeProblem::unsupported_parameter_declarator,
+                       alias->declaration_token}, ast::Loc{source_item, alias->declaration_token});
+      }
       if (parameter.array) result.prototype_arrays.emplace_back(owner_name, *parameter.array);
       if (parameter.record_typedef) result.record_parameter_typedefs.push_back(*parameter.record_typedef);
     }
@@ -1629,6 +1635,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          {prototype->function_type, {source_item, name_token}}, {}});
       }
       for (const auto& parameter : prototype->parameters) {
+        if (const auto alias = parameter.record_typedef; alias && types.is_class(parameter.object_type)) {
+          return failure(alias->use_token, PrototypeError{alias->use_token,
+                         PrototypeProblem::unsupported_record_value_parameter_definition,
+                         alias->declaration_token}, ast::Loc{source_item, alias->declaration_token});
+        }
         if (parameter.written_va_list) {
           const auto token = parameter.begin;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_va_list_parameter, {}});
@@ -2805,6 +2816,8 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C va_list parameters currently require a bare parameter in a direct nonvariadic declaration";
       case restricted_callback_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_callback_signature: return "unsupported C callback signature";
+      case unsupported_record_value_parameter_definition:
+        return "C function definitions with a by-value record typedef parameter are unsupported";
       case unsupported_callback_parameter_definition:
         return "C grouped function pointer parameters are currently supported only in declarations";
       case unsupported_restrict_parameter_definition:

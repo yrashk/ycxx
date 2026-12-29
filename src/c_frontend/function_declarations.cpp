@@ -34,8 +34,11 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   if (!in.types.is<ast::TFunction>(canonical)) return false;
   const auto fn = in.types.get<ast::TFunction>(canonical);
   // N3096 §§6.7.6.3/1,4, 6.5.2.2/1, 6.9.1/3. A prototype may
-  // return even an incomplete record. This admits no aggregate calls,
-  // definitions or callback signatures.
+  // use even an incomplete record as a parameter or result. This
+  // admits no aggregate calls, definitions or callback signatures.
+  const auto direct_record = [&](ast::QualType component) {
+    return direct_declaration && in.types.is<ast::TClass>(in.canonical(component));
+  };
   const auto direct_enum = [&](ast::QualType component) {
     return direct_declaration && in.types.is<ast::TEnum>(component) && lookup_enum_integer &&
            (*lookup_enum_integer)(component).has_value();
@@ -51,10 +54,9 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     if (checked_callbacks) checked_callbacks->insert(pointee);
     return true;
   };
-  const bool record_result = direct_declaration && in.types.is<ast::TClass>(in.canonical(fn.ret));
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
       fn.noexcept_ != ast::bool_value(in, false) ||
-      (!record_result && !direct_enum(fn.ret) && !supported_type(in, fn.ret, true, use != PrototypeUse::callback) &&
+      (!direct_record(fn.ret) && !direct_enum(fn.ret) && !supported_type(in, fn.ret, true, use != PrototypeUse::callback) &&
        !(direct_declaration && direct_callback(fn.ret))))
     return false;
   // A callback typedef can also take an opaque record pointer. It
@@ -69,7 +71,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     // N3096 §§6.7.6.1, 6.7.6.3. The written declarator checks the
     // referent. A pointer to its pointer needs no record layout.
     if (record_parameters && use != PrototypeUse::callback && record_double_pointer(in, parameter)) return true;
-    if (direct_enum(parameter)) return true;
+    if (direct_record(parameter) || direct_enum(parameter)) return true;
     return direct_callback(parameter);
   });
 }

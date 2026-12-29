@@ -659,6 +659,95 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
   }
 }
 
+// #3830. N3096 §§6.7.6.3 and 6.7.8. Adapt the independent tests from 4c634df4b.
+void record_prototype_parameter_header(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId tu{0};
+  constexpr auto file = "/c23-record-parameter/consumer.c";
+  constexpr auto header = "/c23-record-parameter/api.h";
+  constexpr std::string_view root =
+      "#include \"api.h\"\n"
+      "int consume(Packet);\n"
+      "int consume(const View argument);\n";
+  const std::string opaque = "typedef struct Packet Packet;\ntypedef Packet View;\n";
+  const auto complete = "\n" + opaque + "struct Packet { int value; };\n";
+  const auto set_header = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::move(text));
+  };
+  const auto prepare = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    session.set_source(tu, file, std::string(root), "record-parameter.o", {}, config);
+  };
+  const auto signature = [&](pl::Session& session) -> std::optional<std::pair<ast::Fp128, ast::Fp128>> {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto function = std::ranges::find(unit.entities, std::string_view("consume"), &pl::Entity::name);
+    if (function == unit.entities.end() || !unit.functions.empty()) return std::nullopt;
+    auto& in = session.interners();
+    const auto type = in.canonical(function->type);
+    if (!in.types.is<ast::TFunction>(type)) return std::nullopt;
+    const auto& prototype = in.types.get<ast::TFunction>(type);
+    const auto params = in.seqs.elements(prototype.params);
+    if (prototype.linkage != ast::LangLinkage::c || params.size() != 1 ||
+        !in.types.is<ast::TClass>(params.front()) || ast::cv_of(params.front()) != ast::Cv::none)
+      return std::nullopt;
+    return std::pair{in.entities.fp(function->id), in.types.fp(type)};
+  };
+  const auto navigation = [&](pl::Session& session, std::string_view spelling) {
+    return session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<std::uint32_t>(root.find(spelling))});
+  };
+  const auto trace = [&](pl::Session& session) { return session.get<pl::TuFront>(tu).source_declaration_trace; };
+  const auto object = [&](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+
+  pl::Session warm;
+  prepare(warm);
+  set_header(warm, opaque);
+  const auto initial = signature(warm);
+  const auto initial_object = object(warm);
+  const auto earlier = navigation(warm, "Packet");
+  const auto initial_trace = trace(warm);
+  check(initial && initial_object && initial_object->symbols.empty() &&
+        std::ranges::none_of(initial_object->sections, [](const auto& section) { return !section.relocs.empty(); }) &&
+        earlier &&
+        earlier->path == header && earlier->offset == opaque.find("Packet;") &&
+        initial_trace.contains("C prototype record typedef Packet at /c23-record-parameter/consumer.c:2:13"
+                               " declared at /c23-record-parameter/api.h:1:23"),
+        "publish the opaque by-value parameter and its header typedef without a native definition");
+
+  set_header(warm, complete);
+  pl::Session cold;
+  prepare(cold);
+  set_header(cold, complete);
+  const auto warm_view = navigation(warm, "View");
+  const auto cold_view = navigation(cold, "View");
+  const auto completed_object = object(warm);
+  check(initial && signature(warm) == initial && signature(cold) == initial &&
+        warm_view && warm_view->path == header && warm_view->offset == complete.find("View") &&
+        cold_view && cold_view->path == warm_view->path && cold_view->offset == warm_view->offset &&
+        trace(warm) == trace(cold) && trace(warm).contains("declared at /c23-record-parameter/api.h:3:16") &&
+        completed_object && completed_object->symbols.empty() && completed_object == object(cold),
+        "completing the header preserves the prototype and moves the alias source site in both lifecycles");
+
+  auto conflict = complete;
+  conflict.replace(conflict.find("typedef Packet View;"), sizeof("typedef Packet View;") - 1,
+                   "typedef struct Other View;");
+  set_header(warm, conflict + "struct Other { int value; };\n");
+  const auto& errors = warm.get<pl::TuFront>(tu).messages;
+  check(errors.size() == 1 && errors.front().text == "incompatible declarations of C function" &&
+        errors.front().source && errors.front().source->first.line == 3 &&
+        errors.front().notes.size() == 1 && errors.front().notes.front().source &&
+        errors.front().notes.front().source->first.line == 2 && !object(warm),
+        "rebinding the alias to an equally sized different record diagnoses both declarations");
+
+  set_header(warm, opaque);
+  const auto restored = navigation(warm, "Packet");
+  check(initial && signature(warm) == initial && trace(warm) == initial_trace &&
+        object(warm) == initial_object && earlier && restored &&
+        restored->path == earlier->path && restored->offset == earlier->offset,
+        "restoring the header recovers the original signature, source site and object");
+}
+
 // #3818. N3096 §§6.2.7, 6.7.6.3 and 6.7.8. A by-value result
 // declaration may precede completion without requiring an ABI lowering.
 void record_prototype_result_header(const ast::Target& target, ast::Compatibility mode) {
@@ -1356,6 +1445,7 @@ int main() {
       enum_prototype_source_facts(*target, mode, true);
       record_typedef_references(*target, mode);
       record_prototype_result_header(*target, mode);
+      record_prototype_parameter_header(*target, mode);
       enum_tag_record_members(*target, mode);
       enum_member_bound_edits(*target, mode);
       body_enumerator_edits(*target, mode);

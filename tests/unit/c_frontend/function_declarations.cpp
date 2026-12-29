@@ -109,6 +109,49 @@ void callback_results(ast::Interners& in, ast::Fp128 owner) {
         "callback results are confined to the outer declaration-only check");
 }
 
+// #3830. N3096 §§6.7.6.3 and 6.7.8. Adapt the independent tests from 4c634df4b.
+void record_value_parameters(ast::Interners& in, ast::Fp128 owner) {
+  const ast::FunctionSpec c_linkage{.linkage = ast::LangLinkage::c};
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto record = in.intern_type(ast::TClass{in.entities.add<ast::EntityId>(ast::seed("Settings"))});
+  const auto other = in.intern_type(ast::TClass{in.entities.add<ast::EntityId>(ast::seed("DifferentSettings"))});
+  const auto alias = in.intern_type(ast::STypedef{record, in.entities.add<ast::EntityId>(ast::seed("Options"))});
+  const auto written = ast::function_type(in, int_type, std::array{in.qualified(alias, ast::Cv::const_)}, c_linkage);
+  const auto canonical = ast::function_type(in, int_type, std::array{record}, c_linkage);
+  const auto incompatible = ast::function_type(in, int_type, std::array{other}, c_linkage);
+
+  FileScopeFunctions functions(in, owner);
+  const auto consume = in.names.intern("consume_settings");
+  const PrototypeSite first_site{written, at(41, 5)};
+  const auto original = functions.declare({consume, first_site});
+  const auto repeated = functions.declare({consume, {canonical, at(42, 5)}, ast::Storage::extern_});
+  check(original && repeated && advances_prototype(*original, *repeated, at(42, 5)) &&
+        original->first == first_site && !original->definition,
+        "bind equivalent direct by-value parameter declarations through one C group");
+  expect_problem(functions, {consume, {incompatible, at(43, 5)}},
+                 FunctionDeclarationProblem::incompatible_type, first_site);
+  expect_problem(functions, {consume, {canonical, at(44, 5)}, ast::Storage::none, true},
+                 FunctionDeclarationProblem::unsupported_type, std::nullopt);
+  check(repeated && functions.lookup(consume) == *repeated,
+        "rejecting a conflicting declaration or unsupported definition preserves the first group");
+
+  const auto callback = ast::pointer_to(in, canonical);
+  const auto nested_parameter = ast::function_type(in, int_type, std::array{callback}, c_linkage);
+  const auto nested_result = ast::function_type(in, callback, {}, c_linkage);
+  const auto outside = in.names.intern("nested_record_parameter");
+  for (const auto type : {nested_parameter, nested_result}) {
+    expect_problem(functions, {outside, {type, at(45, 5)}},
+                   FunctionDeclarationProblem::unsupported_type, std::nullopt);
+  }
+  const auto pointer = ast::function_type(in, int_type, std::array{ast::pointer_to(in, record)}, c_linkage);
+  const auto aggregate_result = ast::function_type(in, record, {}, c_linkage);
+  const auto make = in.names.intern("make_settings");
+  check(!functions.lookup(outside) && !c23::supported_scalar_prototype(in, canonical) &&
+        c23::supported_scalar_prototype(in, pointer) &&
+        functions.declare({make, {aggregate_result, at(46, 5)}}).has_value(),
+        "keep the nested, pointer-parameter and direct record-result policies");
+}
+
 }  // namespace
 
 int main() {
@@ -122,6 +165,7 @@ int main() {
   FileScopeFunctions functions(in, owner);
   return_qualifiers(in, owner, int_type);
   callback_results(in, owner);
+  record_value_parameters(in, owner);
 
   // The direct parser maps both `(void)` and `()` to an empty parameter list (N3096 §6.7.6.3/9,13).
   const auto name = in.names.intern("answer");
