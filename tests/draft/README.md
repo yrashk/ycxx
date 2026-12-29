@@ -37,6 +37,11 @@ fingerprint of its pinned LaTeX example so a source change requires reviewing th
 Clang and GCC verify these tests through the same driver.
 Regeneration removes the cached verdicts for the raw fragments once a reviewed case replaces them.
 
+An ordered `kind = "pp"` case checks each unit that has `output`. With `modules = true`,
+list the earlier providers of each preprocessing step under `imports`. Clang receives PCM
+mappings for those providers. The `oracle_output` table records a measured deviation from
+the draft snapshot.
+
 An example is skipped, with its reason in `examples.tsv`, when it
 
 - has no code;

@@ -7,4 +7,5 @@ int invalid(const struct Other *p) {
 }
 //! error[ycxx]@5:23
 //! error[gcc]@5:23
+//! error[gcc]@5:22
 //! error[clang]@5:23
