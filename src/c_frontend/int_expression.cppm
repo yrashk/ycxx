@@ -63,6 +63,7 @@ enum class IntExpressionProblem {
   unmodifiable_structure_destination,
   incompatible_structure_source,
   incompatible_structure_initializer,
+  unsupported_structure_return_operand,
   unsupported_volatile_structure_initializer,
   unsupported_volatile_structure_copy,
   unsupported_scalar_member_base,
