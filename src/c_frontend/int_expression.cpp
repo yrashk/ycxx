@@ -1161,7 +1161,7 @@ private:
               if (in_.types.is<ast::TClass>(in_.canonical(element))) {
                 const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
                 const bool argument = record_operand_site_ == pos_ && (next == Tk::comma || next == Tk::r_paren);
-                if ((!argument && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
+                if ((!unevaluated_ && !argument && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
                     !calls_->lookup_member->complete(element))
                   return failure(unsupported_identifier_operand);
                 ++pos_;
@@ -1666,13 +1666,16 @@ private:
       return failure_at(operand_at, incomplete_sizeof_type);
     // N3096 §§6.5.3.4, 6.7.8. Consult the same completed layout
     // used for member lookup, without evaluating a record operand.
-    if (types.is_class(type) && calls_ && calls_->lookup_member && bounds.empty() &&
-        !grouped_pointer && ast::cv_of(type) == ast::Cv::none) {
-      const auto record = calls_->lookup_member->placement(type);
+    const auto element = types.innermost_array_element(type);
+    std::optional<ast::Placed> layout;
+    if (types.is_class(element) && calls_ && calls_->lookup_member && bounds.empty() &&
+        !grouped_pointer && ast::cv_of(element) == ast::Cv::none) {
+      const auto record = calls_->lookup_member->placement(element);
       if (!record) return failure_at(operand_at, record.error());
-      return integer_literal(target_.size_type, record->size, pos_ - begin);
+      layout = types.fixed_placement(type, *record);
+    } else {
+      layout = types.fixed_scalar_placement(type);
     }
-    auto layout = types.fixed_scalar_placement(type);
     if (!layout) return failure_at(operand_at, unsupported_sizeof_operand);
     // N3096 §§6.7.6.2, 6.7.7. Apply abstract declarator suffixes
     // inside out, starting with the entire element (possibly a typedef).
