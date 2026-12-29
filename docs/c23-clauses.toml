@@ -331,6 +331,9 @@ tests = [
   "enum-operands/late-condition.reject.c",
   "enum-operands/late-return.reject.c",
   "expressions/callback-parameters/invoke.run.c",
+  "expressions/condition-enumerators/conditions.run.c",
+  "expressions/condition-enumerators/expired.reject.c",
+  "expressions/condition-enumerators/later.reject.c",
   "expressions/integer-enumerator-stores/hidden.reject.c",
   "expressions/integer-enumerator-stores/later.reject.c",
   "expressions/integer-enumerator-stores/store.run.c",
@@ -1822,6 +1825,9 @@ owner = 3421
 tests = [
   "block-typedefs/expression.reject.c",
   "block-typedefs/hidden-value.reject.c",
+  "expressions/condition-enumerators/conditions.run.c",
+  "expressions/condition-enumerators/expired.reject.c",
+  "expressions/condition-enumerators/later.reject.c",
   "expressions/integer-enumerator-stores/later.reject.c",
   "expressions/integer-enumerator-stores/store.run.c",
   "expressions/loop-comma/unknown-later-target.reject.c",
@@ -4174,6 +4180,7 @@ tests = [
   "enum-prototype-results/signedness-unsigned.reject.c",
   "enum-prototype-results/unsigned-enum-first.accept.c",
   "enum-prototype-results/unsigned-integer-first.accept.c",
+  "expressions/condition-enumerators/conditions.run.c",
   "expressions/enum-field-promotions/dispatch.run.c",
   "expressions/integer-enumerator-stores/store.run.c",
   "fixed-enum-definitions/base.reject.c",
@@ -6558,6 +6565,7 @@ title = "The if statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/condition-enumerators/conditions.run.c",
   "expressions/pointer-return-guards/pointer-guards.run.c",
   "expressions/pointer-return-guards/select.run.c",
   "expressions/record-result-locals/early.run.c",
@@ -6646,6 +6654,7 @@ title = "The while statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/condition-enumerators/conditions.run.c",
   "expressions/value-comma/control-and-subscript.run.c",
   "first-native/control-flow.run.c",
   "for-loops/while-for-updates.run.c",
@@ -6668,6 +6677,7 @@ title = "The do statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/condition-enumerators/conditions.run.c",
   "loop-jumps/do-retest.run.c",
   "loop-jumps/do-scope.reject.c",
   "loop-jumps/nearest-loop.run.c",
@@ -6689,6 +6699,7 @@ tests = [
   "cursor-links/walk.run.c",
   "discard-scalar/for.run.c",
   "discard-scalar/step.reject.c",
+  "expressions/condition-enumerators/conditions.run.c",
   "expressions/loop-comma/continue-step.run.c",
   "expressions/loop-comma/loop-comma.run.c",
   "expressions/nested-structure-links/walk.run.c",

@@ -7592,6 +7592,127 @@ void narrow_abi() {
   }
 }
 
+// #4601. N3096 §§6.2.1, 6.5.1, 6.7.2.2, 6.8.4.1 and 6.8.5.
+// The enclosing result type has no bearing on a controlling expression.
+void enumerator_conditions() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/conditions/bounds.h";
+  constexpr auto file = "/conditions/use.c";
+  const std::string body =
+      "  if (i == Limit) ++i; while (i < Limit) ++i;\n"
+      "  do { --i; } while (i > Floor); for (int j = 0; j <= Limit; ++j) ++i;\n"
+      "  { int Limit = 2; if (i < Limit) ++i; } if (i == Limit) --i;\n";
+  const auto root = "#include \"bounds.h\"\nvoid step(int i) {\n" + body +
+                    "}\nint control(int i) {\n" + body + "  return i; }\n";
+  const std::string initial = "enum Bounds { Floor = 1, Limit = 3 };\n";
+  const std::string edited = "\nenum Bounds { Floor = 1, Limit = 7 };\n";
+  const std::string missing = "enum Bounds { Floor = 1, Other = 7 };\n";
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto limit = layout == initial ? 3 : 7;
+    const auto comparison = [&](ast::Child cond, ast::BinaryOp op, std::optional<int> expected) {
+      if (!tree.is<ast::ImplicitConversion>(cond.id)) return false;
+      const auto truth = tree.get<ast::ImplicitConversion>(cond.id);
+      if (truth.conversion != ast::ConversionKind::boolean ||
+          !tree.is<ast::ImplicitConversion>(truth.operand.id)) return false;
+      const auto result = tree.get<ast::ImplicitConversion>(truth.operand.id);
+      if (result.info.type != integer || !tree.is<ast::Binary>(result.operand.id)) return false;
+      const auto cmp = tree.get<ast::Binary>(result.operand.id);
+      if (cmp.op != op) return false;
+      if (!expected) {
+        if (!tree.is<ast::ImplicitConversion>(cmp.rhs.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cmp.rhs.id);
+        return read.conversion == ast::ConversionKind::lvalue_to_rvalue && tree.is<ast::LocalRef>(read.operand.id) &&
+               tree.get<ast::LocalRef>(read.operand.id).local == 2;
+      }
+      if (!tree.is<ast::Literal>(cmp.rhs.id)) return false;
+      const auto value = tree.get<ast::Literal>(cmp.rhs.id);
+      return value.info.type == integer && value.value == ast::int_value(in, target, integer, *expected);
+    };
+    for (const auto& fn : unit.functions) {
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body) || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() < 6 || !tree.is<ast::If>(stmts[0].id) || !tree.is<ast::While>(stmts[1].id) ||
+          !tree.is<ast::Do>(stmts[2].id) || !tree.is<ast::For>(stmts[3].id) || !tree.is<ast::If>(stmts[5].id) ||
+          !comparison(tree.get<ast::If>(stmts[0].id).condition, ast::BinaryOp::eq, limit) ||
+          !comparison(tree.get<ast::While>(stmts[1].id).condition, ast::BinaryOp::lt, limit) ||
+          !comparison(tree.get<ast::Do>(stmts[2].id).condition, ast::BinaryOp::gt, 1) ||
+          !comparison(tree.get<ast::For>(stmts[3].id).condition, ast::BinaryOp::le, limit) ||
+          !comparison(tree.get<ast::If>(stmts[5].id).condition, ast::BinaryOp::eq, limit)) return false;
+      if (!tree.is<ast::Compound>(stmts[4].id)) return false;
+      const auto block = tree.children(tree.get<ast::Compound>(stmts[4].id).stmts);
+      if (block.size() != 2 || !tree.is<ast::If>(block[1].id) ||
+          !comparison(tree.get<ast::If>(block[1].id).condition, ast::BinaryOp::lt, std::nullopt)) return false;
+    }
+    for (auto start : {root.find(body), root.rfind(body)}) {
+      const auto site = [&](std::size_t pos) {
+        return s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(start + pos)});
+      };
+      const auto hidden = site(body.find("Limit)", body.find("int Limit")));
+      if (hidden && hidden->path == header) return false;
+      for (auto pos : {body.find("Limit"), body.find("Floor"), body.rfind("Limit")}) {
+        const auto found = site(pos);
+        if (!found || found->path != header || found->offset != layout.find(body.substr(pos, 5))) return false;
+      }
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto text : {&initial, &edited, &missing, &edited, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &missing)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("Limit"), "missing bound at the first void condition");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, *target, *text),
+                  "typed if, while, do and for bounds in void and int bodies track visible declarations");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "condition header changes and restoration agree cold and resident");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/conditions/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), edited);
+      check(!cpp.get<pl::TuFront>(tu).has_errors() && cpp.get<pl::Tu>({tu}).object,
+            "the same four control forms and block hiding compile in C++");
+    }
+  }
+  pl::Session s;
+  const auto reject = [&](const std::string& text, std::string_view marker) {
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(marker), text);
+  };
+  reject("void f(int i) { if (i < Later) ++i; } enum { Later = 3 };", "Later)");
+  reject("void f(int i) { { int End = 4; ++End; } while (i < End) ++i; }", "End)");
+  reject("enum Fixed : int { Bound = 4 }; void f(int i) { if (i == Bound) ++i; }", "Bound)");
+  // The supported subset for case constants, call arguments and return
+  // expressions is independent of ordinary controlling-expression lookup.
+  reject(initial + "void f(int i) { switch (i) { case Limit: break; } }", "Limit");
+  reject(initial + "int take(unsigned long); int f(void) { return take(Limit); }", "Limit");
+  reject(initial + "unsigned long f(void) { return Limit; }", "Limit");
+}
+
 // #4588. N3096 §§6.2.1, 6.5.1, 6.5.15, 6.5.16 and 6.7.2.2.
 // The two uses of Bias name the file enumerator; the third is a parameter.
 void enumerator_assignment_operands() {
@@ -8560,6 +8681,7 @@ int main(int argc, char** argv) {
     conditional_void_calls();
     conditional_byte_load();
     integer_casts();
+    enumerator_conditions();
     enumerator_assignment_operands();
     unsigned_int_initializer_calls();
     unsigned_int_declarations_in_int_bodies();
