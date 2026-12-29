@@ -859,7 +859,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         // covers the array, without synthesizing a list per element.
         const sema::Types types(in, target);
         const auto leaf = types.innermost_array_element(type);
-        if (ast::cv_of(leaf) != ast::Cv::none) return failure(unsupported_local_initializer, pos);
+        // N3096 §6.7.10. Empty initialization writes the initial value
+        // even for const elements. Keep their type on the ValueInit so
+        // later decay and assignment still see the qualification.
+        if (ast::cv_of(leaf) != ast::Cv::none && leaf != ast::builtin(in, ast::Builtin::int_, ast::Cv::const_))
+          return failure(unsupported_local_initializer, pos);
         if (in.types.is<ast::TClass>(leaf)) {
           if (!types.rec(type).bound || !lookup_struct || !lookup_struct->nested(leaf))
             return failure(unsupported_local_initializer, pos);
