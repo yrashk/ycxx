@@ -642,8 +642,8 @@ private:
   }
 
   // N3096 §6.5.2.2/8, N3220 §6.5.3.3/8. The function designator
-  // and arguments need not be evaluated in source order. With an
-  // indirect callee admit only operands without observable effects.
+  // and arguments need not be evaluated in source order. An evaluated
+  // update remains unsequenced with the indirect designator.
   bool context_pointer(ast::QualType type) const {
     return ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type)) &&
            admitted_call_pointer(in_, type);
@@ -704,6 +704,14 @@ private:
       return tokens[close].kind == Tk::r_square ? close + 1 : bracket;
     }
     if (param != integer) return std::nullopt;
+    // N3096 §§6.5.2.4, 6.5.3.1, 6.5.3.3. The ordinary expression
+    // parser checks modifiability and records each evaluated update.
+    if (end_ - pos_ >= 2) {
+      const auto next = tokens[pos_ + 1].kind;
+      if (kind() == Tk::minus && next == Tk::int_lit) return pos_ + 2;
+      if (step(kind()) && next == Tk::identifier && ordinary(pos_ + 1, false)) return pos_ + 2;
+      if (kind() == Tk::identifier && step(next) && ordinary(pos_, false)) return pos_ + 2;
+    }
     if (ordinary(pos_, false)) return pos_ + 1;
     if (end_ - pos_ >= 4 && tokens[pos_ + 1].kind == Tk::l_square && tokens[pos_ + 3].kind == Tk::r_square &&
         ordinary(pos_, true) && ordinary(pos_ + 2, false)) return pos_ + 4;
@@ -955,7 +963,7 @@ private:
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
     // A nested call, update or assignment can change a value read by another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
-    const bool interleaved = args.size() > 1 && effects_ != prior_effects;
+    const bool interleaved = (indirect || args.size() > 1) && effects_ != prior_effects;
     if (!unevaluated_) ++effects_;
     const auto make = [&]<class Node>() {
       return builder_.add(Node{info, entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
