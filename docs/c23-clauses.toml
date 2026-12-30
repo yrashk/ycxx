@@ -1645,6 +1645,7 @@ tests = [
   "expressions/link-value-arguments/traverse.run.c",
   "expressions/nested-link-arguments/discard.reject.c",
   "expressions/nested-link-arguments/forward.run.c",
+  "expressions/opaque-record-store/store.run.c",
   "expressions/record-call-store/discard.reject.c",
   "expressions/record-call-store/store.run.c",
   "expressions/record-result-locals/select.run.c",

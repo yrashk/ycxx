@@ -1386,7 +1386,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   std::vector<RecordStore> written_record_pointers;
   u32 last_named_label = 0;
-  const auto assigned_guard_slot = [&](u32 slot) {
+  const auto assigned_slot = [&](u32 slot) {
     // A goto to an intervening label could bypass even a top-level store.
     return slot < written_record_pointers.size() &&
            written_record_pointers[slot].unconditional_at > last_named_label;
@@ -1396,7 +1396,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!tag) return std::nullopt;
     return tag->type;
   };
-  const auto operation_operand = [&](u32 at, u32 rhs_end, bool first, std::optional<u32> statement_nesting)
+  const auto operation_operand = [&](u32 at, u32 rhs_end, bool first, std::optional<RecordStoreContext> store)
       -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
     const bool prefix = step_token(kind(at));
@@ -1407,8 +1407,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (prefix && !grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
       return failure(expected_for_step_target, target_at);
     auto calls = call_context();
-    if (int_body && first && statement_nesting)
-      calls.record_store.emplace(&written_record_pointers, lookup_tag, *statement_nesting == 1 ? at : 0);
+    if (store) calls.record_store.emplace(*store);
     const auto operand = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
                                                ResolveIntLocal{resolve}, calls, ExpressionUse::discarded_operation);
     if (operand) {
@@ -1465,9 +1464,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §6.5.17, N3220 §6.5.18. Each comma sequences two discarded
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
-  const auto operation = [&](u32 at, u32 end_at, std::optional<u32> statement_nesting = std::nullopt)
+  const auto operation = [&](u32 at, u32 end_at, std::optional<RecordStoreContext> store = std::nullopt)
       -> ParsedNode {
-    auto parsed = operation_operand(at, end_at, true, statement_nesting);
+    auto parsed = operation_operand(at, end_at, true, store);
     if (!parsed) return parsed;
     const ast::ExprInfo info{ast::builtin(in, ast::Builtin::void_), ast::ValueCategory::prvalue, 0};
     for (u32 count = 1; parsed->second < end_at; ++count) {
@@ -1484,9 +1483,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return parsed;
   };
-  const auto operation_statement = [&](u32 at, u32 semicolon, std::optional<u32> statement_nesting = std::nullopt)
+  const auto operation_statement = [&](u32 at, u32 semicolon, std::optional<RecordStoreContext> store = std::nullopt)
       -> ParsedNode {
-    auto value = operation(at, semicolon, statement_nesting);
+    auto value = operation(at, semicolon, store);
     if (!value) return value;
     const auto statement = builder.add(ast::ExprStmt{{value->first, 0}}, semicolon + 1 - at);
     return success(std::pair{statement, semicolon + 1});
@@ -1510,7 +1509,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.8.4.1, 6.8.5. Scalar conditions use ordinary names
     // regardless of the enclosing function's return type.
     auto calls = call_context(true);
-    if (returning_guard) calls.assigned_guard_slot.emplace(assigned_guard_slot);
+    if (returning_guard) calls.assigned_guard_slot.emplace(assigned_slot);
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);
     if (!test) return std::unexpected(expression_error(test.error()));
@@ -1569,7 +1568,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!label && expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
       if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);
-      return operation_statement(at, semicolon, nesting);
+      std::optional<RecordStoreContext> store;
+      if (int_body) {
+        store.emplace(&written_record_pointers, lookup_tag, nesting == 1 ? at : 0u);
+        // Exclude loop back edges and switch dispatch from the straight-line proof.
+        if (!enclosing) store->assigned.emplace(assigned_slot);
+      }
+      return operation_statement(at, semicolon, store);
     }
     if (token == kw_return) {
       const auto semicolon = return_end(at);

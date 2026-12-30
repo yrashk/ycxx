@@ -2296,7 +2296,7 @@ private:
 
   // N3096 §§6.3.2.3, 6.5.4, 6.5.16.1. Both spellings use the shared
   // pointer conversion. An explicit cast also contributes its token span.
-  Expression record_call_value(ast::QualType destination, u32& depth) {
+  Expression converted_record_store(ast::QualType destination, u32& depth, bool member) {
     using enum IntExpressionProblem;
     const auto start = pos_;
     if (kind() == Tk::l_paren) {
@@ -2322,10 +2322,31 @@ private:
       if (!pointer_declarator(in_, cast, std::span(region_.tokens).first(end_), pos_) ||
           kind() != Tk::r_paren || !record_pointer(in_, cast))
         return failure_at(type_at, record_store_cast);
-      if (in_.canonical(cast) != in_.canonical(destination)) return failure_at(type_at, record_store_type);
+      if (in_.canonical(cast) != in_.canonical(destination))
+        return failure_at(type_at, member ? record_member_cast_type : record_store_type);
       ++pos_;
     }
     const auto operand = pos_;
+    if (member) {
+      // N3096 §6.3.2.3/7. Convert the pointer value only. Neither the
+      // cast nor the store accesses an object through the destination type.
+      const auto& assigned = calls_->record_store->assigned;
+      if (!assigned || !calls_->find_slot || kind() != Tk::identifier || pos_ + 1 != end_)
+        return failure(record_member_cast_source);
+      const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
+      const auto slot = (*calls_->find_slot)(name);
+      if (!slot || *slot >= calls_->locals.size() || !(*assigned)(*slot))
+        return failure(record_member_cast_source);
+      const auto type = calls_->locals[*slot].type;
+      if (!record_pointer(in_, type) ||
+          !preserves_cv(ast::pointee_of(in_, type), ast::pointee_of(in_, destination)))
+        return failure(record_member_cast_source);
+      ++pos_;
+      const auto source = pointer_value(int_local_designator(builder_, type, *slot));
+      const auto node = scalar_conversion(builder_, source, destination, ast::ConversionKind::reinterpret,
+                                          operand - start);
+      return IntExpression{node, destination};
+    }
     if (kind() != Tk::identifier) return failure(record_store_value);
     const auto before = effects_;
     auto value = postfix(depth);
@@ -2339,6 +2360,7 @@ private:
   // iteratively. Each store consumes the converted result of the inner
   // assignment, including when the outermost result is discarded.
   Expression assignment(u32& depth) {
+    bool converted_record = false;
     using enum IntExpressionProblem;
     using A = ast::AssignOp;
     struct Destination {
@@ -2390,13 +2412,22 @@ private:
         depth = 1;
         break;
       }
-      if (link_store && first_store_slot_ && discarded_root_ == stores.back().start) {
+      // Leave grouped operands and null constants to ordinary expression
+      // analysis. Recognize a tag or the (Alias *) spelling here.
+      const bool member_cast = link_store && member && calls_ && calls_->record_store &&
+          kind() == Tk::l_paren && end_ - pos_ >= 5 &&
+          (region_.tokens[pos_ + 1].kind == Tk::kw_struct ||
+           (region_.tokens[pos_ + 1].kind == Tk::identifier && region_.tokens[pos_ + 2].kind == Tk::star));
+      if (link_store && (first_store_slot_ || member_cast) && discarded_root_ == stores.back().start) {
         depth = 0;
-        value = record_call_value(type, depth);
+        value = converted_record_store(type, depth, member_cast);
         if (!value) return value;
-        auto& written = *calls_->record_store->written;
-        written.resize(calls_->locals.size());
-        written[*first_store_slot_] = {true, calls_->record_store->unconditional_at};
+        converted_record = true;
+        if (!member_cast) {
+          auto& written = *calls_->record_store->written;
+          written.resize(calls_->locals.size());
+          written[*first_store_slot_] = {true, calls_->record_store->unconditional_at};
+        }
         break;
       }
       if (link_store && local && named_call_start(pos_))
@@ -2460,7 +2491,7 @@ private:
       auto computation = type;
       ast::NodeId converted;
       if (pointer && target.op == A::assign) {
-        if (!callback_pointer(type) && !(first_store_slot_ && discarded_root_ == target.start)) {
+        if (!callback_pointer(type) && !(converted_record && discarded_root_ == target.start)) {
           const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
           value = pointer_store_value(*value, type, rhs, member);
           if (!value) return value;

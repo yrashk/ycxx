@@ -121,6 +121,8 @@ enum class IntExpressionProblem {
   record_store_operator,
   record_store_cast,
   record_store_type,
+  record_member_cast_type,
+  record_member_cast_source,
   record_store_value,
 };
 
@@ -231,6 +233,7 @@ struct RecordStoreContext {
   std::vector<RecordStore>* written;
   std::function_ref<std::optional<ast::QualType>(ast::u32)> lookup_tag;
   ast::u32 unconditional_at;
+  std::optional<std::function_ref<bool(ast::u32)>> assigned = std::nullopt;
 };
 
 struct IntCallContext {

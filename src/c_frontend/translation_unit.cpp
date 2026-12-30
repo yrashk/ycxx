@@ -3077,6 +3077,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "C record pointer first assignment requires '='";
     if (*problem == IntExpressionProblem::record_store_cast)
       return "C record pointer assignment cast requires a visible struct pointer type";
+    if (*problem == IntExpressionProblem::record_member_cast_type)
+      return "C record pointer member assignment cast requires the same pointer type as the field";
+    if (*problem == IntExpressionProblem::record_member_cast_source)
+      return "C record pointer member cast currently requires a definitely assigned local preserving pointee qualifiers";
     if (*problem == IntExpressionProblem::record_store_type)
       return "C record pointer assignment cast requires the same pointer type as the local";
     if (*problem == IntExpressionProblem::record_store_value)
