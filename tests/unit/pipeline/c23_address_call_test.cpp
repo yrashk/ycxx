@@ -8414,6 +8414,212 @@ void first_record_pointer_call_stores() {
   }
 }
 
+// #4049. N3096 §§6.3.2.1, 6.5.3.3, 6.5.9 and 6.8.4.1.
+// Adapt 6469fde76 through 7d32ec4ae to the current first-store and object checks.
+void record_pointer_slot_guards() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-record-slot-guard/guard.c";
+  constexpr std::string_view declaration =
+      "struct Record { int value; };\n"
+      "void *select_record(int);\n"
+      "int inspect(const struct Record *);\n"
+      "int guard(int code) { const struct Record *selected;\n";
+  constexpr std::string_view assignment =
+      "  selected = (const struct Record *)select_record(code);\n";
+  const auto test_source = [&](std::string_view predicate, bool assigned = true) {
+    return std::format("{}{}  if ({}) return -17;\n  return 29;\n}}\n", declaration,
+                       assigned ? assignment : std::string_view{}, predicate);
+  };
+  const auto object = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+  const auto original = test_source("!selected");
+  const auto reversed = test_source("nullptr == selected");
+  const auto edited = test_source("selected != 0");
+  const auto inspect = [&](pl::Session& session, std::string_view text, std::string_view predicate,
+                           std::optional<ast::BinaryOp> comparison = std::nullopt, bool null_on_left = false) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entity = std::ranges::find(unit.entities, std::string_view("guard"), &pl::Entity::name);
+    if (entity == unit.entities.end()) return false;
+    const auto fn = std::ranges::find(unit.functions, entity->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (fn == unit.functions.end() || !tree.is<ast::Compound>(fn->body.tree)) return false;
+    const auto statements = tree.children(tree.get<ast::Compound>(fn->body.tree).stmts);
+    if (statements.size() != 4 || !tree.is<ast::ExprStmt>(statements[1].id) ||
+        !tree.is<ast::If>(statements[2].id) || !tree.is<ast::Return>(statements[3].id)) return false;
+    const auto branch = tree.get<ast::If>(statements[2].id);
+    if (branch.else_.id != ast::NodeId::none || !tree.is<ast::Return>(branch.then_.id)) return false;
+
+    const auto pointer_read = [&](ast::NodeId id) {
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(id);
+      return read.conversion == ast::ConversionKind::lvalue_to_rvalue && tree.is<ast::LocalRef>(read.operand.id) &&
+          tree.get<ast::LocalRef>(read.operand.id).local == 1 && ast::is_pointer(in, read.info.type) &&
+          ast::cv_of(ast::pointee_of(in, read.info.type)) == ast::Cv::const_;
+    };
+    if (!tree.is<ast::ImplicitConversion>(branch.condition.id)) return false;
+    const auto condition = tree.get<ast::ImplicitConversion>(branch.condition.id);
+    if (condition.conversion != ast::ConversionKind::boolean || !tree.is<ast::ImplicitConversion>(condition.operand.id))
+      return false;
+    const auto integer = tree.get<ast::ImplicitConversion>(condition.operand.id);
+    if (integer.conversion != ast::ConversionKind::integral ||
+        integer.info.type != ast::builtin(in, ast::Builtin::int_)) return false;
+    const auto test = integer.operand.id;
+    if (!comparison) {
+      if (!tree.is<ast::Unary>(test)) return false;
+      const auto unary = tree.get<ast::Unary>(test);
+      if (unary.op != ast::UnaryOp::not_ || !tree.is<ast::ImplicitConversion>(unary.operand.id)) return false;
+      const auto truth = tree.get<ast::ImplicitConversion>(unary.operand.id);
+      if (truth.conversion != ast::ConversionKind::boolean || !pointer_read(truth.operand.id)) return false;
+    } else {
+      if (!tree.is<ast::Binary>(test)) return false;
+      const auto binary = tree.get<ast::Binary>(test);
+      const auto pointer = null_on_left ? binary.rhs.id : binary.lhs.id;
+      const auto null = null_on_left ? binary.lhs.id : binary.rhs.id;
+      if (binary.op != *comparison || !pointer_read(pointer) || !tree.is<ast::ImplicitConversion>(null)) return false;
+      const auto conversion = tree.get<ast::ImplicitConversion>(null);
+      if (conversion.conversion != ast::ConversionKind::null_pointer ||
+          conversion.info.type != tree.get<ast::ImplicitConversion>(pointer).info.type) return false;
+    }
+
+    const auto at = [&](ast::u32 offset) { return session.byte_offset(tu, {fn->item, fn->body_offset + offset}); };
+    const auto written = text.find(predicate);
+    const auto start = statements[2].at + branch.condition.at;
+    const auto width = tree.width(branch.condition.id);
+    if (width != (comparison ? 3u : 2u) || at(start) != written ||
+        at(start + width - 1) != text.rfind(comparison && !null_on_left ? "0)" : "selected)") ||
+        at(statements[2].at + branch.then_.at) != text.find("return -17")) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, entity->id});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    const auto entry = body.terminator(ir::BlockId{0});
+    const auto edges = body.succs_of(entry);
+    if (body.node(entry).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target ||
+        body.node(body.terminator(edges[0].target)).op != ir::Op::ret ||
+        body.node(body.terminator(edges[1].target)).op != ir::Op::ret) return false;
+    if (std::ranges::count(body.nodes, ir::Op::call, &ir::Node::op) != 1 ||
+        std::ranges::count(body.nodes, ir::Op::ptr_member, &ir::Node::op) != 0) return false;
+    const auto slots = in.seqs.elements(fn->body.locals);
+    if (slots.size() != 2 || !(slots[1].flags & ast::local_flag::indeterminate)) return false;
+    const auto selected = slots[1].type;
+    const auto controlling_op = comparison ? ir::Op::ptr_cmp : ir::Op::tobool;
+    const auto source_index = null_on_left ? 1u : 0u;
+    std::optional<ir::ValueId> source_value;
+    for (const auto node : body.nodes_of(ir::BlockId{0})) {
+      const auto operands = body.operands_of(node);
+      if (body.node(node).op != controlling_op || operands.size() != (comparison ? 2u : 1u) ||
+          body.value(operands[source_index]).type != ir::Ty::of(selected)) continue;
+      if (source_value) return false;
+      if (comparison) {
+        const auto null = ir::NodeId(body.value(operands[1 - source_index]).def);
+        const auto expected = *comparison == ast::BinaryOp::eq ? ir::Pred::eq : ir::Pred::ne;
+        const auto immediates = body.imms_of(node);
+        if (body.node(null).op != ir::Op::const_ || immediates.size() != 1 ||
+            immediates.front() != std::to_underlying(expected)) return false;
+      }
+      source_value = operands[source_index];
+    }
+    if (!source_value) return false;
+    const auto invoked = std::ranges::find(body.nodes, ir::Op::call, &ir::Node::op);
+    const auto call = ir::NodeId(static_cast<ast::u32>(invoked - body.nodes.begin()));
+    const auto load = ir::NodeId(body.value(*source_value).def);
+    if (body.node(load).op != ir::Op::load || body.operands_of(load).size() != 2) return false;
+    const auto slot_address = body.operands_of(load)[1];
+    unsigned stores = 0, loads = 0;
+    for (const auto node : body.nodes_of(ir::BlockId{0})) {
+      const auto inputs = body.operands_of(node);
+      if (body.node(node).op == ir::Op::load && inputs.size() == 2 && inputs[1] == slot_address) ++loads;
+      if (body.node(node).op != ir::Op::store || inputs.size() != 3 || inputs[1] != slot_address) continue;
+      const auto cast = ir::NodeId(body.value(inputs[2]).def);
+      if (body.node(cast).op != ir::Op::ptr_cast || body.operands_of(cast).size() != 1 ||
+          body.results_of(call).size() != 2 || body.operands_of(cast).front() != body.results_of(call).back() ||
+          std::to_underlying(call) >= std::to_underlying(node) || std::to_underlying(node) >= std::to_underlying(load))
+        return false;
+      ++stores;
+    }
+    return stores == 1 && loads == 1;
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.compatibility = profile;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "record-guard.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, "struct Record { int value; }; int guard(const struct Record *selected) { "
+                    "if (!selected) return -17; return 29; }");
+      check(object(warm).has_value(), "the incoming pointer remains directly usable by a returning guard");
+      install(warm, original);
+      const auto before = object(warm);
+      check(before && inspect(warm, original, "!selected"),
+            "a returning negation guard loads its assigned pointer once, after the call and store");
+      install(warm, reversed);
+      check(object(warm) && inspect(warm, reversed, "nullptr == selected", ast::BinaryOp::eq, true),
+            "a null pointer constant on the left preserves the written order and reads the same initialized slot");
+      install(warm, edited);
+      pl::Session cold;
+      install(cold, edited);
+      const auto changed = object(warm);
+      check(before && changed && changed != before && changed == object(cold) &&
+            inspect(warm, edited, "selected != 0", ast::BinaryOp::ne) &&
+            inspect(cold, edited, "selected != 0", ast::BinaryOp::ne),
+            "flipping the null condition changes the returning branch and matches cold code");
+
+      const auto rejects = [&](const std::string& text, std::string_view token, std::string_view message = {}) {
+        const auto rejects_in = [&](pl::Session& session) {
+          install(session, text);
+          const auto& front = session.get<pl::TuFront>(tu);
+          return front.has_errors() && !front.messages.empty() && !object(session) &&
+                 front.messages.front().offset == text.rfind(token) &&
+                 (message.empty() || front.messages.front().text == message);
+        };
+        pl::Session fresh;
+        check(rejects_in(warm) && rejects_in(fresh), text);
+      };
+      const auto start = std::string(declaration);
+      const auto assigned = start + std::string(assignment);
+      rejects(test_source("!selected", false), "selected");
+      rejects(test_source("selected == nullptr", false), "selected");
+      rejects(start + "  if (!selected) return -17;\n" + std::string(assignment) + "  return 29;\n}\n", "selected)");
+      auto store_guard = assigned;
+      store_guard.replace(store_guard.find("guard(int code)"), std::string_view("guard(int code)").size(),
+                          "guard(struct Record *record, int code)");
+      rejects(store_guard + "  if (!selected) record->value = 1;\n  return 29;\n}\n", "selected)");
+      rejects(test_source("selected == 7"), "7)");
+      rejects(test_source("!selected->value"), "selected");
+      rejects(assigned + "  return !selected;\n}\n", "selected");
+      rejects(assigned + "  return inspect(selected);\n}\n", "selected");
+      rejects(assigned + std::string(assignment) + "  return 29;\n}\n", "selected",
+              "C record pointer first assignment requires an uninitialized automatic local");
+
+      // A store earlier in the token stream need not execute before the read.
+      for (const auto& bypass : {std::format("if (code) {{ {} }}", assignment),
+                                 std::format("switch (code) {{ case 1: {} break; }}", assignment),
+                                 std::format("if (code) goto probe; {} probe: code = 1;", assignment)}) {
+        const auto text = start + bypass + " if (!selected) return -17; return 29; }";
+        const auto blocked = [&](pl::Session& session) {
+          install(session, text);
+          const auto& front = session.get<pl::TuFront>(tu);
+          if (!front.has_errors() || front.messages.empty() || object(session)) return false;
+          const auto at = front.messages.front().offset;
+          return at == text.find("selected =") || at == text.rfind("selected)");
+        };
+        pl::Session fresh;
+        check(blocked(warm) && blocked(fresh), text);
+      }
+
+      install(warm, original);
+      check(before && object(warm) == before && inspect(warm, original, "!selected"),
+            "repair restores the initialized slot read and the original target object");
+    }
+  }
+}
+
 // #4043. N3096 §§6.3.2.1 and 6.5.2.2–3. Adapt 9e0e61957 and
 // 64bcb0d08 to the shared direct and indirect call checks.
 void pointer_member_arguments() {
@@ -12047,6 +12253,7 @@ int main(int argc, char** argv) {
     record_size_call_arguments();
     callback_pointer_results();
     first_record_pointer_call_stores();
+    record_pointer_slot_guards();
     resident_null();
     resident_null_header();
     address_cancellation();

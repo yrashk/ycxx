@@ -1210,7 +1210,7 @@ private:
                 if (!target) return failure_at(pos_ + 1, record_store_operator);
                 const auto& written = *calls_->record_store->written;
                 if (local.decl == ast::NodeId::none || ast::kind_of(local.decl) != ast::Nodes::index_of<ast::LocalVar>() ||
-                    (local.flags & ast::local_flag::bypass_indeterminate) || (*slot < written.size() && written[*slot]))
+                    (local.flags & ast::local_flag::bypass_indeterminate) || (*slot < written.size() && written[*slot].written))
                   return failure(record_store_target);
                 if (ast::cv_of(type) != ast::Cv::none ||
                     !sema::Sema::cv_within(ast::cv_of(in_.canonical(ast::pointee_of(in_, type))), ast::Cv::const_))
@@ -1223,8 +1223,13 @@ private:
                 return int_local_designator(builder_, type, *slot);
               }
               const bool indexed = pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_square;
+              // N3096 §§6.5.3.3, 6.5.9. A guard may load the pointer,
+              // without granting access to the pointed-to object.
+              const bool guard_read = calls_->assigned_guard_slot && (*calls_->assigned_guard_slot)(*slot) &&
+                  (comparison_site_ == pos_ || negated_name_ == pos_) && !indexed &&
+                  (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind != Tk::arrow);
               if (use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
-                                      !readable_record_pointer(local)))
+                  (!readable_record_pointer(local) && !guard_read)))
                 return failure(unsupported_identifier_operand);
               ++pos_;
               return int_local_designator(builder_, type, *slot);
@@ -2006,6 +2011,7 @@ private:
     // Keep normal grouping, source locations and depth checks.
     const auto saved_site = record_operand_site_;
     const auto saved_name = address_name_;
+    const auto saved_negation = negated_name_;
     // N3096 §§6.5.3.2, 6.5.16.1. In *out = value, read the pointer
     // normally and keep the qualified object for structure_copy.
     const bool output = !constant_ && discarded_root_ == begin && at == begin + 1 &&
@@ -2033,7 +2039,7 @@ private:
       if (const auto name = direct_name(NameUse::truth)) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
         if (next != Tk::l_square && next != Tk::l_paren && next != Tk::arrow && next != Tk::period && !step(next))
-          record_operand_site_ = name->token;
+          negated_name_ = record_operand_site_ = name->token;
       }
     }
     const auto primary_operand = [&] {
@@ -2051,6 +2057,7 @@ private:
                  : void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
     unevaluated_ = saved;
     address_name_ = saved_name;
+    negated_name_ = saved_negation;
     record_operand_site_ = saved_site;
     if (!operand && operand.error().token == at && addressing &&
         operand.error().problem == IntExpressionProblem::unresolved_identifier)
@@ -2389,7 +2396,7 @@ private:
         if (!value) return value;
         auto& written = *calls_->record_store->written;
         written.resize(calls_->locals.size());
-        written[*first_store_slot_] = true;
+        written[*first_store_slot_] = {true, calls_->record_store->unconditional_at};
         break;
       }
       if (link_store && local && named_call_start(pos_))
@@ -2792,6 +2799,7 @@ private:
   std::optional<u32> address_name_;
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
+  std::optional<u32> negated_name_;
   std::optional<u32> discarded_root_;
   std::optional<u32> first_store_slot_;
   std::optional<VoidContext> void_context_;

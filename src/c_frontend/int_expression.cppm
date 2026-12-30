@@ -222,9 +222,15 @@ using LookupIntEnumerator = std::function_ref<std::expected<ast::ConstId, IntExp
 
 // The statement parser owns the per-slot history. A written store is
 // not proof that the initialization dominates a subsequent read.
+struct RecordStore {
+  bool written = false;
+  ast::u32 unconditional_at = 0;
+};
+
 struct RecordStoreContext {
-  std::vector<bool>* written;
+  std::vector<RecordStore>* written;
   std::function_ref<std::optional<ast::QualType>(ast::u32)> lookup_tag;
+  ast::u32 unconditional_at;
 };
 
 struct IntCallContext {
@@ -246,6 +252,7 @@ struct IntCallContext {
   std::optional<ast::QualType> va_list_parameter = std::nullopt;
   std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt;
   std::optional<RecordStoreContext> record_store = std::nullopt;
+  std::optional<std::function_ref<bool(ast::u32)>> assigned_guard_slot = std::nullopt;
 };
 
 // A direct pointer to a nominal record may be passed without access to
