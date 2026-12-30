@@ -7831,6 +7831,7 @@ scope = "leaf"
 owner = 3418
 tags = ["implementation-defined", "library-provider"]
 tests = [
+  "expressions/hosted-assert/repeat.run.c",
   "preprocess/phase2/space-before-newline.pp.c",
   "preprocessor/strict-marker/dialect.pp.c",
   "record-typedef/header.run.c",
@@ -7928,6 +7929,9 @@ id = "6.10.5.1"
 title = "Argument substitution"
 scope = "leaf"
 owner = 3418
+tests = [
+  "expressions/hosted-assert/repeat.run.c",
+]
 
 [[clauses]]
 id = "6.10.5.2"
@@ -7959,6 +7963,9 @@ id = "6.10.5.5"
 title = "Scope of macro definitions"
 scope = "leaf"
 owner = 3418
+tests = [
+  "expressions/hosted-assert/repeat.run.c",
+]
 
 [[clauses]]
 id = "6.10.6"
