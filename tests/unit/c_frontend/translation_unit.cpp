@@ -8605,6 +8605,46 @@ void automatic_record_array_aliases(const ast::Target& target) {
       check(input.diags.empty() && !unit &&
             (site.empty() || input.region.site(unit.error().at.offset).offset == text.rfind(site)), text);
     };
+    // #4651. N3096 §§6.3.2.1, 6.3.2.3 and 6.7.10. Decay the array
+    // itself before adding any qualification to the pointed-to record.
+    for (const auto& [prefix, spelling] : std::array{
+             std::pair{row, "struct Entry"}, std::pair{row, "Row"},
+             std::pair{std::string("typedef struct { int key; } Item; typedef Item View; "), "View"}}) {
+      const auto text = prefix + "void f(void) { " + spelling + " a[] = {{7}, {11}}; " +
+          spelling + " *p = a; const " + spelling + " *q = a; }";
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->records.empty() || unit->functions.size() != 1 ||
+            !unit->functions.front().definition) return false;
+        const auto element = unit->records.front().type;
+        const auto pointer = ast::pointer_to(in, element);
+        const auto view = ast::pointer_to(in, ast::with_cv(element, ast::Cv::const_));
+        const auto slots = in.seqs.elements(unit->functions.front().definition->body.locals);
+        if (slots.size() != 3 || in.canonical(slots[1].type) != pointer || in.canonical(slots[2].type) != view)
+          return false;
+        for (unsigned i = 1; i < 3; ++i) {
+          if ((slots[i].flags & ast::local_flag::indeterminate) || !in.ast.is<ast::LocalVar>(slots[i].decl))
+            return false;
+          auto id = in.ast.get<ast::LocalVar>(slots[i].decl).init.id;
+          if (i == 2) {
+            if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+            const auto qualify = in.ast.get<ast::ImplicitConversion>(id);
+            if (qualify.conversion != ast::ConversionKind::qualification || in.canonical(qualify.info.type) != view)
+              return false;
+            id = qualify.operand.id;
+          }
+          if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+          const auto decay = in.ast.get<ast::ImplicitConversion>(id);
+          if (decay.conversion != ast::ConversionKind::array_to_pointer || in.canonical(decay.info.type) != pointer ||
+              !in.ast.is<ast::LocalRef>(decay.operand.id) || in.ast.get<ast::LocalRef>(decay.operand.id).local != 0)
+            return false;
+        }
+        return true;
+      };
+      check(inspect(), text);
+    }
+    reject(row + "struct Other { int key; }; void f(void) { Row a[2] = {}; struct Other *p = a; }", "a;");
     // #4652. N3096 §§6.2.4, 6.7.6.2 and 6.7.10. Only the middle
     // declarator has an initializer, even when all three share a type name.
     for (const auto& [prefix, spelling] : std::array{
