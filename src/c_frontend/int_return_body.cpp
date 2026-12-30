@@ -171,7 +171,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
     std::optional<LookupLocalStruct> lookup_struct, std::optional<LookupEnumInteger> lookup_enum_integer,
-    std::optional<LookupEnumGuard> enum_guard) {
+    std::optional<LookupEnumCall> enum_call) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -331,12 +331,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // enumerator lookup by destination, independently of the enclosing
   // function result. Keep the int-body limit for returns and switch.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
+  const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto tag = lookup_struct ? lookup_struct->named(token, std::nullopt) : std::nullopt;
+    if (!tag) return std::nullopt;
+    return tag->type;
+  };
   const auto call_context = [&](bool body_enumerators = false) {
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
-                          !body_enumerators, va_list_parameter, lookup_enum_integer};
+                          !body_enumerators, va_list_parameter, lookup_enum_integer, lookup_tag};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token, error.callee_token};
@@ -350,6 +355,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::vector<std::pair<ast::NameId, std::optional<Binding>>> previous;
     bool switch_entry;
     u32 automatic_elements = 0;
+    u32 first_local = 0;
   };
   // A block token identifies its scope even among siblings. Its last
   // automatic slot uniquely identifies the prefix of declarations in it.
@@ -1395,11 +1401,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            token == string_lit || token == kw_true || token == kw_false || token == kw_nullptr ||
            sema::arithmetic_prefix_operator(token);
   };
-  const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
-    const auto tag = lookup_struct ? lookup_struct->named(token, std::nullopt) : std::nullopt;
-    if (!tag) return std::nullopt;
-    return tag->type;
-  };
   const auto operation_operand = [&](u32 at, u32 rhs_end, bool first, std::optional<RecordStoreContext> store)
       -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
@@ -1411,6 +1412,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (prefix && !grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
       return failure(expected_for_step_target, target_at);
     auto calls = call_context();
+    // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
+    // the nominal enum result. Only ordinary statements supply store,
+    // never a for clause. The call checks its closing boundary.
+    if (int_body && first && call_start && store && enum_call)
+      calls.enum_call.emplace(*enum_call);
     if (store) {
       calls.record_store.emplace(*store);
       if (store->assigned) calls.assigned_slot.emplace(*store->assigned);
@@ -1529,7 +1535,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (returning_guard) {
       calls.assigned_slot.emplace(assigned_slot);
       calls.returning_guard = true;
-      if (enum_guard) calls.enum_guard.emplace(*enum_guard);
+      if (enum_call) calls.enum_call.emplace(*enum_call);
     }
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);
@@ -1596,7 +1602,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!semicolon) return std::unexpected(semicolon.error());
       std::optional<RecordStoreContext> store;
       if (int_body || returns_void) {
-        store.emplace(&written_record_pointers, lookup_tag, straight ? at : 0u);
+        // N3096 §§6.2.1, 6.2.4, 6.8.2. A conditional compound
+        // dominates reads of its own locals after a direct store. Those
+        // slots cannot escape the block. Never export a conditional
+        // write to an outer binding. A bare branch has no block here.
+        const bool local_path = !enclosing && block && !straight;
+        store.emplace(&written_record_pointers, straight || local_path ? at : 0u,
+                      local_path ? block->first_local : 0u);
         // Exclude loop back edges and switch dispatch from the straight-line proof.
         if (!enclosing) store->assigned.emplace(assigned_slot);
       }
@@ -1671,6 +1683,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool outer = nesting == 0;
       path.push_back({at});
       Scope scope{outer ? 0u : at, !outer, {}, enclosing && enclosing->selection};
+      scope.first_local = u32(locals.size());
       std::vector<ast::Child> children;
       u32 next = at + 1;
       while (kind(next) != r_brace) {

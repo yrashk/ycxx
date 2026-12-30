@@ -294,7 +294,7 @@ public:
     // N3096 §§6.8.4.1, 6.8.5. An entire controlling expression can
     // be a pointer. A subexpression still needs its own operator.
     if (use == ExpressionUse::scalar_condition) {
-      if (calls_ && calls_->enum_guard) enum_guard_start_ = pos_;
+      if (calls_ && calls_->enum_call) enum_guard_start_ = pos_;
       if (const auto name = direct_name(NameUse::truth); name && name->after == end_)
         comparison_site_ = record_operand_site_ = name->token;
     }
@@ -815,21 +815,23 @@ private:
     // N3096 §§6.2.7, 6.5.2.2. Admit only a direct root call.
     // The composite alone cannot reveal an intervening compatible
     // integer declaration. Ask for the visible group's witness.
-    const bool enum_guard = !indirect && enum_guard_start_ == begin && begin == designator.token &&
-                            in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
-    if (enum_guard) {
-      const auto result = (*calls_->enum_guard)(name, in_.canonical(fn.ret));
+    const bool enum_guard = enum_guard_start_ == begin;
+    const bool enum_call = !indirect && begin == designator.token && calls_->enum_call &&
+                           (enum_guard || discarded_root_ == begin) &&
+                           in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
+    if (enum_call) {
+      const auto result = (*calls_->enum_call)(name, in_.canonical(fn.ret));
       if (result.distinct)
-        return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_guard_prototypes,
+        return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                           std::nullopt, std::nullopt, result.distinct);
-      if (!result.signed_tagless) return failure_at(begin, IntExpressionProblem::unsupported_enum_guard_result);
+      if (!result.signed_tagless) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
     // this store can return a record pointer. Argument calls have
     // different sites and still check their own prototypes.
     const bool record_result = !indirect && record_result_site_ == begin && begin == designator.token &&
                                record_pointer(in_, fn.ret);
-    const bool forwards_records = record_result || enum_guard || admits_record_forwarding(in_, fn.ret);
+    const bool forwards_records = record_result || enum_call || admits_record_forwarding(in_, fn.ret);
     const bool callback_result = admitted_callback_integer(in_, fn.ret) || plain_void_pointer(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
@@ -843,7 +845,7 @@ private:
                  record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
-        (!discarded_void && !enum_guard && !record_result &&
+        (!discarded_void && !enum_call && !record_result &&
          !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
         return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
@@ -912,7 +914,9 @@ private:
             // N3096 §§6.3.2.1, 6.5.2.2. Only a whole argument may
             // use the first-store fact. The ordinary prototype checks
             // below still enforce nominal identity and qualification.
-            if (!indirect && (fn.ret == int_type || enum_guard) && record_pointer(in_, param)) assigned_argument_ = at;
+            const bool void_statement = discarded_void && discarded_root_ == begin;
+            if (!indirect && (fn.ret == int_type || enum_call || void_statement) && record_pointer(in_, param))
+              assigned_argument_ = at;
           } else if (kind() == Tk::amp && record_pointer(in_, param))
             record_operand_site_ = at;
         }
@@ -933,7 +937,9 @@ private:
                        : function_name ? callback_designator(param)
                        : context ? field_path(arg_depth, FieldUse::context)
                        : link ? field_path(arg_depth, FieldUse::link_value)
-                       : slot_address != SlotAddress::none ? unary(arg_depth, slot_address) : assignment(arg_depth);
+                       : slot_address != SlotAddress::none ? unary(arg_depth, slot_address)
+                       : !indirect && kind() == Tk::l_paren && (fn.ret == int_type || enum_call)
+                           ? record_cast_argument(arg_depth) : assignment(arg_depth);
         allow_enumerator_ = outer_enumerator;
         record_operand_site_ = outer_argument;
         assigned_argument_ = outer_assigned;
@@ -1059,7 +1065,8 @@ private:
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
     }
-    if (enum_guard) {
+    if (enum_call && !enum_guard && pos_ != end_) return fail(pos_, unexpected_token_after_call);
+    if (enum_call && enum_guard) {
       const auto op = sema::common_binary_operator(kind());
       if (!op || op->precedence != BinaryPrecedence::equality)
         return failure(IntExpressionProblem::expected_enum_guard_equality);
@@ -1082,7 +1089,7 @@ private:
     // Preserve the nominal result at the ABI boundary. Only the
     // comparison promotes it (N3096 §§6.3.1.1, 6.3.1.8).
     const IntExpression call{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
-    return enum_guard ? integer_object_value(call, int_type) : call;
+    return enum_call && enum_guard ? integer_object_value(call, int_type) : call;
   }
 
   std::expected<ast::QualType, IntExpressionError> generic_type() {
@@ -1850,8 +1857,10 @@ private:
           // already decayed. Its element pointer goes through the usual
           // assignment checks, including qualification and compatibility.
           if (row_assignment_site_ == begin && pos_ == end_) return left;
-          // A grouped row could otherwise bypass the member store checks.
-          if (kind() != Tk::l_square)
+          // N3096 §§6.3.2.1, 6.5.3.4. sizeof recovers the full row
+          // type through grouping. Still check any further postfix operators.
+          // Evaluated grouped rows must not bypass the member store checks.
+          if (!unevaluated_ && kind() != Tk::l_square)
             return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
           continue;
         }
@@ -2374,37 +2383,93 @@ private:
            tokens[at + 2].kind == Tk::identifier && tokens[at + 3].kind == Tk::l_paren;
   }
 
+  // Probe a type-name on a separate cursor for arguments. Ordinary
+  // parenthesized expressions and hidden typedefs retain their grammar.
+  std::optional<ast::QualType> record_cast_type(u32& cursor) {
+    const auto token = [&] { return cursor < end_ ? region_.tokens[cursor].kind : Tk::eof; };
+    if (token() != Tk::l_paren) return std::nullopt;
+    ++cursor;
+    BuiltinSpecifiers specs;
+    type_specifiers(specs, cursor);
+    const auto type = specs.resolve(in_);
+    if (!type) return std::nullopt;
+    auto base = *type;
+    if (!base && token() == Tk::kw_struct) {
+      ++cursor;
+      if (!calls_->lookup_tag || token() != Tk::identifier) return std::nullopt;
+      const auto tag = (*calls_->lookup_tag)(cursor++);
+      if (!tag) return std::nullopt;
+      while (token() == Tk::kw_const || token() == Tk::kw_volatile) {
+        specs.add(token(), cursor);
+        ++cursor;
+      }
+      base = in_.qualified(*tag, specs.qualifiers());
+    }
+    if (!base) return std::nullopt;
+    auto cast = in_.canonical(*base);
+    if (!pointer_declarator(in_, cast, std::span(region_.tokens).first(end_), cursor) ||
+        token() != Tk::r_paren || !record_pointer(in_, cast))
+      return std::nullopt;
+    ++cursor;
+    return in_.canonical(cast);
+  }
+
+  // N3096 §§6.3.2.3/7, 6.5.2.2–3, 6.5.4. Recover a typed pointer
+  // from a parameter field. A cast supplies neither storage nor a
+  // guarantee that the referenced object can be accessed as that type.
+  Expression record_cast_argument(u32& depth) {
+    using enum IntExpressionProblem;
+    const auto start = pos_;
+    const bool project = end_ - start > 1 && region_.tokens[start + 1].kind == Tk::l_paren;
+    const auto cast_at = start + project;
+    auto operand = cast_at;
+    const auto cast = record_cast_type(operand);
+    if (!cast || end_ - operand < 3 || region_.tokens[operand].kind != Tk::identifier ||
+        region_.tokens[operand + 1].kind != Tk::arrow)
+      return assignment(depth);
+    if (!calls_->find_slot) return failure_at(operand, unsupported_link_value_base);
+    const auto name = in_.names.intern(region_.name(region_.tokens[operand]));
+    const auto slot = (*calls_->find_slot)(name);
+    if (!slot || *slot >= calls_->locals.size() || !(calls_->locals[*slot].flags & sema::local_flag::parameter))
+      return failure_at(operand, unsupported_link_value_base);
+    pos_ = operand;
+    auto source = field_path(depth, FieldUse::link_value);
+    if (!source) return source;
+    if (pos_ != operand + 3 || !record_pointer(in_, source->type) ||
+        !preserves_cv(ast::pointee_of(in_, source->type), ast::pointee_of(in_, *cast)))
+      return Expression(std::unexpect, operand + 2, unsupported_link_value_type,
+                        std::nullopt, std::nullopt, source->member_declaration);
+    const auto type = ast::without_cv(*cast);
+    const auto value = pointer_value(*source);
+    const auto node = scalar_conversion(builder_, value, type, ast::ConversionKind::reinterpret, operand - cast_at);
+    IntExpression result{node, type};
+    if (++depth > max_depth) return failure_at(cast_at, nested_too_deeply);
+    if (project) {
+      if (kind() != Tk::r_paren) return failure(unsupported_scalar_member_base);
+      ++pos_;
+      if (kind() != Tk::arrow) return failure(unsupported_scalar_member_base);
+      if (++depth > max_depth) return failure_at(start, nested_too_deeply);
+      auto receiver = grouped(result, start, 1, ast::GroupingForm::parenthesized);
+      auto field = field_member(receiver, start, depth, FieldUse::scalar);
+      if (!field) return field;
+      if (!admitted_integer_value(in_, field->type)) return failure_at(pos_ - 1, unsupported_scalar_member_type);
+      result = *field;
+    }
+    if (kind() != Tk::comma && kind() != Tk::r_paren) return failure(unsupported_identifier_operand);
+    return result;
+  }
+
   // N3096 §§6.3.2.3, 6.5.4, 6.5.16.1. Both spellings use the shared
   // pointer conversion. An explicit cast also contributes its token span.
   Expression converted_record_store(ast::QualType destination, u32& depth, bool member) {
     using enum IntExpressionProblem;
     const auto start = pos_;
     if (kind() == Tk::l_paren) {
-      const auto type_at = ++pos_;
-      BuiltinSpecifiers specs;
-      type_specifiers(specs, pos_);
-      const auto type = specs.resolve(in_);
-      if (!type) return failure_at(type_at, record_store_cast);
-      auto base = *type;
-      if (!base && kind() == Tk::kw_struct) {
-        ++pos_;
-        if (kind() != Tk::identifier) return failure_at(type_at, record_store_cast);
-        const auto tag = calls_->record_store->lookup_tag(pos_++);
-        if (!tag) return failure_at(type_at, record_store_cast);
-        while (kind() == Tk::kw_const || kind() == Tk::kw_volatile) {
-          specs.add(kind(), pos_);
-          ++pos_;
-        }
-        base = in_.qualified(*tag, specs.qualifiers());
-      }
-      if (!base) return failure_at(type_at, record_store_cast);
-      auto cast = in_.canonical(*base);
-      if (!pointer_declarator(in_, cast, std::span(region_.tokens).first(end_), pos_) ||
-          kind() != Tk::r_paren || !record_pointer(in_, cast))
-        return failure_at(type_at, record_store_cast);
-      if (in_.canonical(cast) != in_.canonical(destination))
+      const auto type_at = pos_ + 1;
+      const auto cast = record_cast_type(pos_);
+      if (!cast) return failure_at(type_at, record_store_cast);
+      if (*cast != in_.canonical(destination))
         return failure_at(type_at, member ? record_member_cast_type : record_store_type);
-      ++pos_;
     }
     const auto operand = pos_;
     if (member) {
@@ -2511,7 +2576,8 @@ private:
         if (!member_cast) {
           auto& written = *calls_->record_store->written;
           written.resize(calls_->locals.size());
-          written[*first_store_slot_] = {true, calls_->record_store->unconditional_at};
+          const auto& store = *calls_->record_store;
+          written[*first_store_slot_] = {true, *first_store_slot_ >= store.first_local ? store.unconditional_at : 0u};
         }
         break;
       }

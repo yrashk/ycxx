@@ -126,8 +126,8 @@ enum class IntExpressionProblem {
   record_member_cast_type,
   record_member_cast_source,
   record_store_value,
-  unsupported_enum_guard_result,
-  mixed_enum_guard_prototypes,
+  unsupported_enum_call_result,
+  mixed_enum_call_prototypes,
   expected_enum_guard_equality,
   expected_guard_enumerator,
   trailing_enum_guard_operand,
@@ -239,16 +239,16 @@ struct RecordStore {
 
 struct RecordStoreContext {
   std::vector<RecordStore>* written;
-  std::function_ref<std::optional<ast::QualType>(ast::u32)> lookup_tag;
   ast::u32 unconditional_at;
+  ast::u32 first_local;
   std::optional<std::function_ref<bool(ast::u32)>> assigned = std::nullopt;
 };
 
-struct EnumGuardResult {
+struct EnumCallResult {
   bool signed_tagless;
   std::optional<ast::u32> distinct;
 };
-using LookupEnumGuard = std::function_ref<EnumGuardResult(ast::NameId, ast::QualType)>;
+using LookupEnumCall = std::function_ref<EnumCallResult(ast::NameId, ast::QualType)>;
 
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.
@@ -268,10 +268,11 @@ struct IntCallContext {
   bool enumerator_arguments_only = false;
   std::optional<ast::QualType> va_list_parameter = std::nullopt;
   std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt;
+  std::optional<std::function_ref<std::optional<ast::QualType>(ast::u32)>> lookup_tag = std::nullopt;
   std::optional<RecordStoreContext> record_store = std::nullopt;
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;
-  std::optional<LookupEnumGuard> enum_guard = std::nullopt;
+  std::optional<LookupEnumCall> enum_call = std::nullopt;
 };
 
 // A direct pointer to a nominal record may be passed without access to

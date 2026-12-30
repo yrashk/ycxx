@@ -5061,6 +5061,132 @@ void integer_matrix_row_assignment() {
   }
 }
 
+// #4697. N3096 §§6.3.2.1, 6.5.2.1–3 and 6.5.3.4.
+void matrix_row_size_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/row-size/grid.h";
+  const std::string initial = "struct Grid { short rows[2][3]; };\n";
+  const std::string taller = "struct Grid { short rows[5][3]; };\n";
+  const std::string wider = "struct Grid { short rows[5][7]; };\n";
+  const std::string sink = "void consume(void *, unsigned long);\n";
+  const auto program = [](std::string_view row) {
+    return std::format("#include \"grid.h\"\nint measure(struct Grid *r, void *out, int i) {{ "
+                       "consume(out, sizeof({})); return i; }}", row);
+  };
+  const auto plain = program("r->rows[0]");
+  const auto grouped = program("((r->rows[i++]))");
+  const std::string assigned =
+      "#include \"grid.h\"\nvoid send(struct Grid *r) { short *p; p = r->rows[0]; consume(p, sizeof(r->rows[0])); }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& text,
+                           unsigned bytes, bool converted) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto consumer = std::ranges::find(unit.entities, std::string_view("consume"), &pl::Entity::name);
+    if (unit.functions.size() != 1 || consumer == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts[0].id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts[0].id).expr;
+    if (!tree.is<ast::Call>(expr.id)) return false;
+    const auto call = tree.get<ast::Call>(expr.id);
+    const auto args = tree.children(call.args);
+    if (call.function != consumer->id || args.size() != 2) return false;
+    const auto size_type = ast::builtin(in, target.size_type);
+    const auto formal = converted ? ast::builtin(in, ast::Builtin::int_) : size_type;
+    auto operand = args[1].id;
+    if (converted) {
+      if (!tree.is<ast::ImplicitConversion>(operand)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(operand);
+      if (cast.conversion != ast::ConversionKind::integral || cast.info.type != formal) return false;
+      operand = cast.operand.id;
+    }
+    if (!tree.is<ast::Literal>(operand)) return false;
+    const auto size = tree.get<ast::Literal>(operand);
+    const auto base = fn.body_offset + stmts[0].at + expr.at + args[1].at;
+    if (size.info.type != size_type || size.value != ast::int_value(in, target, size_type, bytes) ||
+        s.byte_offset(tu, {fn.item, base}) != text.find("sizeof") ||
+        s.byte_offset(tu, {fn.item, base + tree.width(args[1].id) - 1}) != text.find("); return") - 1)
+      return false;
+
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    // Only out and the returned i are read. Neither the receiver nor the index is evaluated.
+    if (count(ir::Op::call) != 1 || count(ir::Op::load) != 2 || count(ir::Op::add) ||
+        count(ir::Op::ptr_member) || count(ir::Op::ptr_add) || count(ir::Op::useq__begin)) return false;
+    const auto node = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+    const auto inputs = graph.operands_of(node);
+    if (inputs.size() != 3 || graph.value(inputs[2]).param ||
+        graph.value(inputs[2]).type != ir::Ty::of(formal)) return false;
+    auto definition = ir::NodeId(graph.value(inputs[2]).def);
+    if (converted) {
+      const auto source = graph.operands_of(definition);
+      if (graph.node(definition).op != ir::Op::iconv || source.size() != 1 ||
+          graph.value(source.front()).type != ir::Ty::of(size_type) || graph.value(source.front()).param) return false;
+      definition = ir::NodeId(graph.value(source.front()).def);
+    }
+    const auto imms = graph.imms_of(definition);
+    return graph.node(definition).op == ir::Op::const_ && imms.size() == 1 &&
+        static_cast<ast::ConstId>(imms.front()) == size.value;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = profile;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      const auto install = [&](pl::Session& s, const std::string& text, const std::string& declarations) {
+        s.db().set<pp::FileContent>(pp::path_id(header), declarations);
+        s.set_source(tu, "/row-size/use.c", text, "use.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, assigned, initial + sink);
+      check(object(warm).has_value(), "a row decays in the pointer assignment and keeps its bound under sizeof");
+      const auto verify = [&](const std::string& text, const std::string& layout, unsigned bytes,
+                              bool converted = false) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          install(*s, text, layout + (converted ? "void consume(void *, int);\n" : sink));
+          check(object(*s) && inspect(*s, *target, text, bytes, converted), text);
+        }
+        check(object(warm) == object(cold), "the edited row size agrees with a fresh compilation");
+      };
+      verify(plain, initial, 6);
+      verify(grouped, initial, 6);
+      const auto before = object(warm);
+      verify(grouped, taller, 6);
+      verify(grouped, wider, 14);
+      check(before && before != object(warm), "changing the inner bound changes the forwarded byte count");
+      verify(grouped, wider, 14, true);
+      const auto reject = [&](const std::string& text, const std::string& layout, std::string_view token) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          install(*s, text, layout + sink);
+          const auto& front = s->get<pl::TuFront>(tu);
+          check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                front.messages.front().offset == text.rfind(token), text);
+        }
+      };
+      reject(grouped, "struct Grid { short other[5][7]; };\n", "rows");
+      reject(program("r->rows[missing]"), initial, "missing");
+      reject(program("r->rows[r]"), initial, "r]");
+      reject(program("r->rows[out]"), initial, "[out]");
+      verify(grouped, initial, 6);
+      check(before && object(warm) == before, "repair restores the original unevaluated row argument");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), initial + sink);
+      cpp.set_source(tu, "/row-size/use.cpp", grouped, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ accepts the grouped row with an unevaluated increment");
+    }
+  }
+}
+
 // #4594. N3096 §§6.2.1, 6.2.4, 6.3.2.1, 6.5.2.1, 6.5.16.1 and 6.7.10.
 // The initializer reads the selected object once. Each declaration starts
 // a distinct lifetime, while only the last copy is an assignment.
@@ -8898,6 +9024,159 @@ void record_array_dispatch() {
   }
 }
 
+// #4696. N3096 §§6.2.1, 6.3.2.1, 6.5.2.2 and 6.8.3.
+void assigned_record_void_calls() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/forward/cells.h";
+  const std::string types = "struct Cell { int key; }; struct Other { int key; };\n";
+  const std::string select = "struct Cell *select_cell(unsigned int, struct Cell *);\n";
+  const std::string change = "void change(struct Cell *, int);\n";
+  const std::string observe = "void change(const struct Cell *, int);\n";
+  const auto original = types + select + change;
+  const std::string start = "#include \"cells.h\"\nvoid dispatch(int take) { struct Cell items[3]; ";
+  const auto declared = start + "struct Cell *q; ";
+  const std::string assign = "q = select_cell(3, items); ";
+  const std::string use = "change(q, 3); }";
+  const auto text = declared + "{ " + assign + "} " + use;
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto pick = std::ranges::find(unit.entities, std::string_view("select_cell"), &pl::Entity::name);
+    const auto sink = std::ranges::find(unit.entities, std::string_view("change"), &pl::Entity::name);
+    if (unit.functions.size() != 1 || pick == unit.entities.end() || sink == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 3 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto pointer = in.canonical(slots[2].type);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    if (!ast::is_pointer(in, pointer) || !in.types.is<ast::TArray>(slots[1].type) ||
+        ast::pointee_of(in, pointer) != in.types.get<ast::TArray>(slots[1].type).elem ||
+        !(slots[2].flags & ast::local_flag::indeterminate)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 4 || !tree.is<ast::ExprStmt>(stmts.back().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts.back().id).expr;
+    if (!tree.is<ast::Call>(expr.id)) return false;
+    const auto call = tree.get<ast::Call>(expr.id);
+    const auto args = tree.children(call.args);
+    if (call.function != sink->id || call.info.type != ast::builtin(in, ast::Builtin::void_) || args.size() != 2 ||
+        !tree.is<ast::ImplicitConversion>(args[0].id) || !tree.is<ast::Literal>(args[1].id) ||
+        tree.get<ast::Literal>(args[1].id).info.type != integer) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(args[0].id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != pointer ||
+        !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 2 ||
+        s.byte_offset(tu, {fn.item, fn.body_offset + stmts.back().at + expr.at + args[0].at}) != text.find("q, 3"))
+      return false;
+
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    std::optional<ir::ValueId> selected, slot;
+    unsigned calls = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      const auto operands = graph.operands_of(node);
+      if (graph.node(node).op == ir::Op::store && selected && operands.back() == *selected)
+        slot = operands[1];
+      if (graph.node(node).op != ir::Op::call) continue;
+      const auto imms = graph.imms_of(node);
+      const auto results = graph.results_of(node);
+      if (imms.empty() || operands.size() != 3) return false;
+      if (++calls == 1) {
+        if (imms.front() != std::to_underlying(pick->id) || results.size() != 2 ||
+            graph.value(results.back()).type != ir::Ty::of(pointer)) return false;
+        selected = results.back();
+      } else {
+        if (!slot || imms.front() != std::to_underlying(sink->id) || results.size() != 1 ||
+            graph.value(results.front()).type != ir::Ty::state() || graph.value(operands[1]).param ||
+            graph.value(operands[1]).type != ir::Ty::of(pointer) ||
+            graph.value(operands[2]).type != ir::Ty::of(integer)) return false;
+        const auto load = ir::NodeId(graph.value(operands[1]).def);
+        if (graph.node(load).op != ir::Op::load || graph.operands_of(load).back() != *slot) return false;
+      }
+    }
+    return calls == 2 && std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) == 1 &&
+        !std::ranges::count(graph.nodes, ir::Op::copy, &ir::Node::op);
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = profile;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      const auto install = [&](pl::Session& s, const std::string& body, const std::string& declarations) {
+        s.db().set<pp::FileContent>(pp::path_id(header), declarations);
+        s.set_source(tu, "/forward/use.c", body, "use.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, text, original);
+      const auto before = object(warm);
+      check(before && inspect(warm), "the void call loads exactly the pointer assigned in the nested block");
+      install(warm, declared + assign + "{ " + use + " }", original);
+      check(object(warm).has_value(), "a store in the enclosing scope reaches a nested void call");
+      const auto reject = [&](const std::string& body, const std::string& declarations) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          install(*s, body, declarations);
+          const auto& front = s->get<pl::TuFront>(tu);
+          check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                front.messages.front().offset == body.rfind("q, 3"), body);
+        }
+      };
+      reject(declared + use, original);
+      reject(declared + assign + "{ struct Cell *q; " + use + " }", original);
+      for (auto control : {"if (take)", "while (take)"})
+        reject(declared + control + " { " + assign + "take = 0; } " + use, original);
+      reject(declared + "if (take) goto skip; " + assign + "skip: take = 0; " + use, original);
+      const std::string branch = "if (take < 0) { take = 0; } else { ";
+      const auto local = start + branch + "struct Cell *q; ";
+      const std::string loop = "while (take < 3) { take = take + 1; } ";
+      const auto verify_branch = [&](const std::string& body) {
+        pl::Session fresh;
+        for (auto* s : {&warm, &fresh}) {
+          install(*s, body, original);
+          const auto& unit = s->get<pl::TuUnit>(tu);
+          check(object(*s) && unit.functions.size() == 1, body);
+          if (unit.functions.size() != 1) continue;
+          const auto& lowered = s->get<pl::FunctionIr>({tu, unit.functions.front().entity});
+          check(lowered.body && ir::verify(*lowered.body) &&
+                std::ranges::count(lowered.body->nodes, ir::Op::call, &ir::Node::op) == 2,
+                "the else arm selects and forwards a pointer exactly once outside its loop");
+        }
+        check(object(warm) == object(fresh), "the repaired else arm agrees with a fresh build");
+      };
+      verify_branch(local + loop + assign + use + " }");
+      const auto after_loop = local + assign + loop + use + " }";
+      verify_branch(after_loop);
+      const auto branch_object = object(warm);
+      reject(declared + branch + assign + "} " + use, original);
+      reject(local + "if (take) { " + assign + "} " + use + " }", original);
+      reject(local + "if (take) goto skip; " + assign + "skip: take = 0; " + use + " }", original);
+      verify_branch(after_loop);
+      check(branch_object && object(warm) == branch_object, "restoring the dominating store repairs the else arm");
+      install(warm, text, types + select + observe);
+      check(object(warm).has_value(), "a void call can add pointee qualification");
+      reject(text, types + select + "void change(struct Other *, int);");
+      const auto frozen = start + "const struct Cell *q; " + assign + use;
+      install(warm, frozen, types + "const " + select + observe);
+      check(object(warm).has_value(), "the void call preserves a const pointee");
+      reject(frozen, types + "const " + select + change);
+      install(warm, text, original);
+      pl::Session cold;
+      install(cold, text, original);
+      check(before && object(warm) == before && object(cold) == before && inspect(warm) && inspect(cold),
+            "repair restores the same pointer store and read in resident and fresh sessions");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), original);
+      cpp.set_source(tu, "/forward/use.cpp", text, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ forwards the selected record pointer to a void function");
+    }
+  }
+}
+
 // #4049. N3096 §§6.3.2.1, 6.5.3.3, 6.5.9 and 6.8.4.1.
 // Adapt 6469fde76 through 7d32ec4ae to the current first-store and object checks.
 void record_pointer_slot_guards() {
@@ -9288,6 +9567,229 @@ void opaque_record_member_stores() {
       install(warm, original, layout);
       check(before && object(warm) == before && inspect(warm, original, layout, 2, 5),
             "repair restores the initial layout, typed store and object after rejected edits");
+    }
+  }
+}
+
+// #4693. N3096 §§6.3.2.3, 6.5, 6.5.2.2–3 and 6.5.4. Only the
+// grouped expression reads a State field. Neither form reads a Hidden.
+void opaque_record_call_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/cast-argument/use.c";
+  constexpr auto header = "/cast-argument/types.h";
+  const std::string layout =
+      "struct Hidden; struct Other { unsigned flags; };\n"
+      "typedef struct State { unsigned flags; int serial; } State;\n"
+      "struct User { struct Hidden *data; int id; };\n"
+      "int publish(State *);\nint update(int);\n"
+      "typedef enum { Failed = -1, Ready = 1 } Reply;\nReply notify(State *, int);\n";
+  const std::string include = "#include \"types.h\"\n";
+  const auto root = include +
+      "int send(const struct User *u) { return publish((State *)u->data); }\n"
+      "int change(const struct User *u) { return update(((State *)u->data)->flags); }\n";
+  const auto replace = [](std::string text, std::string_view before, std::string_view after) {
+    text.replace(text.find(before), before.size(), after);
+    return text;
+  };
+  const auto moved = replace(replace(layout, "unsigned flags; int serial;", "int serial; unsigned flags;"),
+                             "struct Hidden *data; int id;", "int id; struct Hidden *data;");
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& records) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto ordinal = records == moved ? 1u : 0u;
+    const auto publish = std::ranges::find(unit.entities, std::string_view("publish"), &pl::Entity::name);
+    if (publish == unit.entities.end() || !in.types.is<ast::TFunction>(in.canonical(publish->type))) return false;
+    const auto formals = in.seqs.elements(in.types.get<ast::TFunction>(in.canonical(publish->type)).params);
+    if (formals.size() != 1) return false;
+    const auto pointer = in.canonical(formals.front());
+    if (!ast::is_pointer(in, pointer) || !in.types.is<ast::TClass>(ast::pointee_of(in, pointer))) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+      const auto result = tree.get<ast::Return>(stmts.front().id).value;
+      if (!tree.is<ast::Call>(result.id)) return false;
+      const auto call = tree.get<ast::Call>(result.id);
+      const auto args = tree.children(call.args);
+      const std::string_view name = i ? "update" : "publish";
+      const auto callee = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (callee == unit.entities.end() || call.function != callee->id || args.size() != 1) return false;
+      const auto base = fn.body_offset + stmts.front().at + result.at + args[0].at;
+      const auto at = [&](ast::u32 delta) { return s.byte_offset(tu, {fn.item, base + delta}); };
+      const auto use = root.find(name);
+      const auto points_to = [&](std::string_view field, unsigned delta, std::size_t expected) {
+        const auto offset = static_cast<ast::u32>(root.find(field, use));
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), offset});
+        return at(delta) == offset && site && site->path == header && site->offset == expected;
+      };
+      auto id = args[0].id;
+      if (at(0) != root.find('(', use) + 1 || tree.width(id) != (i ? 11u : 7u) ||
+          !points_to("data", 6 + i, records.find("data;"))) return false;
+      if (i) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto convert = tree.get<ast::ImplicitConversion>(id);
+        if (convert.conversion != ast::ConversionKind::integral || convert.info.type != integer ||
+            !tree.is<ast::ImplicitConversion>(convert.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(convert.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != word ||
+            !tree.is<ast::Member>(read.operand.id)) return false;
+        const auto flags = tree.get<ast::Member>(read.operand.id);
+        if (!flags.arrow || flags.field != ordinal || flags.member == ast::EntityId::none ||
+            !points_to("flags", 10, records.rfind("flags;")) || !tree.is<ast::Paren>(flags.object.id)) return false;
+        const auto group = tree.get<ast::Paren>(flags.object.id);
+        if (group.operand.at != 1 || in.canonical(group.info.type) != pointer) return false;
+        id = group.operand.id;
+      }
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(id);
+      if (cast.conversion != ast::ConversionKind::reinterpret || in.canonical(cast.info.type) != pointer ||
+          cast.info.category != ast::ValueCategory::prvalue || cast.operand.at != 4 ||
+          at(i + cast.operand.at) != root.find("u->", use) || !tree.is<ast::ImplicitConversion>(cast.operand.id))
+        return false;
+      const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+      const auto opaque = in.canonical(read.info.type);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !ast::is_pointer(in, opaque) ||
+          !in.types.is<ast::TClass>(ast::pointee_of(in, opaque)) || opaque == pointer ||
+          !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto data = tree.get<ast::Member>(read.operand.id);
+      if (!data.arrow || data.field != ordinal || data.member == ast::EntityId::none ||
+          data.info.type != ast::with_cv(opaque, ast::Cv::const_) ||
+          !tree.is<ast::ImplicitConversion>(data.object.id)) return false;
+      const auto receiver = tree.get<ast::ImplicitConversion>(data.object.id);
+      if (receiver.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+          !tree.is<ast::LocalRef>(receiver.operand.id) || tree.get<ast::LocalRef>(receiver.operand.id).local != 0)
+        return false;
+
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::ptr_reinterpret) != 1 || count(ir::Op::ptr_member) != 1 + i ||
+          count(ir::Op::load) != 2 + i || count(ir::Op::copy)) return false;
+      const auto invoke = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+      if (graph.operands_of(invoke).size() != 2 || graph.imms_of(invoke).empty() ||
+          graph.imms_of(invoke).front() != std::to_underlying(callee->id)) return false;
+      auto value = graph.operands_of(invoke).back();
+      const auto step = [&](ir::Op op, ast::QualType type) {
+        if (graph.value(value).param || graph.value(value).type != ir::Ty::of(type)) return false;
+        const auto node = ir::NodeId(graph.value(value).def);
+        if (graph.node(node).op != op) return false;
+        value = graph.operands_of(node).back();
+        return true;
+      };
+      const auto member = [&] {
+        const auto node = ir::NodeId(graph.value(value).def);
+        const auto path = graph.imms_of(node);
+        if (graph.node(node).op != ir::Op::ptr_member || path.size() != 3 ||
+            path[2] != ir::encode({ir::Step::field, ordinal})) return false;
+        value = graph.operands_of(node).front();
+        return true;
+      };
+      if (i && (!step(ir::Op::iconv, integer) || !step(ir::Op::load, word) || !member())) return false;
+      if (!step(ir::Op::ptr_reinterpret, pointer) || !step(ir::Op::load, opaque) || !member()) return false;
+    }
+    return true;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.compatibility = mode;
+      const auto install = [&](pl::Session& s, const std::string& records, const std::string& text) {
+        s.db().set<pp::FileContent>(pp::path_id(header), records);
+        s.set_source(tu, file, text, "use.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, layout, root);
+      const auto before = object(warm);
+      check(before && inspect(warm, layout), "both argument forms preserve the nominal cast and member locations");
+      install(warm, moved, root);
+      pl::Session cold;
+      install(cold, moved, root);
+      const auto after = object(warm);
+      check(before && after && after != before && after == object(cold) && inspect(warm, moved) && inspect(cold, moved),
+            "changes to both records update each field path identically cold and resident");
+
+      const auto reject = [&](const std::string& records, const std::string& text, std::string_view marker,
+                              std::string_view note = {}) {
+        pl::Session fresh;
+        for (auto* s : {&warm, &fresh}) {
+          install(*s, records, text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (!front.has_errors() || front.messages.empty() || object(*s)) { check(false, text); continue; }
+          const auto& error = front.messages.front();
+          check(error.offset == text.find(marker), text);
+          if (note.empty()) continue;
+          const auto at = records.find(note);
+          const auto line = std::ranges::count(std::string_view(records).substr(0, at), '\n') + 1;
+          check(error.notes.size() == 1 && error.notes.front().source && error.notes.front().source->file == header &&
+                error.notes.front().source->first.line == line &&
+                error.notes.front().source->first.column == at - records.rfind('\n', at), records);
+        }
+      };
+      reject(replace(moved, "publish(State *)", "publish(struct Other *)"), root, "(State *", "publish(");
+      reject(replace(layout, "struct Hidden *data", "struct Hidden *volatile data"), root, "data");
+      reject(replace(layout, "unsigned flags; int serial", "volatile unsigned flags; int serial"), root, "flags");
+      reject(replace(layout, "struct Hidden *data", "int data"), root, "data");
+      reject(layout, replace(root, "u->data", "u->absent"), "absent");
+      reject(layout, replace(root, "->flags", "->missing"), "missing");
+      reject(layout, replace(root, "send(const struct User *u)", "send(const struct User *u, int State)"), ")u->data");
+
+      const auto readonly = replace(replace(layout, "struct Hidden *data", "const struct Hidden *data"),
+                                    "publish(State *)", "publish(const State *)");
+      const auto qualified = include +
+          "int send(struct User *u) { return publish((const State *)u->data); }\n"
+          "int change(struct User *u) { return update(((const State *)u->data)->flags); }\n";
+      install(warm, readonly, qualified);
+      check(object(warm).has_value(), "casts preserve the qualification of the opaque pointee");
+      const auto alternate = replace(root, "->flags", "->serial");
+      install(warm, layout, alternate);
+      pl::Session fresh;
+      install(fresh, layout, alternate);
+      check(before && object(warm) && object(warm) != before && object(warm) == object(fresh),
+            "editing only the selected argument changes the loaded field and restores cold agreement");
+
+      const auto notify = include + "int run(struct User *u) { "
+          "notify((State *)u->data, ((State *)u->data)->flags); return 1; }";
+      install(warm, layout, notify);
+      const auto nominal_call = [&] {
+        const auto& unit = warm.get<pl::TuUnit>(tu);
+        if (unit.front_failed || unit.functions.size() != 1) return false;
+        const auto& lowered = warm.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+        if (!lowered.body || !ir::verify(*lowered.body)) return false;
+        const auto& graph = *lowered.body;
+        auto& in = warm.interners();
+        const auto callee = std::ranges::find(unit.entities, std::string_view("notify"), &pl::Entity::name);
+        if (callee == unit.entities.end() || !in.types.is<ast::TFunction>(in.canonical(callee->type))) return false;
+        const auto result = in.canonical(in.types.get<ast::TFunction>(in.canonical(callee->type)).ret);
+        if (!in.types.is<ast::TEnum>(result) || std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 1 ||
+            std::ranges::count(graph.nodes, ir::Op::ptr_reinterpret, &ir::Node::op) != 2) return false;
+        const auto call = std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op);
+        const auto outputs = graph.results_of(ir::NodeId(call - graph.nodes.begin()));
+        return outputs.size() == 2 && graph.value(outputs.back()).type == ir::Ty::of(result);
+      };
+      check(object(warm) && nominal_call(), "both casts feed one discarded call with a nominal enum result");
+      install(warm, layout, root);
+      check(before && object(warm) == before && inspect(warm, layout),
+            "repair restores both argument forms and the original object");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), moved);
+      // [expr.reinterpret.cast] spells the object pointer conversion
+      // explicitly and keeps the same field and call boundaries as C.
+      const auto control = include +
+          "int send(const User *u) { return publish(reinterpret_cast<State *>(u->data)); }\n"
+          "int change(const User *u) { return update((reinterpret_cast<State *>(u->data))->flags); }\n";
+      cpp.set_source(tu, "/cast-argument/use.cpp", control, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ accepts the explicit pointer cast and grouped member read");
     }
   }
 }
@@ -13564,6 +14066,7 @@ int main(int argc, char** argv) {
     indexed_member_addresses();
     integer_array_member_reads();
     integer_matrix_row_assignment();
+    matrix_row_size_arguments();
     record_copy_initializers();
     named_record_assignments();
     integer_record_parameters();
@@ -13595,8 +14098,10 @@ int main(int argc, char** argv) {
     callback_pointer_results();
     first_record_pointer_call_stores();
     record_array_dispatch();
+    assigned_record_void_calls();
     record_pointer_slot_guards();
     opaque_record_member_stores();
+    opaque_record_call_arguments();
     direct_call_local_reads();
     resident_null();
     grouped_null_call_arguments();

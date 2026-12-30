@@ -807,10 +807,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (found == enum_integers.end()) return std::nullopt;
     return found->second.compatible;
   };
-  const auto enum_guard = [&](ast::NameId name, ast::QualType type) {
+  const auto enum_call = [&](ast::NameId name, ast::QualType type) {
     const auto group = functions.lookup(name);
     const auto found = enum_integers.find(types.enum_of(type));
-    return EnumGuardResult{
+    return EnumCallResult{
         group && found != enum_integers.end() && found->second.tagless &&
             found->second.compatible == ast::builtin(in, ast::Builtin::int_) && ast::cv_of(type) == ast::Cv::none,
         group && group->first_distinct ? std::optional{group->first_distinct->at.offset} : std::nullopt};
@@ -1828,7 +1828,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              remaining_table_bytes, source_item, warn, declare_extern},
                                           members, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalStruct{local_struct, nested_record},
-                                          LookupEnumInteger{enum_integer}, LookupEnumGuard{enum_guard});
+                                          LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
             problem && *problem == IntReturnBodyProblem::unknown_local_struct_tag) {
@@ -3228,10 +3228,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "C record pointer first assignment requires an uninitialized automatic local";
     if (*problem == IntExpressionProblem::record_store_operator)
       return "C record pointer first assignment requires '='";
-    if (*problem == IntExpressionProblem::unsupported_enum_guard_result)
-      return "C enum call guard requires an unqualified tagless enum result compatible with int";
-    if (*problem == IntExpressionProblem::mixed_enum_guard_prototypes)
-      return "C enum call guard requires identical adjusted prototypes";
+    if (*problem == IntExpressionProblem::unsupported_enum_call_result)
+      return "C enum call requires an unqualified tagless enum result compatible with int";
+    if (*problem == IntExpressionProblem::mixed_enum_call_prototypes)
+      return "C enum call requires identical adjusted prototypes";
     if (*problem == IntExpressionProblem::expected_enum_guard_equality)
       return "C enum call guard requires '==' or '!='";
     if (*problem == IntExpressionProblem::expected_guard_enumerator)
