@@ -84,6 +84,14 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)));
 }
 
+// N3096 §§6.5.2.2, 6.8.6.4. Keep the declared integer rank through
+// parameter binding, the call and the return, independent of record ABI.
+bool admitted_callback_integer(const ast::Interners& in, ast::QualType type) {
+  const auto builtin = ast::builtin_of(in, type);
+  return ast::cv_of(type) == ast::Cv::none &&
+         (builtin == ast::Builtin::int_ || builtin == ast::Builtin::long_long);
+}
+
 // N3096 §§6.5.2.2, 6.7.6.3/11, 6.9.1. Calls and definitions need the visible layout.
 // The shared by-value mask holds 32 slots for a direct scalar result.
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
@@ -94,7 +102,7 @@ bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& functio
   const auto capacity = result_object ? 31u : 32u;
   return record && record->integer_parameter_shape && !function.variadic &&
          in.seqs.size(function.params) <= capacity &&
-         (result_object || function.ret == ast::builtin(in, ast::Builtin::int_)) &&
+         (result_object || admitted_callback_integer(in, function.ret)) &&
          sema::Sema::cv_within(ast::cv_of(in.canonical(type)), ast::Cv::const_);
 }
 
@@ -652,8 +660,8 @@ private:
   }
 
   // N3096 §6.5.2.2/8, N3220 §6.5.3.3/8. The function designator
-  // and arguments need not be evaluated in source order. With an
-  // indirect callee admit only operands without observable effects.
+  // and arguments need not be evaluated in source order. An evaluated
+  // update remains unsequenced with the indirect designator.
   bool context_pointer(ast::QualType type) const {
     return ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type)) &&
            admitted_call_pointer(in_, type);
@@ -681,7 +689,7 @@ private:
   std::optional<u32> callback_argument(ast::QualType param) const {
     const auto& tokens = region_.tokens;
     const auto integer = ast::builtin(in_, ast::Builtin::int_);
-    const auto ordinary = [&](u32 at, bool array) {
+    const auto ordinary = [&](u32 at, bool array, bool wide = false) {
       if (!array && tokens[at].kind == Tk::int_lit) return true;
       if (tokens[at].kind != Tk::identifier || !calls_->find_slot) return false;
       const auto name = in_.names.intern(region_.name(tokens[at]));
@@ -695,7 +703,8 @@ private:
         if (!ast::is_array(in_, type)) return false;
         type = sema::Types(in_, target_).rec(type).inner;
       }
-      return !sema::Types::is_volatile(type) && ast::without_cv(type) == integer;
+      return !sema::Types::is_volatile(type) &&
+             (wide ? admitted_callback_integer(in_, ast::without_cv(type)) : ast::without_cv(type) == integer);
     };
     if (record_pointer(in_, param)) {
       if (kind() == Tk::identifier || kind() == Tk::int_lit) return pos_ + 1;
@@ -713,8 +722,16 @@ private:
         close += 2;
       return tokens[close].kind == Tk::r_square ? close + 1 : bracket;
     }
-    if (param != integer) return std::nullopt;
-    if (ordinary(pos_, false)) return pos_ + 1;
+    if (!admitted_callback_integer(in_, param)) return std::nullopt;
+    // N3096 §§6.5.2.4, 6.5.3.1, 6.5.3.3. The ordinary expression
+    // parser checks modifiability and records each evaluated update.
+    if (end_ - pos_ >= 2) {
+      const auto next = tokens[pos_ + 1].kind;
+      if (kind() == Tk::minus && next == Tk::int_lit) return pos_ + 2;
+      if (step(kind()) && next == Tk::identifier && ordinary(pos_ + 1, false)) return pos_ + 2;
+      if (kind() == Tk::identifier && step(next) && ordinary(pos_, false)) return pos_ + 2;
+    }
+    if (ordinary(pos_, false, param != integer)) return pos_ + 1;
     if (end_ - pos_ >= 4 && tokens[pos_ + 1].kind == Tk::l_square && tokens[pos_ + 3].kind == Tk::r_square &&
         ordinary(pos_, true) && ordinary(pos_ + 2, false)) return pos_ + 4;
     return std::nullopt;
@@ -771,9 +788,9 @@ private:
     };
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
-        (indirect && (fn.ret != int_type || !std::ranges::all_of(params, [&](auto p) {
+        (indirect && (!admitted_callback_integer(in_, fn.ret) || !std::ranges::all_of(params, [&](auto p) {
           const auto parameter = in_.canonical(p);
-          return p == int_type || context_pointer(p) || record_pointer(in_, p) ||
+          return admitted_callback_integer(in_, p) || context_pointer(p) || record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
@@ -965,7 +982,7 @@ private:
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
     // A nested call, update or assignment can change a value read by another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
-    const bool interleaved = args.size() > 1 && effects_ != prior_effects;
+    const bool interleaved = (indirect || args.size() > 1) && effects_ != prior_effects;
     if (!unevaluated_) ++effects_;
     const auto make = [&]<class Node>() {
       return builder_.add(Node{info, entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
@@ -1175,10 +1192,14 @@ private:
             // when the aggregate contents are still indeterminate.
             const bool address = address_name_ == pos_ && local.decl == ast::NodeId::none &&
                                  admitted_scalar_object(in_, type);
-            const bool dot = record_operand_site_ == pos_ &&
-                             pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period;
-            const bool record = record_operand_site_ == pos_ && (address_name_ == pos_ || dot) &&
-                                bound_record_object(in_, local);
+            // N3096 §§6.5.16, 6.5.16.1. A named destination, like
+            // *out, designates storage. structure_copy checks the
+            // qualified destination and the source before any copy.
+            const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
+            const bool member_or_address = record_operand_site_ == pos_ &&
+                                           (address_name_ == pos_ || next == Tk::period);
+            const bool destination = discarded_root_ == pos_ && next == Tk::equal;
+            const bool record = (member_or_address || destination) && bound_record_object(in_, local);
             if (record || address || (unevaluated_ &&
                             (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type)))) {
               ++pos_;
@@ -1209,7 +1230,16 @@ private:
         ++pos_;
         const auto type = calls_ && !calls_->locals.empty() ? calls_->locals[*index].type
                                                             : ast::builtin(in_, ast::Builtin::int_);
-        return int_local_designator(builder_, type, *index);
+        const auto local = int_local_designator(builder_, type, *index);
+        if (!in_.types.is<ast::TEnum>(type)) return local;
+        // N3096 §§6.3.1.1, 6.3.2.1/2. A direct assignment designates
+        // the enum object. Only a read converts to its compatible integer.
+        if (calls_->lookup_enum_integer)
+          if (const auto integer = (*calls_->lookup_enum_integer)(ast::without_cv(type))) {
+            if (discarded_root_ == pos_ - 1 && kind() == Tk::equal) return local;
+            return integer_object_value(local, integer);
+          }
+        return failure_at(pos_ - 1, unsupported_identifier_operand);
       }
       case Tk::int_lit: {
         const auto& literal = region_.literal(region_.tokens[pos_]);
@@ -1376,7 +1406,7 @@ private:
     return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
   }
 
-  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, record_array };
+  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, indexed_member };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
@@ -1440,14 +1470,19 @@ private:
                         (guard && integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
     // element of a field lvalue. Never treat an array as a callee.
-    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::record_array) &&
+    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::indexed_member) &&
                        kind() != Tk::l_paren && ast::is_array(in_, type);
-    if (use == FieldUse::record_array) {
+    if (use == FieldUse::indexed_member) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
-      if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none ||
-          !types.is_class(types.rec(type).inner))
-        return reject(unsupported_record_array_member);
+      if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none)
+        return reject(unsupported_indexed_member);
+      const auto element = types.rec(type).inner;
+      if (!types.is_class(element)) {
+        if (ast::builtin_of(in_, element) != ast::Builtin::int_ || !types.fixed_scalar_placement(type))
+          return reject(unsupported_indexed_member);
+        if (sema::Types::is_volatile(element)) return reject(unsupported_assignment_member_type);
+      }
     } else if (use == FieldUse::update) {
       if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
         return reject(invalid_update_target);
@@ -1503,8 +1538,12 @@ private:
     // int or unsigned int. Read the nominal type before converting.
     // Unevaluated arithmetic needs the same promoted operand type.
     if (!scalar || (unevaluated_ && !member->enum_integer)) return field;
-    const auto value_type = member->enum_integer.value_or(ast::without_cv(type));
-    return IntExpression{convert_int_expression(builder_, field, value_type), value_type};
+    return integer_object_value(field, member->enum_integer);
+  }
+
+  IntExpression integer_object_value(IntExpression object, std::optional<ast::QualType> underlying = {}) {
+    const auto type = underlying.value_or(ast::without_cv(object.type));
+    return {convert_int_expression(builder_, object, type), type};
   }
 
   // N3096 §§6.3.2.1/2, 6.5.2.3/4. Each arrow reads its receiver
@@ -1554,7 +1593,7 @@ private:
     // ordinary unary update path. In (*p).field the existing primary
     // parser builds the dereference and parentheses at their own sites.
     std::optional<u32> update_receiver;
-    bool record_array = false;
+    std::optional<FieldUse> indexed_member;
     if (!constant_ && end_ - begin >= 2) {
       const auto tokens = std::span{region_.tokens}.subspan(begin, end_ - begin);
       const auto updating = [&](u32 op) {
@@ -1577,9 +1616,9 @@ private:
         if (compound(1)) return field_path(depth, FieldUse::store);
         // N3096 §§6.5.2.1, 6.5.2.3. Feed the decayed member into
         // the same subscript as a named array or pointer.
-        if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square &&
-            (context == PostfixUse::copy_source || discarded_root_ == begin)) {
-          record_array = true;
+        if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square && !prefix_update) {
+          indexed_member = context == PostfixUse::copy_source || discarded_root_ == begin
+              ? FieldUse::indexed_member : FieldUse::scalar;
         } else if (updating(1)) {
           update_receiver = 0;
         } else {
@@ -1596,8 +1635,14 @@ private:
         update_receiver = 2;
       }
     }
-    auto left = record_array ? field_path(depth, FieldUse::record_array)
+    const bool member_read = indexed_member == FieldUse::scalar;
+    auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
+    if (member_read && left) {
+      sema::Types types(in_, target_);
+      if (!left->array_type || !admitted_integer_object(in_, types.innermost_array_element(*left->array_type)))
+        return failure(IntExpressionProblem::unsupported_identifier_operand);
+    }
     while (left && (kind() == Tk::l_square || step(kind()))) {
       if (step(kind())) {
         const auto at = pos_++;
@@ -1630,10 +1675,28 @@ private:
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
       const auto address = pointer_binary(*left, *right, ast::BinaryOp::add, begin, right_at);
       left = dereference(address, begin, 0);
+      // N3096 §§6.3.2.1, 6.5.2.1. Preserve the row stride through
+      // array decay. Only the final integer undergoes lvalue conversion.
+      if (member_read) {
+        if (left->array_type) {
+          // A grouped row could otherwise bypass the member store checks.
+          if (kind() != Tk::l_square)
+            return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+          continue;
+        }
+        if (unevaluated_) return left;
+        return integer_object_value(*left);
+      }
+      // N3096 §§6.5.2.1, 6.5.16.1–2. Pass the subscript lvalue to
+      // ScalarAssign so a compound operation evaluates its index once.
+      if (indexed_member && !record) {
+        if (discarded_root_ == begin && (kind() == Tk::equal || kind() == Tk::plusequal)) return left;
+        return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+      }
       if (record) {
         // Keep the qualified lvalue for . and &. Never request a
         // whole-record value from the scalar expression reader.
-        if (!record_array && kind() == Tk::period) {
+        if (!indexed_member && kind() == Tk::period) {
           const auto after = end_ - pos_ > 2 ? region_.tokens[pos_ + 2].kind : Tk::eof;
           const bool store = discarded_root_ == begin && (after == Tk::equal || after == Tk::plusequal);
           return field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
@@ -1641,7 +1704,7 @@ private:
         if ((discarded_root_ == begin && kind() == Tk::equal) ||
             (context == PostfixUse::copy_source && (kind() == Tk::eof || kind() == Tk::comma)))
           return left;
-        if (!record_array && begin && record_operand_site_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::amp)
+        if (!indexed_member && begin && record_operand_site_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::amp)
           return left;
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
@@ -2137,6 +2200,7 @@ private:
       u32 start, operator_at, depth;
     };
     std::vector<Destination> stores;
+    u32 chained_fields = 0;
     u32 start = pos_;
     auto value = expression(depth);
     while (value) {
@@ -2151,14 +2215,14 @@ private:
       const bool member = ast::kind_of(value->node) == ast::Nodes::index_of<ast::Member>();
       const bool simple = discarded_root_ == start && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
-      const bool field_store = member && simple;
-      // field_member has already checked the compatible integer type.
-      // Preserve the nominal enum on the lvalue and assignment result.
-      const bool enum_store = field_store && in_.types.is<ast::TEnum>(type);
+      const bool field_store = member && (simple || chained_fields != 0);
+      // Both lookups checked the compatible integer type. Keep the
+      // nominal enum on the lvalue and the result (N3096 §6.5.16).
+      const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
+      const bool enum_store = simple && (member || local) && in_.types.is<ast::TEnum>(type);
       const bool callback_store = field_store && callback_pointer(type);
       const bool link_store = simple && record_pointer(in_, type) &&
-                              (member || ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>() ||
-                               record_slot(*value));
+                              (member || local || record_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
       // Its usual arithmetic conversions and store also apply to members.
       const bool field_compound = op != A::assign &&
@@ -2187,6 +2251,36 @@ private:
       }
       if (kind() == Tk::comma || kind() == Tk::eof) return failure(expected_expression);
       depth = 0;
+      // N3096 §§6.5.16, 6.5.16.1 example 2. Keep the inner store
+      // as an expression so the next conversion sees the stored value.
+      // Admit only direct fields of one non-union object after a
+      // possible prefix of ordinary local integer destinations.
+      if (end_ - start >= 4 && kind() == Tk::identifier && region_.tokens[start + 1].kind == Tk::arrow &&
+          region_.tokens[start + 2].kind == Tk::identifier && region_.tokens[start + 3].kind == Tk::equal) {
+        if (chained_fields == 2 || discarded_root_ != stores.front().start) return failure(unsupported_member_chain);
+        if (member) {
+          const auto& outer = stores.back();
+          if (outer.op != A::assign || outer.operator_at != outer.start + 3 ||
+              region_.tokens[outer.start].kind != Tk::identifier || region_.tokens[outer.start + 1].kind != Tk::arrow ||
+              region_.name(region_.tokens[outer.start]) != region_.name(region_.tokens[start]))
+            return failure(unsupported_member_chain);
+          if (!admitted_integer_value(in_, type)) return failure_at(outer.start + 2, unsupported_member_chain);
+          if (region_.name(region_.tokens[outer.start + 2]) == region_.name(region_.tokens[start + 2]))
+            return failure_at(start + 2, unsupported_member_chain);
+        } else {
+          for (const auto& slot : stores)
+            if (slot.op != A::assign || ast::kind_of(slot.object.node) != ast::Nodes::index_of<ast::LocalRef>() ||
+                !admitted_integer_value(in_, slot.object.type)) return failure(unsupported_member_chain);
+        }
+        value = field_path(depth, FieldUse::store);
+        if (!value) return value;
+        if (!admitted_integer_value(in_, value->type)) return failure_at(start + 2, unsupported_member_chain);
+        chained_fields = member ? 2 : 1;
+        continue;
+      }
+      if (chained_fields && (kind() != Tk::int_lit ||
+                             (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind != Tk::comma)))
+        return failure(unsupported_member_chain);
       // N3096 §§6.5.16, 6.7.2.2. Lookup on the right depends on
       // the destination type, regardless of how the lvalue was formed.
       const bool integer_store = enum_store || admitted_integer_value(in_, type);

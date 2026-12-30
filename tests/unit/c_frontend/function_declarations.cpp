@@ -138,8 +138,8 @@ void record_value_parameters(ast::Interners& in, ast::Fp128 owner) {
   const auto callback = ast::pointer_to(in, canonical);
   const auto nested_parameter = ast::function_type(in, int_type, std::array{callback}, c_linkage);
   const auto nested_result = ast::function_type(in, callback, {}, c_linkage);
-  // #4620. N3096 §§6.2.7 and 6.7.6.3. A callback type accepted
-  // in a declaration must still pass the definition checks on reuse.
+  // #4620 and #4642. N3096 §§6.2.7 and 6.7.6.3. Defining a function
+  // that receives a callback requires only the pointer type.
   const auto install = in.names.intern("install");
   const auto select = in.names.intern("select");
   const PrototypeSite prior{nested_parameter, at(45, 5)};
@@ -150,10 +150,11 @@ void record_value_parameters(ast::Interners& in, ast::Fp128 owner) {
   const auto mismatch = ast::function_type(in, int_type, std::array{ast::pointer_to(in, incompatible)}, c_linkage);
   expect_problem(functions, {install, {mismatch, at(47, 5)}},
                  FunctionDeclarationProblem::incompatible_type, prior);
-  expect_problem(functions, {install, {nested_parameter, at(48, 5)}, ast::Storage::none, true},
-                 FunctionDeclarationProblem::unsupported_type, std::nullopt);
-  check(declared && functions.lookup(install) == *declared,
-        "a cached callback declaration cannot authorize a definition or change the accepted signature");
+  const PrototypeSite definition{nested_parameter, at(48, 5)};
+  const auto defined = functions.declare({install, definition, ast::Storage::none, true});
+  check(declared && defined && defined->identity == declared->identity && defined->first == prior &&
+        defined->definition == definition && functions.lookup(install) == *defined,
+        "the definition preserves the original callback signature after a rejected redeclaration");
   const auto pointer = ast::function_type(in, int_type, std::array{ast::pointer_to(in, record)}, c_linkage);
   const auto aggregate_result = ast::function_type(in, record, {}, c_linkage);
   const auto make = in.names.intern("make_settings");

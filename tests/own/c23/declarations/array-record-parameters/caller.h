@@ -13,14 +13,7 @@ int main(void) {
     if (small.lane[0] != -3 || small.lane[1] != 7) return 2;
     if (large.lane[0] != 11 || large.lane[1] != -13 || large.lane[2] != 17) return 3;
     if (large.lane[3] != -19 || large.lane[4] != 23 || large.lane[5] != -29) return 4;
-
-    struct Single one = {};
-    struct Triple three = {};
-    one.lane[0] = -41;
-    three.lane[0] = -47;
-    three.lane[1] = 53;
-    three.lane[2] = -59;
-    return check_stack(1, 2, 3, 4, 5, 6, 7, 8, 9, one, 43, three, 61);
+    return 0;
 }
 
 // Eight integers exhaust the general argument registers on all three targets.

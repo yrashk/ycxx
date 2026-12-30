@@ -3,17 +3,33 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
-## Experimental native C23 (#3414, 2026-12-24)
+## Experimental native C23 (#3414, 2026-12-30)
 
-- The [intrusive list](tests/own/c23/structures/list.c) and
-  [callback state machine](tests/own/c23/structures/machine.c) each passed
-  six x86-64 Linux executions and three edit sequences at
-  [`41935a00f`](https://github.com/yrashk/ycxx/issues/4401#issuecomment-8048618796). Across eight structure workloads that gives
-  12/48 executions and 6/24 edit sequences. The other six stopped during
-  compilation. The mixed library passed 48/96 ABI checks, all with a GCC
-  or Clang C provider and a YCXX C++ consumer. The
-  [stage results](https://github.com/yrashk/ycxx/issues/3425#issuecomment-8048619293) separate native execution from cross-target
-  object emission.
+- All eight [structure workloads](tests/own/c23/structures) passed
+  on x86-64 Linux at `4b4b001a09c1fe360e0aaee143d353a132b1f3df`.
+  The [mixed library](tests/own/c23/structures/mixed) passes a structure
+  from C++ to C, returns an updated copy and invokes a C++ callback.
+  The [workload results](https://github.com/yrashk/ycxx/issues/4401#issuecomment-8211132232)
+  cover 48/48 executions, 24/24 edit sequences, 36/36 peer controls
+  and 96/96 reciprocal ABI checks with GCC and Clang. The mixed edits
+  change both the record layout and the callback signature. Darwin
+  mixed-peer stack cases remain open (#4656).
+- C prototypes accept an incomplete structure parameter by tag or
+  typedef (#3830, #4606). Direct functions and typed callbacks returning
+  `int` or `long long` can take a complete named structure by value
+  (#4607, #4611, #4628, #4642, #4663). Pass a local or parameter by name.
+  Supported structures contain one to four ordinary `int` fields or
+  a single array of one to eight `int` elements. Indexed `+=` statements
+  on fixed `int` array members evaluate the index once (#4644).
+- Automatic arrays of structures accept braced positional rows and
+  inferred bounds (#4604). A local structure can copy an indexed row
+  (#4594), and callbacks can compare element addresses (#4603).
+  Empty initialization covers fixed array members (#4598). A statement
+  can copy a structure into or out of a fixed array member, including
+  through an output pointer (#4618, #4619).
+- JSON and interactive traces show each source's language, standard
+  and compatibility profile even when the daemon reuses the whole
+  build, including a failed build (#4613).
 - The [C23 guide](docs/guide/c23.md) shows how to run
   [CRC32](tests/own/c23/procedural/crc32.run.c) and a
   [two-file C library with a C++ caller](tests/own/c23/procedural/mixed).
@@ -31,11 +47,15 @@ What is true of the code today. Work in progress and its owners are tracked in
 - C function pointer typedefs use the direct prototype rules for array
   adjustment and parameter scope. A declaration can use such a callback
   parameter (#3590) or spell out a grouped function pointer in the
-  prototype (#3665). Calling a callback parameter remains pending.
+  prototype (#3665). A definition can call a callback parameter named
+  through a typedef with an `int` or `long long` result. Simple `int`
+  arguments may include prefix or postfix updates (#4585, #4642, #4663).
 - Standalone anonymous C enums admit integer constant expressions and
   implicit successors that fit in `int` (#3582, #3658). Initializers can
   cast to ordinary integer types (#3825). Later initializers and file-scope
   assertions can use earlier enumerators as signed `int` constants (#3597).
+  Ordinary enumerators also work in scalar conditions and fixed array
+  bounds, including bounds in local typedefs (#4601, #4610).
   A file-scope typedef can name a tagless enum. Its synonyms share
   the same nominal type and declaration identity of the enum (#3834).
   Named file-scope enum declarations with a fixed builtin integer base
@@ -89,8 +109,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   The trace and go-to-definition retain its ordinary declaration,
   including across header edits (#3652).
   A prototype can declare a record result through a typedef before
-  completion. Calls and definitions returning records remain pending
-  (#3818, #3424).
+  completion (#3818). A C definition can return a supported integer
+  structure parameter by value (#4643). Calls with structure results
+  in C expressions remain pending (#3424).
   A direct prototype can return a pointer to a previously declared
   structure. The pointee retains its qualifiers across completion
   of the structure (#3561). A typedef for the same tagged structure
@@ -119,8 +140,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   declaration, including after statements (#3877, #4465, #4491).
   Automatic structure objects have a combined 1 MiB limit per function.
   Direct calls can take their addresses and scalar fields can be
-  assigned through `.` (#4480, #4483). Aggregate initialization and
-  bit-field stores remain pending.
+  assigned through `.` (#4480, #4483). Automatic tagged structures
+  support positional lists with explicit braces for nested structures
+  and unions (#4561, #4589). Bit-field stores remain pending.
 - Direct C prototypes retain the GNU `nothrow` suffix as a declaration
   attribute. It does not affect C type compatibility or unwind behavior
   (#3546, #3550).
@@ -135,11 +157,14 @@ What is true of the code today. Work in progress and its owners are tracked in
   remain pending (#3421, #3780).
   An internal C inline definition can carry a GNU `always_inline`
   prefix. Forced inlining remains pending (#3645).
-- With experimental C stages enabled, x86-64 Linux matched 1,389/1,408
-  standalone C expectations in spec and 1,387/1,408 in each peer profile,
-  both cold and resident. All 206 C++ controls passed in both modes.
+- With experimental C stages enabled at `69ce9df1e42a3cbd5fc288e08b3dfd64ed0ee580`, x86-64 Linux
+  matched 2,352/2,369 standalone C expectations in specification mode,
+  both cold and resident. The WG14 example passed separately. The
+  regression suite passed 501/501 C++ controls. Across all three profiles
+  and targets, 27,837/28,179 freestanding checks passed in both modes.
+  All cold and resident outcomes agreed, including failures.
   The [guide](docs/guide/c23.md#what-the-measurements-cover) explains the
-  two compatibility differences, remaining failures and target results.
+  earlier compatibility differences, failures and target results.
   System-header support remains partial. On the tested Linux host,
   `<stddef.h>` alone passed syntax checking but `sizeof(max_align_t)` failed.
   The [public report](https://ycxx.org/c23/) tracks the regular driver.
