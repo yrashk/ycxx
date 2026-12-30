@@ -303,7 +303,7 @@ void automatic_record_aliases() {
       check(before && before != object(warm), "both spellings follow the new alignment and field offset");
       verify(root, "struct Node { int other; }; typedef struct Node Cell;\n", "n =");
       verify(root, "typedef struct Node Cell;\n", "tmp;");
-      verify(hidden, small, "Cell tmp");
+      verify(hidden, small, "tmp;");
       verify(scoped, small);
       verify(root, small);
       check(before && before == object(warm), "repair restores the original nominal record and layout");
