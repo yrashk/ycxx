@@ -41,7 +41,7 @@ extern "C" void *acquire_callback(int code)
     return acquire(code);
 }
 
-static bool observe(int (*publish)(Holder *, int), int code, int status, bool skipped = false)
+static bool observe(decltype(&publish_callback) publish, int code, int status, bool skipped = false)
 {
     Holder holder{13, acquire_callback, &sentinel, 0x100000013UL};
     observed_holder = &holder;
