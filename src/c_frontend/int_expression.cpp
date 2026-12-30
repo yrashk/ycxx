@@ -1360,11 +1360,12 @@ private:
     return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
   }
 
-  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, indexed_member };
+  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, indexed_member, indexed_read };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
-    if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update)
+    if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update ||
+        use == FieldUse::indexed_read)
       return unsupported_scalar_member_base;
     if (use == FieldUse::link_value) return unsupported_link_value_base;
     if (use == FieldUse::comparison) return unsupported_comparison_member_base;
@@ -1376,6 +1377,8 @@ private:
   // designator. Arrow reads its pointer once. Neither loads the record.
   Expression field_member(IntExpression receiver, u32 begin, u32& depth, FieldUse use) {
     using enum IntExpressionProblem;
+    const bool indexed_read = use == FieldUse::indexed_read;
+    if (indexed_read) use = FieldUse::scalar;
     const bool guard = use == FieldUse::callback || use == FieldUse::comparison;
     const bool nested = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>();
     const auto base = nested ? pos_ : begin;
@@ -1426,7 +1429,7 @@ private:
     // element of a field lvalue. Never treat an array as a callee.
     const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::indexed_member) &&
                        kind() != Tk::l_paren && ast::is_array(in_, type);
-    if (use == FieldUse::indexed_member) {
+    if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
       if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none)
@@ -1532,7 +1535,8 @@ private:
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
       if (value && kind() == Tk::period && in_.types.is<ast::TClass>(value->type)) continue;
-      if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update) break;
+      if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update ||
+          use == FieldUse::indexed_read) break;
       if ((use == FieldUse::comparison || use == FieldUse::callback) && kind() != Tk::arrow) break;
     }
     return value;
@@ -1572,7 +1576,7 @@ private:
         // the same subscript as a named array or pointer.
         if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square && !prefix_update) {
           indexed_member = context == PostfixUse::copy_source || discarded_root_ == begin
-              ? FieldUse::indexed_member : FieldUse::scalar;
+              ? FieldUse::indexed_member : FieldUse::indexed_read;
         } else if (updating(1)) {
           update_receiver = 0;
         } else {
@@ -1589,12 +1593,13 @@ private:
         update_receiver = 2;
       }
     }
-    const bool member_read = indexed_member == FieldUse::scalar;
+    const bool member_read = indexed_member == FieldUse::indexed_read;
     auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
     if (member_read && left) {
       sema::Types types(in_, target_);
-      if (!left->array_type || !admitted_integer_object(in_, types.innermost_array_element(*left->array_type)))
+      if (!left->array_type || (!record_pointer(in_, left->type) &&
+                                !admitted_integer_object(in_, types.innermost_array_element(*left->array_type))))
         return failure(IntExpressionProblem::unsupported_identifier_operand);
     }
     while (left && (kind() == Tk::l_square || step(kind()))) {
@@ -1632,6 +1637,14 @@ private:
       // N3096 §§6.3.2.1, 6.5.2.1. Preserve the row stride through
       // array decay. Only the final integer undergoes lvalue conversion.
       if (member_read) {
+        // N3096 §§6.5.2.1, 6.5.2.3. Select directly on the qualified
+        // element lvalue, without loading the record or replaying the index.
+        if (record) {
+          if (kind() != Tk::period) return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+          auto field = field_suffix(left, begin, depth, FieldUse::scalar);
+          if (field && field->array_type) return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+          return field;
+        }
         if (left->array_type) {
           // A grouped row could otherwise bypass the member store checks.
           if (kind() != Tk::l_square)
