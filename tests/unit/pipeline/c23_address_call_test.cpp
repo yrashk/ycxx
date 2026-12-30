@@ -3413,11 +3413,12 @@ void short_member_reads() {
     }
   }
   pl::Session s;
-  for (auto stmt : {"p->key++;", "p->key -= 1;"}) {
-    const auto text = high + "int f(struct Row *p) { " + stmt + " return 0; }";
-    source(s, file, text);
-    check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, text);
-  }
+  source(s, file, high + "int f(struct Row *p) { p->key++; return 0; }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "postfix update accepts an unsigned short field through its typedef");
+  source(s, file, high + "int f(struct Row *p) { p->key -= 1; return 0; }");
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
+        "narrow compound subtraction remains outside the supported field updates");
 }
 
 // #4583. N3096 §§6.3.1.3, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
@@ -4347,13 +4348,18 @@ void indexed_record_member_reads() {
       if (!generated.body || !ir::verify(*generated.body)) return false;
       const auto& graph = *generated.body;
       const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
-      if (count(ir::Op::add) != 1 || count(ir::Op::ptr_add) != 1 || count(ir::Op::ptr_member) != 2 ||
-          count(ir::Op::copy) != 0) return false;
+      if (count(ir::Op::add) != 1 || count(ir::Op::ptr_add) != 1 || count(ir::Op::copy) != 0) return false;
       unsigned reads = 0;
       for (auto n : graph.nodes_of(ir::BlockId{0})) {
         if (graph.node(n).op != ir::Op::load) continue;
-        const auto addr = graph.value(graph.operands_of(n)[1]);
+        auto addr = graph.value(graph.operands_of(n)[1]);
         if (addr.param || graph.node(ir::NodeId(addr.def)).op != ir::Op::ptr_member) continue;
+        // Follow the loaded mark back through the subscript, decay to
+        // &entries[0] and entries itself. Ignore unrelated initialization.
+        for (auto op : {ir::Op::ptr_add, ir::Op::ptr_member, ir::Op::ptr_member}) {
+          addr = graph.value(graph.operands_of(ir::NodeId(addr.def)).front());
+          if (addr.param || graph.node(ir::NodeId(addr.def)).op != op) return false;
+        }
         if (graph.value(graph.results_of(n).back()).type != ir::Ty::of(integer)) return false;
         ++reads;
       }
