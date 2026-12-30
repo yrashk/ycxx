@@ -4402,9 +4402,13 @@ void indexed_record_member_reads() {
   pl::Session s;
   source(s, file, initial + "struct Table table = {}; int read(int i) { return table.entries[i].mark; }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "dot reads the indexed field of a file-scope table");
-  for (const auto body : {"p->entries[i].mark = 2; return 0;", "return p->entries[i].link == nullptr;"}) {
-    const auto text = std::string("struct Entry { int mark; int *link; }; struct Table { struct Entry entries[3]; }; "
-                                  "int f(struct Table *p, int i) { ") + body + " }";
+  const std::string prefix = "struct Entry { int mark; int *link; }; struct Table { struct Entry entries[3]; }; "
+                             "int f(struct Table *p, int i) { ";
+  // N3096 §6.5.9. An integer pointer can compare with nullptr.
+  source(s, file, prefix + "return p->entries[i].link == nullptr; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "an indexed integer pointer compares with nullptr");
+  for (const auto body : {"p->entries[i].mark = 2; return 0;", "return p->entries[i].link == 1;"}) {
+    const auto text = prefix + body + " }";
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
     const auto start = text.find("p->");
