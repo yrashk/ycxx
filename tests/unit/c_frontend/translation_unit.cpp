@@ -4893,6 +4893,75 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
             "retain macro spelling and invocation and the declaration site of each result alias");
     }
 
+    // #4643. N3096 §§6.2.7, 6.3.2.1, 6.7.6.3, 6.8.6.4 and 6.9.1.
+    // A parameter keeps its written const until the return reads its value.
+    for (auto field : {"int code", "int lane[2]", "int lane[5]", "int lane[6]", "int lane[8]"}) {
+      const auto text = std::format("struct Block {{ {}; }}; typedef struct Block Packet; "
+                                    "struct Block summary(struct Block, int); "
+                                    "struct Block summary(const Packet block, int delta) {{ return block; }}", field);
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      const auto returns_copy = [&] {
+        if (!words.diags.empty() || !unit || unit->functions.size() != 2 || unit->records.empty()) return false;
+        const auto& prototype = unit->functions.front();
+        const auto& fn = unit->functions.back();
+        const auto record = unit->records.front().type;
+        const auto integer = ast::builtin(in, ast::Builtin::int_);
+        const auto signature = ast::function_type(in, record, std::array{record, integer}, {.linkage = ast::LangLinkage::c});
+        if (prototype.definition || !fn.definition || prototype.group.identity != fn.group.identity ||
+            prototype.declaration.type != signature || fn.declaration.type != signature ||
+            !prototype.return_struct_tag || !fn.return_struct_tag ||
+            words.region.site(fn.return_struct_tag->use_token).offset != text.rfind("Block summary") ||
+            words.region.site(fn.return_struct_tag->declaration_token).offset != text.find("Block")) return false;
+        const auto slots = in.seqs.elements(fn.definition->body.locals);
+        const auto object = ast::with_cv(record, ast::Cv::const_);
+        const auto result = returned_expression(in, *fn.definition);
+        if (slots.size() != 2 || in.canonical(slots[0].type) != object || slots[1].type != integer ||
+            !in.ast.is<ast::ImplicitConversion>(result)) return false;
+        const auto read = in.ast.get<ast::ImplicitConversion>(result);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.category != ast::ValueCategory::prvalue ||
+            in.canonical(read.info.type) != record || !in.ast.is<ast::LocalRef>(read.operand.id)) return false;
+        const auto ref = in.ast.get<ast::LocalRef>(read.operand.id);
+        return ref.local == 0 && ref.info.category == ast::ValueCategory::lvalue && in.canonical(ref.info.type) == object;
+      };
+      check(returns_copy(), text);
+    }
+
+    const std::string block = "struct Block { int code; }; ";
+    const auto edited = block + "struct Block update(int n, struct Block b) { b.code = n; return b; }";
+    const auto edit_input = pp::preprocess(session, edited, file);
+    const auto edit = analyze(edit_input.region);
+    check(edit_input.diags.empty() && edit && edit->functions.size() == 1 && edit->functions.front().definition,
+          "return a writable second parameter after assigning its field");
+
+    const auto reject_result = [&](const std::string& text, std::string_view site) {
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.rfind(site), text);
+    };
+    // The hidden result occupies one of the 32 IR argument slots, even
+    // when the target ultimately returns this small record in a register.
+    for (auto last : {"int tail", "struct Block tail"}) {
+      const auto definition = [&](unsigned count) {
+        auto text = block + "struct Block pass(struct Block first, ";
+        for (unsigned i = 1; i < count - 1; ++i) text += std::format("int x{}, ", i);
+        return text + last + ") { return first; }";
+      };
+      const auto limit = definition(31);
+      const auto words = pp::preprocess(session, limit, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition &&
+            unit->functions.front().written_parameters.size() == 31, limit);
+      reject_result(definition(32), "Block first");
+    }
+
+    reject_result(block + "struct Other { int code; }; struct Block f(struct Other b) { return b; }", "b;");
+    reject_result(block + "struct Block f(struct Block b) { return 17; }", "17");
+    reject_result(block + "struct Block f(volatile struct Block b) { return b; }", "Block b");
+    reject_result(block + "struct Block make(void); int f(void) { return make(); }", "make");
+    for (auto field : {"unsigned int code", "volatile int lane[2]", "int lane[9]"})
+      reject_result(std::format("struct Block {{ {}; }}; struct Block make(void) {{ return 0; }}", field), "make");
+
     constexpr std::string_view value =
         "typedef struct { int quot; int rem; } Pair; extern Pair make(int, int); Pair (make)(int, int);";
     const auto direct = pp::preprocess(session, value, file);
@@ -15471,7 +15540,7 @@ int main() {
       "typedef struct Tag T; T *give(void) { return nullptr; }", "give", {}, [](auto error) {
         return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
       });
-  // #3818 admits declarations only. Keep aggregate calls and bodies gated.
+  // #3818 permits opaque typedef results in declarations. Calls and incomplete definitions remain unsupported.
   reject.operator()<c23::FunctionDeclarationError, true>(
       "typedef struct Tag T; T give(void) { return 0; }", "give", {}, [](auto error) {
         return error.problem == c23::FunctionDeclarationProblem::unsupported_type;

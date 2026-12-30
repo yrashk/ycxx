@@ -1644,6 +1644,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
     if (definition) {
       if (grouped_name) return failure(name_token - 1, unsupported_declarator);
+      if (types.is_class(return_type) && ast::cv_of(in.canonical(return_type)) != ast::Cv::none)
+        return failure(name_token, unsupported_record_return_type);
       // Check the written pointer before signature adjustment. A
       // prederived typedef and an explicit star name the same result.
       if (record_pointer(in, return_type)) {
@@ -2202,9 +2204,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0, tag.key == kw_union});
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
-        if (kind(pos) != star && !record_object_name(pos, true))
-          return failure(pos, unsupported_record_return_type);
         const auto tag = prototype_struct(token);
+        if (kind(pos) != star && !record_object_name(pos, true) &&
+            !(kind(pos) == identifier && kind(pos + 1) == l_paren && tag && complete_struct(tag->type)))
+          return failure(pos, unsupported_record_return_type);
         if (!tag) return failure(token, kind(pos) == star ? unknown_return_struct_tag : unsupported_record_use);
         *type = in.qualified(tag->type, specifiers.qualifiers());
         return_struct_tag = PrototypeStructTagUse{token, tag->declaration_token};
@@ -2393,7 +2396,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       auto object_type = array_alias ? in.canonical(**type) : **type;
       const auto declarator = pos;
       const auto base_type = object_type;
-      // Only an ordinary typedef can spell a by-value record result.
+      // A complete tagged structure can also be returned by value.
       // A direct pointer result can use the same complete tagless
       // referent as a parameter (N3096 §§6.7.6.1, 6.7.8/3).
       const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
@@ -2407,7 +2410,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       const bool record_object = record_alias && record_kind == kw_struct &&
                                  record_object_name(pos, tag_specifier && declarator == first);
-      if (record_alias && !record_object && !(return_record_typedef && direct)) {
+      const bool record_result = direct && (return_record_typedef || (return_struct_tag && complete_struct(base_type)));
+      if (record_alias && !record_object && !record_result) {
         const bool direct_pointer = kind(pos + 1) == identifier && kind(pos + 2) == l_paren;
         if (return_record_typedef && (kind(pos) != star || !struct_referent(base_type, direct_pointer)))
           return failure(declarator == first ? begin : pos, unsupported_record_use);
@@ -2976,6 +2980,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
       case incomplete_structure_destination: return "C structure assignment requires a complete destination type";
       case unmodifiable_structure_destination: return "C structure assignment requires a modifiable destination";
+      case unsupported_structure_return_operand:
+        return "C structure return currently requires a parameter of the same structure type";
       case incompatible_structure_initializer: return "C structure initializer requires a compatible structure value";
       case unsupported_volatile_structure_initializer: return "volatile C structure copy initialization is not supported";
       case incompatible_structure_source: return "C structure assignment requires compatible structure types";

@@ -88,8 +88,13 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
 // The shared by-value mask holds 32 slots for a direct scalar result.
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
                                const StructureCopyLimits* record) {
-  return record && record->integer_parameter_shape && !function.variadic && in.seqs.size(function.params) <= 32 &&
-         function.ret == ast::builtin(in, ast::Builtin::int_) &&
+  // The common IR entry counts the result object before the declared
+  // parameters, even when the target returns the structure in registers.
+  const bool result_object = in.types.is<ast::TClass>(function.ret);
+  const auto capacity = result_object ? 31u : 32u;
+  return record && record->integer_parameter_shape && !function.variadic &&
+         in.seqs.size(function.params) <= capacity &&
+         (result_object || function.ret == ast::builtin(in, ast::Builtin::int_)) &&
          sema::Sema::cv_within(ast::cv_of(in.canonical(type)), ast::Cv::const_);
 }
 
@@ -289,6 +294,11 @@ public:
       return result;
     }
     const auto begin = pos_;
+    // N3096 §6.8.6.4/3. Read the parameter before its lifetime ends.
+    // The common Return lowering initializes the caller's result object.
+    if (use == ExpressionUse::returned_value && calls_ && calls_->destination &&
+        in_.types.is<ast::TClass>(in_.canonical(*calls_->destination)))
+      return structure_value(in_.canonical(*calls_->destination), depth, CopyUse::result);
     // N3096 §6.7.10/14. A single compatible expression initializes
     // the new object directly, including any const subobjects.
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
@@ -2076,7 +2086,7 @@ private:
     return IntExpression{decay_function(name, **decl, token, token), destination};
   }
 
-  enum class CopyUse { initialization, assignment, argument };
+  enum class CopyUse { initialization, assignment, argument, result };
 
   // N3096 §§6.2.1/7, 6.3.2.1, 6.5.16.1, 6.7.10/14. Only a
   // compatible copy can consume a local, parameter or indexed record.
@@ -2086,7 +2096,9 @@ private:
     const auto rhs = pos_;
     const bool assignment = use == CopyUse::assignment;
     const bool argument = use == CopyUse::argument;
-    const auto mismatch = assignment ? incompatible_structure_source : incompatible_structure_initializer;
+    const bool result = use == CopyUse::result;
+    const auto mismatch = result ? unsupported_structure_return_operand
+                         : assignment ? incompatible_structure_source : incompatible_structure_initializer;
     const auto designator = [&]() -> Expression {
       if (kind() == Tk::identifier && calls_->find_slot &&
           (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind == Tk::comma ||
@@ -2095,12 +2107,13 @@ private:
         const auto slot = (*calls_->find_slot)(name);
         if (!slot || *slot >= calls_->locals.size()) return failure(mismatch);
         const auto& local = calls_->locals[*slot];
-        if (!bound_record_object(in_, local)) return failure(mismatch);
+        if (!bound_record_object(in_, local) || (result && !(local.flags & sema::local_flag::parameter)))
+          return failure(mismatch);
         ++pos_;
         depth = 1;
         return int_local_designator(builder_, local.type, *slot);
       }
-      if (argument) return failure(mismatch);
+      if (argument || result) return failure(mismatch);
       return postfix(depth, PostfixUse::copy_source);
     };
     const auto source = designator();
