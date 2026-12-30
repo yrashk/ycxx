@@ -7807,6 +7807,7 @@ tests = [
   "preprocess/embed-limit/nested-embed-limit.pp.c",
   "preprocess/embed/status.pp.c",
   "preprocess/predefined-language.pp.c",
+  "preprocessor/strict-marker/dialect.pp.c",
   "structures/probe.c",
 ]
 
@@ -7818,6 +7819,7 @@ owner = 3418
 tags = ["implementation-defined", "library-provider"]
 tests = [
   "preprocess/phase2/space-before-newline.pp.c",
+  "preprocessor/strict-marker/dialect.pp.c",
   "record-typedef/header.run.c",
 ]
 
