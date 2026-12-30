@@ -24,8 +24,8 @@ bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 imag
   return true;
 }
 
-static bool charge_array_slots(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
-                               ast::QualType type, ast::u64 leaf_bytes, ast::u64 slots) {
+bool charge_static_array(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
+                             ast::QualType type, ast::u64 leaf_bytes, ast::u64 slots) {
   sema::Types types(in, target);
   for (auto r = types.rec(type); r.kind == sema::TypeKind::array; r = types.rec(r.inner)) {
     if (!r.bound || !ast::array_size_fits(slots, r.bound, remaining)) return false;
@@ -33,11 +33,6 @@ static bool charge_array_slots(ast::Interners& in, const ast::Target& target, as
     if (!charge_dense_initializer(remaining, slots, types.is_array(r.inner) ? 0 : leaf_bytes)) return false;
   }
   return true;
-}
-
-bool charge_static_array(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
-                         ast::QualType type, ast::u64 leaf_bytes) {
-  return charge_array_slots(in, target, remaining, type, leaf_bytes, 1);
 }
 
 bool prepare_static_row(ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility,
@@ -50,7 +45,7 @@ bool prepare_static_row(ast::Interners& in, const ast::Target& target, ast::Comp
     const auto growth = extent - values.size();
     if (!layout || !ast::array_size_fits(layout->size, extent, ast::max_array_bytes(target, compatibility)) ||
         !charge_dense_initializer(remaining, growth, 0) ||
-        !charge_array_slots(in, target, remaining, row, leaf_bytes, growth)) return false;
+        !charge_static_array(in, target, remaining, row, leaf_bytes, growth)) return false;
   }
   values.resize(extent, ast::ConstId::none);
   return true;

@@ -140,7 +140,7 @@ bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 imag
 // A complete static array needs handles at every level, and image
 // bytes only at its leaves. A precharged image contributes zero bytes.
 bool charge_static_array(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
-                         ast::QualType type, ast::u64 leaf_bytes);
+                         ast::QualType type, ast::u64 leaf_bytes, ast::u64 slots = 1);
 
 // A fixed outer bound prepays all rows. For an inferred bound charge
 // only growth, including holes skipped by the first or later designator.
