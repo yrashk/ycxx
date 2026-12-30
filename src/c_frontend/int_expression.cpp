@@ -931,6 +931,9 @@ private:
           if (next == Tk::period || next == Tk::arrow) slot_address = SlotAddress::field;
         }
         const auto outer_condition = std::exchange(condition_projection_, false);
+        const auto outer_row = row_argument_;
+        row_argument_.reset();
+        if (!indirect && pointer_param && !null_only) row_argument_ = at;
         const auto outer_enumerator = std::exchange(allow_enumerator_, param == int_type);
         // N3096 §§6.3.2.1/4, 6.5.2.2/2. A bare function argument
         // undergoes the same decay and type check as a callback store.
@@ -942,6 +945,7 @@ private:
                        : slot_address != SlotAddress::none ? unary(arg_depth, slot_address)
                        : !indirect && kind() == Tk::l_paren && (fn.ret == int_type || enum_call)
                            ? record_cast_argument(arg_depth) : assignment(arg_depth);
+        row_argument_ = outer_row;
         condition_projection_ = outer_condition;
         allow_enumerator_ = outer_enumerator;
         record_operand_site_ = outer_argument;
@@ -1753,6 +1757,19 @@ private:
     return value;
   }
 
+  // N3096 §§6.3.2.1, 6.5.2.2. A complete row argument may be
+  // parenthesized. Leave the actual grouping and argument conversion
+  // to their ordinary builders. Never admit a prefix of another operand.
+  bool whole_row_argument(u32 begin) const {
+    if (!row_argument_ || begin < *row_argument_ || begin - *row_argument_ > max_depth) return false;
+    auto after = pos_;
+    for (auto i = *row_argument_; i < begin; ++i) {
+      if (region_.tokens[i].kind != Tk::l_paren || after == end_ ||
+          region_.tokens[after++].kind != Tk::r_paren) return false;
+    }
+    return after < end_ && (region_.tokens[after].kind == Tk::comma || region_.tokens[after].kind == Tk::r_paren);
+  }
+
   enum class PostfixUse { ordinary, prefix_update, copy_source, address };
 
   Expression postfix(u32& depth, PostfixUse context = PostfixUse::ordinary) {
@@ -1867,7 +1884,7 @@ private:
           // N3096 §§6.3.2.1, 6.5.16.1. The dereferenced row has
           // already decayed. Its element pointer goes through the usual
           // assignment checks, including qualification and compatibility.
-          if (row_assignment_site_ == begin && pos_ == end_) return left;
+          if ((row_assignment_site_ == begin && pos_ == end_) || whole_row_argument(begin)) return left;
           // N3096 §§6.3.2.1, 6.5.3.4. sizeof recovers the full row
           // type through grouping. Still check any further postfix operators.
           // Evaluated grouped rows must not bypass the member store checks.
@@ -3020,7 +3037,7 @@ private:
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;
-  std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_;
+  std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_, row_argument_;
   std::optional<u32> enum_guard_start_, guard_enumerator_;
   std::optional<u32> discarded_root_;
   std::optional<u32> first_store_slot_;

@@ -5323,6 +5323,185 @@ void matrix_row_size_arguments() {
   }
 }
 
+// #4706. N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.1–3, 6.5.3.4 and 6.5.16.1.
+// The evaluated row decays once. The row under sizeof keeps its entire bound.
+void matrix_row_call_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/row-argument/use.c";
+  constexpr auto header = "/row-argument/table.h";
+  const std::string first = "struct Table { short grid[2][3]; };\n";
+  const std::string wider = "struct Table { int pad; short grid[2][7]; };\n";
+  const std::string erased = "void zero(void *, int, unsigned long);\n";
+  const std::string typed = "void zero(short *, int, unsigned long);\n";
+  const auto program = [](std::string_view arg, std::string_view cv = "", std::string_view index = "i") {
+    return std::format("#include \"table.h\"\nvoid clear({}struct Table *p, int i) {{ "
+                       "zero({}, 0, sizeof(p->grid[{}])); }}", cv, arg, index);
+  };
+  const auto grouped = program("(p->grid[i])");
+  const auto bare = program("p->grid[i]");
+  const auto effect = program("(p->grid[i++])", "", "i++");
+  const auto missing = program("(p->grid[missing])");
+  const auto wrong_index = program("(p->grid[p])");
+  const auto frozen = program("(p->grid[i])", "const ");
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& text,
+                           const std::string& layout, bool to_void) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto zero = std::ranges::find(unit.entities, std::string_view("zero"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || zero == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+    const bool increment = text == effect;
+    if (increment ? !tree.is<ast::UnsequencedCall>(expr.id) : !tree.is<ast::Call>(expr.id)) return false;
+    const auto args = tree.children(increment ? tree.get<ast::UnsequencedCall>(expr.id).args
+                                             : tree.get<ast::Call>(expr.id).args);
+    if (args.size() != 3 || !tree.is<ast::Literal>(args[2].id)) return false;
+    const auto size = tree.get<ast::Literal>(args[2].id);
+    const auto cols = layout == wider ? 7u : 3u;
+    const auto element = ast::builtin(in, ast::Builtin::short_);
+    const auto pointer = ast::pointer_to(in, element);
+    const auto formal = to_void ? ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_)) : pointer;
+    const auto at = fn.body_offset + stmts.front().at + expr.at;
+    if (size.info.type != ast::builtin(in, target.size_type) ||
+        size.value != ast::int_value(in, target, size.info.type, 2 * cols) ||
+        s.byte_offset(tu, {fn.item, at + args[0].at}) != text.find("zero(") + 5 ||
+        s.byte_offset(tu, {fn.item, at + args[0].at + tree.width(args[0].id) - 1}) != text.find(", 0") - 1 ||
+        s.byte_offset(tu, {fn.item, at + args[2].at}) != text.find("sizeof")) return false;
+    auto id = args[0].id;
+    if (to_void) {
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto convert = tree.get<ast::ImplicitConversion>(id);
+      if (convert.conversion != ast::ConversionKind::pointer || convert.info.type != formal) return false;
+      id = convert.operand.id;
+    }
+    if (!tree.is<ast::ImplicitConversion>(id)) return false;
+    const auto decay = tree.get<ast::ImplicitConversion>(id);
+    if (decay.conversion != ast::ConversionKind::array_to_pointer || decay.info.type != pointer) return false;
+    id = decay.operand.id;
+    if (text != bare) {
+      if (!tree.is<ast::Paren>(id)) return false;
+      const auto group = tree.get<ast::Paren>(id);
+      if (group.info.category != ast::ValueCategory::lvalue || !in.types.is<ast::TArray>(group.info.type))
+        return false;
+      id = group.operand.id;
+    }
+    if (!tree.is<ast::Unary>(id)) return false;
+    const auto row = tree.get<ast::Unary>(id);
+    if (row.op != ast::UnaryOp::deref || !in.types.is<ast::TArray>(row.info.type) ||
+        !tree.is<ast::Binary>(row.operand.id)) return false;
+    const auto array = in.types.get<ast::TArray>(row.info.type);
+    const auto add = tree.get<ast::Binary>(row.operand.id);
+    if (array.elem != element || ast::int_bits(in, array.bound) != ast::Bits128{cols, 0} ||
+        add.op != ast::BinaryOp::add || !tree.is<ast::ImplicitConversion>(add.lhs.id)) return false;
+    const auto matrix = tree.get<ast::ImplicitConversion>(add.lhs.id);
+    if (matrix.conversion != ast::ConversionKind::array_to_pointer || !tree.is<ast::Member>(matrix.operand.id) ||
+        tree.get<ast::Member>(matrix.operand.id).field != (layout == wider ? 1u : 0u)) return false;
+    if (increment && (!tree.is<ast::Unary>(add.rhs.id) ||
+                      tree.get<ast::Unary>(add.rhs.id).op != ast::UnaryOp::post_inc)) return false;
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(text.find("grid"))});
+    if (!site || site->path != header || site->offset != layout.find("grid")) return false;
+
+    const pl::FnKey key{tu, fn.entity};
+    const auto& lowered = s.get<pl::FunctionIr>(key);
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::call) != 1 || count(ir::Op::ptr_add) != 1 || count(ir::Op::copy) ||
+        count(ir::Op::load) != 2 || count(ir::Op::add) != (increment ? 1 : 0)) return false;
+    const auto node = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+    const auto inputs = graph.operands_of(node);
+    if (inputs.size() != 4 || graph.imms_of(node).empty() ||
+        graph.imms_of(node).front() != std::to_underlying(zero->id) ||
+        graph.value(inputs[1]).type != ir::Ty::of(formal) || graph.value(inputs[1]).param) return false;
+    auto projection = ir::NodeId(graph.value(inputs[1]).def);
+    if (to_void) {
+      if (graph.node(projection).op != ir::Op::ptr_cast) return false;
+      projection = ir::NodeId(graph.value(graph.operands_of(projection).front()).def);
+    }
+    const auto path = graph.imms_of(projection);
+    if (graph.node(projection).op != ir::Op::ptr_member || path.size() != 3 ||
+        path.back() != ir::encode({ir::Step::elem, 0})) return false;
+    const auto selected = graph.operands_of(projection).front();
+    if (graph.value(selected).type != ir::Ty::of(add.info.type) ||
+        graph.node(ir::NodeId(graph.value(selected).def)).op != ir::Op::ptr_add) return false;
+    const auto& native = s.get<pl::Lower>(key);
+    if (!native.body) return false;
+    const auto& body = native.body->f;
+    bool scaled = false;
+    for (ast::u32 n = 0; n < body.nodes.size(); ++n) {
+      const auto op = ir::NodeId(n);
+      if (body.node(op).op == l2::Op::load && body.type(body.result(op)) == l2::Type::i16) return false;
+      if (body.node(op).op != l2::Op::mul) continue;
+      for (auto arg : body.operands_of(op)) {
+        const auto value = body.value(arg);
+        if (value.param || body.nodes[value.def].op != l2::Op::const_) continue;
+        const auto imms = body.imms_of(ir::NodeId(value.def));
+        if (!imms.empty() && imms.front() == 2 * cols) scaled = true;
+      }
+    }
+    return scaled;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, const std::string& prototype,
+                              std::string_view error = {}) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout + prototype);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (!error.empty())
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.find(error), text);
+          else if (text != frozen && (prototype == typed || prototype == erased))
+            check(object(*s) && inspect(*s, *target, text, layout, prototype == erased), text);
+          else
+            check(object(*s).has_value(), text);
+        }
+        check(object(warm) == object(cold), "row call edits agree in fresh and resident sessions");
+      };
+      verify(grouped, first, erased);
+      const auto before = object(warm);
+      verify(grouped, wider, erased);
+      check(before && before != object(warm), "moving and widening the matrix changes its row address and size");
+      verify(effect, wider, erased);
+      verify(bare, first, typed);
+      verify(grouped, first, typed);
+      for (auto signature : {"void zero(const short *, int, unsigned long);",
+                             "void zero(const void *, int, unsigned long);"}) {
+        verify(grouped, first, signature);
+        verify(frozen, first, signature);
+      }
+      verify(frozen, first, typed, "(p->grid");
+      verify(frozen, first, erased, "(p->grid");
+      verify(grouped, first, "void zero(int *, int, unsigned long);", "(p->grid");
+      verify(bare, first, "void zero(unsigned short *, int, unsigned long);", "p->grid");
+      verify(grouped, "struct Table { short rows[2][3]; };\n", erased, "grid");
+      verify(missing, first, erased, "missing");
+      verify(wrong_index, first, erased, "p]");
+      verify(grouped, first, erased);
+      check(before && object(warm) == before, "repair restores the original grouped call and row stride");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), first + erased);
+      cpp.set_source(tu, "/row-argument/use.cpp", grouped, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ decays the grouped row while preserving its size under sizeof");
+    }
+  }
+}
+
 // #4594. N3096 §§6.2.1, 6.2.4, 6.3.2.1, 6.5.2.1, 6.5.16.1 and 6.7.10.
 // The initializer reads the selected object once. Each declaration starts
 // a distinct lifetime, while only the last copy is an assignment.
@@ -14821,6 +15000,7 @@ int main(int argc, char** argv) {
     integer_array_member_reads();
     integer_matrix_row_assignment();
     matrix_row_size_arguments();
+    matrix_row_call_arguments();
     record_copy_initializers();
     named_record_assignments();
     integer_record_parameters();
