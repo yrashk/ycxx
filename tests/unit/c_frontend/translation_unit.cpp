@@ -8689,7 +8689,8 @@ void automatic_record_objects_and_arrays(const ast::Target& target) {
         return tree.get<ast::LocalRef>(member.object.id).info.type == qualified;
       if (!tree.is<ast::Unary>(member.object.id)) return false;
       const auto element = tree.get<ast::Unary>(member.object.id);
-      return element.op == ast::UnaryOp::deref && element.info.type == qualified;
+      return element.op == ast::UnaryOp::deref && element.info.category == ast::ValueCategory::lvalue &&
+             element.info.type == qualified;
     };
     {
       const auto text = row +
@@ -8743,9 +8744,12 @@ void automatic_record_objects_and_arrays(const ast::Target& target) {
     reject(frozen + "a = b; return 0; }", "=");
     reject(frozen + "a.key = 42; return 0; }", "key");
     reject(row + "void f(void) { volatile struct Entry a = {}; }", "");
-    for (auto spelling : {"struct Entry", "Row"}) {
-      const auto start = row + "int f(void) { const " + spelling + " a";
-      const auto text = start + "[] = {{1}, {7}}; return a[1].key; }";
+    for (const auto& [prefix, spelling] : std::array{
+             std::pair{row, "const struct Entry"}, std::pair{row, "const Row"},
+             std::pair{row + "typedef const Row Frozen; ", "Frozen"}}) {
+      const auto start = prefix + "int f(void) { " + spelling + " a";
+      const bool omitted = std::string_view(spelling) == "Frozen";
+      const auto text = start + (omitted ? "[2] = {{1}}" : "[] = {{1}, {7}}") + "; return a[1].key; }";
       const auto input = pp::preprocess(session, text, file);
       const auto unit = analyze(input.region);
       const auto inspect = [&] {
@@ -8763,13 +8767,20 @@ void automatic_record_objects_and_arrays(const ast::Target& target) {
         const auto list = tree.get<ast::InitList>(init.id);
         const auto elements = tree.children(list.elems);
         if (list.info.type != type || elements.size() != 2) return false;
-        for (const auto& element : elements)
-          if (!tree.is<ast::InitList>(element.id) || tree.get<ast::InitList>(element.id).info.type != record)
-            return false;
-        return true;
+        const auto explicit_row = [&](ast::NodeId id) {
+          if (!tree.is<ast::InitList>(id)) return false;
+          const auto info = tree.get<ast::InitList>(id).info;
+          return info.category == ast::ValueCategory::prvalue && info.type == record;
+        };
+        if (!explicit_row(elements[0].id)) return false;
+        if (!omitted) return explicit_row(elements[1].id);
+        const auto last = elements[1].id;
+        if (!tree.is<ast::ValueInit>(last)) return false;
+        const auto info = tree.get<ast::ValueInit>(last).info;
+        return info.category == ast::ValueCategory::prvalue && info.type == record;
       };
       check(inspect(), text);
-      const auto empty = row + "void f(void) { const " + spelling + " a[2] = {}; }";
+      const auto empty = prefix + "void f(void) { " + spelling + " a[2] = {}; }";
       const auto words = pp::preprocess(session, empty, file);
       check(words.diags.empty() && analyze(words.region), empty);
       reject(start + "[2] = {}; struct Entry b = {}; a[1] = b; return 0; }", "=");
@@ -8822,7 +8833,6 @@ void automatic_record_objects_and_arrays(const ast::Target& target) {
     reject(row + "void f(void) { Row a[] = {}; }", "]");
     reject(row + "void f(void) { Row a[1] = {{1}, {2}}; }", "{2}");
     reject(row + "void f(void) { Row a[] = {{1, 2}}; }", "2}");
-    reject(row + "typedef const Row Frozen; void f(void) { Frozen a[2] = {}; }", "");
     reject("typedef struct { int key; char pad[508]; } Cell; void f(void) { Cell a[2049] = {}; }", "a[");
     for (auto decl : {"const Row a[2]", "volatile Row a[2]", "volatile Row a[2] = {}",
                       "int Row = 0; Row a[2] = {}"})

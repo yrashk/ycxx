@@ -1069,6 +1069,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         ++pos;
       }
       *resolved = in.qualified(tagged->type, specs.qualifiers());
+      // A typedef may already carry const. The declarator above keeps
+      // it, while explicit rows produce the same value as omitted rows.
+      record_binding.type = ast::without_cv(record_binding.type);
     }
     if (!*resolved) return failure(unsupported_local_declarator, at);
     std::vector<ast::Child> vars;
