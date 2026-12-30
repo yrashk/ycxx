@@ -4338,12 +4338,35 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
 }
 
 auto Sema::integer_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
-  static constexpr std::array signed_size{Builtin::long_};
-  static constexpr std::array unsigned_size{Builtin::unsigned_long};
+  // [lex.icon] Table 8: `z`/`Z` tries the signed integer type corresponding to `std::size_t`
+  // first, and for nondecimal literals `std::size_t` second; `uz`/`zu` always uses `std::size_t`.
+  auto signed_size_counterpart = [](Builtin b) {
+    switch (b) {
+      case Builtin::unsigned_char: return Builtin::signed_char;
+      case Builtin::unsigned_short: return Builtin::short_;
+      case Builtin::unsigned_int: return Builtin::int_;
+      case Builtin::unsigned_long: return Builtin::long_;
+      case Builtin::unsigned_long_long: return Builtin::long_long;
+      case Builtin::unsigned_int128: return Builtin::int128;
+      default: return b;
+    }
+  };
+  const Builtin unsigned_size_type = w_->target.size_type;
+  const Builtin signed_size_type = signed_size_counterpart(unsigned_size_type);
+  const std::array<Builtin, 2> size_candidates{signed_size_type, unsigned_size_type};
   auto list = ordinary_integer_candidates(lit.int_suffix, lit.base == 10);
-  if (lit.int_suffix == lex::IntSuffix::z) list = signed_size;
-  if (lit.int_suffix == lex::IntSuffix::uz) list = unsigned_size;
-  const auto chosen = select_integer_literal_type(w_->target, lit, list);
+  if (lit.int_suffix == lex::IntSuffix::z)
+    list = lit.base == 10 ? std::span<const Builtin>(size_candidates).first(1)
+                          : std::span<const Builtin>(size_candidates);
+  else if (lit.int_suffix == lex::IntSuffix::uz)
+    list = std::span<const Builtin>(size_candidates).last(1);
+  auto chosen = select_integer_literal_type(w_->target, lit, list);
+  // GCC 16.2 keeps the signed size type for nondecimal `z`/`Z` literals above the signed limit
+  // up to `size_t` max, wrapping two's-complement (docs/compatibility.toml,
+  // nondecimal-size-literal-signed-type).
+  if (lit.int_suffix == lex::IntSuffix::z && lit.base != 10 &&
+      chosen == unsigned_size_type && compatibility() == ast::Compatibility::gcc)
+    chosen = signed_size_type;
   if (!chosen && !lit.overflow) diag(begin, Diag::integer_literal_too_large);  // [lex.icon]/3
   // Recover with the last candidate when the lexer or this check diagnoses a value that does not fit.
   const auto type = chosen.value_or(list.empty() ? Builtin::int_ : list.back());

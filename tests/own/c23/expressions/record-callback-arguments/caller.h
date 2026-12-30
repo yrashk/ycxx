@@ -13,5 +13,6 @@ int main(void) {
     block.lane[4] = 11;
     block.lane[5] = -13;
     if (fold(accumulate, block, 1) != 101 || calls != 6) return 3;
+    if (step(track, block, 2) || visits != 4) return 4;
     return block.lane[0] != 2 || block.lane[5] != -13;
 }
