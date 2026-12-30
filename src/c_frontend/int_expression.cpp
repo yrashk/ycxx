@@ -1532,7 +1532,8 @@ private:
     return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
   }
 
-  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, indexed_member, indexed_read };
+  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update,
+                        indexed_member, indexed_read, indirect_store };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
@@ -1603,7 +1604,13 @@ private:
     // element of a field lvalue. Never treat an array as a callee.
     const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::indexed_member) &&
                        kind() != Tk::l_paren && ast::is_array(in_, type);
-    if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
+    // N3096 §§6.3.2.1, 6.5.3.2. Read the pointer, not the structure.
+    // The ordinary dereference retains pointee const for the store check.
+    if (use == FieldUse::indirect_store) {
+      if (kind() != Tk::equal || member->field.bit_width || sema::Types::is_volatile(type) ||
+          !ast::is_pointer(in_, type) || !admitted_integer_object(in_, ast::pointee_of(in_, type)))
+        return reject(unsupported_indirect_store_member);
+    } else if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
       if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none)
@@ -1825,6 +1832,8 @@ private:
         // element lvalue, without loading the record or replaying the index.
         if (record) {
           if (kind() != Tk::period) return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+          if (begin && discarded_root_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::star)
+            return field_member(*left, begin, depth, FieldUse::indirect_store);
           const auto use = comparison_site_ == begin ? FieldUse::comparison : FieldUse::scalar;
           auto field = field_suffix(left, begin, depth, use);
           if (field && field->array_type) return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
