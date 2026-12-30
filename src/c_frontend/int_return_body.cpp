@@ -1085,10 +1085,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.7.2.2, 6.7.8, 6.7.10. The typedef identifies the
       // enum, not its compatible integer. Keep it on the automatic slot
       // and use the same scalar initializer as for an enum member.
+      // Without an initializer, ordinary automatic storage below records
+      // an indeterminate value until the program assigns the object.
       const bool enumeration = in.types.is<ast::TEnum>(base);
       if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !lookup_enum_integer ||
                           !(*lookup_enum_integer)(ast::without_cv(base)) || kind(pos) != identifier ||
-                          kind(pos + 1) != equal))
+                          (kind(pos + 1) != equal && kind(pos + 1) != semi && kind(pos + 1) != comma)))
         return failure(unsupported_local_declarator, pos);
       if (!pointer_declarator(in, type, tokens, pos, RowPointers::bind, tagged ? 1u : max_pointer_depth))
         return failure(unsupported_local_declarator, pos);
