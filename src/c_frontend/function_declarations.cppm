@@ -61,6 +61,10 @@ struct FunctionDeclarationGroup {
 
   std::optional<FunctionAsmLabel> asm_label = std::nullopt;
 
+  // A compatible integer spelling can leave the composite enum
+  // unchanged. Keep the first distinct adjusted signature as a witness.
+  std::optional<PrototypeSite> first_distinct = std::nullopt;
+
   bool operator==(const FunctionDeclarationGroup&) const = default;
 };
 
@@ -101,9 +105,6 @@ private:
     // First written enum at each position. Slot zero holds the result.
     std::vector<std::optional<PrototypeSite>> enum_sites{};
     std::optional<ast::Loc> first_use{};
-    // An intervening integer declaration can leave the composite enum
-    // unchanged. Definitions still require matching nominal prototypes.
-    bool mixed_prototypes = false;
   };
   std::unordered_map<ast::NameId, State> groups_;
   std::set<ast::QualType> checked_callbacks_;

@@ -175,7 +175,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
-    std::optional<LookupLocalStruct> lookup_struct, std::optional<LookupEnumInteger> lookup_enum_integer) {
+    std::optional<LookupLocalStruct> lookup_struct, std::optional<LookupEnumInteger> lookup_enum_integer,
+    std::optional<LookupEnumGuard> enum_guard) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -1526,6 +1527,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (returning_guard) {
       calls.assigned_slot.emplace(assigned_slot);
       calls.returning_guard = true;
+      if (enum_guard) calls.enum_guard.emplace(*enum_guard);
     }
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);

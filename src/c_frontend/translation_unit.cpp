@@ -789,12 +789,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   // Only completed, nonfixed enums have a selected integer
   // in this translation unit. Representation is not nominal identity.
-  std::unordered_map<ast::EntityId, ast::QualType> enum_integers;
+  struct EnumInteger {
+    ast::QualType compatible;
+    bool tagless;
+  };
+  std::unordered_map<ast::EntityId, EnumInteger> enum_integers;
   const auto enum_integer = [&](ast::QualType type) -> std::optional<ast::QualType> {
     if (!types.is_enum(type)) return std::nullopt;
     const auto found = enum_integers.find(types.enum_of(type));
     if (found == enum_integers.end()) return std::nullopt;
-    return found->second;
+    return found->second.compatible;
+  };
+  const auto enum_guard = [&](ast::NameId name, ast::QualType type) {
+    const auto group = functions.lookup(name);
+    const auto found = enum_integers.find(types.enum_of(type));
+    return EnumGuardResult{
+        group && found != enum_integers.end() && found->second.tagless &&
+            found->second.compatible == ast::builtin(in, ast::Builtin::int_) && ast::cv_of(type) == ast::Cv::none,
+        group && group->first_distinct ? std::optional{group->first_distinct->at.offset} : std::nullopt};
   };
   const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||
                              target.triple == ast::aarch64_darwin.triple;
@@ -1746,8 +1758,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         in.intern_seq(std::span<const ast::TemplateParamSema>{})};
 
     // The current function's name is visible in its body (N3096 and N3220 §6.2.1/7).
-    // Calls through enum signatures remain unsupported. Expose the first
-    // nominal spelling so neither calls nor address stores can use it.
+    // Expose a nominal spelling whenever one is visible. A mixed group
+    // must not bypass the enum checks via its first integer declaration.
     auto lookup = [&](ast::NameId callee) -> const ast::DeclSema* {
       if (callee == name) return &declaration;
       const auto prior = functions.lookup(callee);
@@ -1809,7 +1821,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              remaining_table_bytes, source_item, warn, declare_extern},
                                           members, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalStruct{local_struct, nested_record},
-                                          LookupEnumInteger{enum_integer});
+                                          LookupEnumInteger{enum_integer}, LookupEnumGuard{enum_guard});
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
             problem && *problem == IntReturnBodyProblem::unknown_local_struct_tag) {
@@ -2115,7 +2127,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         result.enums.push_back({.type = types.enum_type(entity), .enum_token = enum_token,
                                 .record = {.underlying = compatible, .promotion = compatible, .enumerators = {}},
                                 .sources = {}, .tag_token = tag, .definition_token = tag});
-        enum_integers.emplace(entity, compatible);
+        enum_integers.emplace(entity, EnumInteger{compatible, !tag});
       }
       auto& enumeration = fixed ? *fixed : result.enums.back();
       const auto entity = types.enum_of(enumeration.type);
@@ -3080,6 +3092,16 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "C record pointer first assignment requires an uninitialized automatic local";
     if (*problem == IntExpressionProblem::record_store_operator)
       return "C record pointer first assignment requires '='";
+    if (*problem == IntExpressionProblem::unsupported_enum_guard_result)
+      return "C enum call guard requires an unqualified tagless enum result compatible with int";
+    if (*problem == IntExpressionProblem::mixed_enum_guard_prototypes)
+      return "C enum call guard requires identical adjusted prototypes";
+    if (*problem == IntExpressionProblem::expected_enum_guard_equality)
+      return "C enum call guard requires '==' or '!='";
+    if (*problem == IntExpressionProblem::expected_guard_enumerator)
+      return "C enum call guard requires a visible int enumerator";
+    if (*problem == IntExpressionProblem::trailing_enum_guard_operand)
+      return "unexpected token after C enum call comparison";
     if (*problem == IntExpressionProblem::record_store_cast)
       return "C record pointer assignment cast requires a visible struct pointer type";
     if (*problem == IntExpressionProblem::record_member_cast_type)

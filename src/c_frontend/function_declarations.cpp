@@ -155,7 +155,7 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     return label_failure(unsupported_asm_label_scope);
 
   if (prior != groups_.end()) {
-    auto& [group, enum_sites, first_use, mixed_prototypes] = prior->second;
+    auto& [group, enum_sites, first_use] = prior->second;
     // Mixed internal and external linkage in one TU is undefined (§6.2.2/7).
     if (group.linkage != linkage) return failure(conflicting_linkage, group.first);
     // N3096 §§6.2.7/3–4, 6.7/4, 6.7.6.3/14. An integer cannot
@@ -200,10 +200,10 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     // N3096 §§6.2.7, 6.9.1. Prototype-only groups may compose
     // compatible integer and enum spellings. Keep mixed spellings out
     // of provider definitions until the mixed ABI is verified (#4511).
-    const bool mixed = mixed_prototypes || canonical != in_.canonical(group.first.type);
+    const bool mixed = group.first_distinct || canonical != in_.canonical(group.first.type);
     if (mixed && (enum_component || group.first_enum_component) && (group.definition || declaration.definition))
       return failure(unsupported_enum_prototype_definition, group.definition.value_or(group.first));
-    if (enum_component && first_use)
+    if (first_use && mixed && (enum_component || group.first_enum_component))
       return failure(unsupported_enum_prototype_after_use, PrototypeSite{group.first.type, *first_use});
     if (declaration.gnu_purity && group.first_gnu_purity &&
         declaration.gnu_purity->kind != group.first_gnu_purity->kind) {
@@ -224,7 +224,7 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       if (group.definition) return failure(duplicate_definition, group.definition);
       group.definition = declaration.prototype;
     }
-    mixed_prototypes = mixed;
+    if (mixed && !group.first_distinct) group.first_distinct = declaration.prototype;
     remember(prior->second);
     group.visible = {visible, declaration.prototype.at};
     if (!group.first_gnu_purity) group.first_gnu_purity = declaration.gnu_purity;

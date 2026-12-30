@@ -125,6 +125,11 @@ enum class IntExpressionProblem {
   record_member_cast_type,
   record_member_cast_source,
   record_store_value,
+  unsupported_enum_guard_result,
+  mixed_enum_guard_prototypes,
+  expected_enum_guard_equality,
+  expected_guard_enumerator,
+  trailing_enum_guard_operand,
 };
 
 enum class DirectIntCallProblem {
@@ -238,6 +243,12 @@ struct RecordStoreContext {
   std::optional<std::function_ref<bool(ast::u32)>> assigned = std::nullopt;
 };
 
+struct EnumGuardResult {
+  bool signed_tagless;
+  std::optional<ast::u32> distinct;
+};
+using LookupEnumGuard = std::function_ref<EnumGuardResult(ast::NameId, ast::QualType)>;
+
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.
   std::optional<LookupReturnFunction> lookup = std::nullopt;
@@ -259,6 +270,7 @@ struct IntCallContext {
   std::optional<RecordStoreContext> record_store = std::nullopt;
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;
+  std::optional<LookupEnumGuard> enum_guard = std::nullopt;
 };
 
 // A direct pointer to a nominal record may be passed without access to
