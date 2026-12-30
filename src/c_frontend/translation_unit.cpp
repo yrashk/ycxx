@@ -2206,7 +2206,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       } else {
         const auto tag = prototype_struct(token);
         if (kind(pos) != star && !record_object_name(pos, true) &&
-            !(kind(pos) == identifier && kind(pos + 1) == l_paren && tag && complete_struct(tag->type)))
+            !(kind(pos) == identifier && kind(pos + 1) == l_paren && tag))
           return failure(pos, unsupported_record_return_type);
         if (!tag) return failure(token, kind(pos) == star ? unknown_return_struct_tag : unsupported_record_use);
         *type = in.qualified(tag->type, specifiers.qualifiers());
@@ -2396,7 +2396,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       auto object_type = array_alias ? in.canonical(**type) : **type;
       const auto declarator = pos;
       const auto base_type = object_type;
-      // A complete tagged structure can also be returned by value.
+      // N3096 §§6.7.6.3, 6.9.1/3. A prototype needs only tag identity,
+      // whether written directly or through a typedef. analyze_function
+      // checks the visible layout at a definition before entering its body.
       // A direct pointer result can use the same complete tagless
       // referent as a parameter (N3096 §§6.7.6.1, 6.7.8/3).
       const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
@@ -2410,7 +2412,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       const bool record_object = record_alias && record_kind == kw_struct &&
                                  record_object_name(pos, tag_specifier && declarator == first);
-      const bool record_result = direct && (return_record_typedef || (return_struct_tag && complete_struct(base_type)));
+      const bool record_result = direct && (return_record_typedef || return_struct_tag);
       if (record_alias && !record_object && !record_result) {
         const bool direct_pointer = kind(pos + 1) == identifier && kind(pos + 2) == l_paren;
         if (return_record_typedef && (kind(pos) != star || !struct_referent(base_type, direct_pointer)))
