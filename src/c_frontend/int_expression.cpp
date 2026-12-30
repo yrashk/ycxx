@@ -1192,10 +1192,14 @@ private:
             // when the aggregate contents are still indeterminate.
             const bool address = address_name_ == pos_ && local.decl == ast::NodeId::none &&
                                  admitted_scalar_object(in_, type);
-            const bool dot = record_operand_site_ == pos_ &&
-                             pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period;
-            const bool record = record_operand_site_ == pos_ && (address_name_ == pos_ || dot) &&
-                                bound_record_object(in_, local);
+            // N3096 §§6.5.16, 6.5.16.1. A named destination, like
+            // *out, designates storage. structure_copy checks the
+            // qualified destination and the source before any copy.
+            const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
+            const bool member_or_address = record_operand_site_ == pos_ &&
+                                           (address_name_ == pos_ || next == Tk::period);
+            const bool destination = discarded_root_ == pos_ && next == Tk::equal;
+            const bool record = (member_or_address || destination) && bound_record_object(in_, local);
             if (record || address || (unevaluated_ &&
                             (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type)))) {
               ++pos_;

@@ -542,9 +542,14 @@ void automatic_record_stores() {
                                     "return copy.prev == &item; }");
   check(object_bytes(session).has_value(), "a dot-selected link can supply another record's pointer field");
 
+  // #4670. Exact self-assignment is permitted. Initialize both fields
+  // before reading the record and check that the link still points to it.
+  source(session, "job.c", prefix + "item.id = 7; item.prev = &item; item = item; "
+                                    "return item.id == 7 && item.prev == &item; }");
+  check(object_bytes(session).has_value(), "a named structure can be assigned to itself");
+
   // Deferred expressions. Never execute a read of an indeterminate link.
-  for (auto statement : {"item.prev = &item + 1;", "item.prev->id = 1;",
-                         "item = item;"}) {
+  for (auto statement : {"item.prev = &item + 1;", "item.prev->id = 1;"}) {
     const auto text = prefix + statement + " return 0; }";
     source(session, "job.c", text);
     const auto& front = session.get<pl::TuFront>(tu);
@@ -4146,6 +4151,98 @@ void record_copy_initializers() {
   reject(initial + "int f(volatile struct Row *p) { struct Row a = p[0]; return 0; }", "p[");
   // Compile-only guard: the inner name is already in scope in its initializer.
   reject(initial + "int f(struct Row *p) { struct Row a = p[0]; { struct Row a = a; } return 0; }", "a;");
+}
+
+// #4670. N3096 §§6.3.2.1, 6.5.16 and 6.5.16.1. Initializing a
+// const array is permitted, but copying over it must identify the field.
+void named_record_assignments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/named-copy/use.c";
+  constexpr auto header = "/named-copy/layout.h";
+  const std::string root = "#include \"layout.h\"\n"
+      "int f(void) { struct F r = {}; struct F s = {17}; r = s; s.key = 42; return r.key; }\n";
+  const std::string initial = "struct F { int key; int values[3]; };\n";
+  const std::string wide = "struct F { int key; int values[9]; };\n";
+  const std::string locked = "struct F { int key; const int values[9]; };\n";
+  const auto inspect = [](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    const auto locals = s.interners().seqs.elements(fn.body.locals);
+    if (locals.size() != 2 || locals[0].type != locals[1].type) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    std::vector<ir::ValueId> slots;
+    unsigned copies = 0;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(n).op == ir::Op::alloc) {
+        const auto args = graph.imms_of(n);
+        if (!args.empty() && args.front() == std::to_underlying(locals[0].type))
+          slots.push_back(graph.results_of(n).back());
+      }
+      if (graph.node(n).op != ir::Op::copy) continue;
+      const auto args = graph.operands_of(n);
+      if (slots.size() != 2 || slots[0] == slots[1] || args.size() < 3 || args[1] != slots[0] || args[2] != slots[1])
+        return false;
+      ++copies;
+    }
+    return copies == 1;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&initial, &wide, &locked, &wide, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &locked) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("= s;") &&
+                  front.messages.front().text == "C structure assignment requires a modifiable destination" &&
+                  front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+                  front.messages.front().notes.front().source->file == header &&
+                  front.messages.front().notes.front().source->first.line == 1 &&
+                  front.messages.front().notes.front().source->first.column == locked.find("values") + 1,
+                  "named assignment identifies the equals sign and the const array declaration");
+          } else {
+            check(!front.has_errors() && native.object && inspect(*s),
+                  "the whole-object copy writes the first allocation from the second");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "named copies agree with cold compilation after resizing, qualification and repair");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/named-copy/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), wide);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp), "C++ copies the same two named objects");
+    }
+  }
+  pl::Session s;
+  source(s, file, initial + "int f(void) { struct F r = {17}; r = r; return r.key; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "an exact alias is a valid source for a named assignment");
+  for (const auto& [body, site, diagnostic] : std::array{
+           std::tuple{"struct G { int key; int values[3]; }; int f(void) { struct F r = {}; struct G g = {}; r = g; return 0; }",
+                      "g;", "C structure assignment requires compatible structure types"},
+           std::tuple{"int f(volatile struct F *p) { struct F r = {}; r = p[0]; return 0; }",
+                      "p[", "volatile C structure assignment is not supported"}}) {
+    const auto text = initial + body;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(site) && front.messages.front().text == diagnostic, text);
+  }
 }
 
 // #4607. N3096 §§6.2.4, 6.5.2.2–3, 6.7.6.3 and 6.9.1. Both
@@ -9970,6 +10067,7 @@ int main(int argc, char** argv) {
     int_array_member_stores();
     integer_array_member_reads();
     record_copy_initializers();
+    named_record_assignments();
     integer_record_parameters();
     integer_record_arguments();
     indexed_record_stores();
