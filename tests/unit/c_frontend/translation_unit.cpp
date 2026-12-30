@@ -15622,6 +15622,43 @@ int main() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) &&
           result.error().at.item == item && input.region.site(result.error().at.offset).offset == text.rfind(site), text);
   };
+  // #4669. N3096 §§6.2.1, 6.3.2.1, 6.5.16.1 and 6.7.10.
+  // Only the inner list sees the shadowing declaration. The parameter's
+  // const survives on the local reference but not on the resulting value.
+  {
+    const std::string types = "struct Frozen { int prefix; int lane[3]; int suffix; }; ";
+    const auto text = types + "int f(const int x) { struct Frozen a = {x}; "
+        "{ int x = 17; struct Frozen b = {x, {}, -921}; } struct Frozen c = {x}; return c.prefix; }";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/parameter-init.c");
+    const auto functions = analyze(input.region, owner);
+    const auto reads = [&] {
+      if (!input.diags.empty() || !functions || functions->size() != 1 || !functions->front().definition) return false;
+      const auto slots = in.seqs.elements(functions->front().definition->body.locals);
+      const auto& tree = in.ast;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      if (slots.size() != 5 || slots[0].type != ast::with_cv(integer, ast::Cv::const_) || slots[2].type != integer)
+        return false;
+      for (auto index : {1u, 3u, 4u}) {
+        if (!tree.is<ast::LocalVar>(slots[index].decl)) return false;
+        const auto init = tree.get<ast::LocalVar>(slots[index].decl).init;
+        if (!tree.is<ast::InitList>(init.id)) return false;
+        const auto fields = tree.children(tree.get<ast::InitList>(init.id).elems);
+        if (fields.size() != 3 || fields[0].at != 1 || !tree.is<ast::ImplicitConversion>(fields[0].id) ||
+            !tree.is<ast::ValueInit>(fields[1].id) || (index != 3 && !tree.is<ast::ValueInit>(fields[2].id))) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(fields[0].id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+            read.info.category != ast::ValueCategory::prvalue || !tree.is<ast::LocalRef>(read.operand.id)) return false;
+        const auto ref = tree.get<ast::LocalRef>(read.operand.id);
+        const auto expected = index == 3 ? 2u : 0u;
+        if (ref.local != expected || ref.info.type != slots[expected].type ||
+            ref.info.category != ast::ValueCategory::lvalue) return false;
+      }
+      return true;
+    };
+    check(reads(), text);
+    reject_forward(types + "int f(int x) { { struct Frozen x = {x}; } return 0; }",
+                   "x}", c23::IntReturnBodyProblem::self_initializer);
+  }
   // #4462. N3096 §§6.5.2.3 and 6.5.16.1. A link may point at
   // an incomplete type, but a further selection needs its definition.
   reject_forward("struct Other; struct Link { struct Link *next; }; "

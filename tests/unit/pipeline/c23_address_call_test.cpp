@@ -844,6 +844,107 @@ void nested_record_initializers() {
   }
 }
 
+// #4669. N3096 §§6.3.2.1, 6.5.16.1 and 6.7.10.
+void parameter_member_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/prefix/use.c";
+  constexpr auto header = "/prefix/layout.h";
+  const std::string root = "#include \"layout.h\"\n"
+      "int omitted(int x) { struct Frozen r = {x}; return r.prefix; }\n"
+      "int braced(int x) { struct Frozen r = {x, {}, -921}; return r.suffix; }\n";
+  const std::string initial = "struct Frozen { int prefix; unsigned char bytes[3]; int suffix; };\n";
+  const std::string wide = "struct Frozen { int prefix; unsigned char bytes[9]; int suffix; };\n";
+  const std::string unstable = "struct Frozen { int prefix; volatile unsigned char bytes[9]; int suffix; };\n";
+  const auto inspect = [](pl::Session& s, unsigned bound) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || !tree.is<ast::LocalVar>(slots[1].decl)) return false;
+      const auto init = tree.get<ast::LocalVar>(slots[1].decl).init;
+      if (!tree.is<ast::InitList>(init.id)) return false;
+      const auto fields = tree.children(tree.get<ast::InitList>(init.id).elems);
+      if (fields.size() != 3 || !tree.is<ast::ValueInit>(fields[1].id) ||
+          (i ? fields[1].at != 3 || fields[2].at != 6 : !tree.is<ast::ValueInit>(fields[2].id))) return false;
+      const auto type = tree.get<ast::ValueInit>(fields[1].id).info.type;
+      if (!in.types.is<ast::TArray>(type)) return false;
+      const auto array = in.types.get<ast::TArray>(type);
+      if (array.bound == ast::ConstId::none || ast::int_bits(in, array.bound) != ast::Bits128{bound, 0}) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      unsigned prefixes = 0;
+      bool zeroed = false;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(n).op == ir::Op::alloc) {
+          const auto args = graph.imms_of(n);
+          if (args.size() >= 3 && args[0] == std::to_underlying(slots[1].type))
+            zeroed = (args[2] & 0xffu) == std::to_underlying(ir::Init::zero);
+        }
+        if (graph.node(n).op != ir::Op::store) continue;
+        const auto args = graph.operands_of(n);
+        const auto address = graph.value(args[1]);
+        if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::ptr_member) continue;
+        const auto path = graph.imms_of(ir::NodeId(address.def));
+        if (path.size() != 3 || path[2] != ir::encode({ir::Step::field, 0})) continue;
+        const auto value = graph.value(args.back());
+        if (value.type != ir::Ty::of(integer) || (!value.param && graph.node(ir::NodeId(value.def)).op != ir::Op::load))
+          return false;
+        ++prefixes;
+      }
+      if (!zeroed || prefixes != 1) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&initial, &wide, &unstable, &wide, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &unstable)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find('}'), "volatile omitted member at the closing brace");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout == &wide ? 9 : 3),
+                  "one parameter store initializes the prefix while the array receives zero");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "parameter initialization matches cold compilation through layout changes and repair");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/prefix/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), wide);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts both parameter initializer lists");
+    }
+  }
+  pl::Session s;
+  for (auto body : {"int f(volatile int x) { struct Frozen r = {x}; return 0; }",
+                    "int f(int x) { struct Frozen r = {x++}; return 0; }"}) {
+    const auto text = initial + body;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset >= text.find("{x") + 1 &&
+          front.messages.front().offset < text.find('}', text.find("{x")), text);
+  }
+}
+
 // #4598. N3096 §§6.2.6.1, 6.7.6.2 and 6.7.10. Empty, omitted
 // and explicitly braced arrays use one typed zero, including after edits.
 void empty_array_members() {
@@ -9677,6 +9778,7 @@ int main(int argc, char** argv) {
     automatic_record_stores();
     automatic_record_initializers();
     nested_record_initializers();
+    parameter_member_initializers();
     empty_array_members();
     automatic_record_arrays();
     positional_record_arrays();
