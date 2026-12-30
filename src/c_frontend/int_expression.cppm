@@ -81,6 +81,7 @@ enum class IntExpressionProblem {
   unsupported_indexed_member,
   expected_member_assignment_operator,
   unsupported_member_assignment_value,
+  unsupported_member_chain,
   unsupported_callback_assignment_value,
   incompatible_callback_assignment_value,
   unsupported_nested_call,

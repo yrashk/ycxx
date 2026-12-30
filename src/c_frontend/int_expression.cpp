@@ -2187,6 +2187,7 @@ private:
       u32 start, operator_at, depth;
     };
     std::vector<Destination> stores;
+    u32 chained_fields = 0;
     u32 start = pos_;
     auto value = expression(depth);
     while (value) {
@@ -2201,7 +2202,7 @@ private:
       const bool member = ast::kind_of(value->node) == ast::Nodes::index_of<ast::Member>();
       const bool simple = discarded_root_ == start && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
-      const bool field_store = member && simple;
+      const bool field_store = member && (simple || chained_fields != 0);
       // field_member has already checked the compatible integer type.
       // Preserve the nominal enum on the lvalue and assignment result.
       const bool enum_store = field_store && in_.types.is<ast::TEnum>(type);
@@ -2237,6 +2238,36 @@ private:
       }
       if (kind() == Tk::comma || kind() == Tk::eof) return failure(expected_expression);
       depth = 0;
+      // N3096 §§6.5.16, 6.5.16.1 example 2. Keep the inner store
+      // as an expression so the next conversion sees the stored value.
+      // Admit only direct fields of one non-union object after a
+      // possible prefix of ordinary local integer destinations.
+      if (end_ - start >= 4 && kind() == Tk::identifier && region_.tokens[start + 1].kind == Tk::arrow &&
+          region_.tokens[start + 2].kind == Tk::identifier && region_.tokens[start + 3].kind == Tk::equal) {
+        if (chained_fields == 2 || discarded_root_ != stores.front().start) return failure(unsupported_member_chain);
+        if (member) {
+          const auto& outer = stores.back();
+          if (outer.op != A::assign || outer.operator_at != outer.start + 3 ||
+              region_.tokens[outer.start].kind != Tk::identifier || region_.tokens[outer.start + 1].kind != Tk::arrow ||
+              region_.name(region_.tokens[outer.start]) != region_.name(region_.tokens[start]))
+            return failure(unsupported_member_chain);
+          if (!admitted_integer_value(in_, type)) return failure_at(outer.start + 2, unsupported_member_chain);
+          if (region_.name(region_.tokens[outer.start + 2]) == region_.name(region_.tokens[start + 2]))
+            return failure_at(start + 2, unsupported_member_chain);
+        } else {
+          for (const auto& slot : stores)
+            if (slot.op != A::assign || ast::kind_of(slot.object.node) != ast::Nodes::index_of<ast::LocalRef>() ||
+                !admitted_integer_value(in_, slot.object.type)) return failure(unsupported_member_chain);
+        }
+        value = field_path(depth, FieldUse::store);
+        if (!value) return value;
+        if (!admitted_integer_value(in_, value->type)) return failure_at(start + 2, unsupported_member_chain);
+        chained_fields = member ? 2 : 1;
+        continue;
+      }
+      if (chained_fields && (kind() != Tk::int_lit ||
+                             (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind != Tk::comma)))
+        return failure(unsupported_member_chain);
       // N3096 §§6.5.16, 6.7.2.2. Lookup on the right depends on
       // the destination type, regardless of how the lvalue was formed.
       const bool integer_store = enum_store || admitted_integer_value(in_, type);
