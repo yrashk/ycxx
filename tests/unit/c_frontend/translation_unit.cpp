@@ -11435,6 +11435,73 @@ void file_scope_enum_typedefs(const ast::Target& target) {
       };
       check(nominal_returns(), text);
     }
+    // #4675. N3096 §§6.2.1, 6.3.1.1, 6.3.1.3 and 6.7.10. The second
+    // Low denotes a parameter, even though both initializers look alike.
+    for (int low : {-3, 0}) {
+      const auto text = std::format("typedef enum {{ Low = {}, High = 42 }} State; ", low) +
+          "typedef State Alias; State choose(void) { State value = Low; return value; } "
+          "int convert(int Low) { Alias value = Low; return value; }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto objects = analyze(words.region);
+      const auto inspect_locals = [&] {
+        if (!words.diags.empty() || !objects || objects->enums.size() != 1 || objects->functions.size() != 2)
+          return false;
+        const auto state = objects->enums.front().type;
+        const auto integer = ast::builtin(in, ast::Builtin::int_);
+        const auto compatible = low < 0 ? integer : ast::builtin(in, ast::Builtin::unsigned_int);
+        const auto& tree = in.ast;
+        if (!in.types.is<ast::TEnum>(state) || objects->enums.front().record.underlying != compatible) return false;
+        for (unsigned i = 0; i < 2; ++i) {
+          const auto& fn = objects->functions[i];
+          if (!fn.definition) return false;
+          const auto slots = in.seqs.elements(fn.definition->body.locals);
+          if (slots.size() != i + 1 || in.canonical(slots[i].type) != state ||
+              !tree.is<ast::LocalVar>(slots[i].decl)) return false;
+          const auto init = tree.get<ast::LocalVar>(slots[i].decl).init;
+          if (!tree.is<ast::ImplicitConversion>(init.id)) return false;
+          const auto cast = tree.get<ast::ImplicitConversion>(init.id);
+          if (cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != state) return false;
+          if (!i) {
+            if (!tree.is<ast::Literal>(cast.operand.id) ||
+                tree.get<ast::Literal>(cast.operand.id).value != ast::int_value(in, target, integer, low)) return false;
+          } else {
+            if (!tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+            const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+            if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+                !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0)
+              return false;
+          }
+          auto id = returned_expression(in, *fn.definition);
+          const auto destination = i ? integer : state;
+          if (destination != compatible) {
+            if (!tree.is<ast::ImplicitConversion>(id)) return false;
+            const auto result = tree.get<ast::ImplicitConversion>(id);
+            if (result.conversion != ast::ConversionKind::integral || in.canonical(result.info.type) != destination)
+              return false;
+            id = result.operand.id;
+          }
+          if (!tree.is<ast::ImplicitConversion>(id)) return false;
+          const auto promotion = tree.get<ast::ImplicitConversion>(id);
+          if (promotion.conversion != ast::ConversionKind::integral || promotion.info.type != compatible ||
+              !tree.is<ast::ImplicitConversion>(promotion.operand.id)) return false;
+          const auto read = tree.get<ast::ImplicitConversion>(promotion.operand.id);
+          if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != state ||
+              !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != i)
+            return false;
+        }
+        return true;
+      };
+      check(inspect_locals(), text);
+    }
+    for (const auto code : {"int f(int Status) { Status value = ready; return value; }",
+                            "int f(void) { Status ready = ready; return ready; }",
+                            "int f(void) { static Status value = ready; return value; }",
+                            "int f(void) { volatile Status value = ready; return value; }",
+                            "int f(void) { Status *value = nullptr; return 0; }",
+                            "typedef enum : int { A, B } Fixed; int f(void) { Fixed value = A; return value; }"}) {
+      const auto words = pp::preprocess(session, aliases + code, path);
+      check(words.diags.empty() && !analyze(words.region), code);
+    }
     const auto zero = pp::preprocess(session, aliases + "Status read(void) { return 0; }", path);
     check(zero.diags.empty() && analyze(zero.region).has_value(), "convert an integer literal to a signed enum result");
     const auto reject_provider = [&](const std::string& text, std::string_view site) {

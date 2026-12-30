@@ -2999,6 +2999,81 @@ void nested_link_arguments() {
         "a volatile link cannot be silently forwarded as an ordinary load");
 }
 
+// #4675. N3096 §§6.3.1.1, 6.3.1.3, 6.7.2.2 and 6.7.10.
+// The range edit changes how the same stored bits compare against an int.
+void automatic_enum_objects() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/enum-local/use.c";
+  constexpr auto header = "/enum-local/status.h";
+  const std::string root = "#include \"status.h\"\n"
+      "Status initial(void) { Status current = Ready; return current; }\n"
+      "int below(int n, int limit) { Status current = n; return current < limit; }\n";
+  const std::string negative = "typedef enum { Low = -1, Ready = 4 } Status;\n";
+  const std::string positive = "typedef enum { Low = 0, Ready = 4 } Status;\n";
+  const std::string renamed = "typedef enum { Low = 0, Waiting = 4 } Status;\n";
+  const auto inspect = [](pl::Session& s, bool is_signed) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& front = s.get<pl::TuFront>(tu);
+    if (unit.front_failed || unit.functions.size() != 2 || front.shapes.enums.size() != 1) return false;
+    auto& in = s.interners();
+    const auto type = ast::builtin(in, is_signed ? ast::Builtin::int_ : ast::Builtin::unsigned_int);
+    if (front.shapes.enums.front().underlying != type) return false;
+    const auto& fn = unit.functions.back();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 3 || !in.types.is<ast::TEnum>(in.canonical(slots.back().type))) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto cmp = std::ranges::find(graph.nodes, ir::Op::icmp, &ir::Node::op);
+    if (cmp == graph.nodes.end()) return false;
+    const auto id = ir::NodeId(cmp - graph.nodes.begin());
+    const auto args = graph.operands_of(id);
+    const auto pred = graph.imms_of(id);
+    return args.size() == 2 && graph.value(args[0]).type == ir::Ty::of(type) &&
+           graph.value(args[1]).type == ir::Ty::of(type) && pred.size() == 1 &&
+           pred.front() == std::to_underlying(is_signed ? ir::Pred::slt : ir::Pred::ult);
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&negative, &positive, &renamed, &positive, &negative}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &renamed)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("Ready"), "removed enumerator at the local initializer");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout == &negative),
+                  "a nominal enum local compares using the current compatible integer type");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "enum range edits, initializer failure and repair agree with cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      const std::string cpp_enum = "enum Status { Low = -1, Ready = 4 };\n";
+      cpp.set_source(tu, "status.cpp", cpp_enum +
+          "Status initial() { Status current = Ready; return current; }\n"
+          "int below(int limit) { Status current = Low; return current < limit; }\n", "status.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ initializes the same local from its enumerators");
+      cpp.set_source(tu, "status.cpp", cpp_enum + "int f(int n) { Status current = n; return current; }",
+                     "status.o", {}, config);
+      check(cpp.get<pl::TuFront>(tu).has_errors() && !cpp.get<pl::Tu>({tu}).object,
+            "C++ still requires an explicit conversion from int to enum");
+    }
+  }
+}
+
 // #4555. N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.3, 6.7.2.2 and 6.8.4.2.
 void enum_field_promotions() {
   namespace ast = ycxx::ast;
@@ -10056,6 +10131,7 @@ int main(int argc, char** argv) {
     nested_union_reads();
     nested_payload_stores();
     nested_link_arguments();
+    automatic_enum_objects();
     enum_field_promotions();
     short_member_reads();
     short_member_stores();

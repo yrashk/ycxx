@@ -3,6 +3,7 @@ module ycxx.c23.int_return_body;
 import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
+import ycxx.c23.function_declarations;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
 import ycxx.c23.int_expression;
@@ -174,7 +175,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
-    std::optional<LookupLocalStruct> lookup_struct, std::optional<ast::QualType> enum_result_integer) {
+    std::optional<LookupLocalStruct> lookup_struct, std::optional<LookupEnumInteger> lookup_enum_integer) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -205,6 +206,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto function = in.types.get<ast::TFunction>(function_type);
   const auto params = in.seqs.elements(function.params);
   const bool returns_void = ast::is_void(in, function.ret);
+  const auto enum_result_integer = lookup_enum_integer ? (*lookup_enum_integer)(function.ret) : std::nullopt;
   const bool returns_enum = in.types.is<ast::TEnum>(function.ret) && enum_result_integer &&
       (*enum_result_integer == ast::builtin(in, ast::Builtin::int_) ||
        *enum_result_integer == ast::builtin(in, ast::Builtin::unsigned_int));
@@ -280,7 +282,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
-      if (admitted_scalar_object(in, type)) return *index;
+      if (admitted_scalar_object(in, type) || in.types.is<ast::TEnum>(type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (hides_file_object(operand) || lookup(operand))
@@ -338,7 +340,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
-                          !body_enumerators, va_list_parameter};
+                          !body_enumerators, va_list_parameter, lookup_enum_integer};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token};
@@ -369,7 +371,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto alias = visible_typedef(begin + offset);
     if (!alias) return std::nullopt;
     const auto type = in.canonical(*alias);
-    if (!admitted_scalar_object(in, type) && !ast::is_array(in, type))
+    if (!admitted_scalar_object(in, type) && !ast::is_array(in, type) && !in.types.is<ast::TEnum>(type))
       return std::nullopt;
     return alias;
   };
@@ -1055,6 +1057,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       auto type = in.canonical(**resolved);
       const auto declarator = pos;
       const auto base = type;
+      // N3096 §§6.7.2.2, 6.7.8, 6.7.10. The typedef identifies the
+      // enum, not its compatible integer. Keep it on the automatic slot
+      // and use the same scalar initializer as for an enum member.
+      const bool enumeration = in.types.is<ast::TEnum>(base);
+      if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !lookup_enum_integer ||
+                          !(*lookup_enum_integer)(ast::without_cv(base)) || kind(pos) != identifier ||
+                          kind(pos + 1) != equal))
+        return failure(unsupported_local_declarator, pos);
       if (!pointer_declarator(in, type, tokens, pos, RowPointers::bind, tagged ? 1u : max_pointer_depth))
         return failure(unsupported_local_declarator, pos);
       if (tagged && kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
@@ -1197,7 +1207,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level for
       // either storage duration. Each clause converts to one scalar.
       const auto leaf = array ? sema::Types(in, target).innermost_array_element(type) : type;
-      if (!tagged && !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
+      if (!tagged && !enumeration && !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). An automatic
       // scalar already has storage for &name. Reads remain unsupported here.

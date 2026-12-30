@@ -4,6 +4,7 @@ export module ycxx.c23.int_return_body;
 import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
+import ycxx.c23.function_declarations;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
 export import ycxx.c23.int_expression;
@@ -201,6 +202,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt,
     std::optional<ast::QualType> va_list_parameter = std::nullopt,
     std::optional<LookupLocalStruct> lookup_struct = std::nullopt,
-    std::optional<ast::QualType> enum_result_integer = std::nullopt);
+    std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt);
 
 }  // namespace ycxx::c23
