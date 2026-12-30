@@ -9177,6 +9177,166 @@ void assigned_record_void_calls() {
   }
 }
 
+// #4702. N3096 §§6.2.1, 6.3.2.1, 6.5.2.1, 6.5.2.3–4 and 6.8.5–6.
+void assigned_record_subscripts() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/assigned-index/cells.h";
+  constexpr auto file = "/assigned-index/use.c";
+  const std::string choose = "struct Cell *choose(int, struct Cell *);\n";
+  const std::string cells = "struct Cell { int slot; int pad; };\n";
+  const auto first = cells + choose;
+  const auto moved = "struct Cell { int pad; int slot; };\n" + choose;
+  const auto frozen = cells + "const " + choose;
+  const std::string start = "#include \"cells.h\"\nvoid bump(int *count, struct Cell *base, int i) { ";
+  const std::string decl = "struct Cell *q; ";
+  const std::string assign = "q = choose(i, base); ";
+  const std::string use = "count[q[i].slot]++; ";
+  const auto root = start + decl + assign + use + "}";
+  const auto effect = start + decl + assign + "count[q[i++].slot]++; }";
+  const auto readonly = start + "const " + decl + assign + use + "}";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& text, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 4 || !(locals[3].flags & ast::local_flag::indeterminate) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto pointer = in.canonical(locals[3].type);
+    const auto cv = text == readonly ? ast::Cv::const_ : ast::Cv::none;
+    if (!ast::is_pointer(in, pointer) || ast::cv_of(ast::pointee_of(in, pointer)) != cv) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 3 || !tree.is<ast::ExprStmt>(stmts.back().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts.back().id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::Unary>(discard.operand.id)) return false;
+    const auto update = tree.get<ast::Unary>(discard.operand.id);
+    if (update.op != ast::UnaryOp::post_inc || update.info.type != integer || !tree.is<ast::Unary>(update.operand.id))
+      return false;
+    const auto counter = tree.get<ast::Unary>(update.operand.id);
+    if (counter.op != ast::UnaryOp::deref || !tree.is<ast::Binary>(counter.operand.id)) return false;
+    const auto outer = tree.get<ast::Binary>(counter.operand.id);
+    if (outer.op != ast::BinaryOp::add || !tree.is<ast::ImplicitConversion>(outer.rhs.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(outer.rhs.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+        !tree.is<ast::Member>(read.operand.id)) return false;
+    const auto slot = tree.get<ast::Member>(read.operand.id);
+    const auto ordinal = layout == moved ? 1u : 0u;
+    if (slot.arrow || slot.field != ordinal || slot.info.type != ast::with_cv(integer, cv) ||
+        !tree.is<ast::Unary>(slot.object.id)) return false;
+    const auto cell = tree.get<ast::Unary>(slot.object.id);
+    if (cell.op != ast::UnaryOp::deref || cell.info.type != ast::pointee_of(in, pointer) ||
+        !tree.is<ast::Binary>(cell.operand.id)) return false;
+    const auto inner = tree.get<ast::Binary>(cell.operand.id);
+    if (inner.op != ast::BinaryOp::add || inner.info.type != pointer ||
+        !tree.is<ast::ImplicitConversion>(inner.lhs.id)) return false;
+    const auto loaded = tree.get<ast::ImplicitConversion>(inner.lhs.id);
+    if (loaded.conversion != ast::ConversionKind::lvalue_to_rvalue || loaded.info.type != pointer ||
+        !tree.is<ast::LocalRef>(loaded.operand.id) || tree.get<ast::LocalRef>(loaded.operand.id).local != 3)
+      return false;
+    if (text == effect && (!tree.is<ast::Unary>(inner.rhs.id) ||
+                           tree.get<ast::Unary>(inner.rhs.id).op != ast::UnaryOp::post_inc)) return false;
+    const auto offset = fn.body_offset + stmts.back().at + expr.at + discard.operand.at + update.operand.at +
+        counter.operand.at + outer.rhs.at + read.operand.at + slot.object.at + cell.operand.at + inner.lhs.at;
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(text.find("slot"))});
+    if (s.byte_offset(tu, {fn.item, offset}) != text.find("q[") || !site || site->path != header ||
+        site->offset != layout.find("slot")) return false;
+
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::call) != 1 || count(ir::Op::ptr_add) != 2 || count(ir::Op::ptr_member) != 1 ||
+        count(ir::Op::add) != (text == effect ? 2 : 1) || count(ir::Op::copy)) return false;
+    std::optional<ir::ValueId> selected, place, address;
+    unsigned reads = 0, writes = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      const auto op = graph.node(node).op;
+      const auto inputs = graph.operands_of(node);
+      if (op == ir::Op::call) selected = graph.results_of(node).back();
+      if (op == ir::Op::store && selected && inputs.back() == *selected) place = inputs[1];
+      if (op == ir::Op::ptr_member) {
+        const auto path = graph.imms_of(node);
+        if (!place || path.size() != 3 || path.back() != ir::encode({ir::Step::field, ordinal})) return false;
+        if (graph.value(inputs.front()).param) return false;
+        const auto add = ir::NodeId(graph.value(inputs.front()).def);
+        if (graph.node(add).op != ir::Op::ptr_add) return false;
+        const auto base = graph.operands_of(add).front();
+        if (graph.value(base).param) return false;
+        const auto load = ir::NodeId(graph.value(base).def);
+        if (graph.value(base).type != ir::Ty::of(pointer) || graph.node(load).op != ir::Op::load ||
+            graph.operands_of(load).back() != *place) return false;
+      }
+      if (op == ir::Op::ptr_add && graph.value(graph.results_of(node).front()).type ==
+          ir::Ty::of(ast::pointer_to(in, integer))) address = graph.results_of(node).front();
+      if (op == ir::Op::load && address && inputs[1] == *address) ++reads;
+      if (op == ir::Op::store && address && inputs[1] == *address) {
+        if (reads != 1 || graph.value(inputs.back()).type != ir::Ty::of(integer)) return false;
+        ++writes;
+      }
+    }
+    return reads == 1 && writes == 1;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, std::string_view error = {}) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (!error.empty())
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.rfind(error), text);
+          else if (text == root || text == effect || text == readonly)
+            check(object(*s) && inspect(*s, text, layout), text);
+          else
+            check(object(*s).has_value(), text);
+        }
+        check(object(warm) == object(cold), "assigned subscript and control-flow edits agree cold and resident");
+      };
+      verify(root, first);
+      const auto before = object(warm);
+      verify(root, moved);
+      check(before && before != object(warm), "moving slot changes the address used to index count");
+      verify(root, "struct Cell { int other; int pad; };\n" + choose, "slot");
+      verify(root, "struct Cell { volatile int slot; int pad; };\n" + choose, "slot");
+      verify(readonly, frozen);
+      verify(root, frozen, "choose(");
+      verify(effect, first);
+      const auto loop = "for (int j = 0; j < 3; ++j) { " + use + "}";
+      verify(start + decl + assign + loop + " }", first);
+      verify(start + "if (i < 0) { i = 0; } else { " + decl + assign +
+             "while (i < 3) { " + loop + " ++i; } } }", first);
+      verify(start + decl + use + "}", first, "q[");
+      verify(start + decl + assign + "{ " + decl + use + "} }", first, "q[");
+      verify(start + decl + "if (i) { " + assign + "} " + use + "}", first, "q[");
+      verify(start + decl + "switch (i) { case 0: " + assign + "case 1: " + use + "} }", first, "q[");
+      verify(start + decl + "if (i) goto skip; " + assign + "skip: " + use + "}", first, "q[");
+      // Jumping past the read still reaches it on the next trip around the loop.
+      verify(start + decl + "if (i) goto tail; " + assign + "while (i < 3) { " + use +
+             "tail: ++i; } }", first, "q[");
+      verify(root, first);
+      check(before && before == object(warm), "repair restores the assigned subscript and original field layout");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), first);
+      cpp.set_source(tu, "/assigned-index/use.cpp", effect, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ also indexes the selected record once per counter update");
+    }
+  }
+}
+
 // #4049. N3096 §§6.3.2.1, 6.5.3.3, 6.5.9 and 6.8.4.1.
 // Adapt 6469fde76 through 7d32ec4ae to the current first-store and object checks.
 void record_pointer_slot_guards() {
@@ -14373,6 +14533,7 @@ int main(int argc, char** argv) {
     first_record_pointer_call_stores();
     record_array_dispatch();
     assigned_record_void_calls();
+    assigned_record_subscripts();
     record_pointer_slot_guards();
     opaque_record_member_stores();
     opaque_record_call_arguments();

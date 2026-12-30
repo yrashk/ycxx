@@ -1325,6 +1325,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   std::vector<RecordStore> written_record_pointers;
   u32 last_named_label = 0;
+  std::optional<bool> has_goto;
   const auto assigned_slot = [&](u32 slot) {
     // A goto to an intervening label could bypass even a top-level store.
     return slot < written_record_pointers.size() &&
@@ -1609,8 +1610,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const bool local_path = !enclosing && block && !straight;
         store.emplace(&written_record_pointers, straight || local_path ? at : 0u,
                       local_path ? block->first_local : 0u);
-        // Exclude loop back edges and switch dispatch from the straight-line proof.
-        if (!enclosing) store->assigned.emplace(assigned_slot);
+        // N3096 §§6.8.5–6. A store before a structured loop dominates
+        // every iteration. A jump into the loop could bypass it even at
+        // a later label via the back edge. Never publish a loop store.
+        if (enclosing && !enclosing->selection && !written_record_pointers.empty() && !has_goto)
+          has_goto = std::ranges::any_of(tokens, [](const auto& t) { return t.kind == kw_goto; });
+        if (!enclosing || (!enclosing->selection && has_goto == false))
+          store->assigned.emplace(assigned_slot);
       }
       return operation_statement(at, *semicolon, store);
     }

@@ -1295,7 +1295,11 @@ private:
               const bool guard_read = calls_->returning_guard &&
                   (comparison_site_ == pos_ || negated_name_ == pos_) && !indexed &&
                   (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind != Tk::arrow);
-              const bool assigned_read = (guard_read || assigned_argument_ == pos_) && calls_->assigned_slot &&
+              // N3096 §§6.3.2.1, 6.5.2.1. The subscript reads the
+              // pointer, then follows the ordinary element designation path.
+              const bool indexed_statement = indexed && calls_->record_store.has_value();
+              const bool assigned_read = (guard_read || assigned_argument_ == pos_ || indexed_statement) &&
+                                         calls_->assigned_slot &&
                                          (*calls_->assigned_slot)(*slot);
               if (use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
                   (!readable_record_pointer(local) && !assigned_read)))

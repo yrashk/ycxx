@@ -337,6 +337,8 @@ tests = [
   "enum-operands/late-call.reject.c",
   "enum-operands/late-condition.reject.c",
   "enum-operands/late-return.reject.c",
+  "expressions/assigned-record-index/count.run.c",
+  "expressions/assigned-record-index/shadow.reject.c",
   "expressions/bound-enumerators/bounds.run.c",
   "expressions/bound-enumerators/hidden.reject.c",
   "expressions/bound-enumerators/later.reject.c",
@@ -1452,6 +1454,8 @@ tests = [
   "expressions/array-member/frozen.run.c",
   "expressions/array-member/local.run.c",
   "expressions/array-member/whole.run.c",
+  "expressions/assigned-record-index/const.reject.c",
+  "expressions/assigned-record-index/count.run.c",
   "expressions/assignment-values/const-target.reject.c",
   "expressions/callback-dispatch/replay.run.c",
   "expressions/callback-parameters/invoke.run.c",
@@ -2114,6 +2118,9 @@ tests = [
   "expressions/array-member-stores/const.reject.c",
   "expressions/array-member-stores/frozen.reject.c",
   "expressions/array-member-stores/stores.run.c",
+  "expressions/assigned-record-index/count.run.c",
+  "expressions/assigned-record-index/index.reject.c",
+  "expressions/assigned-record-index/shadow.reject.c",
   "expressions/callback-dispatch/replay.run.c",
   "expressions/callback-element-addresses/call.run.c",
   "expressions/callback-element-addresses/incomplete.reject.c",
@@ -2513,6 +2520,9 @@ tests = [
   "expressions/array-member/frozen.run.c",
   "expressions/array-member/local.run.c",
   "expressions/array-member/missing.reject.c",
+  "expressions/assigned-record-index/const.reject.c",
+  "expressions/assigned-record-index/count.run.c",
+  "expressions/assigned-record-index/member.reject.c",
   "expressions/callback-dispatch/replay.run.c",
   "expressions/callback-pointer-return/callback-result.run.c",
   "expressions/chained-member-assignment/locals.run.c",
@@ -2632,6 +2642,8 @@ tests = [
   "call-subscripts/const-update.reject.c",
   "call-subscripts/for-step.run.c",
   "call-subscripts/once.run.c",
+  "expressions/assigned-record-index/const.reject.c",
+  "expressions/assigned-record-index/count.run.c",
   "expressions/indexed-address-equality/compare.run.c",
   "expressions/indexed-field-address/address.run.c",
   "expressions/indexed-record-field-reads/read.run.c",
@@ -7212,6 +7224,7 @@ title = "The if statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/assigned-record-index/count.run.c",
   "expressions/condition-enumerators/conditions.run.c",
   "expressions/enum-call-guard/enum-guard.run.c",
   "expressions/enum-call-local-guard/guard.run.c",
@@ -7306,6 +7319,7 @@ title = "The while statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/assigned-record-index/count.run.c",
   "expressions/condition-enumerators/conditions.run.c",
   "expressions/value-comma/control-and-subscript.run.c",
   "first-native/control-flow.run.c",
@@ -7351,6 +7365,7 @@ tests = [
   "cursor-links/walk.run.c",
   "discard-scalar/for.run.c",
   "discard-scalar/step.reject.c",
+  "expressions/assigned-record-index/count.run.c",
   "expressions/condition-enumerators/conditions.run.c",
   "expressions/loop-comma/continue-step.run.c",
   "expressions/loop-comma/loop-comma.run.c",
@@ -7461,6 +7476,7 @@ tests = [
   "enum-operands/body.run.c",
   "enum-operands/late-return.reject.c",
   "expressions/array-member/discard.reject.c",
+  "expressions/assigned-record-index/count.run.c",
   "expressions/callback-pointer-return/callback-result.run.c",
   "expressions/discard-parameter/return.reject.c",
   "expressions/discard-parameter/update.run.c",
