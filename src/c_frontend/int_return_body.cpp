@@ -227,7 +227,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // consuming a runtime local. Compare source offsets for both kinds.
   struct Binding {
     u32 at;
-    std::variant<u32, ast::QualType, ast::DeclRef> value;
+    std::variant<u32, ast::QualType, ast::DeclRef, std::monostate> value;
   };
   std::unordered_map<ast::NameId, Binding> slots;
   slots.reserve(params.size());
@@ -357,7 +357,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   // A block token identifies its scope even among siblings. Its last
   // automatic slot uniquely identifies the prefix of declarations in it.
-  using JumpPath = std::vector<std::pair<u32, u32>>;
+  struct JumpScope {
+    u32 block;
+    u32 last_object = 0;
+    u32 last_vm = 0;
+  };
+  using JumpPath = std::vector<JumpScope>;
+  std::optional<u32> unsupported_vm_bound;
   JumpPath path;
   u32 active_elements = 0;
   // Each direct entry emits fresh storage for each crossed local.
@@ -1144,7 +1150,25 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           if (!layout) return failure(unsupported_local_declarator, open);
           auto suffix = omitted ? open + 2 : open;
           const auto array = fixed_rows(type, suffix, layout->size, rank + unsigned(omitted));
-          if (!array) return std::unexpected(array.error());
+          if (!array) {
+            // N3096 §§6.7.6.2, 6.8.6.1/1. An integer parameter bound
+            // makes the typedef variably modified even without a VLA
+            // object. Recover its scope for jump diagnostics only. The
+            // opaque binding hides outer names and never reaches IR.
+            if (is_extern || same_scope || kind(open + 1) != identifier || kind(open + 2) != r_square ||
+                kind(open + 3) != semi)
+              return std::unexpected(array.error());
+            const auto bound = find_local(name_at(open + 1));
+            if (!bound || !(locals[*bound].flags & sema::local_flag::parameter) ||
+                !admitted_integer_object(in, locals[*bound].type))
+              return std::unexpected(array.error());
+            if (!unsupported_vm_bound) unsupported_vm_bound = open + 1;
+            path.back().last_vm = name_token;
+            if (scope.nested) scope.previous.emplace_back(name, prior);
+            slots.insert_or_assign(name, Binding{name_token, std::monostate{}});
+            pos = open + 4;
+            break;
+          }
           type = omitted ? types.array_unknown(*array) : *array;
           pos = suffix - 1;
         }
@@ -1250,7 +1274,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         // storage indeterminate, even on a later entry to the same block.
         // N3096 §§6.2.4, 6.8.4.2. A direct jump may skip even an
         // explicit initializer. Only fixed-size objects are admitted.
-        path.back().second = index + 1;
+        path.back().last_object = index + 1;
         if (scope.switch_entry) {
           local.flags |= ast::local_flag::bypass_indeterminate;
           const auto cost = array ? before - remaining_elements : 1u;
@@ -1585,7 +1609,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     if (token == l_brace) {
       const bool outer = nesting == 0;
-      path.emplace_back(at, 0);
+      path.push_back({at});
       Scope scope{outer ? 0u : at, !outer, {}, enclosing && enclosing->selection};
       std::vector<ast::Child> children;
       u32 next = at + 1;
@@ -1636,7 +1660,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // clauses and the body (N3096 §6.8.5.3, N3220 §6.8.6.4). The shared
       // For ends that scope on loop exit and treats an absent test as true.
       if (kind(at + 1) != l_paren) return failure(expected_for_open_paren, at + 1);
-      path.emplace_back(at, 0);
+      path.push_back({at});
       Scope scope{at, true, {}, loop_context.selection != nullptr};
       const u32 init_at = at + 2;
       const auto initializer = [&]() -> ParsedNode {
@@ -1729,10 +1753,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.4/6, 6.8/3. A backwards jump across a declaration
     // in a surviving block reexecutes initialization without ending
     // storage. Only leave whole blocks until lowering models that case.
-    if (target->path.size() > jump.path.size() ||
-        !std::equal(target->path.begin(), target->path.end(), jump.path.begin()))
-      return failure(unsupported_label_transfer, jump.at);
+    for (std::size_t i = 0; i < target->path.size(); ++i) {
+      const auto& entry = target->path[i];
+      const bool shared = i < jump.path.size() && entry.block == jump.path[i].block;
+      if (entry.last_vm && (!shared || entry.last_vm > jump.path[i].last_vm))
+        return failure(goto_into_vm_scope, jump.at);
+      if (!unsupported_vm_bound && (!shared || entry.last_object != jump.path[i].last_object))
+        return failure(unsupported_label_transfer, jump.at);
+    }
   }
+  if (unsupported_vm_bound) return failure(unsupported_local_declarator, *unsupported_vm_bound);
   return builder.commit(ast::BodySema{.tree = body->first,
                                       .locals = builder.seq(std::span<const ast::LocalRec>(locals)),
                                       .expansions = builder.seq(std::span<const ast::ExpansionRec>{}),

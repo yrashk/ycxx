@@ -10769,6 +10769,68 @@ void function_scope_labels() {
   }
 }
 
+// #4680. N3096 §§6.2.1 and 6.8.6.1. A typedef can introduce a
+// variably modified identifier even though no array object is allocated.
+void jumps_across_array_typedefs() {
+  constexpr auto file = "/jumps/row.c";
+  constexpr std::string_view fixture =
+      "void jump_into_row(int width) {\n"
+      "    goto inside; //! error\n"
+      "    typedef int Row[width];\n"
+      "inside:\n"
+      "    ;\n"
+      "}\n";
+  constexpr std::string_view fixed =
+      "int f(int n) { goto inside; typedef int Row[4]; inside: return n; }";
+  constexpr std::string_view direct =
+      "int f(int n) { goto inside; typedef int Row[n]; inside: return n; }";
+  constexpr std::string_view nested =
+      "int f(int n) { goto inside; { typedef int Row[n]; inside: return n; } }";
+  // These jumps are valid C. The unsupported bound must still be diagnosed
+  // when the jump does not enter the typedef's scope.
+  constexpr std::string_view outward =
+      "int f(int n) { { typedef int Row[n]; goto outside; } outside: return n; }";
+  constexpr std::string_view within =
+      "int f(int n) { typedef int Row[n]; goto inside; inside: return n; }";
+  constexpr std::string_view before =
+      "int f(int n) { goto before; before: n = n + 1; typedef int Row[n]; return n; }";
+  for (auto mode : {ycxx::ast::Compatibility::spec, ycxx::ast::Compatibility::gcc, ycxx::ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &ycxx::ast::x86_64_linux;
+    config.compatibility = mode;
+    pl::Session baseline;
+    constexpr std::string_view bound = "int f(int n) { typedef int Row[n]; return n; }";
+    baseline.set_source(tu, file, std::string(bound), "row.o", {}, config);
+    const auto& unsupported = baseline.get<pl::TuFront>(tu);
+    check(unsupported.has_errors() && !unsupported.messages.empty() &&
+          unsupported.messages.front().offset == bound.find("n]"), "unsupported bound without a jump");
+    pl::Session warm;
+    for (auto text : {fixed, direct, within, nested, outward, before, fixture, direct, fixed}) {
+      pl::Session cold;
+      for (auto s : {&warm, &cold}) {
+        s->set_source(tu, file, std::string(text), "row.o", {}, config);
+        const auto& front = s->get<pl::TuFront>(tu);
+        const auto& native = s->get<pl::Tu>({tu});
+        if (text == fixed) {
+          check(!front.has_errors() && native.object, "a jump may bypass a fixed array typedef");
+        } else if (text == direct || text == nested || text == fixture) {
+          check(front.has_errors() && !native.object && !front.messages.empty() &&
+                front.messages.front().offset == text.find("inside;") &&
+                front.messages.front().text.contains("variably modified"),
+                "entry into a variably modified typedef scope is diagnosed at the goto target");
+        } else {
+          check(front.has_errors() && !native.object && !front.messages.empty() &&
+                front.messages.front().offset == text.find("n]") && !unsupported.messages.empty() &&
+                front.messages.front().text == unsupported.messages.front().text, text);
+        }
+      }
+      check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+            "jump scope edits and restoration of a fixed typedef match cold compilation");
+    }
+  }
+}
+
 void write_fixture_object(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -10790,6 +10852,7 @@ int main(int argc, char** argv) {
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     function_scope_labels();
+    jumps_across_array_typedefs();
     automatic_record_storage();
     automatic_record_addresses();
     record_link_arguments();

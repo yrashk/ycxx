@@ -2946,6 +2946,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_statement: return "unsupported C statement";
       case expected_goto_label: return "expected a label name after C goto";
       case duplicate_label: return "duplicate C label in this function";
+      case goto_into_vm_scope: return "C goto enters the scope of a variably modified identifier";
       case undefined_label: return "C goto target is not defined in this function";
       case unsupported_label_transfer: return "C goto into another block or across automatic declarations is not supported";
       case label_budget_exceeded: return "C label and jump analysis exceeds the supported limit";

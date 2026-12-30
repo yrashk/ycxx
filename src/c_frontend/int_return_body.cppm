@@ -47,6 +47,7 @@ enum class IntReturnBodyProblem {
   expected_goto_label,
   duplicate_label,
   undefined_label,
+  goto_into_vm_scope,
   unsupported_label_transfer,
   label_budget_exceeded,
   missing_return_value,
