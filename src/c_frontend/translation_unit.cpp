@@ -2870,8 +2870,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
-        return "C callback call currently requires an int result and fixed int, void pointer, "
-               "record pointer or supported integer structure parameters";
+        return "C callback call currently requires an int or long long result and fixed int, "
+               "long long, void pointer, record pointer or supported integer structure parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
@@ -3008,8 +3008,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_assignment_member: return "expected a C member name after '.' or '->'";
       case unknown_assignment_member: return "no such C struct member in assignment";
       case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
-      case unsupported_record_array_member:
-        return "C indexed member copy currently requires a fixed array of structures";
+      case unsupported_indexed_member:
+        return "C indexed member access currently requires a fixed array of structures or int";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
                "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";

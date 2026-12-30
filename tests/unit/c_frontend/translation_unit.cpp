@@ -3433,12 +3433,38 @@ void record_typedef_value_parameters(const ast::Target& target) {
     };
     const auto input = pp::preprocess(session, source, path);
     const auto parsed = analyze(input.region);
-    check(input.diags.empty() && parsed && parsed->functions.size() == 3 && parsed->records.size() == 3 &&
+    check(input.diags.empty() && parsed && parsed->functions.size() == 3 && !parsed->records.empty() &&
           parsed->record_parameter_typedefs.size() == 3,
           "reuse an opaque record parameter and its synonyms across completion");
-    if (parsed && parsed->functions.size() == 3 && parsed->records.size() == 3 &&
+    if (parsed && parsed->functions.size() == 3 && !parsed->records.empty() &&
         parsed->record_parameter_typedefs.size() == 3) {
       const auto nominal = parsed->records.front().type;
+      // Like #3641, distinguish the forward anchor, the later shape
+      // and each ordinary alias without assuming they share an entry.
+      const auto tag = in.types.get<ast::TClass>(nominal).entity;
+      unsigned declarations = 0, definitions = 0;
+      std::vector<std::pair<ast::EntityId, ast::u32>> aliases;
+      for (const auto& entry : parsed->records) {
+        check(entry.type == nominal, "all entries refer to the same nominal record");
+        if (entry.declaration_token) {
+          ++declarations;
+          check(input.region.site(*entry.declaration_token).offset == source.find("Handle"),
+                "the original forward declaration owns the tag");
+        }
+        if (!entry.members.empty()) {
+          ++definitions;
+          check(entry.members.size() == 1 &&
+                input.region.site(entry.members.front().name_token).offset == source.find("payload;"),
+                "completion supplies the payload field at its declaration");
+        }
+        if (entry.alias != ast::EntityId::none) aliases.emplace_back(entry.alias, entry.alias_token);
+      }
+      check(declarations == 1 && definitions == 1 && aliases.size() == 2 &&
+            aliases[0].first != tag && aliases[1].first != tag && aliases[0].first != aliases[1].first &&
+            input.region.site(aliases[0].second).offset == source.find("Argument;") &&
+            input.region.site(aliases[1].second).offset == source.find("View;"),
+            "Argument and View have distinct anchors around the single tag completion");
+      if (aliases.size() != 2) continue;
       const auto common_type = ast::function_type(in, ast::builtin(in, ast::Builtin::int_),
                                                  std::array{nominal}, {.linkage = ast::LangLinkage::c});
       const auto& group = parsed->functions.front().group;
@@ -3447,19 +3473,19 @@ void record_typedef_value_parameters(const ast::Target& target) {
       for (std::size_t i = 0; i < uses.size(); ++i) {
         const auto& function = parsed->functions[i];
         const auto& reference = parsed->record_parameter_typedefs[i];
-        const auto& alias = parsed->records[i == 1 ? 2 : 1];
+        const auto& [alias, token] = aliases[i == 1 ? 1 : 0];
         check(function.declaration.type == common_type && function.group.identity == group.identity &&
-              function.written_parameters.size() == 1 && !function.definition && alias.alias != ast::EntityId::none &&
-              reference.declaration_token == alias.alias_token &&
+              function.written_parameters.size() == 1 && !function.definition && alias != ast::EntityId::none &&
+              reference.declaration_token == token &&
               input.region.site(reference.use_token).offset == source.find(uses[i]),
               "preserve the group, C signature and source spelling of each declaration");
         if (function.written_parameters.size() == 1) {
           const auto& parameter = function.written_parameters.front();
           check(bool(parameter.name) == (i != 0) && parameter.record_typedef &&
                 parameter.record_typedef->use_token == reference.use_token &&
-                parameter.record_typedef->declaration_token == alias.alias_token &&
+                parameter.record_typedef->declaration_token == token &&
                 in.types.is<ast::STypedef>(parameter.object_type) &&
-                in.types.get<ast::STypedef>(parameter.object_type).alias == alias.alias &&
+                in.types.get<ast::STypedef>(parameter.object_type).alias == alias &&
                 in.canonical(parameter.object_type) == in.qualified(nominal, qualifiers[i]),
                 "keep the written alias, parameter naming and top-level qualifiers before adjustment");
         }
@@ -3645,13 +3671,99 @@ void record_typedef_value_parameters(const ast::Target& target) {
       const auto calls = analyze(words.region);
       check(words.diags.empty() && !calls && words.region.site(calls.error().at.offset).offset == text.rfind(site), text);
     };
+    const auto cached = visit + "int install(Visit); ";
+    const auto idle = pp::preprocess(session, cached + "int install(Visit visit) { return 0; }", path);
+    const auto unused = analyze(idle.region);
+    check(idle.diags.empty() && unused && unused->functions.size() == 2 && unused->functions[1].definition &&
+          unused->functions[0].group.identity == unused->functions[1].group.identity,
+          "receiving a callback does not require its record argument to be complete");
+    for (auto layout : {"", "struct Block { int lane[9]; }; "})
+      reject_call(cached + layout + "int install(Visit visit) { return visit(0, 1, 2); }", "visit(");
+
     const auto complete = visit + "struct Block { int lane[2]; }; ";
+    const auto updated = pp::preprocess(session, complete +
+        "int relay(Visit visit, struct Block b, int i) { return visit(b, i++, -3); }", path);
+    const auto relay = analyze(updated.region);
+    const auto copied_update = [&] {
+      if (!updated.diags.empty() || !relay || relay->functions.size() != 1 || !relay->functions.front().definition)
+        return false;
+      const auto id = returned_expression(in, *relay->functions.front().definition);
+      if (!in.ast.is<ast::UnsequencedCall>(id)) return false;
+      const auto arguments = in.ast.children(in.ast.get<ast::UnsequencedCall>(id).args);
+      if (arguments.size() != 3 || !in.ast.is<ast::Materialize>(arguments[0].id) ||
+          !in.ast.is<ast::Unary>(arguments[1].id) || arguments[2].at != 7) return false;
+      const auto update = in.ast.get<ast::Unary>(arguments[1].id);
+      if (update.op != ast::UnaryOp::post_inc || !in.ast.is<ast::LocalRef>(update.operand.id) ||
+          in.ast.get<ast::LocalRef>(update.operand.id).local != 2) return false;
+      auto literal = arguments[2].id;
+      int expected = -3;
+      if (in.ast.is<ast::Unary>(literal)) {
+        const auto sign = in.ast.get<ast::Unary>(literal);
+        if (sign.op != ast::UnaryOp::minus) return false;
+        literal = sign.operand.id;
+        expected = 3;
+      }
+      return in.ast.is<ast::Literal>(literal) &&
+             in.ast.get<ast::Literal>(literal).value == ast::int_value(in, target, ast::Builtin::int_, expected);
+    };
+    check(copied_update(), "the record copy, update and negative argument keep separate positions");
+
     reject_call(complete + "struct Other { int lane[2]; }; "
                 "int f(Visit visit, struct Other b) { return visit(b, 0, 3); }", "b, 0");
     reject_call(complete + "int f(Visit visit, struct Block b) { return visit(b, 0); }", ");");
     for (auto layout : {"", "struct Block { const int lane[2]; }; ", "struct Block { int lane[9]; }; "})
       reject_call(visit + layout + "struct Table { Visit visit; }; "
                   "int f(struct Table *t) { return t->visit(0, 0, 3); }", "visit(");
+
+    // #4663. N3096 §§6.3.1.3, 6.5.2.2 and 6.8.6.4. Only the index stays int.
+    const std::string wide_visit =
+        "typedef long long Score; struct Block { int lane[6]; }; "
+        "typedef Score (*Visitor)(struct Block, int, Score); ";
+    for (const auto operand : {"4294967299LL", "-4294967299LL", "seed"}) {
+      const auto text = wide_visit + "Score apply(Visitor cb, struct Block b, int i, int seed) { return cb(b, i++, " +
+                        operand + "); }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto wide = analyze(words.region);
+      const auto typed_call = [&] {
+        if (!words.diags.empty() || !wide || wide->functions.size() != 1 || !wide->functions.front().definition ||
+            wide->records.empty()) return false;
+        const auto id = returned_expression(in, *wide->functions.front().definition);
+        if (!in.ast.is<ast::UnsequencedCall>(id)) return false;
+        const auto call = in.ast.get<ast::UnsequencedCall>(id);
+        const auto args = in.ast.children(call.args);
+        const auto score = ast::builtin(in, ast::Builtin::long_long);
+        if (in.canonical(call.info.type) != score || args.size() != 3 || !in.ast.is<ast::Materialize>(args[0].id) ||
+            in.canonical(in.ast.get<ast::Materialize>(args[0].id).info.type) != wide->records.front().type ||
+            !in.ast.is<ast::Unary>(args[1].id)) return false;
+        const auto index = in.ast.get<ast::Unary>(args[1].id);
+        if (index.op != ast::UnaryOp::post_inc || index.info.type != ast::builtin(in, ast::Builtin::int_)) return false;
+        auto value = args[2].id;
+        if (std::string_view(operand) == "seed") {
+          if (!in.ast.is<ast::ImplicitConversion>(value)) return false;
+          const auto extend = in.ast.get<ast::ImplicitConversion>(value);
+          return extend.conversion == ast::ConversionKind::integral && in.canonical(extend.info.type) == score;
+        }
+        auto expected = operand[0] == '-' ? -4294967299LL : 4294967299LL;
+        if (in.ast.is<ast::Unary>(value)) {
+          const auto sign = in.ast.get<ast::Unary>(value);
+          if (sign.op != ast::UnaryOp::minus || sign.info.type != score) return false;
+          value = sign.operand.id;
+          expected = -expected;
+        }
+        return in.ast.is<ast::Literal>(value) && in.ast.get<ast::Literal>(value).value ==
+               ast::int_value(in, target, ast::Builtin::long_long, expected);
+      };
+      check(typed_call(), text);
+    }
+    for (auto other : {"int (*Other)(struct Block, int, Score)", "Score (*Other)(struct Block, int, int)"}) {
+      const auto text = wide_visit + "typedef " + other + "; int bind(Visitor); int bind(Other);";
+      const auto words = pp::preprocess(session, text, path);
+      const auto result = analyze(words.region);
+      const auto* problem = result ? nullptr : std::get_if<c23::FunctionDeclarationError>(&result.error().failure);
+      check(words.diags.empty() && problem && problem->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+            result.error().previous && words.region.site(result.error().at.offset).offset == text.rfind("bind") &&
+            words.region.site(result.error().previous->offset).offset == text.find("bind"), text);
+    }
 
     constexpr std::string_view conflict =
         "typedef struct A { int n; } First; typedef struct B { int n; } Second; "
@@ -14313,6 +14425,67 @@ int main() {
   auto pointer_config = config;
   pointer_config.standard = lex::SourceStandard::c23;
   pp::Session pointer_session(host, pointer_config);
+
+  // #4644. N3096 §§6.5.2.1, 6.5.2.3, 6.5.16 and 6.5.16.2.
+  // The two increments affect distinct parameters. Each belongs to one
+  // operand of a single C compound assignment, even when the sum is wider.
+  {
+    constexpr std::string_view text =
+        "struct Block { int before; int lane[4]; int after; }; "
+        "int put(struct Block *p, int i, unsigned long delta) { p->lane[i++] += delta++; return i; } "
+        "int local(int i, int delta) { struct Block b = {}; b.lane[i] += delta + i; return b.lane[i]; }";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/lane.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2, text);
+    const auto inspect = [&](bool arrow) {
+      const auto& definition = (*tu)[arrow ? 0 : 1].definition;
+      if (!definition) return false;
+      const auto& fn = *definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != (arrow ? 2u : 3u)) return false;
+      const auto statement = stmts[arrow ? 0 : 1];
+      const auto expr = in.ast.get<ast::ExprStmt>(statement.id).expr;
+      const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !in.ast.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto update = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+      static_assert(ast::relation<ast::ScalarAssign>(0, 1) == ast::Relation::unsequenced);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto computation = arrow ? ast::builtin(in, ast::Builtin::unsigned_long) : integer;
+      if (update.op != ast::AssignOp::add || update.computation != computation || update.info.type != integer ||
+          update.info.category != ast::ValueCategory::prvalue) return false;
+      const auto base = fn.begin + statement.at + expr.at + discard.operand.at;
+      if (input.region.site(base + update.lhs.at).offset != text.find(arrow ? "p->lane" : "b.lane") ||
+          input.region.site(base + update.rhs.at).offset != text.find(arrow ? "delta++" : "delta + i")) return false;
+      const auto slot = in.ast.get<ast::Unary>(update.lhs.id);
+      const auto add = in.ast.get<ast::Binary>(slot.operand.id);
+      const auto decay = in.ast.get<ast::ImplicitConversion>(add.lhs.id);
+      const auto field = in.ast.get<ast::Member>(decay.operand.id);
+      if (slot.op != ast::UnaryOp::deref || slot.info.category != ast::ValueCategory::lvalue ||
+          slot.info.type != integer || add.op != ast::BinaryOp::add ||
+          decay.conversion != ast::ConversionKind::array_to_pointer || field.field != 1 || field.arrow != arrow)
+        return false;
+      if (!arrow) return in.ast.get<ast::Binary>(update.rhs.id).op == ast::BinaryOp::add;
+      const auto increment = [&](ast::NodeId id, unsigned local) {
+        if (!in.ast.is<ast::Unary>(id)) return false;
+        const auto step = in.ast.get<ast::Unary>(id);
+        return step.op == ast::UnaryOp::post_inc && in.ast.get<ast::LocalRef>(step.operand.id).local == local;
+      };
+      return increment(add.rhs.id, 1) && increment(update.rhs.id, 2);
+    };
+    if (tu && tu->size() == 2) {
+      check(inspect(true), "compute in unsigned long with separate index and right operand updates");
+      check(inspect(false), "add the computed delta to the dot-selected int element");
+    }
+  }
+  for (const auto text : {
+           "struct B { int a[2]; }; void f(const struct B *p) { p->a[0] += 1; }",
+           "struct B { const int a[2]; }; void f(void) { struct B b = {}; b.a[0] += 1; }",
+           "struct B { int a[2]; }; void f(struct B *p, int *q) { p->a[0] += q; }",
+           "struct B { int a[2]; }; void f(struct B *p, int *q) { p->a[q] += 1; }"}) {
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/invalid-lane.c");
+    check(input.diags.empty() && !analyze(input.region, owner), text);
+  }
   for (const auto text : {
            "int f(int *p) { if (p) return 1; return 0; }",
            "int f(const void *p, int *q) { return _Generic(p && q, int: 1) + _Generic(q || p, int: 2); }",
@@ -16339,6 +16512,10 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(volatile int *) { return 0; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_pointer_parameter);
   }, 3);
+  // #4578. N3096 §§6.3.2.1 and 6.5.3.2. Array decay supplies a
+  // pointer, but the selected structure cannot supply the int result.
+  reject_forward("struct Cell { int id; }; int f(void) { struct Cell cells[3] = {}; return *cells; }",
+                 "cells", c23::IntReturnBodyProblem::unsupported_indirection);
   reject.operator()<c23::IntReturnBodyError>("int f(int n) { return *n; }", "*", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::indirection_requires_pointer) &&
            c23::describe(error) == "C indirection requires a pointer operand";

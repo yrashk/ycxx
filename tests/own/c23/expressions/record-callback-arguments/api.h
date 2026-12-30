@@ -9,3 +9,4 @@ typedef int (*Visit)(struct Block, int, int);
 int publish(Report report);
 int apply(ReadPair read, struct Pair pair, int seed);
 int fold(Visit visit, struct Block block, int seed);
+int step(Visit visit, struct Block block, int slot);

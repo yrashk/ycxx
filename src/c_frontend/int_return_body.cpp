@@ -236,7 +236,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     // N3096 §§6.7.6.3, 6.9.1. A named callback is a pointer object.
     // Its signature was checked with the prototype. Preserve the slot's cv.
-    const bool callback_parameter = param.name && (returns_void || ast::builtin_of(in, function.ret) == ast::Builtin::int_) &&
+    const bool callback_parameter = param.name &&
+        (returns_void || admitted_callback_integer(in, ast::without_cv(function.ret))) &&
         ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type)) &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     const bool record_value = in.types.is<ast::TClass>(type) && lookup_member &&
@@ -1286,7 +1287,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           value.error().problem == IntExpressionProblem::unsupported_identifier_operand) {
         const auto name = name_at(expression_at + 1);
         const auto slot = find_local(name);
-        if (slot ? !ast::is_pointer(in, locals[*slot].type) : file_object(name))
+        // N3096 §6.3.2.1/3. An array decays before unary *. An
+        // unsupported element type does not make its address invalid.
+        if (slot ? !ast::is_pointer(in, locals[*slot].type) && !ast::is_array(in, locals[*slot].type)
+                 : file_object(name))
           return failure(indirection_requires_pointer, expression_at);
         return failure(unsupported_indirection, expression_at + 1);
       }

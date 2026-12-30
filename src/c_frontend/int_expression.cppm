@@ -77,7 +77,7 @@ enum class IntExpressionProblem {
   unknown_assignment_member,
   unmodifiable_assignment_member,
   unsupported_assignment_member_type,
-  unsupported_record_array_member,
+  unsupported_indexed_member,
   expected_member_assignment_operator,
   unsupported_member_assignment_value,
   unsupported_callback_assignment_value,
@@ -198,6 +198,8 @@ struct StructureCopyLimits {
   std::optional<ast::u32> volatile_member;
   bool integer_parameter_shape = false;
 };
+// Supported scalar widths for typed structure calls and callbacks.
+bool admitted_callback_integer(const ast::Interners& in, ast::QualType type);
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
                                const StructureCopyLimits* record);
 struct LookupStructMember {
