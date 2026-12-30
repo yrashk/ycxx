@@ -2126,6 +2126,26 @@ void sizeof_typedef_names() {
     reject(call_declarations + "typedef struct Item Sample; " + body + "(sizeof(Sample)); }",
            "Sample", incomplete_sizeof_type);
     const auto complete = call_declarations + "typedef struct Item { int code; } Sample; " + body;
+    const auto fixed = complete + "(sizeof(Sample[3])); }";
+    const auto tokens = pp::preprocess(session, fixed, file);
+    const auto functions = analyze(tokens.region);
+    const auto sized_argument = [&] {
+      if (!tokens.diags.empty() || !functions || functions->size() != 2 || !functions->back().definition) return false;
+      const auto id = returned_expression(in, *functions->back().definition);
+      if (!in.ast.is<ast::Call>(id)) return false;
+      const auto invoke = in.ast.get<ast::Call>(id);
+      if (std::string_view(call) == "send") {
+        if (invoke.function != functions->front().declaration.entity) return false;
+      } else if (invoke.function != ast::EntityId::none || !in.ast.is<ast::ImplicitConversion>(invoke.callee.id))
+        return false;
+      const auto args = in.ast.children(invoke.args);
+      if (args.size() != 1 || !in.ast.is<ast::Literal>(args.front().id)) return false;
+      const auto size = in.ast.get<ast::Literal>(args.front().id);
+      const auto type = ast::builtin(in, target.size_type);
+      return in.ast.width(args.front().id) == 7 && size.info.type == type &&
+             size.value == ast::int_value(in, target, type, 12);
+    };
+    check(sized_argument(), fixed);
     reject(complete + "(sizeof(Sample[count])); }", "count", c23::DirectIntCallProblem::unsupported_argument);
     reject(complete + "(sizeof(Sample[count++])); }", "count", c23::DirectIntCallProblem::unsupported_argument);
     reject(complete + "(sizeof(Sample[0])); }", "0", unsupported_sizeof_operand);
