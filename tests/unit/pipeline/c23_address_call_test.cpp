@@ -10867,7 +10867,8 @@ void calls_in_returning_guards() {
       rejects(program("void", "take", "observe(&storage, code) + 1; return storage;"), "+");
       rejects(program("int", "take", "missing(&storage, code); return storage;"),
               "missing(", "call to an undeclared C function");
-      rejects(program("void", "take", "observe(&(int){7}, code); return storage;"), "(int){7}");
+      rejects(program("void", "take", "observe(&(int){7}, code); return storage;"),
+              "{7}", "braced operand in C expression is not supported");
 
       install(warm, original);
       check(before && object(warm) == before && inspect(warm, original, false),
