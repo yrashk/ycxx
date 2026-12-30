@@ -14308,10 +14308,11 @@ int main() {
   }
   // #4670. N3096 §§6.3.2.1, 6.5.16 and 6.5.16.1. Only the source
   // undergoes lvalue conversion, even when both names denote the same object.
-  {
-    constexpr std::string_view text =
-        "struct F { int a[3]; }; typedef struct F Alias; "
-        "int f(void) { struct F r = {}; Alias s = {}; r = s; r = r; return 0; }";
+  for (const auto& [text, declarations] : std::array{
+           std::pair{"struct F { int a[3]; }; "
+                     "int f(void) { struct F r = {}; struct F s = {}; r = s; r = r; return 0; }", 2u},
+           std::pair{"struct F { int a[3]; }; typedef struct F Alias; "
+                     "int f(Alias r, struct F s) { r = s; r = r; return 0; }", 0u}}) {
     const auto input = pp::preprocess(pointer_session, text, "/c23-unit/named-copy.c");
     const auto tu = analyze(input.region, owner);
     const auto copies = [&] {
@@ -14323,10 +14324,10 @@ int main() {
       const auto record = in.canonical(slots[0].type);
       if (!in.types.is<ast::TClass>(record) || in.canonical(slots[1].type) != record) return false;
       const auto stmts = tree.children(tree.get<ast::Compound>(body.tree).stmts);
-      if (stmts.size() != 5) return false;
+      if (stmts.size() != declarations + 3) return false;
       for (unsigned i = 0; i < 2; ++i) {
-        if (!tree.is<ast::ExprStmt>(stmts[i + 2].id)) return false;
-        const auto expr = tree.get<ast::ExprStmt>(stmts[i + 2].id).expr;
+        if (!tree.is<ast::ExprStmt>(stmts[declarations + i].id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts[declarations + i].id).expr;
         if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
         const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
         if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
