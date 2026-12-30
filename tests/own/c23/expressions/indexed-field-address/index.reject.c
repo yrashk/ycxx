@@ -4,6 +4,6 @@ int change(unsigned short *);
 int bad(struct Grid *p, int *index) {
     return change(&p->codes[1][index]);
 }
-//! error[ycxx]@5:32
+//! error[ycxx]@5:31
 //! error[gcc]@5:31
 //! error[clang]@5:31

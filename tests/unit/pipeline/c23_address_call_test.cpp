@@ -4624,13 +4624,13 @@ void indexed_member_addresses() {
   const std::string line = "struct Line { int cells[3]; }; ";
   source(s, file, line + "int read(const int *); int f(struct Line *p) { return read(&p->cells[1]); }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "qualification conversion applies to a selected element address");
-  for (const auto& text : {
-           line + "int f(const struct Line *p) { int *q = &p->cells[0]; return 0; }",
-           first + "int f(struct Grid *p) { unsigned short *q = &p->keys[1]; return 0; }"}) {
+  for (const auto& [text, anchor] : {
+           std::pair{line + "int f(const struct Line *p) { int *q = &p->cells[0]; return 0; }", '&'},
+           std::pair{first + "int f(struct Grid *p) { unsigned short *q = &p->keys[1]; return 0; }", '['}}) {
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
-          front.messages.front().offset == text.rfind('&'), text);
+          front.messages.front().offset == text.rfind(anchor), text);
   }
 }
 
