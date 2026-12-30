@@ -3708,6 +3708,56 @@ void record_typedef_value_parameters(const ast::Target& target) {
       reject_call(visit + layout + "struct Table { Visit visit; }; "
                   "int f(struct Table *t) { return t->visit(0, 0, 3); }", "visit(");
 
+    // #4663. N3096 §§6.3.1.3, 6.5.2.2 and 6.8.6.4. Only the index stays int.
+    const std::string wide_visit =
+        "typedef long long Score; struct Block { int lane[6]; }; "
+        "typedef Score (*Visitor)(struct Block, int, Score); ";
+    for (const auto operand : {"4294967299LL", "-4294967299LL", "seed"}) {
+      const auto text = wide_visit + "Score apply(Visitor cb, struct Block b, int i, int seed) { return cb(b, i++, " +
+                        operand + "); }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto wide = analyze(words.region);
+      const auto typed_call = [&] {
+        if (!words.diags.empty() || !wide || wide->functions.size() != 1 || !wide->functions.front().definition ||
+            wide->records.empty()) return false;
+        const auto id = returned_expression(in, *wide->functions.front().definition);
+        if (!in.ast.is<ast::UnsequencedCall>(id)) return false;
+        const auto call = in.ast.get<ast::UnsequencedCall>(id);
+        const auto args = in.ast.children(call.args);
+        const auto score = ast::builtin(in, ast::Builtin::long_long);
+        if (in.canonical(call.info.type) != score || args.size() != 3 || !in.ast.is<ast::Materialize>(args[0].id) ||
+            in.canonical(in.ast.get<ast::Materialize>(args[0].id).info.type) != wide->records.front().type ||
+            !in.ast.is<ast::Unary>(args[1].id)) return false;
+        const auto index = in.ast.get<ast::Unary>(args[1].id);
+        if (index.op != ast::UnaryOp::post_inc || index.info.type != ast::builtin(in, ast::Builtin::int_)) return false;
+        auto value = args[2].id;
+        if (std::string_view(operand) == "seed") {
+          if (!in.ast.is<ast::ImplicitConversion>(value)) return false;
+          const auto extend = in.ast.get<ast::ImplicitConversion>(value);
+          return extend.conversion == ast::ConversionKind::integral && in.canonical(extend.info.type) == score;
+        }
+        auto expected = operand[0] == '-' ? -4294967299LL : 4294967299LL;
+        if (in.ast.is<ast::Unary>(value)) {
+          const auto sign = in.ast.get<ast::Unary>(value);
+          if (sign.op != ast::UnaryOp::minus || sign.info.type != score) return false;
+          value = sign.operand.id;
+          expected = -expected;
+        }
+        return in.ast.is<ast::Literal>(value) && in.ast.get<ast::Literal>(value).value ==
+               ast::int_value(in, target, ast::Builtin::long_long, expected);
+      };
+      check(typed_call(), text);
+    }
+    for (auto other : {"int (*Other)(struct Block, int, Score)", "Score (*Other)(struct Block, int, int)"}) {
+      const auto text = wide_visit + "typedef " + other + "; int bind(Visitor); int bind(Other);";
+      const auto words = pp::preprocess(session, text, path);
+      const auto result = analyze(words.region);
+      const auto* problem = result ? nullptr : std::get_if<c23::FunctionDeclarationError>(&result.error().failure);
+      check(words.diags.empty() && problem && problem->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+            result.error().previous && words.region.site(result.error().at.offset).offset == text.rfind("bind") &&
+            words.region.site(result.error().previous->offset).offset == text.find("bind"), text);
+    }
+
     constexpr std::string_view conflict =
         "typedef struct A { int n; } First; typedef struct B { int n; } Second; "
         "int inspect(First); int inspect(Second);";
