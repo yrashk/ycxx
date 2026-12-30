@@ -750,6 +750,7 @@ tests = [
   "declarations/array-record-parameters/caller.run.c",
   "declarations/array-record-parameters/relay.run.c",
   "declarations/automatic-record-arrays/exchange.run.c",
+  "declarations/automatic-record-arrays/outward.run.c",
   "declarations/event-definitions/receive.run.c",
   "declarations/record-result-definitions/provider.run.c",
   "declarations/typedef-record-arrays/rows.run.c",
@@ -2029,6 +2030,7 @@ tests = [
   "const-matrix/volume.run.c",
   "const-matrix/write.reject.c",
   "declarations/automatic-record-arrays/exchange.run.c",
+  "declarations/automatic-record-arrays/outward.run.c",
   "expressions/array-member-add/add.run.c",
   "expressions/array-member-add/const.reject.c",
   "expressions/array-member-add/index.reject.c",
@@ -2714,6 +2716,7 @@ tests = [
   "const-matrix/parameter.run.c",
   "const-matrix/volume.run.c",
   "declarations/automatic-record-arrays/exchange.run.c",
+  "declarations/automatic-record-arrays/outward.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
@@ -3431,6 +3434,7 @@ tests = [
   "cursor-links/walk.run.c",
   "declarations/automatic-enum-objects/hidden.reject.c",
   "declarations/automatic-record-arrays/exchange.run.c",
+  "declarations/automatic-record-arrays/outward.run.c",
   "dot-stores/distinct.reject.c",
   "dot-stores/links.run.c",
   "expressions/array-member-stores/pointer.reject.c",
@@ -5166,6 +5170,7 @@ tests = [
   "declarations/automatic-record-arrays/incomplete.reject.c",
   "declarations/automatic-record-arrays/missing.reject.c",
   "declarations/automatic-record-arrays/negative.reject.c",
+  "declarations/automatic-record-arrays/outward.run.c",
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
@@ -5846,6 +5851,7 @@ tests = [
   "callback-results/exchange.accept.c",
   "declarations/automatic-enum-objects/values.run.c",
   "declarations/automatic-record-arrays/exchange.run.c",
+  "declarations/automatic-record-arrays/outward.run.c",
   "declarations/callback-record-types/completion.accept.c",
   "declarations/callback-record-types/function.reject.c",
   "declarations/callback-record-types/install.accept.c",
@@ -6291,6 +6297,7 @@ tests = [
   "declarations/automatic-enum-objects/unsigned.run.c",
   "declarations/automatic-enum-objects/values.run.c",
   "declarations/automatic-record-arrays/exchange.run.c",
+  "declarations/automatic-record-arrays/outward.run.c",
   "declarations/event-definitions/receive.run.c",
   "declarations/typedef-record-arrays/excess.reject.c",
   "declarations/typedef-record-arrays/rows.run.c",
@@ -6858,6 +6865,7 @@ title = "Labeled statements"
 scope = "leaf"
 owner = 3419
 tests = [
+  "declarations/automatic-record-arrays/outward.run.c",
   "statements/function-labels/duplicate.reject.c",
   "statements/function-labels/jumps.run.c",
   "statements/function-labels/names.run.c",
@@ -7113,6 +7121,7 @@ scope = "leaf"
 owner = 3419
 related = [3422]
 tests = [
+  "declarations/automatic-record-arrays/outward.run.c",
   "statements/function-labels/jumps.run.c",
   "statements/function-labels/missing.reject.c",
   "statements/function-labels/names.run.c",
