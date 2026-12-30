@@ -78,13 +78,24 @@ export constexpr std::optional<Type> int_of_bits(std::uint64_t n) {
   }
 }
 
+// A raw QualType can be zero. Reserve the zero alias for physical
+// accesses and widen before adding one to retain all 32 type bits.
+export constexpr std::uint64_t typed_alias(ir::QualType type) {
+  return std::uint64_t{raw(type)} + 1;
+}
+
+export constexpr std::optional<ir::QualType> alias_type(std::uint64_t tag) {
+  if (!tag) return std::nullopt;
+  return ir::QualType(std::uint32_t(tag - 1));
+}
+
 // Immediate operands.
 export enum class Imm : std::uint8_t {
   i64,     // a constant's bits: an integer's sign-extended from its width, a float's encoding
   entity,  // a function or variable
   u32,     // a size, an alignment, an ordinal
   pred,    // a Pred
-  alias,   // the alias tag: the L1 access type (a QualType), ignored by equivalence
+  alias,   // typed_alias of the L1 access type or zero for bytes, ignored by equivalence
   order,   // an ir::MemOrder
   rmw,     // an ir::Rmw
 };
@@ -199,7 +210,7 @@ export enum class Op : std::uint16_t {
   atomic_cmpxchg [[=state({S, V, V, V}, {S, V, V}).imms({order, order}).accepts({volatile_})]],
   fence [[=state({S}, {S}).imms({order})]],
   // Calls. The first mask immediate records the arguments that are signed (up to 64 L2 parameter
-  // positions on WebAssembly, where 128-bit scalars expand to two i64 words): an argument narrower
+  // positions on AArch64 and WebAssembly after ABI expansion): an argument narrower
   // than the slot the calling convention gives it is extended to it, sign-extended where its bit
   // is set. The second is how many of the last arguments the callee's ellipsis matches (L1's). The
   // third is 1 + the index of the argument that is the address of an indirect result, which the
@@ -863,7 +874,10 @@ void print(std::string& out, EntityId name, const Function& f,
             case Imm::entity: std::format_to(o, "@{}", words[i]); break;
             case Imm::u32: std::format_to(o, "{}", words[i]); break;
             case Imm::pred: out += ir::name_of(Pred(words[i])); break;
-            case Imm::alias: std::format_to(o, "T{}", words[i]); break;
+            case Imm::alias:
+              if (const auto type = alias_type(words[i])) std::format_to(o, "T{}", raw(*type));
+              else out += "byte";
+              break;
             case Imm::order: out += ir::name_of(ir::MemOrder(words[i])); break;
             case Imm::rmw: out += ir::name_of(ir::Rmw(words[i])); break;
           }
