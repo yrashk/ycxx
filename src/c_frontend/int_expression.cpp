@@ -568,7 +568,7 @@ private:
       const bool address = unary && builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
       // N3096 §6.3.2.1/3. A decayed array already supplies a pointer
       // value. Check its element type and qualifiers below as for &a[0].
-      if (!record_pointer(in_, value.type) || (!read && !address && !value.array_type))
+      if (!record_pointer(in_, value.type) || (!read && !address && !value.array_type && !value.direct_call()))
         return failure_at(at, unsupported_pointer_assignment);
     } else if (member) {
       return failure_at(at, unsupported_member_assignment_value);
@@ -824,7 +824,12 @@ private:
                           std::nullopt, std::nullopt, result.distinct);
       if (!result.signed_tagless) return failure_at(begin, IntExpressionProblem::unsupported_enum_guard_result);
     }
-    const bool forwards_records = enum_guard || admits_record_forwarding(in_, fn.ret);
+    // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
+    // this store can return a record pointer. Argument calls have
+    // different sites and still check their own prototypes.
+    const bool record_result = !indirect && record_result_site_ == begin && begin == designator.token &&
+                               record_pointer(in_, fn.ret);
+    const bool forwards_records = record_result || enum_guard || admits_record_forwarding(in_, fn.ret);
     const bool callback_result = admitted_callback_integer(in_, fn.ret) || plain_void_pointer(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
@@ -838,7 +843,8 @@ private:
                  record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
-        (!discarded_void && !enum_guard && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
+        (!discarded_void && !enum_guard && !record_result &&
+         !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
         return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
                           unsupported_callback_prototype, std::nullopt, indirect->member_declaration);
@@ -2404,10 +2410,14 @@ private:
     }
     if (kind() != Tk::identifier) return failure(record_store_value);
     const auto before = effects_;
+    if (start == operand) record_result_site_ = operand;
     auto value = postfix(depth);
+    record_result_site_.reset();
     if (!value) return value;
-    if (!value->direct_call() || !plain_void_pointer(in_, value->type) || effects_ != before + 1 || pos_ != end_)
+    if (!value->direct_call() || effects_ != before + 1 || pos_ != end_)
       return failure_at(start, record_store_value);
+    if (record_pointer(in_, value->type)) return pointer_store_value(*value, destination, start);
+    if (!plain_void_pointer(in_, value->type)) return failure_at(start, record_store_value);
     return IntExpression{convert_pointer(*value, destination, operand - start), destination};
   }
 
@@ -2886,7 +2896,7 @@ private:
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;
-  std::optional<u32> assigned_argument_;
+  std::optional<u32> assigned_argument_, record_result_site_;
   std::optional<u32> enum_guard_start_, guard_enumerator_;
   std::optional<u32> discarded_root_;
   std::optional<u32> first_store_slot_;

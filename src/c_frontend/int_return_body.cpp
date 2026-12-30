@@ -1583,8 +1583,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto semicolon = expression_end(at + 1);
       if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);
       std::optional<RecordStoreContext> store;
-      if (int_body) {
-        store.emplace(&written_record_pointers, lookup_tag, nesting == 1 ? at : 0u);
+      if (int_body || returns_void) {
+        // Unconditional blocks add one scope frame per nesting level.
+        // Branches and labels increase nesting without a matching frame.
+        // A for initializer also owns a scope, so exclude loop and
+        // switch contexts independently of the depth comparison.
+        const bool straight = !enclosing && nesting == path.size();
+        store.emplace(&written_record_pointers, lookup_tag, straight ? at : 0u);
         // Exclude loop back edges and switch dispatch from the straight-line proof.
         if (!enclosing) store->assigned.emplace(assigned_slot);
       }

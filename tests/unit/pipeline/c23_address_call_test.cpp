@@ -8391,7 +8391,7 @@ void first_record_pointer_call_stores() {
       reject(program("Record *pending;", std::format("pending = (Entry *){};", callback),
                      "struct Provider *provider, int Entry"),
              "Entry *", "C record pointer assignment cast requires a visible struct pointer type");
-      constexpr auto needs_call = "C record pointer first assignment requires a void pointer call";
+      constexpr auto needs_call = "C record pointer first assignment requires a compatible pointer call";
       reject(program("Record *pending;", "pending = nullptr;"), "nullptr", needs_call);
       for (auto callee : {"acquire", "provider->allocate"}) {
         const auto call = std::format("{}(provider->context, change++, sizeof(Record))", callee);
@@ -8416,6 +8416,155 @@ void first_record_pointer_call_stores() {
       install(warm, repaired.text);
       check(object(warm) && inspect(warm, *target, repaired, layout, false),
             "repair reinstates the exact declaration and first store after rejected sources and headers");
+    }
+  }
+}
+
+// #4688. N3096 §§6.3.2.1, 6.5.2.2 and 6.5.16.1. Taking the two
+// element addresses does not read either uninitialized array.
+void record_array_dispatch() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/record-dispatch/use.c";
+  constexpr auto header = "/record-dispatch/pick.h";
+  const std::string types = "struct Item { int key; }; struct Other { int key; };\n";
+  const auto signature = types + "struct Item *pick(unsigned int, struct Item *, struct Item *);\n";
+  const auto readonly = types + "const struct Item *pick(unsigned int, const struct Item *, const struct Item *);\n";
+  const std::string include = "#include \"pick.h\"\n";
+  const std::string locals = "int count = 2; struct Item left[2]; struct Item right[3]; ";
+  const auto start = include + "int probe(void) { " + locals + "struct Item *chosen; ";
+  const std::string call = "chosen = pick(count, left, right);";
+  const std::string finish = " if (!chosen) return -1; return 7; }";
+  const auto original = start + "{ " + call + " }" + finish;
+  const auto discard = include + "void issue(void) { " + locals + "struct Item *chosen; { " + call + " } }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& text, bool guarded) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto pick = std::ranges::find(unit.entities, std::string_view("pick"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || pick == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 4 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto pointer = in.canonical(slots[3].type);
+    if (!ast::is_pointer(in, pointer) || !(slots[3].flags & ast::local_flag::indeterminate)) return false;
+    const auto item = ast::pointee_of(in, pointer);
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() < 5 || !tree.is<ast::Compound>(stmts[4].id)) return false;
+    const auto block = tree.children(tree.get<ast::Compound>(stmts[4].id).stmts);
+    if (block.size() != 1 || !tree.is<ast::ExprStmt>(block.front().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(block.front().id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discarded = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discarded.conversion != ast::ConversionKind::to_void ||
+        !tree.is<ast::ScalarAssign>(discarded.operand.id)) return false;
+    const auto store = tree.get<ast::ScalarAssign>(discarded.operand.id);
+    if (store.op != ast::AssignOp::assign || store.info.type != pointer || !tree.is<ast::LocalRef>(store.lhs.id) ||
+        tree.get<ast::LocalRef>(store.lhs.id).local != 3 || !tree.is<ast::Call>(store.rhs.id)) return false;
+    const auto invoke = tree.get<ast::Call>(store.rhs.id);
+    const auto args = tree.children(invoke.args);
+    if (invoke.function != pick->id || invoke.info.type != pointer || args.size() != 3 ||
+        !tree.is<ast::ImplicitConversion>(args[0].id)) return false;
+    const auto base = fn.body_offset + stmts[4].at + block.front().at + expr.at + discarded.operand.at + store.rhs.at;
+    const auto at = [&](ast::u32 offset) { return s.byte_offset(tu, {fn.item, base + offset}); };
+    const auto count = tree.get<ast::ImplicitConversion>(args[0].id);
+    const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
+    if (at(0) != text.find("pick(") || at(args[0].at) != text.rfind("count,") ||
+        count.conversion != ast::ConversionKind::integral || count.info.type != word ||
+        !tree.is<ast::ImplicitConversion>(count.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(count.operand.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+        tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+    for (unsigned i : {1u, 2u}) {
+      if (!(slots[i].flags & ast::local_flag::indeterminate) || !in.types.is<ast::TArray>(slots[i].type) ||
+          in.types.get<ast::TArray>(slots[i].type).elem != item || !tree.is<ast::ImplicitConversion>(args[i].id))
+        return false;
+      const auto decay = tree.get<ast::ImplicitConversion>(args[i].id);
+      if (decay.conversion != ast::ConversionKind::array_to_pointer || decay.info.type != pointer ||
+          !tree.is<ast::LocalRef>(decay.operand.id) || tree.get<ast::LocalRef>(decay.operand.id).local != i ||
+          at(args[i].at) != text.rfind(i == 1 ? "left," : "right)")) return false;
+    }
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    const auto occurrences = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (occurrences(ir::Op::call) != 1 || occurrences(ir::Op::load) != (guarded ? 2 : 1) ||
+        occurrences(ir::Op::copy) || occurrences(ir::Op::ptr_member) != 2) return false;
+    const auto node = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+    const auto operands = graph.operands_of(node);
+    const auto results = graph.results_of(node);
+    if (operands.size() != 4 || results.size() != 2 || graph.value(results.back()).type != ir::Ty::of(pointer) ||
+        graph.value(operands[1]).type != ir::Ty::of(word) ||
+        graph.node(ir::NodeId(graph.value(operands[1]).def)).op != ir::Op::iconv) return false;
+    for (unsigned i : {1u, 2u}) {
+      const auto address = ir::NodeId(graph.value(operands[i + 1]).def);
+      const auto path = graph.imms_of(address);
+      if (graph.node(address).op != ir::Op::ptr_member || path.size() != 3 ||
+          path[2] != ir::encode({ir::Step::elem, 0})) return false;
+      const auto alloc = ir::NodeId(graph.value(graph.operands_of(address).front()).def);
+      if (graph.node(alloc).op != ir::Op::alloc || graph.imms_of(alloc).front() != std::to_underlying(slots[i].type))
+        return false;
+    }
+    return std::ranges::count_if(graph.nodes_of(ir::BlockId{0}), [&](ir::NodeId n) {
+      return graph.node(n).op == ir::Op::store && graph.operands_of(n).back() == results.back();
+    }) == 1;
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.compatibility = mode;
+      const auto install = [&](pl::Session& s, const std::string& text, const std::string& declaration) {
+        s.db().set<pp::FileContent>(pp::path_id(header), declaration);
+        s.set_source(tu, file, text, "use.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, discard, signature);
+      check(object(warm) && inspect(warm, discard, false), "a void body stores one matching pointer call result");
+      install(warm, original, signature);
+      const auto before = object(warm);
+      check(before && inspect(warm, original, true),
+            "a plain nested block assigns the slot before the returning guard");
+      const auto frozen = include + "void issue(void) { int count = 2; const struct Item left[2] = {}; "
+          "const struct Item right[3] = {}; const struct Item *chosen; " + call + " }";
+      install(warm, frozen, readonly);
+      check(object(warm).has_value(), "const elements decay to pointers to the same qualified record");
+      const auto qualified = include + "void issue(void) { " + locals + "const struct Item *chosen; " + call + " }";
+      install(warm, qualified, readonly);
+      check(object(warm).has_value(), "the two pointer arguments can add pointee qualification");
+      const auto reject = [&](const std::string& text, const std::string& declaration, std::string_view token) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          install(*s, text, declaration);
+          const auto& front = s->get<pl::TuFront>(tu);
+          check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                front.messages.front().offset == text.rfind(token), text);
+        }
+      };
+      reject(frozen, types + "const struct Item *pick(unsigned, struct Item *, const struct Item *);", "left,");
+      reject(start + "{ int left = 0; " + call + " }" + finish, signature, "left,");
+      const auto conditional = include + "int probe(int take) { " + locals + "struct Item *chosen; ";
+      for (auto control : {"if (take)", "while (take)"})
+        reject(conditional + control + " { " + call + " take = 0; }" + finish, signature, "chosen)");
+      install(warm, original, signature);
+      check(before && object(warm) == before, "restore the valid body before editing only its prototype");
+      reject(original, readonly, "pick(");
+      reject(original, types + "struct Other *pick(unsigned, struct Item *, struct Item *);", "pick(");
+      reject(original, types + "struct Item *pick(unsigned, struct Item *, struct Other *);", "right)");
+      install(warm, original, signature);
+      pl::Session cold;
+      install(cold, original, signature);
+      check(before && object(warm) == before && object(cold) == before &&
+            inspect(warm, original, true) && inspect(cold, original, true),
+            "repair restores the same array addresses, call and guard as a fresh build");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), signature);
+      cpp.set_source(tu, "/record-dispatch/use.cpp", original, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ also passes two fixed record arrays by address");
     }
   }
 }
@@ -13113,6 +13262,7 @@ int main(int argc, char** argv) {
     record_size_call_arguments();
     callback_pointer_results();
     first_record_pointer_call_stores();
+    record_array_dispatch();
     record_pointer_slot_guards();
     opaque_record_member_stores();
     direct_call_local_reads();
