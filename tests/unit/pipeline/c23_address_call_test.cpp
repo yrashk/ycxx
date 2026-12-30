@@ -6860,7 +6860,26 @@ void automatic_callback_dispatch() {
   };
   reject("m.step != other", "other");
   reject("m.step(&m)", ");");
-  reject("m.step(&m, i++)", "++");
+  // #4642. A direct update of the int slot is supported independently
+  // of side effects in the subscript of an array argument.
+  source(s, file, first + "int f(int i) { struct Meter m = {START}; return m.step(&m, i++); }");
+  const auto updated = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& tree = s.interners().ast;
+    const auto body = unit.functions.front().body.tree;
+    if (!tree.is<ast::Compound>(body)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(body).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::Return>(stmts.back().id)) return false;
+    const auto result = tree.get<ast::Return>(stmts.back().id).value;
+    if (!tree.is<ast::UnsequencedCall>(result.id)) return false;
+    const auto args = tree.children(tree.get<ast::UnsequencedCall>(result.id).args);
+    if (args.size() != 2 || !tree.is<ast::Unary>(args[1].id)) return false;
+    const auto update = tree.get<ast::Unary>(args[1].id);
+    return update.op == ast::UnaryOp::post_inc && tree.is<ast::LocalRef>(update.operand.id) &&
+           tree.get<ast::LocalRef>(update.operand.id).local == 0;
+  };
+  check(s.get<pl::Tu>({tu}).object && updated(), "the dot-selected callback preserves the postfix argument");
   reject("m.step(&m, stream[i++])", "stream");
   const auto forward = first + "int f(struct Meter *p) { return p->step(p, 1); }";
   source(s, file, forward);
