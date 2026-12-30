@@ -829,7 +829,11 @@ private:
         const auto at = pos_;
         // N3096 §§6.3.2.1, 6.5.2.2–3. Keep a whole field argument
         // as a designator until the ordinary parameter conversion below.
-        const bool context = callback_result && context_pointer(param) && whole_field_argument(false);
+        // A direct call can return a pointer to const void. Check the
+        // context parameter independently so the destination conversion
+        // diagnoses any loss of qualification on the call result.
+        const bool context = (callback_result || (!indirect && context_pointer(fn.ret))) &&
+                             context_pointer(param) && whole_field_argument(false);
         const bool link = !indirect && record_pointer(in_, param) && admits_record_forwarding(in_, fn.ret) &&
                           whole_field_argument(true);
         const auto parameter_type = in_.canonical(param);
@@ -1195,6 +1199,9 @@ private:
                 if (ast::cv_of(type) != ast::Cv::none ||
                     !sema::Sema::cv_within(ast::cv_of(in_.canonical(ast::pointee_of(in_, type))), ast::Cv::const_))
                   return failure(record_store_qualifiers);
+                if (end_ - pos_ > 2 && region_.tokens[pos_ + 2].kind == Tk::identifier &&
+                    !record_call_start(pos_ + 2))
+                  return failure(record_store_target);
                 first_store_slot_ = *slot;
                 ++pos_;
                 return int_local_designator(builder_, type, *slot);
@@ -2229,9 +2236,16 @@ private:
     return IntExpression{builder_.add(copy, pos_ - begin), type};
   }
 
-  // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
-  // iteratively. Each store consumes the converted result of the inner
-  // assignment, including when the outermost result is discarded.
+  // Distinguish an ordinary pointer link from a call before choosing
+  // the first-store path. The normal postfix parser checks the callee.
+  bool record_call_start(u32 at) const {
+    const auto& tokens = region_.tokens;
+    if (at >= end_ || tokens[at].kind != Tk::identifier || end_ - at < 2) return false;
+    if (tokens[at + 1].kind == Tk::l_paren) return true;
+    return end_ - at >= 4 && tokens[at + 1].kind == Tk::arrow &&
+           tokens[at + 2].kind == Tk::identifier && tokens[at + 3].kind == Tk::l_paren;
+  }
+
   // N3096 §§6.3.2.3, 6.5.4, 6.5.16.1. Both spellings use the shared
   // pointer conversion. An explicit cast also contributes its token span.
   Expression record_call_value(ast::QualType destination, u32& depth) {
@@ -2273,6 +2287,9 @@ private:
     return IntExpression{convert_pointer(*value, destination, operand - start), destination};
   }
 
+  // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
+  // iteratively. Each store consumes the converted result of the inner
+  // assignment, including when the outermost result is discarded.
   Expression assignment(u32& depth) {
     using enum IntExpressionProblem;
     using A = ast::AssignOp;
@@ -2334,6 +2351,8 @@ private:
         written[*first_store_slot_] = true;
         break;
       }
+      if (link_store && local && record_call_start(pos_))
+        return failure_at(stores.back().start, record_store_target);
       if (link_store && link_start()) {
         depth = 0;
         value = link_value(depth, FieldUse::link);
