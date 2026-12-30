@@ -120,6 +120,15 @@ bool record_double_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && record_pointer(in, ast::pointee_of(in, type));
 }
 
+// N3096 §§6.3.2.3, 6.5.2.2. An allocator returns an ordinary
+// void pointer. Keep pointee qualification distinct from pointer cv.
+static bool plain_void_pointer(const ast::Interners& in, ast::QualType type) {
+  type = in.canonical(type);
+  if (!ast::is_pointer(in, type) || ast::cv_of(type) != ast::Cv::none) return false;
+  const auto pointee = in.canonical(ast::pointee_of(in, type));
+  return ast::is_void(in, pointee) && ast::cv_of(pointee) == ast::Cv::none;
+}
+
 // N3096 §§6.5.2.2, 6.8.6.4. The call and return conversions use the
 // declared type. Forwarding an opaque pointer needs no pointee layout.
 bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
@@ -127,6 +136,7 @@ bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
   const auto builtin = ast::builtin_of(in, result);
   return ast::cv_of(result) == ast::Cv::none &&
          (ast::is_void(in, result) || builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long ||
+          plain_void_pointer(in, result) ||
           (ast::is_pointer(in, result) && admitted_integer_object(in, ast::pointee_of(in, result))));
 }
 
@@ -652,8 +662,8 @@ private:
   }
 
   // N3096 §6.5.2.2/8, N3220 §6.5.3.3/8. The function designator
-  // and arguments need not be evaluated in source order. With an
-  // indirect callee admit only operands without observable effects.
+  // and arguments need not be evaluated in source order. Call effect
+  // tracking is shared by direct and indirect calls.
   bool context_pointer(ast::QualType type) const {
     return ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type)) &&
            admitted_call_pointer(in_, type);
@@ -766,13 +776,14 @@ private:
     const bool discarded_void = returns_void && accepts_void(begin);
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
     const auto ulong_type = ast::builtin(in_, ast::Builtin::unsigned_long);
+    const bool callback_result = fn.ret == int_type || plain_void_pointer(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
              admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
     };
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
-        (indirect && (fn.ret != int_type || !std::ranges::all_of(params, [&](auto p) {
+        (indirect && (!callback_result || !std::ranges::all_of(params, [&](auto p) {
           const auto parameter = in_.canonical(p);
           return p == int_type || p == ulong_type || context_pointer(p) || record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
@@ -798,7 +809,7 @@ private:
         const auto at = pos_;
         // N3096 §§6.3.2.1, 6.5.2.2–3. Keep a whole field argument
         // as a designator until the ordinary parameter conversion below.
-        const bool context = fn.ret == int_type && context_pointer(param) && whole_field_argument(false);
+        const bool context = callback_result && context_pointer(param) && whole_field_argument(false);
         const bool link = !indirect && record_pointer(in_, param) && admits_record_forwarding(in_, fn.ret) &&
                           whole_field_argument(true);
         const auto parameter_type = in_.canonical(param);

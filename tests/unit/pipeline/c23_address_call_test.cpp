@@ -6300,6 +6300,10 @@ void callback_member_stores() {
   }
 }
 
+constexpr std::string_view unsupported_callback =
+    "C callback call currently requires an int or void pointer result and fixed int, unsigned long, "
+    "void pointer, record pointer or supported integer structure parameters";
+
 // #4044. N3096 §§6.5.2.2 and 6.5.3.4. Adapt 13146dd62 and 57adcf6cf
 // to the current expression diagnostics and direct call sequencing.
 void record_size_call_arguments() {
@@ -6524,6 +6528,226 @@ void record_size_call_arguments() {
       }
       reject("table->visit(table->context, sizeof(Sample), items * width, 3UL)", "3UL",
              "incorrect number of C function arguments");
+    }
+  }
+}
+
+// #4045. N3096 §§6.3.1.3, 6.5.2.2 and 6.5.16.1. Adapt 58b54d1da
+// and a6d5645bd to the shared wide argument conversions from #4044.
+void callback_pointer_results() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-callback-result/dispatch.c";
+  constexpr auto header = "/c23-callback-result/layout.h";
+  constexpr std::string_view payload = "typedef struct Payload { int marker; unsigned long data; } Payload;\n";
+  constexpr std::string_view callback = "typedef void *(*Allocate)(void *, unsigned long, unsigned long);\n";
+  const std::string layout = std::string(payload) + std::string(callback) +
+      "struct Dispatch { int marker; Allocate const allocate; void *context; };\n";
+  const std::string revised =
+      "typedef struct Payload { int marker; unsigned long data[3]; } Payload;\n" + std::string(callback) +
+      "struct Dispatch { int marker; void *context; Allocate const allocate; };\n";
+  const auto program = [](std::string_view expression) {
+    return std::format("#include \"layout.h\"\nvoid *deliver(void *, unsigned long, unsigned long);\n"
+                       "void *dispatch(const struct Dispatch *table, int count, unsigned long width) "
+                       "{{ return {}; }}\n", expression);
+  };
+  const auto indirect = program("table->allocate(table->context, count, width * sizeof(Payload))");
+  const auto direct = program("deliver(table->context, count, width * sizeof(Payload))");
+  const auto put_layout = [&](pl::Session& session, const std::string& records) {
+    session.db().set<pp::FileContent>(pp::path_id(header), records);
+  };
+  const auto object = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+
+  const auto inspect = [&](pl::Session& session, const ast::Target& target, std::string_view text,
+                           std::string_view records, bool named, bool edited) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entity = std::ranges::find(unit.entities, std::string_view("dispatch"), &pl::Entity::name);
+    if (entity == unit.entities.end()) return false;
+    const auto def = std::ranges::find(unit.functions, entity->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (def == unit.functions.end() || !tree.is<ast::Compound>(def->body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(def->body.tree).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+    const auto returned = tree.get<ast::Return>(stmts.front().id).value;
+    if (!tree.is<ast::Call>(returned.id)) return false;
+    const auto call = tree.get<ast::Call>(returned.id);
+    const auto args = tree.children(call.args);
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    const auto ulong = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto provider = std::ranges::find(unit.entities, std::string_view("deliver"), &pl::Entity::name);
+    if (args.size() != 3 || in.canonical(call.info.type) != pointer ||
+        call.info.category != ast::ValueCategory::prvalue ||
+        (named ? provider == unit.entities.end() || call.function != provider->id :
+                 call.function != ast::EntityId::none)) return false;
+
+    const auto check_read = [&](ast::NodeId node, ast::QualType type, ast::u32 slot) {
+      if (!tree.is<ast::ImplicitConversion>(node)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(node);
+      return read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+             in.canonical(read.info.type) == type && tree.is<ast::LocalRef>(read.operand.id) &&
+             tree.get<ast::LocalRef>(read.operand.id).local == slot;
+    };
+    if (!tree.is<ast::ImplicitConversion>(args[1].id) || !tree.is<ast::Binary>(args[2].id)) return false;
+    const auto convert = tree.get<ast::ImplicitConversion>(args[1].id);
+    const auto product = tree.get<ast::Binary>(args[2].id);
+    if (convert.conversion != ast::ConversionKind::integral || in.canonical(convert.info.type) != ulong ||
+        !check_read(convert.operand.id, int_type, 1) || product.op != ast::BinaryOp::mul ||
+        in.canonical(product.info.type) != ulong || !check_read(product.lhs.id, ulong, 2) ||
+        !tree.is<ast::Literal>(product.rhs.id)) return false;
+    const auto size = tree.get<ast::Literal>(product.rhs.id);
+    if (size.info.type != ulong || size.value != ast::int_value(in, target, ulong, edited ? 32 : 16)) return false;
+
+    const auto call_at = def->body_offset + stmts.front().at + returned.at;
+    const auto at = [&](ast::u32 offset) { return session.byte_offset(tu, {def->item, call_at + offset}); };
+    if (at(0) != text.rfind(named ? "deliver(" : "table->allocate(") ||
+        at(tree.width(returned.id) - 1) != text.rfind(");") ||
+        at(args[1].at) != text.rfind("count") || tree.width(args[1].id) != 1 ||
+        at(args[2].at + product.rhs.at) != text.find("sizeof(Payload)") ||
+        tree.width(product.rhs.id) != 4) return false;
+    const auto context_field = edited ? 1u : 2u;
+    const auto callback_field = edited ? 2u : 1u;
+    const auto check_member = [&](ast::Child occurrence, std::string_view name, ast::u32 field) {
+      if (!tree.is<ast::ImplicitConversion>(occurrence.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(occurrence.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+          !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto member = tree.get<ast::Member>(read.operand.id);
+      const auto written = text.find(std::format("table->{}", name));
+      const auto use = written + std::string_view("table->").size();
+      const auto dest = session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+      return member.arrow && member.field == field && member.member != ast::EntityId::none &&
+          tree.width(occurrence.id) == 3 && at(occurrence.at) == written && at(occurrence.at + 2) == use &&
+          dest && dest->path == header && dest->offset == records.find(std::format("{};", name));
+    };
+    if (!check_member(args[0], "context", context_field) ||
+        (!named && !check_member(call.callee, "allocate", callback_field))) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, entity->id});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    const auto op = named ? ir::Op::call : ir::Op::call_ind;
+    if (std::ranges::count(body.nodes, op, &ir::Node::op) != 1 ||
+        std::ranges::count(body.nodes, named ? ir::Op::call_ind : ir::Op::call, &ir::Node::op) != 0 ||
+        std::ranges::count(body.nodes, ir::Op::ptr_member, &ir::Node::op) != (named ? 1 : 2)) return false;
+    const auto invoked = std::ranges::find(body.nodes, op, &ir::Node::op);
+    const auto node = ir::NodeId(static_cast<ast::u32>(invoked - body.nodes.begin()));
+    const auto inputs = body.operands_of(node);
+    const auto results = body.results_of(node);
+    const auto start = named ? 1u : 2u;
+    if (inputs.size() != start + 3 || results.size() != 2 ||
+        body.value(results.back()).type != ir::Ty::of(pointer) ||
+        body.value(inputs[start]).type != ir::Ty::of(pointer) ||
+        body.value(inputs[start + 1]).type != ir::Ty::of(ulong) ||
+        body.value(inputs[start + 2]).type != ir::Ty::of(ulong)) return false;
+    const auto conversion = ir::NodeId(body.value(inputs[start + 1]).def);
+    const auto operands = body.operands_of(conversion);
+    const auto multiply = ir::NodeId(body.value(inputs[start + 2]).def);
+    if (body.node(conversion).op != ir::Op::iconv || operands.size() != 1 ||
+        body.value(operands.front()).type != ir::Ty::of(int_type) || body.node(multiply).op != ir::Op::mul)
+      return false;
+    const auto term = body.terminator(ir::BlockId{0});
+    const auto ret = body.operands_of(term);
+    return body.node(term).op == ir::Op::ret && ret.size() == 2 && ret.back() == results.back();
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.compatibility = profile;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "allocate.o", {}, config);
+      };
+      for (bool named : {false, true}) {
+        const auto& text = named ? direct : indirect;
+        const auto callee = named ? "deliver" : "table->allocate";
+        pl::Session warm;
+        put_layout(warm, layout);
+        install(warm, text);
+        const auto original = object(warm);
+        check(original && inspect(warm, *target, text, layout, named, false),
+              "a single pointer-valued call returns its own result with typed context, signed conversion and wide product");
+
+        pl::Session cold;
+        put_layout(warm, revised);
+        put_layout(cold, revised);
+        install(cold, text);
+        const auto edited = object(warm);
+        check(original && edited && edited != original && edited == object(cold) &&
+              inspect(warm, *target, text, revised, named, true) && inspect(cold, *target, text, revised, named, true),
+              "a header edit updates the member identities, record size, and native code cold and resident");
+
+        const auto rejects = [&](const std::string& records, const std::string& body,
+                                 std::string_view marker, std::string_view message) {
+          const auto fails = [&](pl::Session& session) {
+            put_layout(session, records);
+            install(session, body);
+            const auto& front = session.get<pl::TuFront>(tu);
+            return front.has_errors() && front.messages.size() == 1 && !object(session) &&
+                   front.messages.front().offset == body.rfind(marker) && front.messages.front().text == message;
+          };
+          pl::Session fresh;
+          check(fails(warm) && fails(fresh), body);
+        };
+        put_layout(warm, layout);
+        for (auto arguments : {"1, sizeof(Payload)", "-1, width", "1U, 1ULL"}) {
+          const auto body = program(std::format("{}(table->context, {})", callee, arguments));
+          install(warm, body);
+          check(object(warm).has_value(), body);
+        }
+        install(warm, program(std::format("{}(table->context, count, width++)", callee)));
+        const auto updated = [&] {
+          const auto& unit = warm.get<pl::TuUnit>(tu);
+          if (unit.front_failed || unit.functions.size() != 1) return false;
+          const auto& fn = unit.functions.front();
+          const auto& tree = warm.interners().ast;
+          if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+          const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+          if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+          const auto value = tree.get<ast::Return>(stmts.front().id).value;
+          if (!tree.is<ast::UnsequencedCall>(value.id)) return false;
+          const auto args = tree.children(tree.get<ast::UnsequencedCall>(value.id).args);
+          if (args.size() != 3 || !tree.is<ast::Unary>(args.back().id) ||
+              tree.get<ast::Unary>(args.back().id).op != ast::UnaryOp::post_inc) return false;
+          const auto& generated = warm.get<pl::FunctionIr>({tu, fn.entity});
+          if (!generated.body || !ir::verify(*generated.body)) return false;
+          const auto& nodes = generated.body->nodes;
+          return std::ranges::count(nodes, ir::Op::add, &ir::Node::op) == 1 &&
+                 std::ranges::count(nodes, named ? ir::Op::call : ir::Op::call_ind, &ir::Node::op) == 1;
+        };
+        check(object(warm) && updated(), "a pointer-returning call keeps one unsequenced postfix update");
+        rejects(layout, program(std::format("{}(table->context, count, width, width)", callee)), "width",
+                "incorrect number of C function arguments");
+        auto const_context = layout;
+        const_context.insert(const_context.find("void *context"), "const ");
+        rejects(const_context, text, "context", "C context argument discards pointed-to qualifiers");
+        if (!named) {
+          put_layout(warm, layout);
+          install(warm, program("nullptr"));
+          check(object(warm).has_value(), "the ordinary null pointer return remains available");
+          auto wrong_result = layout;
+          wrong_result.replace(wrong_result.find("void *(*Allocate)"), 6, "int ");
+          rejects(wrong_result, indirect, "table->allocate",
+                  "C pointer assignment requires a compatible pointer or null pointer constant");
+          auto qualified_result = layout;
+          qualified_result.insert(qualified_result.find("void *(*Allocate)"), "const ");
+          rejects(qualified_result, indirect, "allocate", unsupported_callback);
+          auto wrong_formal = layout;
+          wrong_formal.insert(wrong_formal.find("long);") + 4, " long");
+          rejects(wrong_formal, indirect, "allocate", unsupported_callback);
+          auto volatile_callback = layout;
+          volatile_callback.replace(volatile_callback.find("const allocate"), 5, "volatile");
+          rejects(volatile_callback, indirect, "allocate", "C callback access requires a nonvolatile function pointer member");
+        }
+
+        put_layout(warm, layout);
+        install(warm, text);
+        check(original && object(warm) == original && inspect(warm, *target, text, layout, named, false),
+              "repair restores the original pointer result, argument computations and target object");
+      }
     }
   }
 }
@@ -7297,9 +7521,7 @@ void callback_member_calls() {
       auto changed = grouped;
       changed.insert(changed.find("int middle"), "unsigned ");
       install_layout(warm, changed);
-      rejects(original, "selected", "C callback call currently requires an int result and fixed int, unsigned long, "
-                                    "void pointer, record pointer or supported integer structure parameters",
-              "selected)", changed);
+      rejects(original, "selected", unsupported_callback, "selected)", changed);
       install_layout(warm, grouped);
       check(first && object(warm) == first && inspect(warm, *target, grouped, 1),
             "repair of a grouped parameter type restores navigation and indirect call code");
@@ -7308,9 +7530,7 @@ void callback_member_calls() {
         auto wrong = layout;
         wrong.replace(wrong.find("Evaluate const selected"), std::string_view("Evaluate").size(), replacement);
         install_layout(warm, wrong);
-        rejects(original, "selected", "C callback call currently requires an int result and fixed int, unsigned long, "
-                                    "void pointer, record pointer or supported integer structure parameters",
-                "selected;", wrong);
+        rejects(original, "selected", unsupported_callback, "selected;", wrong);
       }
 
       install_layout(warm, layout);
@@ -9744,6 +9964,7 @@ int main(int argc, char** argv) {
     callback_member_calls();
     pointer_member_arguments();
     record_size_call_arguments();
+    callback_pointer_results();
     resident_null();
     resident_null_header();
     address_cancellation();
