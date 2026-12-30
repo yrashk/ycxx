@@ -8352,6 +8352,12 @@ void first_record_pointer_call_stores() {
               "repair restores the written offsets and original object");
       }
 
+      // N3096 §§6.5.2.2–3. A dot selects the same callback on a
+      // structure object as an arrow selects through its address.
+      install(warm, program("struct Provider copy = provider[0]; Record *pending;",
+                            "pending = copy.allocate(provider->context, 1, sizeof(Record));"));
+      check(object(warm).has_value(), "the first store accepts a callback selected through a structure object");
+
       const auto reject = [&](const std::string& text, std::string_view at, std::string_view diagnostic) {
         install(warm, text);
         const auto& front = warm.get<pl::TuFront>(tu);
