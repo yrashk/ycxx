@@ -5673,5 +5673,5 @@ gcc = "Reject the earlier nonconstant initializer."
 clang = "YCXX checks the earlier clause. Matching Clang requires separating static expression validation from evaluation of the surviving clauses."
 gcc_observed = "GCC 16.2.0 on x86-64 Linux rejects the mutable object read at both optimization levels."
 clang_observed = "Clang 23.1.6 on x86-64 Linux emits the object at both levels. An overridden incompatible pointer is still rejected."
-limits = "Fixed arrays of non-union structures in a file-scope structure. The observed disagreement concerns the constant-expression constraint only."
+limits = "Fixed arrays of non-union structures in a file-scope structure. The observed disagreement concerns the constant-expression constraint only. Track Clang compatibility under #3421."
 evidence = ["tests/own/c23/initialization/nested-static-members/overridden-value.reject.c", "tests/own/c23/initialization/nested-static-members/overridden-pointer.reject.c", "https://github.com/yrashk/ycxx/issues/4686"]

@@ -15,6 +15,7 @@ struct Shelf {
 
 int left = 31;
 int right = 47;
+enum { middle_slot = 1 };
 
 // Resume at the pointer, cross the element boundary, then leave the array.
 struct Shelf crossing = {
@@ -36,7 +37,7 @@ struct Shelf changed = {
     .slots = { { 41, &left, 42 }, { 43, &right, 44 }, { 45, &left, 46 } },
     .slots[0].key = 51,
     .slots[2].target = &right,
-    .slots[1] = { .bias = 54 },
+    .slots[middle_slot] = { .bias = 54 },
     .slots[0].key = 61
 };
 
