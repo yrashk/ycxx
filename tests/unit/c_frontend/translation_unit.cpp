@@ -8712,14 +8712,16 @@ void automatic_record_objects_and_arrays(const ast::Target& target) {
       return element.op == ast::UnaryOp::deref && element.info.category == ast::ValueCategory::lvalue &&
              element.info.type == qualified;
     };
-    {
-      const auto text = row +
+    for (const auto& [prefix, spelling] : std::array{
+             std::pair{row, "const struct Entry"}, std::pair{row, "const Row"},
+             std::pair{row + "typedef const Row Frozen; ", "Frozen"}}) {
+      const auto text = prefix +
           "int observe(const struct Entry *p); "
-          "int address(void) { const struct Entry a = {}; return observe(&a); } "
+          "int address(void) { " + spelling + " a = {}; return observe(&a); } "
           "int control(const struct Entry a) { return a.key; } "
-          "int f(void) { const struct Entry a = {7}; const struct Entry b = a; "
+          "int f(void) { " + spelling + " a = {7}; " + spelling + " b = a; "
           "struct Entry dst = b; dst = a; dst.key = 42; return b.key; } "
-          "void build(void) { const struct Entry a = {7}; }";
+          "void build(void) { " + spelling + " a = {7}; }";
       const auto input = pp::preprocess(session, text, file);
       const auto unit = analyze(input.region);
       const auto inspect = [&] {
