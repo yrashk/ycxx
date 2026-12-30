@@ -1162,6 +1162,23 @@ private:
               // A simple reassignment may advance an initialized local.
               const bool target = !(local.flags & sema::local_flag::parameter) && discarded_root_ == pos_ &&
                                   pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
+              // N3096 §6.3.2.1/2. A simple store designates the slot without
+              // reading its indeterminate value. Do not admit it on the RHS.
+              if (calls_->record_store && discarded_root_ == pos_ && pos_ + 1 < end_ &&
+                  sema::assignment_operator(region_.tokens[pos_ + 1].kind) &&
+                  (local.flags & ast::local_flag::indeterminate)) {
+                if (!target) return failure_at(pos_ + 1, record_store_operator);
+                const auto& written = *calls_->record_store->written;
+                if (local.decl == ast::NodeId::none || ast::kind_of(local.decl) != ast::Nodes::index_of<ast::LocalVar>() ||
+                    (local.flags & ast::local_flag::bypass_indeterminate) || (*slot < written.size() && written[*slot]))
+                  return failure(record_store_target);
+                if (ast::cv_of(type) != ast::Cv::none ||
+                    !sema::Sema::cv_within(ast::cv_of(in_.canonical(ast::pointee_of(in_, type))), ast::Cv::const_))
+                  return failure(record_store_qualifiers);
+                first_store_slot_ = *slot;
+                ++pos_;
+                return int_local_designator(builder_, type, *slot);
+              }
               const bool indexed = pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_square;
               if (!designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
                                       !readable_record_pointer(local)))
@@ -2146,6 +2163,47 @@ private:
   // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
   // iteratively. Each store consumes the converted result of the inner
   // assignment, including when the outermost result is discarded.
+  // N3096 §§6.3.2.3, 6.5.4, 6.5.16.1. Both spellings use the shared
+  // pointer conversion. An explicit cast also contributes its token span.
+  Expression record_call_value(ast::QualType destination, u32& depth) {
+    using enum IntExpressionProblem;
+    const auto start = pos_;
+    if (kind() == Tk::l_paren) {
+      const auto type_at = ++pos_;
+      BuiltinSpecifiers specs;
+      type_specifiers(specs, pos_);
+      const auto type = specs.resolve(in_);
+      if (!type) return failure_at(type_at, record_store_cast);
+      auto base = *type;
+      if (!base && kind() == Tk::kw_struct) {
+        ++pos_;
+        if (kind() != Tk::identifier) return failure_at(type_at, record_store_cast);
+        const auto tag = calls_->record_store->lookup_tag(pos_++);
+        if (!tag) return failure_at(type_at, record_store_cast);
+        while (kind() == Tk::kw_const || kind() == Tk::kw_volatile) {
+          specs.add(kind(), pos_);
+          ++pos_;
+        }
+        base = in_.qualified(*tag, specs.qualifiers());
+      }
+      if (!base) return failure_at(type_at, record_store_cast);
+      auto cast = in_.canonical(*base);
+      if (!pointer_declarator(in_, cast, std::span(region_.tokens).first(end_), pos_) ||
+          kind() != Tk::r_paren || !record_pointer(in_, cast))
+        return failure_at(type_at, record_store_cast);
+      if (in_.canonical(cast) != in_.canonical(destination)) return failure_at(type_at, record_store_type);
+      ++pos_;
+    }
+    const auto operand = pos_;
+    if (kind() != Tk::identifier) return failure(record_store_value);
+    const auto before = effects_;
+    auto value = postfix(depth);
+    if (!value) return value;
+    if (!value->direct_call() || !plain_void_pointer(in_, value->type) || effects_ != before + 1 || pos_ != end_)
+      return failure_at(start, record_store_value);
+    return IntExpression{convert_pointer(*value, destination, operand - start), destination};
+  }
+
   Expression assignment(u32& depth) {
     using enum IntExpressionProblem;
     using A = ast::AssignOp;
@@ -2197,6 +2255,15 @@ private:
         depth = 1;
         break;
       }
+      if (link_store && first_store_slot_ && discarded_root_ == stores.back().start) {
+        depth = 0;
+        value = record_call_value(type, depth);
+        if (!value) return value;
+        auto& written = *calls_->record_store->written;
+        written.resize(calls_->locals.size());
+        written[*first_store_slot_] = true;
+        break;
+      }
       if (link_store && link_start()) {
         depth = 0;
         value = link_value(depth, FieldUse::link);
@@ -2226,7 +2293,7 @@ private:
       auto computation = type;
       ast::NodeId converted;
       if (pointer && target.op == A::assign) {
-        if (!callback_pointer(type)) {
+        if (!callback_pointer(type) && !(first_store_slot_ && discarded_root_ == target.start)) {
           const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
           value = pointer_store_value(*value, type, rhs, member);
           if (!value) return value;
@@ -2566,6 +2633,7 @@ private:
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
   std::optional<u32> discarded_root_;
+  std::optional<u32> first_store_slot_;
   std::optional<VoidContext> void_context_;
 };
 
