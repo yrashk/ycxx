@@ -1741,7 +1741,7 @@ void record_pointer_locals() {
   reject_alias("int inspect(void) { Payload *Payload; Payload *other; return 1; }", "Payload *other");
   reject_alias("int inspect(void) { Payload value; return 1; }", "Payload value");
   // As for a raw tag, check unsupported reads without evaluating them.
-  reject_alias("int inspect(void) { Payload *cursor; if (0) return consume(cursor); return 1; }", "consume(cursor)");
+  reject_alias("int inspect(void) { Payload *cursor; if (0) return consume(cursor); return 1; }", "cursor)");
   reject_alias("int inspect(void) { Payload *cursor; if (0) return cursor == 0; return 1; }", "cursor == 0");
 
   source(resident, file, aliased);
@@ -8593,7 +8593,7 @@ void record_pointer_slot_guards() {
       rejects(test_source("selected == 7"), "7)");
       rejects(test_source("!selected->value"), "selected");
       rejects(assigned + "  return !selected;\n}\n", "selected");
-      rejects(assigned + "  return inspect(selected);\n}\n", "selected");
+      rejects(assigned + "  return inspect(selected + 1);\n}\n", "selected");
       rejects(assigned + std::string(assignment) + "  return 29;\n}\n", "selected",
               "C record pointer first assignment requires an uninitialized automatic local");
 
@@ -8804,6 +8804,174 @@ void opaque_record_member_stores() {
       install(warm, original, layout);
       check(before && object(warm) == before && inspect(warm, original, layout, 2, 5),
             "repair restores the initial layout, typed store and object after rejected edits");
+    }
+  }
+}
+
+// #4054. N3096 §§6.3.1.3, 6.3.2.1 and 6.5.2.2. Adapt 09ca07e3e
+// to the common argument conversions and the prototype diagnostic.
+void direct_call_local_reads() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-call-local-reads/relay.c";
+  constexpr std::string_view initial =
+      "typedef unsigned int Flags;\n"
+      "struct Record { unsigned long stamp; }; struct Other { unsigned long stamp; };\n"
+      "unsigned int make_flags(int); void *select_record(int);\n"
+      "int consume(const struct Record *, int, int);\n"
+      "int relay(int code, int mode) {\n"
+      "  const struct Record *selected;\n"
+      "  Flags comp_flags = 64U | make_flags(mode), alternate = 0x80000001U;\n"
+      "  selected = (const struct Record *)select_record(code);\n"
+      "  return consume(selected, comp_flags, code);\n"
+      "}\n";
+  const auto native = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+  const auto substitute = [](std::string_view text, std::string_view before, std::string_view after) {
+    return std::string(text).replace(text.find(before), before.size(), after);
+  };
+  const auto edited = substitute(initial, "consume(selected, comp_flags", "consume(selected, alternate");
+  const auto inspect = [&](pl::Session& session, std::string_view text, bool changed) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto relay = std::ranges::find(unit.entities, std::string_view("relay"), &pl::Entity::name);
+    const auto consume = std::ranges::find(unit.entities, std::string_view("consume"), &pl::Entity::name);
+    if (relay == unit.entities.end() || consume == unit.entities.end()) return false;
+    const auto fn = std::ranges::find(unit.functions, relay->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (fn == unit.functions.end() || !tree.is<ast::Compound>(fn->body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn->body.tree).stmts);
+    const auto locals = in.seqs.elements(fn->body.locals);
+    const auto flag_slot = changed ? 4u : 3u;
+    const bool assigned = text.contains("unsigned int comp_flags;");
+    if (stmts.size() != (assigned ? 5u : 4u) || locals.size() != (assigned ? 4u : 5u) ||
+        !tree.is<ast::Return>(stmts.back().id)) return false;
+    if (assigned && (!(locals[3].flags & ast::local_flag::indeterminate) ||
+                     !tree.is<ast::LocalVar>(locals[3].decl) ||
+                     tree.get<ast::LocalVar>(locals[3].decl).init.id != ast::NodeId::none)) return false;
+    const auto returned = tree.get<ast::Return>(stmts.back().id).value;
+    if (!tree.is<ast::Call>(returned.id)) return false;
+    const auto call = tree.get<ast::Call>(returned.id);
+    const auto args = tree.children(call.args);
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    const auto uint_type = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto pointer = in.canonical(locals[2].type);
+    const auto signature = in.canonical(consume->type);
+    if (!in.types.is<ast::TFunction>(signature)) return false;
+    const auto parameters = in.seqs.elements(in.types.get<ast::TFunction>(signature).params);
+    if (call.function != consume->id || call.info.type != int_type || args.size() != 3 ||
+        parameters.size() != 3 || parameters[0] != pointer || parameters[1] != int_type ||
+        !ast::is_pointer(in, pointer) || ast::cv_of(ast::pointee_of(in, pointer)) != ast::Cv::const_) return false;
+    const auto read = [&](ast::NodeId node, ast::u32 slot, ast::QualType type) {
+      if (!tree.is<ast::ImplicitConversion>(node)) return false;
+      const auto load = tree.get<ast::ImplicitConversion>(node);
+      if (load.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+          load.info.category != ast::ValueCategory::prvalue || in.canonical(load.info.type) != type ||
+          load.operand.at != 0 || tree.width(node) != 1 || !tree.is<ast::LocalRef>(load.operand.id)) return false;
+      const auto object = tree.get<ast::LocalRef>(load.operand.id);
+      return object.local == slot && object.info.category == ast::ValueCategory::lvalue &&
+          in.canonical(object.info.type) == type && tree.width(load.operand.id) == 1;
+    };
+    if (!read(args[0].id, 2, pointer) || !read(args[2].id, 0, int_type) ||
+        !tree.is<ast::ImplicitConversion>(args[1].id)) return false;
+    const auto convert = tree.get<ast::ImplicitConversion>(args[1].id);
+    if (convert.conversion != ast::ConversionKind::integral || convert.operand.at != 0 ||
+        convert.info.category != ast::ValueCategory::prvalue || convert.info.type != int_type ||
+        tree.width(args[1].id) != 1 || !read(convert.operand.id, flag_slot, uint_type)) return false;
+    const auto call_at = fn->body_offset + stmts.back().at + returned.at;
+    const auto at = [&](ast::u32 offset) { return session.byte_offset(tu, {fn->item, call_at + offset}); };
+    if (at(0) != text.rfind("consume(") || at(args[0].at) != text.rfind("selected,") ||
+        at(args[1].at) != text.rfind(changed ? "alternate," : "comp_flags,") ||
+        at(args[2].at) != text.rfind("code)")) return false;
+
+    const auto& generated = session.get<pl::FunctionIr>({tu, relay->id});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    const auto place = [&](ir::ValueId value, ast::QualType type) -> std::optional<ir::ValueId> {
+      if (body.value(value).type != ir::Ty::of(type) || body.value(value).param) return std::nullopt;
+      const auto node = ir::NodeId(body.value(value).def);
+      const auto operands = body.operands_of(node);
+      if (body.node(node).op != ir::Op::load || operands.size() != 2 ||
+          (body.node(node).flags & ir::bit(ir::Flag::volatile_))) return std::nullopt;
+      return operands[1];
+    };
+    unsigned calls = 0;
+    std::optional<ir::ValueId> record_place;
+    std::optional<ir::ValueId> flags_place;
+    for (auto node : body.nodes_of(ir::BlockId{0})) {
+      if (body.node(node).op != ir::Op::call) continue;
+      const auto imms = body.imms_of(node);
+      if (imms.empty() || imms.front() != std::to_underlying(consume->id)) continue;
+      ++calls;
+      const auto inputs = body.operands_of(node);
+      if (inputs.size() != 4 || body.value(inputs[2]).type != ir::Ty::of(int_type) || body.value(inputs[2]).param)
+        return false;
+      record_place = place(inputs[1], pointer);
+      const auto integer = ir::NodeId(body.value(inputs[2]).def);
+      const auto operands = body.operands_of(integer);
+      if (body.node(integer).op != ir::Op::iconv || operands.size() != 1) return false;
+      flags_place = place(operands[0], uint_type);
+    }
+    const auto reads_of = [&](ir::ValueId address) {
+      return std::ranges::count_if(body.nodes_of(ir::BlockId{0}), [&](auto node) {
+        const auto operands = body.operands_of(node);
+        return body.node(node).op == ir::Op::load && operands.size() == 2 && operands[1] == address;
+      });
+    };
+    return calls == 1 && record_place && flags_place && record_place != flags_place &&
+        reads_of(*record_place) == 1 && reads_of(*flags_place) == 1;
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto install = [&](pl::Session& session, std::string_view text) {
+        session.set_source(tu, file, std::string(text), "call-local.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, initial);
+      const auto before = native(warm);
+      check(before && inspect(warm, initial, false),
+            "pass the nominal pointer and convert one unsigned local read to int in the written argument order");
+      install(warm, edited);
+      pl::Session cold;
+      install(cold, edited);
+      const auto after = native(warm);
+      check(before && after && after != before && after == native(cold) &&
+            inspect(warm, edited, true) && inspect(cold, edited, true),
+            "switching only the argument name changes the local slot and agrees with a fresh build");
+
+      const auto assigned = substitute(initial, "Flags comp_flags = 64U | make_flags(mode), alternate = 0x80000001U;",
+                                       "unsigned int comp_flags; comp_flags = 64U;");
+      install(warm, assigned);
+      check(native(warm) && inspect(warm, assigned, false),
+            "the unsigned local has no initializer and receives its value by assignment before conversion");
+      const auto reject = [&](std::string_view text) {
+        const auto rejects_in = [&](pl::Session& session) {
+          install(session, text);
+          const auto& front = session.get<pl::TuFront>(tu);
+          if (!front.has_errors() || front.messages.size() != 1 || native(session)) return false;
+          const auto& error = front.messages.front();
+          if (error.offset != text.rfind("selected,") || error.notes.size() != 1 ||
+              !error.notes.front().source) return false;
+          const auto& note = *error.notes.front().source;
+          return note.file == file && note.first.line == 4 && note.first.column == 5;
+        };
+        pl::Session fresh;
+        check(rejects_in(warm) && rejects_in(fresh), text);
+      };
+      constexpr auto first_store = "selected = (const struct Record *)select_record(code);";
+      const auto no_pointer_store = substitute(initial, first_store, "");
+      reject(no_pointer_store);
+      reject(substitute(no_pointer_store, "*selected;", "*volatile selected;"));
+      reject(substitute(initial, "consume(const struct Record *", "consume(const struct Other *"));
+      reject(substitute(initial, "consume(const struct Record *", "consume(struct Record *"));
+      reject(substitute(initial, first_store, std::format("if (mode) goto use; {} use: code = 1;", first_store)));
+      install(warm, initial);
+      check(before && native(warm) == before && inspect(warm, initial, false),
+            "repair restores the initial converted argument and object after rejected edits");
     }
   }
 }
@@ -12443,6 +12611,7 @@ int main(int argc, char** argv) {
     first_record_pointer_call_stores();
     record_pointer_slot_guards();
     opaque_record_member_stores();
+    direct_call_local_reads();
     resident_null();
     resident_null_header();
     address_cancellation();

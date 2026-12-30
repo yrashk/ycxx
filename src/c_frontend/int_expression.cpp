@@ -877,11 +877,17 @@ private:
         // Permit an opaque parameter only as a whole argument.
         // A nested call has its own argument sites.
         const auto outer_argument = record_operand_site_;
+        const auto outer_assigned = assigned_argument_;
         const bool named_argument = kind() == Tk::identifier && at + 1 < end_ &&
             (region_.tokens[at + 1].kind == Tk::comma || region_.tokens[at + 1].kind == Tk::r_paren);
         if (pointer_param && admits_record_forwarding(in_, fn.ret)) {
-          if (named_argument) record_operand_site_ = at;
-          else if (kind() == Tk::amp && record_pointer(in_, param))
+          if (named_argument) {
+            record_operand_site_ = at;
+            // N3096 §§6.3.2.1, 6.5.2.2. Only a whole argument may
+            // use the first-store fact. The ordinary prototype checks
+            // below still enforce nominal identity and qualification.
+            if (!indirect && fn.ret == int_type && record_pointer(in_, param)) assigned_argument_ = at;
+          } else if (kind() == Tk::amp && record_pointer(in_, param))
             record_operand_site_ = at;
         }
         // N3096 §§6.5.2.2, 6.5.3.2. A direct call can pass the
@@ -904,6 +910,7 @@ private:
                        : slot_address != SlotAddress::none ? unary(arg_depth, slot_address) : assignment(arg_depth);
         allow_enumerator_ = outer_enumerator;
         record_operand_site_ = outer_argument;
+        assigned_argument_ = outer_assigned;
         if (!arg) {
           const auto error = arg.error();
           if (error.call) return arg;
@@ -1225,11 +1232,13 @@ private:
               const bool indexed = pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_square;
               // N3096 §§6.5.3.3, 6.5.9. A guard may load the pointer,
               // without granting access to the pointed-to object.
-              const bool guard_read = calls_->assigned_guard_slot && (*calls_->assigned_guard_slot)(*slot) &&
+              const bool guard_read = calls_->returning_guard &&
                   (comparison_site_ == pos_ || negated_name_ == pos_) && !indexed &&
                   (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind != Tk::arrow);
+              const bool assigned_read = (guard_read || assigned_argument_ == pos_) && calls_->assigned_slot &&
+                                         (*calls_->assigned_slot)(*slot);
               if (use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
-                  (!readable_record_pointer(local) && !guard_read)))
+                  (!readable_record_pointer(local) && !assigned_read)))
                 return failure(unsupported_identifier_operand);
               ++pos_;
               return int_local_designator(builder_, type, *slot);
@@ -2831,6 +2840,7 @@ private:
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;
+  std::optional<u32> assigned_argument_;
   std::optional<u32> discarded_root_;
   std::optional<u32> first_store_slot_;
   std::optional<VoidContext> void_context_;

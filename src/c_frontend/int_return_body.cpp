@@ -1314,7 +1314,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
     return success(end_at);
   };
-  const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
+  std::vector<RecordStore> written_record_pointers;
+  u32 last_named_label = 0;
+  const auto assigned_slot = [&](u32 slot) {
+    // A goto to an intervening label could bypass even a top-level store.
+    return slot < written_record_pointers.size() &&
+           written_record_pointers[slot].unconditional_at > last_named_label;
+  };
+  const auto build_return = [&](u32 at, u32 semicolon_at, bool outside_loop_and_switch) -> std::expected<ast::NodeId, IntReturnBodyError> {
     if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
     if (returns_record_pointer) {
@@ -1355,6 +1362,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.3.1.3, 6.8.6.4. Enumerator lookup yields the integer
     // operand. Convert to the nominal result as for an enum field store.
     auto calls = call_context(int_body || returns_enum);
+    if (outside_loop_and_switch) calls.assigned_slot.emplace(assigned_slot);
     calls.destination = function.ret;
     const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
                                               ResolveIntLocal{resolve}, &calls, ExpressionUse::returned_value);
@@ -1384,13 +1392,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            token == string_lit || token == kw_true || token == kw_false || token == kw_nullptr ||
            sema::arithmetic_prefix_operator(token);
   };
-  std::vector<RecordStore> written_record_pointers;
-  u32 last_named_label = 0;
-  const auto assigned_slot = [&](u32 slot) {
-    // A goto to an intervening label could bypass even a top-level store.
-    return slot < written_record_pointers.size() &&
-           written_record_pointers[slot].unconditional_at > last_named_label;
-  };
   const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
     const auto tag = lookup_struct ? lookup_struct->named(token, std::nullopt) : std::nullopt;
     if (!tag) return std::nullopt;
@@ -1407,7 +1408,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (prefix && !grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
       return failure(expected_for_step_target, target_at);
     auto calls = call_context();
-    if (store) calls.record_store.emplace(*store);
+    if (store) {
+      calls.record_store.emplace(*store);
+      if (store->assigned) calls.assigned_slot.emplace(*store->assigned);
+    }
     const auto operand = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
                                                ResolveIntLocal{resolve}, calls, ExpressionUse::discarded_operation);
     if (operand) {
@@ -1509,7 +1513,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.8.4.1, 6.8.5. Scalar conditions use ordinary names
     // regardless of the enclosing function's return type.
     auto calls = call_context(true);
-    if (returning_guard) calls.assigned_guard_slot.emplace(assigned_slot);
+    if (returning_guard) {
+      calls.assigned_slot.emplace(assigned_slot);
+      calls.returning_guard = true;
+    }
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);
     if (!test) return std::unexpected(expression_error(test.error()));
@@ -1579,7 +1586,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (token == kw_return) {
       const auto semicolon = return_end(at);
       if (!semicolon) return std::unexpected(semicolon.error());
-      const auto result = build_return(at, *semicolon);
+      const auto result = build_return(at, *semicolon, !enclosing);
       if (!result) return std::unexpected(result.error());
       return success(std::pair{*result, *semicolon + 1});
     }
