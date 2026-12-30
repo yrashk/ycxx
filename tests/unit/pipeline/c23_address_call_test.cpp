@@ -542,9 +542,14 @@ void automatic_record_stores() {
                                     "return copy.prev == &item; }");
   check(object_bytes(session).has_value(), "a dot-selected link can supply another record's pointer field");
 
+  // #4670. Exact self-assignment is permitted. Initialize both fields
+  // before reading the record and check that the link still points to it.
+  source(session, "job.c", prefix + "item.id = 7; item.prev = &item; item = item; "
+                                    "return item.id == 7 && item.prev == &item; }");
+  check(object_bytes(session).has_value(), "a named structure can be assigned to itself");
+
   // Deferred expressions. Never execute a read of an indeterminate link.
-  for (auto statement : {"item.prev = &item + 1;", "item.prev->id = 1;",
-                         "item = item;"}) {
+  for (auto statement : {"item.prev = &item + 1;", "item.prev->id = 1;"}) {
     const auto text = prefix + statement + " return 0; }";
     source(session, "job.c", text);
     const auto& front = session.get<pl::TuFront>(tu);
