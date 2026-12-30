@@ -3002,8 +3002,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_assignment_member: return "expected a C member name after '.' or '->'";
       case unknown_assignment_member: return "no such C struct member in assignment";
       case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
-      case unsupported_record_array_member:
-        return "C indexed member copy currently requires a fixed array of structures";
+      case unsupported_indexed_member:
+        return "C indexed member access currently requires a fixed array of structures or int";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
                "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";

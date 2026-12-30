@@ -24,3 +24,14 @@ int accumulate(struct Block block, int index, int seed) {
     block.lane[5] = index;
     return next;
 }
+
+static int visits;
+
+int track(struct Block block, int first, int second) {
+    int expected_first[] = {2, -19, 4, -29};
+    int expected_second[] = {-17, 4, -23, 2};
+    int index = visits++;
+    if (index >= 4 || block.lane[0] != 2 || block.lane[5] != -13) return -1;
+    if (first != expected_first[index] || second != expected_second[index]) return -1;
+    return visits;
+}

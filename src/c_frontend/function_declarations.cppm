@@ -106,7 +106,7 @@ private:
     bool mixed_prototypes = false;
   };
   std::unordered_map<ast::NameId, State> groups_;
-  std::set<ast::QualType> declaration_callbacks_, definition_callbacks_;
+  std::set<ast::QualType> checked_callbacks_;
 };
 
 }  // namespace ycxx::c23

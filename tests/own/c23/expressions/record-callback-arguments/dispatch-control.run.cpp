@@ -1,4 +1,4 @@
-// [expr.call], [class.copy.ctor] and [dcl.link]. Copy the record into each C callback.
+// [expr.call], [expr.post.incr], [expr.pre.incr], [class.copy.ctor] and [dcl.link].
 // PEER: observer.c
 // EXIT: 0
 extern "C" {
