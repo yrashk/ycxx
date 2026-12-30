@@ -3433,12 +3433,38 @@ void record_typedef_value_parameters(const ast::Target& target) {
     };
     const auto input = pp::preprocess(session, source, path);
     const auto parsed = analyze(input.region);
-    check(input.diags.empty() && parsed && parsed->functions.size() == 3 && parsed->records.size() == 3 &&
+    check(input.diags.empty() && parsed && parsed->functions.size() == 3 && !parsed->records.empty() &&
           parsed->record_parameter_typedefs.size() == 3,
           "reuse an opaque record parameter and its synonyms across completion");
-    if (parsed && parsed->functions.size() == 3 && parsed->records.size() == 3 &&
+    if (parsed && parsed->functions.size() == 3 && !parsed->records.empty() &&
         parsed->record_parameter_typedefs.size() == 3) {
       const auto nominal = parsed->records.front().type;
+      // Like #3641, distinguish the forward anchor, the later shape
+      // and each ordinary alias without assuming they share an entry.
+      const auto tag = in.types.get<ast::TClass>(nominal).entity;
+      unsigned declarations = 0, definitions = 0;
+      std::vector<std::pair<ast::EntityId, ast::u32>> aliases;
+      for (const auto& entry : parsed->records) {
+        check(entry.type == nominal, "all entries refer to the same nominal record");
+        if (entry.declaration_token) {
+          ++declarations;
+          check(input.region.site(*entry.declaration_token).offset == source.find("Handle"),
+                "the original forward declaration owns the tag");
+        }
+        if (!entry.members.empty()) {
+          ++definitions;
+          check(entry.members.size() == 1 &&
+                input.region.site(entry.members.front().name_token).offset == source.find("payload;"),
+                "completion supplies the payload field at its declaration");
+        }
+        if (entry.alias != ast::EntityId::none) aliases.emplace_back(entry.alias, entry.alias_token);
+      }
+      check(declarations == 1 && definitions == 1 && aliases.size() == 2 &&
+            aliases[0].first != tag && aliases[1].first != tag && aliases[0].first != aliases[1].first &&
+            input.region.site(aliases[0].second).offset == source.find("Argument;") &&
+            input.region.site(aliases[1].second).offset == source.find("View;"),
+            "Argument and View have distinct anchors around the single tag completion");
+      if (aliases.size() != 2) continue;
       const auto common_type = ast::function_type(in, ast::builtin(in, ast::Builtin::int_),
                                                  std::array{nominal}, {.linkage = ast::LangLinkage::c});
       const auto& group = parsed->functions.front().group;
@@ -3447,19 +3473,19 @@ void record_typedef_value_parameters(const ast::Target& target) {
       for (std::size_t i = 0; i < uses.size(); ++i) {
         const auto& function = parsed->functions[i];
         const auto& reference = parsed->record_parameter_typedefs[i];
-        const auto& alias = parsed->records[i == 1 ? 2 : 1];
+        const auto& [alias, token] = aliases[i == 1 ? 1 : 0];
         check(function.declaration.type == common_type && function.group.identity == group.identity &&
-              function.written_parameters.size() == 1 && !function.definition && alias.alias != ast::EntityId::none &&
-              reference.declaration_token == alias.alias_token &&
+              function.written_parameters.size() == 1 && !function.definition && alias != ast::EntityId::none &&
+              reference.declaration_token == token &&
               input.region.site(reference.use_token).offset == source.find(uses[i]),
               "preserve the group, C signature and source spelling of each declaration");
         if (function.written_parameters.size() == 1) {
           const auto& parameter = function.written_parameters.front();
           check(bool(parameter.name) == (i != 0) && parameter.record_typedef &&
                 parameter.record_typedef->use_token == reference.use_token &&
-                parameter.record_typedef->declaration_token == alias.alias_token &&
+                parameter.record_typedef->declaration_token == token &&
                 in.types.is<ast::STypedef>(parameter.object_type) &&
-                in.types.get<ast::STypedef>(parameter.object_type).alias == alias.alias &&
+                in.types.get<ast::STypedef>(parameter.object_type).alias == alias &&
                 in.canonical(parameter.object_type) == in.qualified(nominal, qualifiers[i]),
                 "keep the written alias, parameter naming and top-level qualifiers before adjustment");
         }
@@ -3533,8 +3559,28 @@ void record_typedef_value_parameters(const ast::Target& target) {
            unsupported_record_value_parameter_definition, "Known", "Known");
     reject("struct Known; int f(int (*callback)(struct Known));",
            unsupported_callback_signature, "struct Known", std::nullopt);
-    reject("typedef struct H { int x[5]; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
+    // #4628. The array belongs to the structure. Parameter adjustment
+    // preserves the structure type across the 16-byte ABI threshold.
+    for (unsigned count : {1u, 2u, 4u, 5u, 6u, 8u}) {
+      const auto text = std::format("typedef struct H {{ int x[{}]; }} Alias; int f(struct H); "
+                                    "int f(Alias value) {{ return 0; }}", count);
+      const auto input = pp::preprocess(session, text, path);
+      const auto result = analyze(input.region);
+      check(input.diags.empty() && result && result->functions.size() == 2 && result->functions[1].definition &&
+            result->functions[0].declaration.type == result->functions[1].declaration.type &&
+            result->functions[0].group.identity == result->functions[1].group.identity, text);
+    }
+    reject("typedef struct H { int x[9]; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
            unsupported_record_value_parameter_definition, "Alias", "Alias");
+    for (auto field : {"const int x[2]", "volatile int x[6]", "unsigned int x[2]", "int x[2]; int y"})
+      reject(std::format("typedef struct H {{ {}; }} Alias; int f(Alias value) {{ return 0; }}", field),
+             unsupported_record_value_parameter_definition, "Alias", "Alias");
+    reject("struct H { int x[6]; }; int f(volatile struct H value) { return 0; }",
+           unsupported_record_value_parameter_definition, "H", "H");
+    reject("struct H { int x[2]; }; int f(struct H value, ...) { return 0; }",
+           unsupported_record_value_parameter_definition, "H", "H");
+    reject("struct H; int f(struct H value) { return 0; } struct H { int x[2]; };",
+           unsupported_record_value_parameter_definition, "H value", "H");
     reject("typedef struct H { int x; } Alias; int f(int (*callback)(Alias));",
            unsupported_callback_signature, "Alias", std::nullopt);
 
@@ -3576,6 +3622,91 @@ void record_typedef_value_parameters(const ast::Target& target) {
       return true;
     };
     check(same_callback(), "share callback types across member, function and pointer typedefs with separate use sites");
+
+    // #4642. N3096 §§6.3.2.1, 6.5.2.2 and 6.5.16.1. The callback
+    // receives a copy of either a const parameter or a local object.
+    const std::string visit = "struct Block; typedef int (*Visit)(struct Block, int, int); ";
+    for (auto field : {"int tag", "int lane[2]", "int lane[6]"}) {
+      const auto text = visit + std::format("struct Block {{ {}; }}; ", field) +
+          "int forward(Visit visit, const struct Block b, int i) { return visit(b, i, 3); } "
+          "int run(Visit visit) { struct Block b = {}; return visit(b, 0, 3); }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto calls = analyze(words.region);
+      const auto copied = [&](unsigned index) {
+        if (!words.diags.empty() || !calls || calls->functions.size() != 2 || calls->records.empty() ||
+            !calls->functions[index].definition) return false;
+        const auto record = calls->records.front().type;
+        const auto result = returned_expression(in, *calls->functions[index].definition);
+        const auto& tree = in.ast;
+        if (!tree.is<ast::Call>(result)) return false;
+        const auto call = tree.get<ast::Call>(result);
+        if (call.function != ast::EntityId::none || !tree.is<ast::ImplicitConversion>(call.callee.id)) return false;
+        const auto callee = tree.get<ast::ImplicitConversion>(call.callee.id);
+        if (callee.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(callee.operand.id) ||
+            tree.get<ast::LocalRef>(callee.operand.id).local != 0) return false;
+        const auto arguments = tree.children(call.args);
+        if (arguments.size() != 3 || arguments[0].at != 2 || arguments[1].at != 4 || arguments[2].at != 6 ||
+            !tree.is<ast::Materialize>(arguments[0].id)) return false;
+        const auto copy = tree.get<ast::Materialize>(arguments[0].id);
+        if (copy.info.category != ast::ValueCategory::xvalue || in.canonical(copy.info.type) != record ||
+            !tree.is<ast::ImplicitConversion>(copy.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(copy.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != record ||
+            !tree.is<ast::LocalRef>(read.operand.id)) return false;
+        const auto ref = tree.get<ast::LocalRef>(read.operand.id);
+        return ref.local == 1 && in.canonical(ref.info.type) == (index ? record : ast::with_cv(record, ast::Cv::const_));
+      };
+      check(copied(0), "forward a copy of a const parameter alongside scalar arguments");
+      check(copied(1), "read a local record and the callback parameter from their own slots");
+    }
+    const auto reject_call = [&](const std::string& text, std::string_view site) {
+      const auto words = pp::preprocess(session, text, path);
+      const auto calls = analyze(words.region);
+      check(words.diags.empty() && !calls && words.region.site(calls.error().at.offset).offset == text.rfind(site), text);
+    };
+    const auto cached = visit + "int install(Visit); ";
+    const auto idle = pp::preprocess(session, cached + "int install(Visit visit) { return 0; }", path);
+    const auto unused = analyze(idle.region);
+    check(idle.diags.empty() && unused && unused->functions.size() == 2 && unused->functions[1].definition &&
+          unused->functions[0].group.identity == unused->functions[1].group.identity,
+          "receiving a callback does not require its record argument to be complete");
+    for (auto layout : {"", "struct Block { int lane[9]; }; "})
+      reject_call(cached + layout + "int install(Visit visit) { return visit(0, 1, 2); }", "visit(");
+
+    const auto complete = visit + "struct Block { int lane[2]; }; ";
+    const auto updated = pp::preprocess(session, complete +
+        "int relay(Visit visit, struct Block b, int i) { return visit(b, i++, -3); }", path);
+    const auto relay = analyze(updated.region);
+    const auto copied_update = [&] {
+      if (!updated.diags.empty() || !relay || relay->functions.size() != 1 || !relay->functions.front().definition)
+        return false;
+      const auto id = returned_expression(in, *relay->functions.front().definition);
+      if (!in.ast.is<ast::UnsequencedCall>(id)) return false;
+      const auto arguments = in.ast.children(in.ast.get<ast::UnsequencedCall>(id).args);
+      if (arguments.size() != 3 || !in.ast.is<ast::Materialize>(arguments[0].id) ||
+          !in.ast.is<ast::Unary>(arguments[1].id) || arguments[2].at != 7) return false;
+      const auto update = in.ast.get<ast::Unary>(arguments[1].id);
+      if (update.op != ast::UnaryOp::post_inc || !in.ast.is<ast::LocalRef>(update.operand.id) ||
+          in.ast.get<ast::LocalRef>(update.operand.id).local != 2) return false;
+      auto literal = arguments[2].id;
+      int expected = -3;
+      if (in.ast.is<ast::Unary>(literal)) {
+        const auto sign = in.ast.get<ast::Unary>(literal);
+        if (sign.op != ast::UnaryOp::minus) return false;
+        literal = sign.operand.id;
+        expected = 3;
+      }
+      return in.ast.is<ast::Literal>(literal) &&
+             in.ast.get<ast::Literal>(literal).value == ast::int_value(in, target, ast::Builtin::int_, expected);
+    };
+    check(copied_update(), "the record copy, update and negative argument keep separate positions");
+
+    reject_call(complete + "struct Other { int lane[2]; }; "
+                "int f(Visit visit, struct Other b) { return visit(b, 0, 3); }", "b, 0");
+    reject_call(complete + "int f(Visit visit, struct Block b) { return visit(b, 0); }", ");");
+    for (auto layout : {"", "struct Block { const int lane[2]; }; ", "struct Block { int lane[9]; }; "})
+      reject_call(visit + layout + "struct Table { Visit visit; }; "
+                  "int f(struct Table *t) { return t->visit(0, 0, 3); }", "visit(");
 
     constexpr std::string_view conflict =
         "typedef struct A { int n; } First; typedef struct B { int n; } Second; "
@@ -15140,6 +15271,11 @@ int main() {
   reject.operator()<c23::TranslationUnitProblem>("int f(void) __attribute__((nothrow, weak));", "weak", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute;
   });
+  reject.operator()<c23::TranslationUnitProblem, true>(
+      "typedef struct H { int x[5]; } Alias; int f(Alias value) __attribute__((__nothrow__)) { return 0; }",
+      "__attribute__", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute_position;
+      });
   reject.operator()<c23::TranslationUnitProblem>(
       "int f(void) __attribute__((nothrow)) { return 1; }", "__attribute__", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_gnu_function_attribute_position;
@@ -16210,6 +16346,10 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(volatile int *) { return 0; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_pointer_parameter);
   }, 3);
+  // #4578. N3096 §§6.3.2.1 and 6.5.3.2. Array decay supplies a
+  // pointer, but the selected structure cannot supply the int result.
+  reject_forward("struct Cell { int id; }; int f(void) { struct Cell cells[3] = {}; return *cells; }",
+                 "cells", c23::IntReturnBodyProblem::unsupported_indirection);
   reject.operator()<c23::IntReturnBodyError>("int f(int n) { return *n; }", "*", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::indirection_requires_pointer) &&
            c23::describe(error) == "C indirection requires a pointer operand";

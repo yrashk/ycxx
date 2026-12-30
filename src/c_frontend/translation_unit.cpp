@@ -1136,12 +1136,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Arrays and by-value records propagate qualifications. Pointers
     // stop the walk, including self-referential links.
     StructureCopyLimits limits;
-    // Record the supported C subset once. Register and memory
-    // classification belongs to the common target ABI lowering.
-    limits.small_int_record = native_layout && tagged && !is_union && !members.empty() && members.size() <= 4;
+    // N3096 §§6.5.2.2, 6.7.2.1, 6.9.1. A structure parameter
+    // keeps its array subobject. Only an array parameter would decay.
+    // Bound this subset to four integer fields or one fixed array of
+    // up to eight ints. The shared ABI classifier chooses the transport.
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto parameter_field = [&](ast::QualType field) {
+      if (field == integer) return true;
+      if (members.size() != 1 || !types.is_array(field) || ast::cv_of(field) != ast::Cv::none) return false;
+      const auto array = types.rec(field);
+      return array.bound > 0 && array.bound <= 8 && in.canonical(array.inner) == integer;
+    };
+    limits.integer_parameter_shape = native_layout && tagged && !is_union && !members.empty() && members.size() <= 4;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
-      if (member.bit_width || field != ast::builtin(in, ast::Builtin::int_)) limits.small_int_record = false;
+      if (member.bit_width || !parameter_field(field)) limits.integer_parameter_shape = false;
       const auto element = types.innermost_array_element(field);
       if (!limits.const_member && (types.is_const(field) || types.is_const(element)))
         limits.const_member = member.name_token;
@@ -2849,7 +2858,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
-        return "C callback call currently requires an int result and fixed int, void pointer or record pointer parameters";
+        return "C callback call currently requires an int result and fixed int, void pointer, "
+               "record pointer or supported integer structure parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
