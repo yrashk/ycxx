@@ -3511,7 +3511,7 @@ void uninitialized_enum_declarations() {
       verify(root, positive);
       check(before && object(warm) != before, "changing the enum range changes the stored constant and comparison");
       verify(root, "typedef enum { Other = 2, High = 4 } State;\n", "Low");
-      verify(include + "int f(int State) { State result; result = Low; return result; }", negative, "State result");
+      verify(include + "int f(int State) { State result; result = Low; return result; }", negative, "result; result = Low");
       verify(include + "int f(int i) { const State result; result = i; return result; }", negative, "result =");
       verify(include + "int f(int i) { State result; result = i; { State result; result = Low; "
              "i = result; } return result < i; }", negative);
