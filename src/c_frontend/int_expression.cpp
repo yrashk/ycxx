@@ -2468,6 +2468,7 @@ private:
       const bool member_cast = link_store && member && calls_ && calls_->record_store &&
           kind() == Tk::l_paren && end_ - pos_ >= 5 &&
           (region_.tokens[pos_ + 1].kind == Tk::kw_struct ||
+           region_.tokens[pos_ + 1].kind == Tk::kw_const || region_.tokens[pos_ + 1].kind == Tk::kw_volatile ||
            (region_.tokens[pos_ + 1].kind == Tk::identifier && region_.tokens[pos_ + 2].kind == Tk::star));
       if (link_store && (first_store_slot_ || member_cast) && discarded_root_ == stores.back().start) {
         depth = 0;
