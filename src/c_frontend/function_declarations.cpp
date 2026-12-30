@@ -48,7 +48,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
            admits_record && (*admits_record)(component);
   };
   const auto direct_enum = [&](ast::QualType component) {
-    return direct_declaration && in.types.is<ast::TEnum>(component) && lookup_enum_integer &&
+    return !callback && in.types.is<ast::TEnum>(component) && lookup_enum_integer &&
            (*lookup_enum_integer)(component).has_value();
   };
   // N3096 §§6.7.6.1, 6.7.6.3. Direct functions can accept pointers to
@@ -64,9 +64,10 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     if (checked_callbacks) checked_callbacks->insert(pointee);
     return true;
   };
+  const bool enum_result = direct_enum(fn.ret);
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
       fn.noexcept_ != ast::bool_value(in, false) ||
-      (!direct_record(fn.ret) && !definition_record(fn.ret) && !direct_enum(fn.ret) &&
+      (!direct_record(fn.ret) && !definition_record(fn.ret) && !enum_result &&
        !supported_type(in, fn.ret, true, !callback) &&
        !(direct_declaration && direct_callback(fn.ret))))
     return false;
@@ -78,11 +79,11 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     if (ast::is_pointer(in, parameter) && ast::is_array(in, ast::pointee_of(in, parameter)))
       return admitted_call_pointer(in, parameter);
     if (parameter == va_list_parameter) return direct_declaration && !fn.variadic;
-    if (supported_type(in, parameter, false, record_parameters)) return true;
+    if (supported_type(in, parameter, false, record_parameters || enum_result)) return true;
     // N3096 §§6.7.6.1, 6.7.6.3. The written declarator checks the
     // referent. A pointer to its pointer needs no record layout.
     if (record_parameters && !callback && record_double_pointer(in, parameter)) return true;
-    if (direct_record(parameter) || direct_enum(parameter)) return true;
+    if (direct_record(parameter) || (direct_declaration && direct_enum(parameter))) return true;
     if (use == PrototypeUse::callback_declaration && in.types.is<ast::TClass>(parameter)) return true;
     if (definition_record(parameter)) return true;
     return direct_callback(parameter);
@@ -126,8 +127,9 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   const auto incoming = in_.types.get<ast::TFunction>(canonical);
   const auto params = in_.seqs.elements(incoming.params);
   const auto enumeration = [&](ast::QualType p) { return in_.types.is<ast::TEnum>(p); };
-  const bool enum_component = enumeration(incoming.ret) || std::ranges::any_of(params, enumeration);
-  if (enum_component && declaration.definition) return failure(unsupported_enum_prototype_definition);
+  const bool enum_parameter = std::ranges::any_of(params, enumeration);
+  const bool enum_component = enumeration(incoming.ret) || enum_parameter;
+  if (enum_parameter && declaration.definition) return failure(unsupported_enum_prototype_definition);
   if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_, va_list_parameter, admits_record))
     return failure(unsupported_type);
   const auto storage = declaration.storage;
@@ -153,7 +155,7 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
     return label_failure(unsupported_asm_label_scope);
 
   if (prior != groups_.end()) {
-    auto& [group, enum_sites, first_use] = prior->second;
+    auto& [group, enum_sites, first_use, mixed_prototypes] = prior->second;
     // Mixed internal and external linkage in one TU is undefined (§6.2.2/7).
     if (group.linkage != linkage) return failure(conflicting_linkage, group.first);
     // N3096 §§6.2.7/3–4, 6.7/4, 6.7.6.3/14. An integer cannot
@@ -195,9 +197,12 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       composite.params = in_.intern_seq(std::span<const ast::QualType>(merged));
       visible = in_.intern_type(composite);
     }
-    if (enum_component && group.definition) return failure(unsupported_enum_prototype_definition, group.definition);
-    if (group.first_enum_component && declaration.definition)
-      return failure(unsupported_enum_prototype_definition, group.first_enum_component);
+    // N3096 §§6.2.7, 6.9.1. Prototype-only groups may compose
+    // compatible integer and enum spellings. Keep mixed spellings out
+    // of provider definitions until the mixed ABI is verified (#4511).
+    const bool mixed = mixed_prototypes || canonical != in_.canonical(group.first.type);
+    if (mixed && (enum_component || group.first_enum_component) && (group.definition || declaration.definition))
+      return failure(unsupported_enum_prototype_definition, group.definition.value_or(group.first));
     if (enum_component && first_use)
       return failure(unsupported_enum_prototype_after_use, PrototypeSite{group.first.type, *first_use});
     if (declaration.gnu_purity && group.first_gnu_purity &&
@@ -219,6 +224,7 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       if (group.definition) return failure(duplicate_definition, group.definition);
       group.definition = declaration.prototype;
     }
+    mixed_prototypes = mixed;
     remember(prior->second);
     group.visible = {visible, declaration.prototype.at};
     if (!group.first_gnu_purity) group.first_gnu_purity = declaration.gnu_purity;

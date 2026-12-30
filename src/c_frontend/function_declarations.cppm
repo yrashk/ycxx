@@ -101,6 +101,9 @@ private:
     // First written enum at each position. Slot zero holds the result.
     std::vector<std::optional<PrototypeSite>> enum_sites{};
     std::optional<ast::Loc> first_use{};
+    // An intervening integer declaration can leave the composite enum
+    // unchanged. Definitions still require matching nominal prototypes.
+    bool mixed_prototypes = false;
   };
   std::unordered_map<ast::NameId, State> groups_;
   std::set<ast::QualType> checked_callbacks_;
