@@ -3638,7 +3638,43 @@ void record_typedef_value_parameters(const ast::Target& target) {
       const auto calls = analyze(words.region);
       check(words.diags.empty() && !calls && words.region.site(calls.error().at.offset).offset == text.rfind(site), text);
     };
+    const auto cached = visit + "int install(Visit); ";
+    const auto idle = pp::preprocess(session, cached + "int install(Visit visit) { return 0; }", path);
+    const auto unused = analyze(idle.region);
+    check(idle.diags.empty() && unused && unused->functions.size() == 2 && unused->functions[1].definition &&
+          unused->functions[0].group.identity == unused->functions[1].group.identity,
+          "receiving a callback does not require its record argument to be complete");
+    for (auto layout : {"", "struct Block { int lane[9]; }; "})
+      reject_call(cached + layout + "int install(Visit visit) { return visit(0, 1, 2); }", "visit(");
+
     const auto complete = visit + "struct Block { int lane[2]; }; ";
+    const auto updated = pp::preprocess(session, complete +
+        "int relay(Visit visit, struct Block b, int i) { return visit(b, i++, -3); }", path);
+    const auto relay = analyze(updated.region);
+    const auto copied_update = [&] {
+      if (!updated.diags.empty() || !relay || relay->functions.size() != 1 || !relay->functions.front().definition)
+        return false;
+      const auto id = returned_expression(in, *relay->functions.front().definition);
+      if (!in.ast.is<ast::UnsequencedCall>(id)) return false;
+      const auto arguments = in.ast.children(in.ast.get<ast::UnsequencedCall>(id).args);
+      if (arguments.size() != 3 || !in.ast.is<ast::Materialize>(arguments[0].id) ||
+          !in.ast.is<ast::Unary>(arguments[1].id) || arguments[2].at != 7) return false;
+      const auto update = in.ast.get<ast::Unary>(arguments[1].id);
+      if (update.op != ast::UnaryOp::post_inc || !in.ast.is<ast::LocalRef>(update.operand.id) ||
+          in.ast.get<ast::LocalRef>(update.operand.id).local != 2) return false;
+      auto literal = arguments[2].id;
+      int expected = -3;
+      if (in.ast.is<ast::Unary>(literal)) {
+        const auto sign = in.ast.get<ast::Unary>(literal);
+        if (sign.op != ast::UnaryOp::minus) return false;
+        literal = sign.operand.id;
+        expected = 3;
+      }
+      return in.ast.is<ast::Literal>(literal) &&
+             in.ast.get<ast::Literal>(literal).value == ast::int_value(in, target, ast::Builtin::int_, expected);
+    };
+    check(copied_update(), "the record copy, update and negative argument keep separate positions");
+
     reject_call(complete + "struct Other { int lane[2]; }; "
                 "int f(Visit visit, struct Other b) { return visit(b, 0, 3); }", "b, 0");
     reject_call(complete + "int f(Visit visit, struct Block b) { return visit(b, 0); }", ");");

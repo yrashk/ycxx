@@ -6560,7 +6560,33 @@ void callback_parameter_calls() {
     }
   }
   pl::Session s;
+  // #4642. N3096 §6.5.2.2. Even one argument is unsequenced
+  // relative to the read of the indirect designator.
+  for (auto [expr, op] : std::array{std::pair{"i++", ast::UnaryOp::post_inc}, std::pair{"++i", ast::UnaryOp::pre_inc},
+                                    std::pair{"i--", ast::UnaryOp::post_dec}, std::pair{"--i", ast::UnaryOp::pre_dec}}) {
+    const auto text = initial + std::format("int f(Method cb) {{ int i = 2; return cb({}); }}", expr);
+    source(s, file, text);
+    const auto inspect_update = [&] {
+      const auto& unit = s.get<pl::TuUnit>(tu);
+      if (unit.front_failed || unit.functions.size() != 1) return false;
+      const auto& tree = s.interners().ast;
+      const auto root_id = unit.functions.front().body.tree;
+      if (!tree.is<ast::Compound>(root_id)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(root_id).stmts);
+      if (stmts.size() != 2 || !tree.is<ast::Return>(stmts.back().id)) return false;
+      const auto result = tree.get<ast::Return>(stmts.back().id).value;
+      if (!tree.is<ast::UnsequencedCall>(result.id)) return false;
+      const auto args = tree.children(tree.get<ast::UnsequencedCall>(result.id).args);
+      if (args.size() != 1 || !tree.is<ast::Unary>(args.front().id)) return false;
+      const auto update = tree.get<ast::Unary>(args.front().id);
+      return update.op == op && tree.is<ast::LocalRef>(update.operand.id) &&
+             tree.get<ast::LocalRef>(update.operand.id).local == 1;
+    };
+    check(s.get<pl::Tu>({tu}).object && inspect_update(), text);
+  }
   for (auto tail : {"int f(Method volatile cb) { return cb(1); }",
+                    "int f(Method cb) { volatile int i = 1; return cb(i++); }",
+                    "int f(Method cb) { const int i = 1; return cb(--i); }",
                     "int f(Method cb) { int bump = 7; return f(bump); }",
                     "int f(Method cb) { return cb(1, 2); }"}) {
     source(s, file, initial + tail);
@@ -7088,9 +7114,11 @@ void callback_member_calls() {
       rejects(program("table->selected(right, left)"), ");", arity);
       rejects(program("table->selected(right, Accent, left, 7)"), "7)", arity);
       rejects(program("table->selected(right, Accent, 7U)"), "7U", unsupported);
-      // No evaluation order is selected between the callee load and side-effecting arguments.
-      rejects(program("table->selected(right++, Accent, left)"), "++", unsupported);
-      rejects(program("table->selected(++left, Accent, right)"), "++", unsupported);
+      for (auto expression : {"table->selected(right++, Accent, left)", "table->selected(++left, Accent, right)",
+                              "table->selected(right--, -3, left)", "table->selected(--left, Accent, right)"}) {
+        install(warm, program(expression));
+        check(object(warm).has_value(), expression);
+      }
       rejects(program("table->selected(right, left = 2, 1)"), "=", unsupported);
       rejects(program("table->selected(right, Accent, left + 1)"), "+", unsupported);
       rejects(program("table->selected(direct(1, 2, 3), Accent, left)"), "direct(", unsupported);
