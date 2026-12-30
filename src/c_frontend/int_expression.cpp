@@ -642,8 +642,8 @@ private:
   }
 
   // N3096 §6.5.2.2/8, N3220 §6.5.3.3/8. The function designator
-  // and arguments need not be evaluated in source order. With an
-  // indirect callee admit only operands without observable effects.
+  // and arguments need not be evaluated in source order. An evaluated
+  // update remains unsequenced with the indirect designator.
   bool context_pointer(ast::QualType type) const {
     return ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type)) &&
            admitted_call_pointer(in_, type);
@@ -704,6 +704,14 @@ private:
       return tokens[close].kind == Tk::r_square ? close + 1 : bracket;
     }
     if (param != integer) return std::nullopt;
+    // N3096 §§6.5.2.4, 6.5.3.1, 6.5.3.3. The ordinary expression
+    // parser checks modifiability and records each evaluated update.
+    if (end_ - pos_ >= 2) {
+      const auto next = tokens[pos_ + 1].kind;
+      if (kind() == Tk::minus && next == Tk::int_lit) return pos_ + 2;
+      if (step(kind()) && next == Tk::identifier && ordinary(pos_ + 1, false)) return pos_ + 2;
+      if (kind() == Tk::identifier && step(next) && ordinary(pos_, false)) return pos_ + 2;
+    }
     if (ordinary(pos_, false)) return pos_ + 1;
     if (end_ - pos_ >= 4 && tokens[pos_ + 1].kind == Tk::l_square && tokens[pos_ + 3].kind == Tk::r_square &&
         ordinary(pos_, true) && ordinary(pos_ + 2, false)) return pos_ + 4;
@@ -755,10 +763,16 @@ private:
     const bool returns_void = ast::is_void(in_, fn.ret);
     const bool discarded_void = returns_void && accepts_void(begin);
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
+    const auto supported_record = [&](ast::QualType parameter) {
+      return calls_->lookup_member &&
+             admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
+    };
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (indirect && (fn.ret != int_type || !std::ranges::all_of(params, [&](auto p) {
-          return p == int_type || context_pointer(p) || record_pointer(in_, p);
+          const auto parameter = in_.canonical(p);
+          return p == int_type || context_pointer(p) || record_pointer(in_, p) ||
+                 (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
@@ -784,7 +798,10 @@ private:
         const bool context = fn.ret == int_type && context_pointer(param) && whole_field_argument(false);
         const bool link = !indirect && record_pointer(in_, param) && admits_record_forwarding(in_, fn.ret) &&
                           whole_field_argument(true);
-        if (indirect && !context) {
+        const auto parameter_type = in_.canonical(param);
+        const bool record = in_.types.is<ast::TClass>(parameter_type);
+        // structure_value checks the designator for a by-value structure.
+        if (indirect && !context && !record) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
@@ -795,12 +812,9 @@ private:
         // or an existing pointer value still needs the supported subset.
         const bool pointer_param = ast::is_pointer(in_, param);
         const bool null_only = pointer_param && !admitted_call_pointer(in_, param);
-        const auto parameter_type = in_.canonical(param);
-        const bool record = in_.types.is<ast::TClass>(parameter_type);
         if (record) {
-          if (indirect || !calls_->lookup_member ||
-              !admitted_record_parameter(in_, fn, parameter_type, calls_->lookup_member->complete(parameter_type)))
-            return fail(designator.token, unsupported_prototype);
+          // Check indirect signatures above to retain the callback declaration note.
+          if (!indirect && !supported_record(parameter_type)) return fail(designator.token, unsupported_prototype);
         } else if (!pointer_param && !admitted_integer_value(in_, param)) {
           return fail(designator.token, unsupported_prototype);
         }
@@ -949,7 +963,7 @@ private:
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
     // A nested call, update or assignment can change a value read by another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
-    const bool interleaved = args.size() > 1 && effects_ != prior_effects;
+    const bool interleaved = (indirect || args.size() > 1) && effects_ != prior_effects;
     if (!unevaluated_) ++effects_;
     const auto make = [&]<class Node>() {
       return builder_.add(Node{info, entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
