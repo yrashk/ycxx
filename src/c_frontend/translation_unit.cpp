@@ -1136,12 +1136,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Arrays and by-value records propagate qualifications. Pointers
     // stop the walk, including self-referential links.
     StructureCopyLimits limits;
-    // Record the supported C subset once. Register and memory
-    // classification belongs to the common target ABI lowering.
-    limits.small_int_record = native_layout && tagged && !is_union && !members.empty() && members.size() <= 4;
+    // N3096 §§6.5.2.2, 6.7.2.1, 6.9.1. A structure parameter
+    // keeps its array subobject. Only an array parameter would decay.
+    // Bound this subset to four integer fields or one fixed array of
+    // up to eight ints. The shared ABI classifier chooses the transport.
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto parameter_field = [&](ast::QualType field) {
+      if (field == integer) return true;
+      if (members.size() != 1 || !types.is_array(field) || ast::cv_of(field) != ast::Cv::none) return false;
+      const auto array = types.rec(field);
+      return array.bound > 0 && array.bound <= 8 && in.canonical(array.inner) == integer;
+    };
+    limits.integer_parameter_shape = native_layout && tagged && !is_union && !members.empty() && members.size() <= 4;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
-      if (member.bit_width || field != ast::builtin(in, ast::Builtin::int_)) limits.small_int_record = false;
+      if (member.bit_width || !parameter_field(field)) limits.integer_parameter_shape = false;
       const auto element = types.innermost_array_element(field);
       if (!limits.const_member && (types.is_const(field) || types.is_const(element)))
         limits.const_member = member.name_token;
@@ -1404,6 +1413,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                        alias->declaration_token}, ast::Loc{source_item, alias->declaration_token});
       }
       if (parameter.array) result.prototype_arrays.emplace_back(owner_name, *parameter.array);
+      if (parameter.struct_tag) result.parameter_struct_tags.push_back(*parameter.struct_tag);
       if (parameter.record_typedef) result.record_parameter_typedefs.push_back(*parameter.record_typedef);
     }
     cursor = prototype->next_token;
@@ -1420,7 +1430,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     cursor = group ? group->prototype_open : name + 1;
     const auto prototype = parse_prototype(cursor, ret, name_at(name));
     if (!prototype) return std::unexpected(prototype.error());
-    if (!supported_scalar_prototype(in, prototype->function_type) || !declarator_end(cursor))
+    if (!supported_callback_declaration(in, prototype->function_type) || !declarator_end(cursor))
       return failure(name, unsupported);
     // A pointer typedef can supply the entire parameter without
     // passing through the written-star checks above.
@@ -2848,7 +2858,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
-        return "C callback call currently requires an int result and fixed int, void pointer or record pointer parameters";
+        return "C callback call currently requires an int result and fixed int, void pointer, "
+               "record pointer or supported integer structure parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
@@ -2983,6 +2994,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_assignment_member: return "expected a C member name after '.' or '->'";
       case unknown_assignment_member: return "no such C struct member in assignment";
       case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
+      case unsupported_indexed_member:
+        return "C indexed member access currently requires a fixed array of structures or int";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
                "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";

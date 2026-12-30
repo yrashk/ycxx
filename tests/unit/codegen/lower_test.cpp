@@ -552,6 +552,71 @@ func @1 {
 )");
 }
 
+// #4654. A zero type handle is a real type, even in a function that
+// also spills an incoming argument as physical bytes.
+void test_zero_type_alias() {
+  check(!l2::alias_type(0), "physical byte access has no type");
+  for (auto type : {ir::QualType{0}, ir::QualType{248}, ir::QualType{0xffffffffu}})
+    check(l2::alias_type(l2::typed_alias(type)) == type, "the entire type handle survives alias encoding");
+
+  struct Layout : ycxx::unit::TestLayout {
+    bool record;
+    ir::TypeLayout type(ir::QualType t) const {
+      if (ir::raw(t) == 7) return {ir::TypeKind::pointer, 8, 8, false, ir::QualType{0}};
+      if (ir::raw(t) != 0) return TestLayout::type(t);
+      if (!record) return TestLayout::type(ir::QualType{1});
+      ir::TypeLayout layout{ir::TypeKind::record, 8, 8, false, {}};
+      layout.data = 8;
+      layout.trivial_calls = true;
+      return layout;
+    }
+  };
+  auto functions = ir::parse(R"(
+func @1 {
+^0(%s: !state, %src: T7, %dst: T7):
+  %v: T0 = load %s, %src [T0, /]
+  %out: !state = store %s, %dst, %v [T0, /]
+  ret %out
+}
+func @2 {
+^0(%s: !state, %src: T7, %dst: T7):
+  %out: !state = copy %s, %dst, %src [T0]
+  ret %out
+}
+)");
+  check(functions && functions->size() == 2, "parse the scalar and record uses of T0");
+  if (!functions || functions->size() != 2) return;
+  functions->back().body.byval_params = 1;
+  for (const auto& f : *functions) {
+    const bool record = f.body.byval_params != 0;
+    check(ir::verify(f.body).has_value(), "T0 memory operations verify before lowering");
+    const auto lowered = ir::lower(f.body, f.name, Layout{{}, record});
+    check(lowered.has_value(), lowered ? "ok" : lowered.error().message);
+    if (!lowered) continue;
+    const auto verified = l2::verify(*lowered);
+    check(verified.has_value(), verified ? "ok" : verified.error());
+    if (!verified) continue;
+    const auto dst = lowered->params_of(ir::BlockId{0}).back();
+    bool read = false, written = false, spilled = false;
+    for (std::uint32_t i = 0; i < lowered->nodes.size(); ++i) {
+      const ir::NodeId id{i};
+      const auto op = lowered->node(id).op;
+      if (op != l2::Op::load && op != l2::Op::store) continue;
+      const auto alias = lowered->imms_of(id).front();
+      if (op == l2::Op::store && lowered->operands_of(id)[1] != dst) {
+        check(alias == 0, "the argument register spill is a physical access");
+        spilled = true;
+      } else {
+        check(l2::alias_type(alias) == ir::QualType{0}, "typed loads and stores keep T0");
+        read |= op == l2::Op::load;
+        written |= op == l2::Op::store;
+      }
+    }
+    const auto text = l2::print(f.name, *lowered);
+    check(read && written && spilled == record && text.contains("[T0]") && text.contains("[byte]") == record, text);
+  }
+}
+
 void test_bulk_memory() {
   struct BulkLayout {
     std::uint8_t ptr_bytes = 8;
@@ -960,19 +1025,19 @@ void test_coroutines() {
   %6: i64 = const [16]
   %7: ptr = ptradd %5, %6
   %8: ptr = symbol [@90]
-  %9: !state = store %4, %5, %8 [T0]
+  %9: !state = store %4, %5, %8 [byte]
   %10: ptr = symbol [@91]
   %11: i64 = const [8]
   %12: ptr = ptradd %5, %11
-  %13: !state = store %9, %12, %10 [T0]
+  %13: !state = store %9, %12, %10 [byte]
   %14: i32 = const [0]
   %15: i64 = const [20]
   %16: ptr = ptradd %5, %15
-  %17: !state = store %13, %16, %14 [T0]
+  %17: !state = store %13, %16, %14 [byte]
   %18: !state = store %17, %7, %1 [T1]
   %19: i64 = const [24]
   %20: ptr = ptradd %5, %19
-  %21: !state = store %18, %20, %2 [T0]
+  %21: !state = store %18, %20, %2 [byte]
   %22: !state = call %21, %5 [@90, 0, 0, 0]
   br ^1(%22)
 ^1(%23: !state):
@@ -982,7 +1047,7 @@ func @90 {
 ^0(%0: !state, %1: ptr):
   %2: i64 = const [20]
   %3: ptr = ptradd %1, %2
-  %4: i32 = load %0, %3 [T0]
+  %4: i32 = load %0, %3 [byte]
   %5: i32 = const [1]
   %6: i1 = icmp %4, %5 [ult]
   cond_br %6 ^2(%0), ^1(%0)
@@ -994,23 +1059,23 @@ func @90 {
   %11: i32 = const [1]
   %12: i64 = const [20]
   %13: ptr = ptradd %1, %12
-  %14: !state = store %10, %13, %11 [T0]
+  %14: !state = store %10, %13, %11 [byte]
   ret %14
 ^3(%15: !state):
   %16: i64 = const [16]
   %17: ptr = ptradd %1, %16
   %18: i64 = const [24]
   %19: ptr = ptradd %1, %18
-  %20: i32 = load %15, %19 [T0]
+  %20: i32 = load %15, %19 [byte]
   %21: i32 = load %15, %17 [T1]
   %22: i32 = add nsw %21, %20
   %23: !state = store %15, %17, %22 [T1]
   %24: i32 = const [2]
   %25: i64 = const [20]
   %26: ptr = ptradd %1, %25
-  %27: !state = store %23, %26, %24 [T0]
+  %27: !state = store %23, %26, %24 [byte]
   %28: ptr = const [0]
-  %29: !state = store %27, %1, %28 [T0]
+  %29: !state = store %27, %1, %28 [byte]
   ret %29
 ^4(%30: !state):
   unreachable
@@ -1019,7 +1084,7 @@ func @91 {
 ^0(%0: !state, %1: ptr):
   %2: i64 = const [20]
   %3: ptr = ptradd %1, %2
-  %4: i32 = load %0, %3 [T0]
+  %4: i32 = load %0, %3 [byte]
   %5: i32 = const [2]
   %6: i1 = icmp %4, %5 [ult]
   cond_br %6 ^1(%0), ^1(%0)
@@ -1084,6 +1149,7 @@ int main() {
   test_coroutines();
   test_errors();
   test_int128();
+  test_zero_type_alias();
   test_bulk_memory();
   test_aarch64_record_loads();
   test_aarch64_argument_words();
