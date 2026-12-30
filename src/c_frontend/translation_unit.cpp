@@ -1659,9 +1659,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       for (const auto& parameter : prototype->parameters) {
         const auto& record = parameter.struct_tag ? parameter.struct_tag : parameter.record_typedef;
         if (record && types.is_class(parameter.object_type) && !admits_record(parameter.object_type)) {
-          return failure(record->use_token, PrototypeError{record->use_token,
-                         PrototypeProblem::unsupported_record_value_parameter_definition,
-                         record->declaration_token}, ast::Loc{source_item, record->declaration_token});
+          // N3096 §6.7.6.3/3. A later completion cannot repair the
+          // definition. Keep this constraint separate from ABI limits.
+          const auto problem = completed.contains(types.class_of(parameter.object_type))
+              ? PrototypeProblem::unsupported_record_value_parameter_definition
+              : PrototypeProblem::incomplete_record_value_parameter_definition;
+          return failure(record->use_token, PrototypeError{record->use_token, problem, record->declaration_token},
+                         ast::Loc{source_item, record->declaration_token});
         }
         if (parameter.written_va_list) {
           const auto token = parameter.begin;
@@ -2841,6 +2845,8 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C va_list parameters currently require a bare parameter in a direct nonvariadic declaration";
       case restricted_callback_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_callback_signature: return "unsupported C callback signature";
+      case incomplete_record_value_parameter_definition:
+        return "incomplete by-value record parameter in C function definition";
       case unsupported_record_value_parameter_definition:
         return "unsupported by-value record parameter in C function definition";
       case unsupported_callback_parameter_definition:
