@@ -10418,7 +10418,8 @@ void grouped_null_call_arguments() {
         check(object(warm).has_value(), text);
       }
 
-      const auto rejects = [&](const std::string& text, std::string_view marker, bool nonzero = false) {
+      const auto rejects = [&](const std::string& text, std::string_view marker, bool nonzero = false,
+                               unsigned line = 4, unsigned column = 5) {
         install(warm, text);
         const auto& front = warm.get<pl::TuFront>(tu);
         if (!front.has_errors() || front.messages.size() != 1 || object(warm)) {
@@ -10429,7 +10430,7 @@ void grouped_null_call_arguments() {
         check(error.offset == text.find(marker, text.find("inspect_nulls(")) &&
               (!nonzero || error.text == "nonzero C integer literal does not convert implicitly to a pointer") &&
               error.notes.size() == 1 && error.notes.front().source && error.notes.front().source->file == header &&
-              error.notes.front().source->first.line == 4 && error.notes.front().source->first.column == 5, text);
+              error.notes.front().source->first.line == line && error.notes.front().source->first.column == column, text);
       };
       auto bad_definition = layout;
       bad_definition.replace(bad_definition.find("0x0UL"), 5, "0x1UL");
@@ -10441,14 +10442,14 @@ void grouped_null_call_arguments() {
       };
       bad("((7UL))", "7UL", true);
       bad("((0))+1", "((0))");
-      bad("(0", "(0,");
+      bad("(0", ", (nullptr)");
       bad("((const void *)0)", "((const");
       bad("label", "label");
       bad("((void *)label)", "label");
       const auto void_argument = program("table->opaque, nullptr, 0, nullptr, label",
                                          "const struct Provider *table, int label");
       put_header(warm, layout + "struct Provider { void *opaque; };\n");
-      rejects(void_argument, "table->opaque");
+      rejects(void_argument, "opaque", false, 5, 25);
       put_header(warm, layout);
       rejects(program("value, nullptr, 0, nullptr, label", "void *value, int label"), "value");
 

@@ -988,6 +988,10 @@ private:
         } else if (pointer_param) {
           if (argument.constant_token) return fail(*argument.constant_token, nonzero_pointer_argument);
           const bool forwarding = record_pointer(in_, argument.type);
+          // The callback prototype is supported. A non-null operand
+          // that is neither a function designator nor a null constant
+          // fails at the argument, including an ordinary void pointer.
+          if (!indirect && callback_pointer(param)) return fail(at, incompatible_address_argument);
           if (null_only && !forwarding && slot_address == SlotAddress::none) return fail(designator.token, unsupported_prototype);
           if (!ast::is_pointer(in_, argument.type)) return fail(at, pointer_argument_requires_address);
           const auto from = ast::pointee_of(in_, argument.type);
