@@ -1763,11 +1763,11 @@ private:
     // parser builds the dereference and parentheses at their own sites.
     std::optional<u32> update_receiver;
     std::optional<FieldUse> indexed_member;
+    const auto updating = [&](u32 member_op) {
+      return prefix_update || (end_ - member_op > 2 && step(region_.tokens[member_op + 2].kind));
+    };
     if (!constant_ && end_ - begin >= 2) {
       const auto tokens = std::span{region_.tokens}.subspan(begin, end_ - begin);
-      const auto updating = [&](u32 op) {
-        return prefix_update || (tokens.size() > op + 2 && step(tokens[op + 2].kind));
-      };
       const auto compound = [&](u32 op) {
         if (prefix_update || tokens.size() <= op + 2) return false;
         const auto after = tokens[op + 2].kind;
@@ -1788,7 +1788,7 @@ private:
         if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square && !prefix_update) {
           indexed_member = context == PostfixUse::copy_source || discarded_root_ == begin
               ? FieldUse::indexed_member : FieldUse::indexed_read;
-        } else if (updating(1)) {
+        } else if (updating(begin + 1)) {
           update_receiver = 0;
         } else {
           const auto use = comparison_site_ == begin ? FieldUse::comparison
@@ -1800,7 +1800,7 @@ private:
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
                  tokens[4].kind == Tk::period) {
         if (compound(4)) return field_path(depth, FieldUse::store, 2);
-        if (!updating(4)) return field_path(depth, FieldUse::scalar, 2);
+        if (!updating(begin + 4)) return field_path(depth, FieldUse::scalar, 2);
         update_receiver = 2;
       }
     }
@@ -1890,6 +1890,13 @@ private:
         // Keep the qualified lvalue for . and &. Never request a
         // whole-record value from the scalar expression reader.
         if (!indexed_member && kind() == Tk::period) {
+          // N3096 §§6.5.2.3–4, 6.5.3.1. Retain the field designator
+          // for the same prefix or postfix operation as a direct member.
+          // The receiver already contains the single index evaluation.
+          if (updating(pos_)) {
+            left = field_suffix(left, begin, depth, FieldUse::update);
+            continue;
+          }
           const auto after = end_ - pos_ > 2 ? region_.tokens[pos_ + 2].kind : Tk::eof;
           const bool store = discarded_root_ == begin && (after == Tk::equal || after == Tk::plusequal);
           return field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);

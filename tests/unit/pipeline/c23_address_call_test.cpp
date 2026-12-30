@@ -5993,6 +5993,185 @@ void integer_member_updates() {
   check(cpp_prefix() && s.get<pl::Tu>({tu}).object, "C++ reads the unsigned lvalue produced by prefix increment");
 }
 
+// #4703. N3096 §§6.3.1.1, 6.5.2.1, 6.5.2.3–4, 6.5.3.1 and 6.5.16.2.
+void indexed_integer_member_updates() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/indexed-step/layout.h";
+  constexpr auto file = "/indexed-step/step.c";
+  const std::string include = "#include \"layout.h\"\n";
+  const auto root = include +
+      "int up(struct Cell *view, int i) { return ++view[i++].bucket; }\n"
+      "int down(struct Cell *view, int i) { return --view[i++].bucket; }\n"
+      "int old_up(struct Cell *view, int i) { return view[i++].bucket++; }\n"
+      "int old_down(struct Cell *view, int i) { return view[i++].bucket--; }\n";
+  const std::string first = "struct Cell { int bucket; int pad; };\n";
+  const std::string moved = "struct Cell { int pad; int bucket; };\n";
+  const std::string narrow = "struct Cell { int pad; unsigned short bucket; };\n";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 4) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto field = layout == narrow ? ast::builtin(in, ast::Builtin::unsigned_short) : integer;
+    const auto ordinal = layout == first ? 0u : 1u;
+    constexpr std::array ops{ast::UnaryOp::pre_inc, ast::UnaryOp::pre_dec,
+                             ast::UnaryOp::post_inc, ast::UnaryOp::post_dec};
+    std::size_t written = 0;
+    for (unsigned i = 0; i < ops.size(); ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+      auto result = tree.get<ast::Return>(stmts.front().id).value;
+      auto at = fn.body_offset + stmts.front().at + result.at;
+      if (layout == narrow) {
+        if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+        const auto convert = tree.get<ast::ImplicitConversion>(result.id);
+        if (convert.conversion != ast::ConversionKind::integral || convert.info.type != integer) return false;
+        result = convert.operand;
+        at += result.at;
+      }
+      if (!tree.is<ast::Unary>(result.id)) return false;
+      const auto step = tree.get<ast::Unary>(result.id);
+      if (step.op != ops[i] || step.info.category != ast::ValueCategory::prvalue || step.info.type != field ||
+          !tree.is<ast::Member>(step.operand.id)) return false;
+      const auto member = tree.get<ast::Member>(step.operand.id);
+      if (member.arrow || member.field != ordinal || member.info.type != field ||
+          member.info.category != ast::ValueCategory::lvalue || !tree.is<ast::Unary>(member.object.id)) return false;
+      const auto cell = tree.get<ast::Unary>(member.object.id);
+      if (cell.op != ast::UnaryOp::deref || !tree.is<ast::Binary>(cell.operand.id)) return false;
+      const auto add = tree.get<ast::Binary>(cell.operand.id);
+      if (add.op != ast::BinaryOp::add || !tree.is<ast::Unary>(add.rhs.id) ||
+          tree.get<ast::Unary>(add.rhs.id).op != ast::UnaryOp::post_inc) return false;
+      written = root.find("bucket", written);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(written)});
+      if (!site || site->path != header || site->offset != layout.find("bucket") ||
+          s.byte_offset(tu, {fn.item, at}) != root.rfind("return ", written) + 7 ||
+          s.byte_offset(tu, {fn.item, at + step.operand.at + tree.width(step.operand.id) - 1}) != written)
+        return false;
+      ++written;
+
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::ptr_add) != 1 || count(ir::Op::ptr_member) != 1 ||
+          count(ir::Op::add) != (i % 2 ? 1 : 2) || count(ir::Op::sub) != (i % 2 ? 1 : 0)) return false;
+      std::optional<ir::ValueId> address, old_value, new_value;
+      unsigned index_writes = 0;
+      for (auto node : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(node).op;
+        const auto args = graph.operands_of(node);
+        if (op == ir::Op::ptr_member) {
+          const auto path = graph.imms_of(node);
+          if (path.size() != 3 || path.back() != ir::encode({ir::Step::field, ordinal}) ||
+              graph.value(args.front()).param ||
+              graph.node(ir::NodeId(graph.value(args.front()).def)).op != ir::Op::ptr_add)
+            return false;
+          address = graph.results_of(node).front();
+        }
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        if (!address || args[1] != *address) {
+          // The only arithmetic store outside the selected field is the index update.
+          const auto value = graph.value(args.back());
+          if (op == ir::Op::store && !value.param && graph.node(ir::NodeId(value.def)).op == ir::Op::add)
+            ++index_writes;
+          continue;
+        }
+        if (op == ir::Op::load) {
+          if (old_value) return false;
+          old_value = graph.results_of(node).back();
+        } else {
+          if (!old_value || new_value) return false;
+          new_value = args.back();
+        }
+      }
+      if (index_writes != 1 || !old_value || !new_value || graph.value(*old_value).type != ir::Ty::of(field) ||
+          graph.value(*new_value).type != ir::Ty::of(field)) return false;
+      const auto ret = graph.terminator(ir::BlockId{0});
+      if (graph.node(ret).op != ir::Op::ret) return false;
+      auto returned = graph.operands_of(ret).back();
+      auto arithmetic = *new_value;
+      if (layout == narrow) {
+        const auto store_cast = ir::NodeId(graph.value(arithmetic).def);
+        const auto return_cast = ir::NodeId(graph.value(returned).def);
+        if (graph.node(store_cast).op != ir::Op::iconv || graph.node(return_cast).op != ir::Op::iconv) return false;
+        arithmetic = graph.operands_of(store_cast).front();
+        returned = graph.operands_of(return_cast).front();
+      }
+      if (graph.value(arithmetic).type != ir::Ty::of(integer) ||
+          graph.node(ir::NodeId(graph.value(arithmetic).def)).op != (i % 2 ? ir::Op::sub : ir::Op::add) ||
+          returned != (i < 2 ? *new_value : *old_value)) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, bool reject = false) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, text, "step.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (reject)
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.find("bucket"), layout);
+          else if (text == root)
+            check(object(*s) && inspect(*s, layout), layout);
+          else
+            check(object(*s).has_value(), text);
+        }
+        check(object(warm) == object(cold), "indexed updates agree cold and resident after editing the field");
+      };
+      verify(root, first);
+      const auto before = object(warm);
+      verify(root, moved);
+      const auto relocated = object(warm);
+      verify(root, narrow);
+      check(before && relocated && before != relocated && relocated != object(warm),
+            "both the field offset and narrow arithmetic change the emitted updates");
+      const auto local = [&](std::string_view cv) {
+        return include + std::format("void bump({0}struct Cell *p) {{ {0}struct Cell *view = p; "
+                                     "view[0].bucket++; }}", cv);
+      };
+      verify(local(""), first);
+      verify(local("const "), first, true);
+      verify(include + "int bump(int i) { struct Cell a[2] = {}; a[i].bucket--; return ++a[i].bucket; }", first);
+      for (auto field : {"int missing", "const int bucket", "volatile int bucket", "unsigned int bucket : 3"})
+        verify(local(""), std::format("struct Cell {{ {}; }};\n", field), true);
+      verify(root, first);
+      check(before && before == object(warm), "repair restores all four indexed prefix and postfix results");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), first);
+      cpp.set_source(tu, "/indexed-step/step.cpp", root, "step.o", {}, config);
+      const auto prefix_lvalue = [&] {
+        const auto& unit = cpp.get<pl::TuUnit>(tu);
+        if (unit.front_failed || unit.functions.size() != 4) return false;
+        const auto& tree = cpp.interners().ast;
+        const auto body = unit.functions.front().body.tree;
+        if (!tree.is<ast::Compound>(body)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(body).stmts);
+        if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+        const auto expr = tree.get<ast::Return>(stmts.front().id).value;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(expr.id);
+        return read.conversion == ast::ConversionKind::lvalue_to_rvalue && tree.is<ast::Unary>(read.operand.id) &&
+            tree.get<ast::Unary>(read.operand.id).info.category == ast::ValueCategory::lvalue;
+      };
+      check(object(cpp) && prefix_lvalue(), "C++ reads an lvalue prefix result after indexing");
+    }
+  }
+}
+
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
 void integer_member_compound_assignments() {
   namespace ast = ycxx::ast;
@@ -14507,6 +14686,7 @@ int main(int argc, char** argv) {
     integer_record_arguments();
     indexed_record_stores();
     integer_member_updates();
+    indexed_integer_member_updates();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();
