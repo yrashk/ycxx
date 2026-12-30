@@ -14299,11 +14299,52 @@ int main() {
             input.region.site(tu.error().at.offset).offset == text.rfind(marker), text);
     };
     reject_at("struct F { const int a[3]; }; int f(void) { struct F r = {}; r.a[1] = 7; return 0; }", "=");
+    reject_at("struct F { const int a[3]; }; int f(void) { struct F r = {}; struct F s = {}; r = s; return 0; }", "=");
     reject_at("struct F { const int a[3]; }; int f(struct F *r) { struct F s = {}; *r = s; return 0; }", "=");
     // Valid C outside the current subset. The diagnostic belongs to the initializer clause.
     reject_at("struct F { volatile int a[3]; }; int f(void) { struct F r = {}; return 0; }", "};");
     reject_at("struct F { volatile int a[3]; }; int f(void) { struct F r = {{}}; return 0; }", "{");
     reject_at("struct F { const int a[3]; }; int f(void) { struct F r = {{1}}; return 0; }", "{");
+  }
+  // #4670. N3096 §§6.3.2.1, 6.5.16 and 6.5.16.1. Only the source
+  // undergoes lvalue conversion, even when both names denote the same object.
+  {
+    constexpr std::string_view text =
+        "struct F { int a[3]; }; typedef struct F Alias; "
+        "int f(void) { struct F r = {}; Alias s = {}; r = s; r = r; return 0; }";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/named-copy.c");
+    const auto tu = analyze(input.region, owner);
+    const auto copies = [&] {
+      if (!input.diags.empty() || !tu || tu->size() != 1 || !tu->front().definition) return false;
+      const auto& body = tu->front().definition->body;
+      const auto& tree = in.ast;
+      const auto slots = in.seqs.elements(body.locals);
+      if (slots.size() != 2 || !tree.is<ast::Compound>(body.tree)) return false;
+      const auto record = in.canonical(slots[0].type);
+      if (!in.types.is<ast::TClass>(record) || in.canonical(slots[1].type) != record) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(body.tree).stmts);
+      if (stmts.size() != 5) return false;
+      for (unsigned i = 0; i < 2; ++i) {
+        if (!tree.is<ast::ExprStmt>(stmts[i + 2].id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts[i + 2].id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+          return false;
+        const auto copy = tree.get<ast::ScalarAssign>(discard.operand.id);
+        if (copy.op != ast::AssignOp::trivial_class_copy || copy.info.category != ast::ValueCategory::prvalue ||
+            in.canonical(copy.info.type) != record || !tree.is<ast::LocalRef>(copy.lhs.id) ||
+            !tree.is<ast::ImplicitConversion>(copy.rhs.id)) return false;
+        const auto dst = tree.get<ast::LocalRef>(copy.lhs.id);
+        const auto read = tree.get<ast::ImplicitConversion>(copy.rhs.id);
+        if (dst.local != 0 || dst.info.category != ast::ValueCategory::lvalue ||
+            read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != record ||
+            !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 1 - i)
+          return false;
+      }
+      return true;
+    };
+    check(copies(), text);
   }
   // #4644. N3096 §§6.5.2.1, 6.5.2.3, 6.5.16 and 6.5.16.2.
   // The two increments affect distinct parameters. Each belongs to one
