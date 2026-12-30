@@ -3728,14 +3728,14 @@ void record_slot_copies() {
            std::ranges::count(generated.body->nodes, ir::Op::copy, &ir::Node::op) == 1;
   };
   check(s.get<pl::Tu>({tu}).object && initializes(), "initialize a local from one const array member element");
-  // This valid scalar store is outside the record-copy subset.
-  const std::string scalar = "struct Shelf { int nums[3]; }; "
+  // A short array still falls outside the supported element types.
+  const std::string scalar = "struct Shelf { short nums[3]; }; "
                              "int f(struct Shelf *q, int i, int v) { q->nums[i] = v; return v; }";
   source(s, file, scalar);
   const auto& rejected = s.get<pl::TuFront>(tu);
   check(rejected.has_errors() && !s.get<pl::Tu>({tu}).object && !rejected.messages.empty() &&
         rejected.messages.front().offset == scalar.rfind("nums") &&
-        rejected.messages.front().text == "C indexed member copy currently requires a fixed array of structures",
+        rejected.messages.front().text == "C indexed member access currently requires a fixed array of structures or int",
         "unsupported scalar array store identifies the selected member");
   for (const auto& params : {"const struct Shelf *q", "volatile struct Shelf *q"}) {
     const auto text = initial + std::format("int f({}) {{ struct Item v = {{7}}; q->slots[0] = v; return 0; }}", params);
@@ -3744,6 +3744,167 @@ void record_slot_copies() {
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
           front.messages.front().offset == text.rfind('='), text);
   }
+}
+
+// #4630. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
+void int_array_member_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/int-slots/use.c";
+  constexpr auto header = "/int-slots/shelf.h";
+  const std::string root =
+      "#include \"shelf.h\"\n"
+      "int put(struct Shelf *p, int i, long v) { p->nums[i++] = v; return i; }\n"
+      "int local(int i, long v) { struct Shelf a; a.nums[i++] = v; return i; }\n";
+  const std::string initial = "struct Shelf { int before; int nums[3]; int after; };\n";
+  const std::string moved = "struct Shelf { int before[4]; int nums[3]; int after; };\n";
+  const std::string frozen = "struct Shelf { int before[4]; const int nums[3]; int after; };\n";
+  const auto inspect = [](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    const auto integer = ir::Ty::of(ast::builtin(s.interners(), ast::Builtin::int_));
+    for (const auto& fn : unit.functions) {
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::copy) || count(ir::Op::add) != 1 || count(ir::Op::ptr_add) != 1) return false;
+      unsigned stores = 0;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(n).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto args = graph.operands_of(n);
+        const auto address = graph.value(args[1]);
+        if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::ptr_add) continue;
+        if (op != ir::Op::store || graph.value(args.back()).type != integer) return false;
+        ++stores;
+      }
+      if (stores != 1) return false;
+    }
+    return true;
+  };
+  pl::Session warm;
+  source(warm, file, root);
+  for (auto text : {&initial, &moved, &frozen, &initial}) {
+    pl::Session cold;
+    source(cold, file, root);
+    for (auto s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(pp::path_id(header), *text);
+      const auto& front = s->get<pl::TuFront>(tu);
+      const auto& native = s->get<pl::Tu>({tu});
+      if (text == &frozen) {
+        check(front.has_errors() && !native.object && !front.messages.empty() &&
+              front.messages.front().offset == root.find('='),
+              "a const element edit rejects the first assignment at its operator");
+      } else {
+        check(!front.has_errors() && native.object && inspect(*s),
+              "dot and arrow each increment once and store one converted int without reading the slot");
+      }
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "array member store offsets agree with cold emission across layout edits and repair");
+  }
+  // Both stores are valid C. Volatile access through either qualifier is outside this subset.
+  for (const auto text : {
+           "struct Shelf { int nums[3]; }; int put(volatile struct Shelf *p) { p->nums[1] = 7; return 0; }",
+           "struct Shelf { volatile int nums[3]; }; int put(struct Shelf *p) { p->nums[1] = 7; return 0; }"}) {
+    pl::Session s;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && !s.get<pl::Tu>({tu}).object, text);
+  }
+}
+
+// #4635. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.6.
+// The first subscript selects an entire row. Only the second reads a byte.
+void integer_array_member_reads() {
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/lookup/use.c";
+  constexpr auto header = "/lookup/grid.h";
+  const std::string root =
+      "#include \"grid.h\"\n"
+      "int lookup(const struct Grid *p, int *values, int r, int c) { return values[p->keys[r++][c++]]; }\n";
+  const std::string initial = "struct Grid { int tag; unsigned char keys[2][3]; };\n";
+  const std::string wider = "struct Grid { int tag; unsigned char keys[2][7]; };\n";
+  const std::string missing = "struct Grid { int tag; unsigned char other[2][7]; };\n";
+  const auto inspect = [](pl::Session& s, unsigned stride) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const pl::FnKey key{tu, unit.functions.front().entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    if (std::ranges::count(graph.nodes, ir::Op::add, &ir::Node::op) != 2 ||
+        std::ranges::count(graph.nodes, ir::Op::ptr_add, &ir::Node::op) != 3) return false;
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (!lowered.body) return false;
+    const auto& body = lowered.body->f;
+    unsigned bytes = 0, extensions = 0;
+    bool scaled = false;
+    for (unsigned i = 0; i < body.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      const auto op = body.node(id).op;
+      if (op == l2::Op::load && body.type(body.result(id)) == l2::Type::i8) ++bytes;
+      if (op == l2::Op::zext) {
+        const auto arg = body.operands_of(id).front();
+        const auto value = body.value(arg);
+        if (body.type(arg) == l2::Type::i8 && !value.param && body.nodes[value.def].op == l2::Op::load)
+          ++extensions;
+      }
+      if (op != l2::Op::mul) continue;
+      for (auto arg : body.operands_of(id)) {
+        const auto value = body.value(arg);
+        if (value.param || body.nodes[value.def].op != l2::Op::const_) continue;
+        const auto imms = body.imms_of(ir::NodeId(value.def));
+        if (!imms.empty() && imms.front() == stride) scaled = true;
+      }
+    }
+    return scaled && bytes == 1 && extensions == 1;
+  };
+  pl::Session warm;
+  source(warm, file, root);
+  for (auto text : {&initial, &wider, &missing, &wider, &initial}) {
+    pl::Session cold;
+    source(cold, file, root);
+    for (auto s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(pp::path_id(header), *text);
+      const auto& front = s->get<pl::TuFront>(tu);
+      const auto& native = s->get<pl::Tu>({tu});
+      if (text == &missing)
+        check(front.has_errors() && !native.object && !front.messages.empty() &&
+              front.messages.front().offset == root.find("keys"), "missing matrix diagnosed at its name");
+      else
+        check(!front.has_errors() && native.object && inspect(*s, text == &wider ? 7 : 3),
+              "each index advances once and one zero-extended byte from the selected row indexes values");
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "row stride edits, member removal and repair match cold compilation");
+  }
+  pl::Session s;
+  source(s, file, "struct Row { short cells[3]; }; int read(int i) { struct Row a = {}; return a.cells[i]; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "dot reads a narrow integer array element");
+  source(s, file, initial + "int read(const struct Grid *p) { return (p->keys[1][2]); }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "parenthesizing the fully indexed element preserves the read");
+  // Valid C outside the supported subset. Only fully indexed reads are admitted.
+  // Grouping an intermediate row must not bypass the restrictions on matrix writes.
+  for (const auto text : {
+           "struct Grid { unsigned char keys[2][3]; }; int f(const struct Grid *p) { return (p->keys[1])[2]; }",
+           "struct Grid { unsigned char keys[2][3]; }; int f(volatile struct Grid *p) { return p->keys[1][2]; }",
+           "struct Grid { volatile unsigned char keys[2][3]; }; int f(struct Grid *p) { return p->keys[1][2]; }",
+           "struct Grid { int keys[2][3]; }; int f(volatile struct Grid *p) { return (p->keys[1])[2]; }",
+           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { p->keys[1][2] = 9; return 0; }",
+           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { (p->keys[1])[2] = 9; return 0; }",
+           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { (p->keys[1])[2]++; return 0; }",
+           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { (p->keys[1])[2] += 9; return 0; }"}) {
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && !s.get<pl::Tu>({tu}).object, text);
+  }
+  // N3096 §6.7.6.2 requires a complete element type for the outer array.
+  source(s, file, "struct Grid { int keys[2][]; }; int f(struct Grid *p) { return p->keys[1][2]; }");
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
+        "a matrix with an incomplete row cannot supply an element");
 }
 
 // #4594. N3096 §§6.2.1, 6.2.4, 6.3.2.1, 6.5.2.1, 6.5.16.1 and 6.7.10.
@@ -6739,15 +6900,19 @@ void callback_element_addresses() {
   const auto prefix = first + "int f(Before before, struct Row *p) { ";
   source(s, file, prefix + "return before(&p[0], &p[2 + 1]); }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "add const and permit the one-past address for three rows");
-  for (const auto& body : {"int i = 1; return before(&p[0], &p[i++]); }",
-                           "int i; return before(&p[0], &p[i]); }",
-                           "volatile int i = 1; return before(&p[0], &p[i]); }"}) {
-    const auto text = prefix + body;
+  const auto rejected_at = [&](const std::string& text, const char* anchor) {
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
-          front.messages.front().offset == text.rfind('['), text);
-  }
+          front.messages.front().offset == text.rfind(anchor), text);
+  };
+  rejected_at(prefix + "int i = 1; return before(&p[0], &p[i++]); }", "[");
+  rejected_at(prefix + "int i; return before(&p[0], &p[i]); }", "[");
+  // Volatile locals and parameters are currently rejected at their declarations,
+  // before the subscript is checked.
+  rejected_at(prefix + "volatile int i = 1; return before(&p[0], &p[i]); }", "volatile");
+  rejected_at(first + "int f(Before before, struct Row *p, volatile int i) { "
+                      "return before(&p[0], &p[i]); }", "volatile");
 }
 
 // #4568. N3096 §§6.5.2.2, 6.5.2.3 and 6.5.9. Each call can change
@@ -9536,6 +9701,8 @@ int main(int argc, char** argv) {
     indexed_record_copy(false);
     indexed_record_copy(true);
     record_slot_copies();
+    int_array_member_stores();
+    integer_array_member_reads();
     record_copy_initializers();
     integer_record_parameters();
     integer_record_arguments();
