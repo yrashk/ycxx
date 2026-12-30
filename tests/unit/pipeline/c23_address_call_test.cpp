@@ -5361,13 +5361,18 @@ void integer_member_updates() {
       "int local(void) { struct Meter m; m.runs = 7; --m.runs; return m.runs++; }\n";
   const std::string initial = "struct Meter { int before; int runs; int after; };\n";
   const std::string moved = "\nstruct Meter { int before; int after; int runs; };\n";
+  // #4684. N3096 §§6.3.1.1, 6.5.2.4 and 6.5.3.1. The field width
+  // controls the stored and returned update values before conversion to int.
+  const std::string word = "struct Meter { int before; unsigned int runs; int after; };\n";
+  const std::string narrow = "struct Meter { int before; int after; unsigned short runs; };\n";
   const std::string missing = "struct Meter { int before; int after; };\n";
-  const auto inspect = [&](pl::Session& s, unsigned ordinal) {
+  const auto inspect = [&](pl::Session& s, unsigned ordinal, ast::Builtin kind) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     if (unit.front_failed || unit.functions.size() != 2) return false;
     auto& in = s.interners();
     const auto& tree = in.ast;
     const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto field_type = ast::builtin(in, kind);
     for (unsigned i = 0; i != 2; ++i) {
       const bool arrow = i == 0;
       const auto& fn = unit.functions[i];
@@ -5381,13 +5386,20 @@ void integer_member_updates() {
       const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
       const auto returned = tree.get<ast::Return>(stmts.back().id).value;
       const auto update = [&](ast::Child child, ast::u32 parent, ast::UnaryOp op, std::string_view spelling) {
+        if (field_type != integer && (op == ast::UnaryOp::pre_inc || op == ast::UnaryOp::post_inc)) {
+          if (!tree.is<ast::ImplicitConversion>(child.id)) return false;
+          const auto cast = tree.get<ast::ImplicitConversion>(child.id);
+          if (cast.conversion != ast::ConversionKind::integral || cast.info.type != integer) return false;
+          parent += child.at;
+          child = cast.operand;
+        }
         if (!tree.is<ast::Unary>(child.id)) return false;
         const auto step = tree.get<ast::Unary>(child.id);
-        if (step.op != op || step.info.type != integer || step.info.category != ast::ValueCategory::prvalue ||
+        if (step.op != op || step.info.type != field_type || step.info.category != ast::ValueCategory::prvalue ||
             !tree.is<ast::Member>(step.operand.id)) return false;
         const auto member = tree.get<ast::Member>(step.operand.id);
         const auto start = fn.body_offset + parent + child.at;
-        if (member.arrow != arrow || member.field != ordinal || member.info.type != integer ||
+        if (member.arrow != arrow || member.field != ordinal || member.info.type != field_type ||
             member.info.category != ast::ValueCategory::lvalue ||
             s.byte_offset(tu, {fn.item, start}) != root.find(spelling) ||
             s.byte_offset(tu, {fn.item, start + step.operand.at + 2}) != root.find(spelling) + spelling.find("runs"))
@@ -5426,9 +5438,31 @@ void integer_member_updates() {
       }
       // The dot case has one additional initializing store.
       if (addresses.size() != (arrow ? 2u : 3u) || reads.size() != 2 || writes.size() != addresses.size()) return false;
+      for (unsigned j = 0; j < 2; ++j) {
+        const auto stored = writes[writes.size() - 2 + j];
+        if (graph.value(reads[j]).type != ir::Ty::of(field_type) || graph.value(stored).type != ir::Ty::of(field_type) ||
+            graph.value(stored).param) return false;
+        auto arithmetic = ir::NodeId(graph.value(stored).def);
+        if (kind == ast::Builtin::unsigned_short) {
+          if (graph.node(arithmetic).op != ir::Op::iconv) return false;
+          const auto sum = graph.value(graph.operands_of(arithmetic).front());
+          if (sum.param || sum.type != ir::Ty::of(integer)) return false;
+          arithmetic = ir::NodeId(sum.def);
+        }
+        if (graph.node(arithmetic).op != (j ? ir::Op::add : ir::Op::sub) ||
+            (kind == ast::Builtin::unsigned_int && (graph.node(arithmetic).flags & ir::bit(ir::Flag::nsw))))
+          return false;
+      }
       const auto ret = graph.terminator(ir::BlockId{0});
-      if (graph.node(ret).op != ir::Op::ret || graph.operands_of(ret).back() != (arrow ? writes.back() : reads.back()))
-        return false;
+      if (graph.node(ret).op != ir::Op::ret) return false;
+      auto result = graph.operands_of(ret).back();
+      if (field_type != integer) {
+        const auto value = graph.value(result);
+        if (value.param || value.type != ir::Ty::of(integer) || graph.node(ir::NodeId(value.def)).op != ir::Op::iconv)
+          return false;
+        result = graph.operands_of(ir::NodeId(value.def)).front();
+      }
+      if (result != (arrow ? writes.back() : reads.back())) return false;
     }
     return true;
   };
@@ -5440,7 +5474,7 @@ void integer_member_updates() {
       config.compatibility = mode;
       pl::Session warm;
       warm.set_source(tu, file, root, "step.o", {}, config);
-      for (auto text : {&initial, &moved, &missing, &initial}) {
+      for (auto text : {&initial, &moved, &word, &narrow, &missing, &narrow, &word, &initial}) {
         pl::Session cold;
         cold.set_source(tu, file, root, "step.o", {}, config);
         for (auto s : {&warm, &cold}) {
@@ -5450,9 +5484,12 @@ void integer_member_updates() {
           if (text == &missing)
             check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find("runs") &&
                   !native.object, "a removed field is diagnosed at the first update");
-          else
-            check(!front.has_errors() && native.object && inspect(*s, text == &moved ? 2 : 1),
+          else {
+            const auto kind = text == &word ? ast::Builtin::unsigned_int :
+                              text == &narrow ? ast::Builtin::unsigned_short : ast::Builtin::int_;
+            check(!front.has_errors() && native.object && inspect(*s, text == &moved || text == &narrow ? 2 : 1, kind),
                   "dot and arrow retain C update categories, field sites and one load/store per update");
+          }
         }
         check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
               "member update relocation and recovery agree with cold compilation");
@@ -5465,6 +5502,13 @@ void integer_member_updates() {
   const auto& bad = s.get<pl::TuFront>(tu);
   check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset == frozen.rfind("runs") &&
         !s.get<pl::Tu>({tu}).object, "the receiver's const qualification forbids an update at the field name");
+  for (auto field : {"const unsigned int runs", "volatile unsigned short runs", "unsigned int runs : 3"}) {
+    const auto text = std::format("struct Meter {{ {}; }}; int f(struct Meter *m) {{ return m->runs--; }}", field);
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind("runs"), text);
+  }
   pp::Config cpp;
   cpp.standard = ycxx::lex::SourceStandard::cxx26;
   s.set_source(tu, "step.cpp", initial + "int step(Meter *m) { return ++m->runs; }", "step.o", {}, cpp);
@@ -5484,6 +5528,8 @@ void integer_member_updates() {
     return step.op == ast::UnaryOp::pre_inc && step.info.category == ast::ValueCategory::lvalue;
   };
   check(cpp_prefix(), "C++ still reads an lvalue prefix result");
+  s.set_source(tu, "step.cpp", word + "unsigned int step(Meter *m) { return ++m->runs; }", "step.o", {}, cpp);
+  check(cpp_prefix() && s.get<pl::Tu>({tu}).object, "C++ reads the unsigned lvalue produced by prefix increment");
 }
 
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.

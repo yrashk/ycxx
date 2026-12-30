@@ -1439,7 +1439,7 @@ private:
     const auto type = object.type;
     // Grouping and sizeof can preserve a field designator. Apply
     // the same member limit even when the operator is outside it.
-    if ((object.member_declaration && ast::builtin_of(in_, type) != ast::Builtin::int_) ||
+    if ((object.member_declaration && !admitted_integer_value(in_, type)) ||
         !modifiable_scalar(in_, object) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
@@ -1547,7 +1547,7 @@ private:
           return reject(unsupported_indexed_member);
       }
     } else if (use == FieldUse::update) {
-      if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
+      if (member->field.bit_width || !admitted_integer_value(in_, type))
         return reject(invalid_update_target);
     } else if (payload) {
       if (member->field.bit_width || sema::Types::is_volatile(type)) {
