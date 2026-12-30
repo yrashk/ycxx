@@ -8590,7 +8590,7 @@ void computed_automatic_array_bounds() {
 
 // #4651. N3096 §§6.2.1, 6.2.4, 6.7.6.2, 6.7.8 and 6.7.10.
 // The alias names the element. Each declarator supplies its own shape.
-void automatic_record_array_aliases(const ast::Target& target) {
+void automatic_record_objects_and_arrays(const ast::Target& target) {
   constexpr auto file = "/c23-unit/record-array-alias.c";
   HeaderHost host;
   for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
@@ -8692,6 +8692,122 @@ void automatic_record_array_aliases(const ast::Target& target) {
       check(inspect(), text);
     }
     reject(row + "struct Other { int key; }; void f(void) { Row a[2] = {}; struct Other *p = a; }", "a;");
+    // #4673. N3096 §§6.3.2.1, 6.5.2.3, 6.5.16, 6.7.3 and 6.7.10.
+    // Qualification belongs to the object, not to the value copied from it.
+    const auto& tree = in.ast;
+    const auto reads_key = [&](const c23::FunctionDefinition& fn, ast::QualType qualified) {
+      const auto result = returned_expression(in, fn);
+      if (!tree.is<ast::ImplicitConversion>(result)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(result);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+          !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto member = tree.get<ast::Member>(read.operand.id);
+      if (member.field != 0 || member.arrow || member.info.category != ast::ValueCategory::lvalue ||
+          member.info.type != ast::with_cv(integer, ast::Cv::const_)) return false;
+      if (tree.is<ast::LocalRef>(member.object.id))
+        return tree.get<ast::LocalRef>(member.object.id).info.type == qualified;
+      if (!tree.is<ast::Unary>(member.object.id)) return false;
+      const auto element = tree.get<ast::Unary>(member.object.id);
+      return element.op == ast::UnaryOp::deref && element.info.category == ast::ValueCategory::lvalue &&
+             element.info.type == qualified;
+    };
+    for (const auto& [prefix, spelling] : std::array{
+             std::pair{row, "const struct Entry"}, std::pair{row, "const Row"},
+             std::pair{row + "typedef const Row Frozen; ", "Frozen"}}) {
+      const auto text = prefix +
+          "int observe(const struct Entry *p); "
+          "int address(void) { " + spelling + " a = {}; return observe(&a); } "
+          "int control(const struct Entry a) { return a.key; } "
+          "int f(void) { " + spelling + " a = {7}; " + spelling + " b = a; "
+          "struct Entry dst = b; dst = a; dst.key = 42; return b.key; } "
+          "void build(void) { " + spelling + " a = {7}; }";
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->records.empty() || unit->functions.size() != 5) return false;
+        const auto record = unit->records.front().type;
+        const auto qualified = ast::with_cv(record, ast::Cv::const_);
+        const auto& functions = unit->functions;
+        for (unsigned i = 1; i < 5; ++i)
+          if (!functions[i].definition) return false;
+        const auto result = returned_expression(in, *functions[1].definition);
+        if (!tree.is<ast::Call>(result)) return false;
+        const auto args = tree.children(tree.get<ast::Call>(result).args);
+        if (args.size() != 1 || !tree.is<ast::Unary>(args[0].id)) return false;
+        const auto address = tree.get<ast::Unary>(args[0].id);
+        if (address.op != ast::UnaryOp::address_of || address.info.type != ast::pointer_to(in, qualified) ||
+            !tree.is<ast::LocalRef>(address.operand.id) ||
+            tree.get<ast::LocalRef>(address.operand.id).info.type != qualified) return false;
+        const auto& fn = *functions[3].definition;
+        const auto slots = in.seqs.elements(fn.body.locals);
+        if (slots.size() != 3 || !reads_key(*functions[2].definition, qualified) || !reads_key(fn, qualified))
+          return false;
+        for (unsigned i = 0; i < 3; ++i) {
+          if (slots[i].type != (i == 2 ? record : qualified) || (slots[i].flags & ast::local_flag::indeterminate) ||
+              !tree.is<ast::LocalVar>(slots[i].decl)) return false;
+          const auto init = tree.get<ast::LocalVar>(slots[i].decl).init;
+          if (!i) {
+            if (!tree.is<ast::InitList>(init.id) || tree.get<ast::InitList>(init.id).info.type != record) return false;
+            continue;
+          }
+          if (!tree.is<ast::ImplicitConversion>(init.id)) return false;
+          const auto copy = tree.get<ast::ImplicitConversion>(init.id);
+          if (copy.conversion != ast::ConversionKind::lvalue_to_rvalue || copy.info.type != record ||
+              !tree.is<ast::LocalRef>(copy.operand.id)) return false;
+          const auto source = tree.get<ast::LocalRef>(copy.operand.id);
+          if (source.local != i - 1 || source.info.type != qualified) return false;
+        }
+        return true;
+      };
+      check(inspect(), text);
+    }
+    const auto frozen = row + "int f(void) { const struct Entry a = {}; struct Entry b = {}; ";
+    reject(frozen + "a = b; return 0; }", "=");
+    reject(frozen + "a.key = 42; return 0; }", "key");
+    reject(row + "void f(void) { volatile struct Entry a = {}; }", "");
+    for (const auto& [prefix, spelling] : std::array{
+             std::pair{row, "const struct Entry"}, std::pair{row, "const Row"},
+             std::pair{row + "typedef const Row Frozen; ", "Frozen"}}) {
+      const auto start = prefix + "int f(void) { " + spelling + " a";
+      const bool omitted = std::string_view(spelling) == "Frozen";
+      const auto text = start + (omitted ? "[2] = {{1}}" : "[] = {{1}, {7}}") + "; return a[1].key; }";
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->records.empty() || unit->functions.size() != 1 ||
+            !unit->functions.front().definition) return false;
+        const auto& fn = *unit->functions.front().definition;
+        const auto slots = in.seqs.elements(fn.body.locals);
+        const auto record = unit->records.front().type;
+        const auto qualified = ast::with_cv(record, ast::Cv::const_);
+        const auto type = ast::array_of(in, target, qualified, ast::int_value(in, target, target.size_type, 2));
+        if (slots.size() != 1 || in.canonical(slots[0].type) != type || !tree.is<ast::LocalVar>(slots[0].decl) ||
+            !reads_key(fn, qualified)) return false;
+        const auto init = tree.get<ast::LocalVar>(slots[0].decl).init;
+        if (!tree.is<ast::InitList>(init.id)) return false;
+        const auto list = tree.get<ast::InitList>(init.id);
+        const auto elements = tree.children(list.elems);
+        if (list.info.type != type || elements.size() != 2) return false;
+        const auto explicit_row = [&](ast::NodeId id) {
+          if (!tree.is<ast::InitList>(id)) return false;
+          const auto info = tree.get<ast::InitList>(id).info;
+          return info.category == ast::ValueCategory::prvalue && info.type == record;
+        };
+        if (!explicit_row(elements[0].id)) return false;
+        if (!omitted) return explicit_row(elements[1].id);
+        const auto last = elements[1].id;
+        if (!tree.is<ast::ValueInit>(last)) return false;
+        const auto info = tree.get<ast::ValueInit>(last).info;
+        return info.category == ast::ValueCategory::prvalue && info.type == record;
+      };
+      check(inspect(), text);
+      const auto empty = prefix + "void f(void) { " + spelling + " a[2] = {}; }";
+      const auto words = pp::preprocess(session, empty, file);
+      check(words.diags.empty() && analyze(words.region), empty);
+      reject(start + "[2] = {}; struct Entry b = {}; a[1] = b; return 0; }", "=");
+      reject(start + "[2] = {}; a[1].key = 42; return 0; }", "key");
+    }
     // #4652. N3096 §§6.2.4, 6.7.6.2 and 6.7.10. Only the middle
     // declarator has an initializer, even when all three share a type name.
     for (const auto& [prefix, spelling] : std::array{
@@ -8739,9 +8855,8 @@ void automatic_record_array_aliases(const ast::Target& target) {
     reject(row + "void f(void) { Row a[] = {}; }", "]");
     reject(row + "void f(void) { Row a[1] = {{1}, {2}}; }", "{2}");
     reject(row + "void f(void) { Row a[] = {{1, 2}}; }", "2}");
-    reject(row + "typedef const Row Frozen; void f(void) { Frozen a[2] = {}; }", "");
     reject("typedef struct { int key; char pad[508]; } Cell; void f(void) { Cell a[2049] = {}; }", "a[");
-    for (auto decl : {"const Row a[2]", "volatile Row a[2]", "const Row a[2] = {}", "volatile Row a[2] = {}",
+    for (auto decl : {"const Row a[2]", "volatile Row a[2]", "volatile Row a[2] = {}",
                       "int Row = 0; Row a[2] = {}"})
       reject(row + "void f(void) { " + decl + "; }", "");
   }
@@ -13506,7 +13621,7 @@ int main() {
   gnu_warn_unused_result_prototypes();
   gnu_noreturn_prototypes();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
-    automatic_record_array_aliases(*target);
+    automatic_record_objects_and_arrays(*target);
     record_typedef_parameters(*target);
     record_typedef_value_parameters(*target);
     tagless_record_typedef_pointer_parameters(*target);
@@ -16240,6 +16355,51 @@ int main() {
     check(reads(), text);
     reject_forward(types + "int f(int x) { { struct Frozen x = {x}; } return 0; }",
                    "x}", c23::IntReturnBodyProblem::self_initializer);
+  }
+  // #4667. N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.1, 6.5.2.3 and 6.5.9.
+  // Both selections name the same link. Reading it retains the pointee's const.
+  {
+    const std::string types = "struct Entry { int key; const struct Entry *next; }; "
+                              "struct List { int count; struct Entry items[2]; }; ";
+    const auto text = types + "static struct List published = {}; "
+        "int saved(int i) { return published.items[i++].next != 0; } "
+        "int fresh(int i) { struct List local = {}; return local.items[i++].next == 0; }";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/indexed-link.c");
+    const auto functions = analyze(input.region, owner);
+    const auto selections = [&] {
+      if (!input.diags.empty() || !functions || functions->size() != 2) return false;
+      const auto& tree = in.ast;
+      auto link = ast::EntityId::none;
+      for (unsigned i = 0; i < 2; ++i) {
+        if (!(*functions)[i].definition) return false;
+        const auto id = returned_expression(in, *(*functions)[i].definition);
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto result = tree.get<ast::ImplicitConversion>(id);
+        if (result.conversion != ast::ConversionKind::integral || result.info.type != ast::builtin(in, ast::Builtin::int_) ||
+            !tree.is<ast::Binary>(result.operand.id)) return false;
+        const auto cmp = tree.get<ast::Binary>(result.operand.id);
+        if (cmp.op != (i ? ast::BinaryOp::eq : ast::BinaryOp::ne) ||
+            !tree.is<ast::ImplicitConversion>(cmp.lhs.id) || !tree.is<ast::ImplicitConversion>(cmp.rhs.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cmp.lhs.id);
+        const auto zero = tree.get<ast::ImplicitConversion>(cmp.rhs.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(read.operand.id) ||
+            zero.conversion != ast::ConversionKind::null_pointer || zero.info.type != read.info.type) return false;
+        const auto member = tree.get<ast::Member>(read.operand.id);
+        if (!i) link = member.member;
+        if (member.arrow || member.field != 1 || link == ast::EntityId::none || member.member != link ||
+            member.info.category != ast::ValueCategory::lvalue || !tree.is<ast::Unary>(member.object.id)) return false;
+        const auto entry = tree.get<ast::Unary>(member.object.id);
+        if (entry.op != ast::UnaryOp::deref || !tree.is<ast::Binary>(entry.operand.id) ||
+            read.info.type != ast::pointer_to(in, ast::with_cv(entry.info.type, ast::Cv::const_))) return false;
+        const auto add = tree.get<ast::Binary>(entry.operand.id);
+        if (add.op != ast::BinaryOp::add || !tree.is<ast::Unary>(add.rhs.id) ||
+            tree.get<ast::Unary>(add.rhs.id).op != ast::UnaryOp::post_inc) return false;
+      }
+      return true;
+    };
+    check(selections(), text);
+    reject_forward(types + "int f(void) { struct List a = {}; return a.items[0].next != 7U; }",
+                   "7U", c23::IntExpressionProblem::invalid_pointer_equality_operand);
   }
   // #4462. N3096 §§6.5.2.3 and 6.5.16.1. A link may point at
   // an incomplete type, but a further selection needs its definition.

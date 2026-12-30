@@ -610,11 +610,14 @@ private:
     // N3096 §§6.5.2.1, 6.5.3.2, 6.5.9. For &name[index] look
     // through one subscript before checking operand precedence. Leave
     // index analysis and evaluation to the ordinary postfix path.
-    if (address && cursor == site + 2 && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square) {
+    const auto skip_subscript = [&] {
       const auto close = expression_end(std::span(region_.tokens).first(end_), cursor + 1, Tk::r_square, false);
-      if (close == end_ || region_.tokens[close].kind != Tk::r_square) return std::nullopt;
+      if (close == end_ || region_.tokens[close].kind != Tk::r_square) return false;
       cursor = close + 1;
-    }
+      return true;
+    };
+    if (address && cursor == site + 2 && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square &&
+        !skip_subscript()) return std::nullopt;
     // Equality and truth tests can follow a bounded arrow chain.
     // Equality permits a typed null, (Alias)0. A cast's
     // opening parenthesis belongs to the type, not to a group.
@@ -623,10 +626,21 @@ private:
          (use == NameUse::equality && region_.tokens[cursor].kind == Tk::period)) &&
         region_.tokens[cursor + 1].kind == Tk::identifier) {
       cursor += 2;
+      u32 fields = 1;
+      // For table.rows[i].next the comparison applies to the final
+      // field. Leave the index and the field lookup to postfix().
+      if (use == NameUse::equality && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square) {
+        if (!skip_subscript() || end_ - cursor < 2 || region_.tokens[cursor].kind != Tk::period ||
+            region_.tokens[cursor + 1].kind != Tk::identifier) return std::nullopt;
+        ++fields;
+        cursor += 2;
+      }
+      // Count member selections, never tokens in a skipped index.
+      // A long shallow index must still pass the operand precedence check.
       while (end_ - cursor >= 2 &&
              region_.tokens[cursor].kind == Tk::arrow && region_.tokens[cursor + 1].kind == Tk::identifier) {
         // Let field_member diagnose the first excessive step.
-        if (cursor - site > 2 * max_depth) return DirectName{site, cursor, true};
+        if (++fields > max_depth) return DirectName{site, cursor, true};
         cursor += 2;
       }
     } else if (!address && use == NameUse::equality && groups && end_ - cursor >= 2 &&
@@ -1130,7 +1144,9 @@ private:
     return array_decay(object, type);
   }
 
-  Expression primary(u32& depth, bool designate_slot = false) {
+  enum class PrimaryUse { ordinary, designate_slot, indexed_receiver };
+
+  Expression primary(u32& depth, PrimaryUse use = PrimaryUse::ordinary) {
     using enum IntExpressionProblem;
     if (const auto name = direct_name(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
       return call(depth, *name);
@@ -1207,7 +1223,7 @@ private:
                 return int_local_designator(builder_, type, *slot);
               }
               const bool indexed = pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_square;
-              if (!designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
+              if (use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
                                       !readable_record_pointer(local)))
                 return failure(unsupported_identifier_operand);
               ++pos_;
@@ -1268,7 +1284,13 @@ private:
           // sizeof_value still checks the source-point bound before decay.
           if (ast::is_array(in_, object->info.type))
             return array_identifier(builder_.add(*object, 1), object->info.type);
-          if (!admitted_scalar_object(in_, object->info.type)) return failure(unsupported_identifier_operand);
+          // A file-scope record can supply the same dot designator as a
+          // local. Its indexed member, not the record, will undergo decay.
+          const bool receiver = use == PrimaryUse::indexed_receiver && pos_ + 1 < end_ &&
+                                region_.tokens[pos_ + 1].kind == Tk::period &&
+                                in_.types.is<ast::TClass>(in_.canonical(object->info.type));
+          if (!receiver && !admitted_scalar_object(in_, object->info.type))
+            return failure(unsupported_identifier_operand);
           ++pos_;
           // Keep the lvalue until its context applies conversion (N3096 §§6.5.1/3, 6.3.2.1/2).
           return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};
@@ -1427,7 +1449,7 @@ private:
     const auto type = object.type;
     // Grouping and sizeof can preserve a field designator. Apply
     // the same member limit even when the operator is outside it.
-    if ((object.member_declaration && ast::builtin_of(in_, type) != ast::Builtin::int_) ||
+    if ((object.member_declaration && !admitted_integer_value(in_, type)) ||
         !modifiable_scalar(in_, object) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
@@ -1452,11 +1474,12 @@ private:
     return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
   }
 
-  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, indexed_member };
+  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, indexed_member, indexed_read };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
-    if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update)
+    if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update ||
+        use == FieldUse::indexed_read)
       return unsupported_scalar_member_base;
     if (use == FieldUse::link_value) return unsupported_link_value_base;
     if (use == FieldUse::comparison) return unsupported_comparison_member_base;
@@ -1468,6 +1491,8 @@ private:
   // designator. Arrow reads its pointer once. Neither loads the record.
   Expression field_member(IntExpression receiver, u32 begin, u32& depth, FieldUse use) {
     using enum IntExpressionProblem;
+    const bool indexed_read = use == FieldUse::indexed_read;
+    if (indexed_read) use = FieldUse::scalar;
     const bool guard = use == FieldUse::callback || use == FieldUse::comparison;
     const bool nested = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>();
     const auto base = nested ? pos_ : begin;
@@ -1505,9 +1530,11 @@ private:
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
     // for both reads and stores. The consuming operation promotes a
     // read, and simple assignment converts to the destination type.
-    const bool integer = member->enum_integer || builtin == ast::Builtin::int_ ||
+    const bool integer_store = member->enum_integer || builtin == ast::Builtin::int_ ||
                          builtin == ast::Builtin::unsigned_int || builtin == ast::Builtin::unsigned_long ||
                          builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
+    // Classify the field before diagnosing volatile access in the scalar path.
+    const bool integer = member->enum_integer || admitted_integer_value(in_, ast::without_cv(type));
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
     // designator without loading its value or choosing a union arm.
     const bool payload = kind() == Tk::period && in_.types.is<ast::TClass>(type) &&
@@ -1518,7 +1545,7 @@ private:
     // element of a field lvalue. Never treat an array as a callee.
     const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::indexed_member) &&
                        kind() != Tk::l_paren && ast::is_array(in_, type);
-    if (use == FieldUse::indexed_member) {
+    if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
       if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none)
@@ -1532,7 +1559,7 @@ private:
           return reject(unsupported_indexed_member);
       }
     } else if (use == FieldUse::update) {
-      if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
+      if (member->field.bit_width || !admitted_integer_value(in_, type))
         return reject(invalid_update_target);
     } else if (payload) {
       if (member->field.bit_width || sema::Types::is_volatile(type)) {
@@ -1566,7 +1593,7 @@ private:
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
           !sema::Types::is_volatile(ast::pointee_of(in_, type));
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer && !character_pointer &&
+          (!integer_store && !character_pointer &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
@@ -1615,7 +1642,7 @@ private:
   Expression field_path(u32& depth, FieldUse use, u32 receiver_offset = 0) {
     const auto begin = pos_;
     const auto saved = std::exchange(record_operand_site_, begin + receiver_offset);
-    auto value = primary(depth);
+    auto value = primary(depth, use == FieldUse::indexed_read ? PrimaryUse::indexed_receiver : PrimaryUse::ordinary);
     record_operand_site_ = saved;
     if (!value && use == FieldUse::link_value) return value;
     if (!value) return failure_at(begin, member_base_problem(use));
@@ -1626,13 +1653,14 @@ private:
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
       if (value && kind() == Tk::period && in_.types.is<ast::TClass>(value->type)) continue;
-      if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update) break;
+      if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update ||
+          use == FieldUse::indexed_read) break;
       if ((use == FieldUse::comparison || use == FieldUse::callback) && kind() != Tk::arrow) break;
     }
     return value;
   }
 
-  enum class PostfixUse { ordinary, prefix_update, copy_source };
+  enum class PostfixUse { ordinary, prefix_update, copy_source, address };
 
   Expression postfix(u32& depth, PostfixUse context = PostfixUse::ordinary) {
     const bool prefix_update = context == PostfixUse::prefix_update;
@@ -1666,7 +1694,7 @@ private:
         // the same subscript as a named array or pointer.
         if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square && !prefix_update) {
           indexed_member = context == PostfixUse::copy_source || discarded_root_ == begin
-              ? FieldUse::indexed_member : FieldUse::scalar;
+              ? FieldUse::indexed_member : FieldUse::indexed_read;
         } else if (updating(1)) {
           update_receiver = 0;
         } else {
@@ -1683,12 +1711,13 @@ private:
         update_receiver = 2;
       }
     }
-    const bool member_read = indexed_member == FieldUse::scalar;
+    const bool member_read = indexed_member == FieldUse::indexed_read;
     auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
     if (member_read && left) {
       sema::Types types(in_, target_);
-      if (!left->array_type || !admitted_integer_object(in_, types.innermost_array_element(*left->array_type)))
+      if (!left->array_type || (!record_pointer(in_, left->type) &&
+                                !admitted_integer_object(in_, types.innermost_array_element(*left->array_type))))
         return failure(IntExpressionProblem::unsupported_identifier_operand);
     }
     while (left && (kind() == Tk::l_square || step(kind()))) {
@@ -1726,13 +1755,24 @@ private:
       // N3096 §§6.3.2.1, 6.5.2.1. Preserve the row stride through
       // array decay. Only the final integer undergoes lvalue conversion.
       if (member_read) {
+        // N3096 §§6.5.2.1, 6.5.2.3. Select directly on the qualified
+        // element lvalue, without loading the record or replaying the index.
+        if (record) {
+          if (kind() != Tk::period) return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+          const auto use = comparison_site_ == begin ? FieldUse::comparison : FieldUse::scalar;
+          auto field = field_suffix(left, begin, depth, use);
+          if (field && field->array_type) return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+          return field;
+        }
         if (left->array_type) {
           // A grouped row could otherwise bypass the member store checks.
           if (kind() != Tk::l_square)
             return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
           continue;
         }
-        if (unevaluated_) return left;
+        // N3096 §6.5.3.2/3. Under & the final subscript designates
+        // the element without reading it, including at one past the end.
+        if (unevaluated_ || context == PostfixUse::address) return left;
         return integer_object_value(*left);
       }
       // N3096 §§6.5.2.1, 6.5.16.1–2. Pass the subscript lvalue to
@@ -1999,11 +2039,12 @@ private:
     const auto primary_operand = [&] {
       // Only a whole local operand can designate an uninitialized
       // pointer slot. An arrow receiver still needs a readable value.
-      if (slot_address == SlotAddress::local) return primary(depth, true);
+      if (slot_address == SlotAddress::local) return primary(depth, PrimaryUse::designate_slot);
       if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
-      return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs)
-                                     : postfix(depth, at != begin && step(region_.tokens[at - 1].kind)
-                                                          ? PostfixUse::prefix_update : PostfixUse::ordinary);
+      if (kind() == Tk::kw_sizeof) return sizeof_type(depth, size_specs);
+      if (addressing) return postfix(depth, PostfixUse::address);
+      return postfix(depth, at != begin && step(region_.tokens[at - 1].kind)
+                                ? PostfixUse::prefix_update : PostfixUse::ordinary);
     };
     const bool measured = at != begin && region_.tokens[at - 1].kind == Tk::kw_sizeof;
     auto operand = measured ? with_void(VoidEnd::sizeof_operand, primary_operand)

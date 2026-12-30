@@ -24,8 +24,8 @@ bool charge_dense_initializer(ast::u64& remaining, ast::u64 count, ast::u64 imag
   return true;
 }
 
-static bool charge_array_slots(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
-                               ast::QualType type, ast::u64 leaf_bytes, ast::u64 slots) {
+bool charge_static_array(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
+                             ast::QualType type, ast::u64 leaf_bytes, ast::u64 slots) {
   sema::Types types(in, target);
   for (auto r = types.rec(type); r.kind == sema::TypeKind::array; r = types.rec(r.inner)) {
     if (!r.bound || !ast::array_size_fits(slots, r.bound, remaining)) return false;
@@ -33,11 +33,6 @@ static bool charge_array_slots(ast::Interners& in, const ast::Target& target, as
     if (!charge_dense_initializer(remaining, slots, types.is_array(r.inner) ? 0 : leaf_bytes)) return false;
   }
   return true;
-}
-
-bool charge_static_array(ast::Interners& in, const ast::Target& target, ast::u64& remaining,
-                         ast::QualType type, ast::u64 leaf_bytes) {
-  return charge_array_slots(in, target, remaining, type, leaf_bytes, 1);
 }
 
 bool prepare_static_row(ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility,
@@ -50,7 +45,7 @@ bool prepare_static_row(ast::Interners& in, const ast::Target& target, ast::Comp
     const auto growth = extent - values.size();
     if (!layout || !ast::array_size_fits(layout->size, extent, ast::max_array_bytes(target, compatibility)) ||
         !charge_dense_initializer(remaining, growth, 0) ||
-        !charge_array_slots(in, target, remaining, row, leaf_bytes, growth)) return false;
+        !charge_static_array(in, target, remaining, row, leaf_bytes, growth)) return false;
   }
   values.resize(extent, ast::ConstId::none);
   return true;
@@ -981,6 +976,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // other automatic arrays. Only an initializer can infer the bound.
     if (kind(pos) == semi || kind(pos) == comma) {
       if (!count) return failure(missing_local_initializer, pos);
+      if (sema::Types::is_const(element)) return failure(unsupported_local_declarator, name_token);
       return Initializer{local.type};
     }
     if (kind(pos) != equal) return failure(unsupported_local_declarator, bound_at - 1);
@@ -1016,7 +1012,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto omitted = count - rows.size();
       if (record.members.size() > remaining_elements / omitted) return failure(unsupported_local_initializer, pos);
       remaining_elements -= u32(omitted * record.members.size());
-      const auto zero = builder.add(ast::ValueInit{{element, ast::ValueCategory::prvalue, 0}}, 1);
+      const auto zero = builder.add(ast::ValueInit{{ast::without_cv(element), ast::ValueCategory::prvalue, 0}}, 1);
       rows.resize(count, ast::Child{zero, pos - init});
     }
     ++pos;
@@ -1048,7 +1044,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     LocalStructBinding record_binding{};
     const LocalStructBinding* tagged = nullptr;
     // N3096 §6.7.8. Once an ordinary name resolves to a structure
-    // synonym, both spellings share pointer and array declarators.
+    // synonym, both spellings share initialized objects, pointers and arrays.
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
     if (alias || kind(pos) == kw_struct) {
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
@@ -1068,6 +1064,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         ++pos;
       }
       *resolved = in.qualified(tagged->type, specs.qualifiers());
+      // A typedef may already carry const. The declarator above keeps
+      // it, while explicit rows produce the same value as omitted rows.
+      record_binding.type = ast::without_cv(record_binding.type);
     }
     if (!*resolved) return failure(unsupported_local_declarator, at);
     std::vector<ast::Child> vars;
@@ -1096,9 +1095,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool record_copy = record_init && kind(pos + 2) == identifier;
       const bool record_list = record_init && kind(pos + 2) == l_brace;
       if (tagged && type == base) {
-        if (returns_void && !record_copy && !record_array) return failure(unsupported_local_declarator, first);
-        if (scope.nested && !record_copy && !record_list && !record_array) return failure(unsupported_local_declarator, pos);
-        if ((alias && !record_array) || returns_record_pointer || ast::cv_of(base) != ast::Cv::none)
+        const bool initialized = record_copy || record_list || record_array;
+        if ((returns_void || scope.nested) && !initialized)
+          return failure(unsupported_local_declarator, returns_void ? first : pos);
+        if ((alias && !initialized) || returns_record_pointer ||
+            (ast::cv_of(base) != ast::Cv::none && !(initialized && ast::cv_of(base) == ast::Cv::const_)))
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
         if (!record_array && !charge_records(*tagged, 1))
@@ -1261,7 +1262,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
       auto& local = locals[index];
-      local.type = init->type;
+      // N3096 §§6.3.2.1, 6.7.3, 6.7.10. The initializer supplies
+      // an unqualified structure value. Keep the declared qualification
+      // on the object for later member access, address and assignment.
+      if (!record_list) local.type = init->type;
       if (is_static) {
         // N3096 §6.2.4/3. Initialization precedes program startup. There
         // is no initializer expression or guard to run at block entry.
