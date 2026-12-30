@@ -4570,7 +4570,7 @@ void indexed_pointer_field_stores() {
         tree.get<ast::DeclRef>(ports.object.id).entity != table->id) return false;
     const auto base = fn.body_offset + stmts.front().at + expr.at + discard.operand.at;
     const auto at = [&](ast::u32 offset) { return s.byte_offset(tu, {fn.item, base + offset}); };
-    if (at(store.lhs.at) != root.find('*') || at(store.lhs.at + lhs.operand.at) != root.find("table.") ||
+    if (at(store.lhs.at) != root.find('*') || at(store.lhs.at + lhs.operand.at) != root.find("table.ports") ||
         at(store.rhs.at) != root.find("19")) return false;
     for (auto name : {"ports", "target"}) {
       const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find(name))});
