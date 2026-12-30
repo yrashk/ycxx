@@ -3511,8 +3511,15 @@ void record_typedef_value_parameters(const ast::Target& target) {
             result.error().previous.has_value() == prior.has_value() &&
             (!prior || input.region.site(result.error().previous->offset).offset == text.find(*prior)), text);
     };
+    // #4662. N3096 §6.7.6.3. The definition requires completion even
+    // when the same parameter was valid in a previous declaration.
     reject("struct Known; int f(struct Known value) { return 0; }",
-           unsupported_record_value_parameter_definition, "Known", "Known");
+           incomplete_record_value_parameter_definition, "Known", "Known");
+    reject("typedef struct Known Alias; int f(Alias); int f(Alias value) { return 0; }",
+           incomplete_record_value_parameter_definition, "Alias value", "Alias");
+    reject("struct Block; struct Block summary(struct Block, int); "
+           "struct Block summary(struct Block block, int delta) { return block; }",
+           incomplete_record_value_parameter_definition, "Block block", "Block;");
     // #4607. N3096 §§6.7.6.3 and 6.9.1. Eligibility is checked at
     // the definition, including earlier tag visibility and ABI limits.
     reject("struct Known; struct Known { int x; }; int f(volatile struct Known value) { return 0; }",
@@ -3554,7 +3561,7 @@ void record_typedef_value_parameters(const ast::Target& target) {
     reject("struct H { int x[2]; }; int f(struct H value, ...) { return 0; }",
            unsupported_record_value_parameter_definition, "H", "H");
     reject("struct H; int f(struct H value) { return 0; } struct H { int x[2]; };",
-           unsupported_record_value_parameter_definition, "H value", "H");
+           incomplete_record_value_parameter_definition, "H value", "H");
     reject("typedef struct H { int x; } Alias; int f(int (*callback)(Alias));",
            unsupported_callback_signature, "Alias", std::nullopt);
 

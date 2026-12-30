@@ -3954,8 +3954,12 @@ void integer_record_parameters() {
           const auto& native = s->get<pl::Tu>({tu});
           if (layout == &five || layout == &forward) {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
-                  front.messages.front().offset == root.find("Event e") && front.messages.front().notes.size() == 1 &&
+                  front.messages.front().offset == root.find("Event e") &&
+                  (front.messages.front().text == "incomplete by-value record parameter in C function definition") ==
+                      (layout == &forward) &&
+                  front.messages.front().notes.size() == 1 &&
                   front.messages.front().notes.front().source && front.messages.front().notes.front().source->file == header &&
+                  front.messages.front().notes.front().source->first.line == 1 &&
                   front.messages.front().notes.front().source->first.column == forward.find("Event;") + 1,
                   "definition requires validated parameter layout and points back to the visible tag");
           } else {
@@ -9348,8 +9352,13 @@ void resident_incomplete_record_results() {
           const auto& native = s->get<pl::Tu>({tu});
           if (layout == &absent) {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
-                  front.messages.front().offset == root.rfind("Block block"),
-                  "removing completion diagnoses the parameter tag in the definition");
+                  front.messages.front().offset == root.rfind("Block block") &&
+                  front.messages.front().text == "incomplete by-value record parameter in C function definition" &&
+                  front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+                  front.messages.front().notes.front().source->file == file &&
+                  front.messages.front().notes.front().source->first.line == 1 &&
+                  front.messages.front().notes.front().source->first.column == root.find("Block;") + 1,
+                  "the incomplete definition points back to the forward tag, not the prototype");
           } else {
             const auto& unit = s->get<pl::TuUnit>(tu);
             check(!front.has_errors() && native.object && unit.functions.size() == 1 &&
