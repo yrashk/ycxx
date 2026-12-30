@@ -241,7 +241,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     // N3096 §§6.7.6.3, 6.9.1. A named callback is a pointer object.
     // Its signature was checked with the prototype. Preserve the slot's cv.
-    const bool callback_parameter = param.name && (returns_void || ast::builtin_of(in, function.ret) == ast::Builtin::int_) &&
+    const bool callback_parameter = param.name &&
+        (returns_void || admitted_callback_integer(in, ast::without_cv(function.ret))) &&
         ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type)) &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     const bool record_value = in.types.is<ast::TClass>(type) && lookup_member &&
@@ -867,7 +868,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         // covers the array, without synthesizing a list per element.
         const sema::Types types(in, target);
         const auto leaf = types.innermost_array_element(type);
-        if (ast::cv_of(leaf) != ast::Cv::none) return failure(unsupported_local_initializer, pos);
+        // N3096 §6.7.10. Empty initialization writes the initial value
+        // even for const elements. Keep their type on the ValueInit so
+        // later decay and assignment still see the qualification.
+        if (ast::cv_of(leaf) != ast::Cv::none && leaf != ast::builtin(in, ast::Builtin::int_, ast::Cv::const_))
+          return failure(unsupported_local_initializer, pos);
         if (in.types.is<ast::TClass>(leaf)) {
           if (!types.rec(type).bound || !lookup_struct || !lookup_struct->nested(leaf))
             return failure(unsupported_local_initializer, pos);
@@ -909,8 +914,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           if (kind(token) == plus || kind(token) == minus) ++token;
           const bool literal = kind(token) == int_lit;
           const bool single = token == range->begin;
-          const bool named = single && kind(token) == identifier &&
-              (callback || (!pointer && !hidden(name_at(token))));
+          // N3096 §§6.2.1, 6.3.2.1, 6.7.10. A nonvolatile integer
+          // read has no side effects. Let automatic_initializer handle
+          // the actual read, self-reference check and assignment conversion.
+          const auto named_clause = [&](ast::NameId operand) {
+            if (callback) return true;
+            if (pointer) return false;
+            if (const auto index = find_local(operand))
+              return operand == name || admitted_integer_object(in, locals[*index].type);
+            return !hidden(operand);
+          };
+          const bool named = single && kind(token) == identifier && named_clause(name_at(token));
           if (token + 1 != range->end ||
               !(literal || named || (single && pointer && kind(token) == kw_nullptr)))
             return failure(unsupported_local_initializer, pos);

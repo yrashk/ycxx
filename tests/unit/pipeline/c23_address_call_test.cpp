@@ -542,9 +542,14 @@ void automatic_record_stores() {
                                     "return copy.prev == &item; }");
   check(object_bytes(session).has_value(), "a dot-selected link can supply another record's pointer field");
 
+  // #4670. Exact self-assignment is permitted. Initialize both fields
+  // before reading the record and check that the link still points to it.
+  source(session, "job.c", prefix + "item.id = 7; item.prev = &item; item = item; "
+                                    "return item.id == 7 && item.prev == &item; }");
+  check(object_bytes(session).has_value(), "a named structure can be assigned to itself");
+
   // Deferred expressions. Never execute a read of an indeterminate link.
-  for (auto statement : {"item.prev = &item + 1;", "item.prev->id = 1;",
-                         "item = item;"}) {
+  for (auto statement : {"item.prev = &item + 1;", "item.prev->id = 1;"}) {
     const auto text = prefix + statement + " return 0; }";
     source(session, "job.c", text);
     const auto& front = session.get<pl::TuFront>(tu);
@@ -834,14 +839,138 @@ void nested_record_initializers() {
   const auto& front = s.get<pl::TuFront>(tu);
   check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
         front.messages.front().offset == excess.find("99"), "no positional clause for a second union arm");
-  // Valid C forms beyond the explicit, effect-free subset. A parameter hides the enumerator.
-  for (auto body : {"int f(int literal) { struct Expr x = {literal, {5}}; return 0; }",
-                    "int f(void) { struct Expr x = {literal, 5}; return 0; }",
+  // #4669. The parameter hides the enumerator before conversion to enum Op.
+  source(s, file, first + "int f(int literal) { struct Expr x = {literal, {5}}; return 0; }");
+  const auto reads_parameter = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 2 || !tree.is<ast::LocalVar>(slots[1].decl)) return false;
+    const auto list = tree.get<ast::LocalVar>(slots[1].decl).init;
+    if (!tree.is<ast::InitList>(list.id)) return false;
+    const auto fields = tree.children(tree.get<ast::InitList>(list.id).elems);
+    if (fields.size() != 3 || !tree.is<ast::ImplicitConversion>(fields[0].id)) return false;
+    const auto tag = tree.get<ast::ImplicitConversion>(fields[0].id);
+    if (tag.conversion != ast::ConversionKind::integral || !in.types.is<ast::TEnum>(tag.info.type) ||
+        !tree.is<ast::ImplicitConversion>(tag.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(tag.operand.id);
+    return read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+           read.info.type == ast::builtin(in, ast::Builtin::int_) && tree.is<ast::LocalRef>(read.operand.id) &&
+           tree.get<ast::LocalRef>(read.operand.id).local == 0;
+  };
+  check(s.get<pl::Tu>({tu}).object && reads_parameter(), "convert the hiding int parameter to the enum field type");
+  // Valid C forms beyond the explicit, effect-free subset.
+  for (auto body : {"int f(void) { struct Expr x = {literal, 5}; return 0; }",
                     "int f(void) { struct Expr x = {literal, {.other = 5}}; return 0; }",
                     "int get(void); int f(void) { struct Expr x = {literal, {get()}}; return 0; }"}) {
     source(s, file, first + body);
     check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, body);
   }
+}
+
+// #4669. N3096 §§6.3.2.1, 6.5.16.1 and 6.7.10.
+void parameter_member_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/prefix/use.c";
+  constexpr auto header = "/prefix/layout.h";
+  const std::string root = "#include \"layout.h\"\n"
+      "int omitted(int x) { struct Frozen r = {x}; return r.prefix; }\n"
+      "int braced(int x) { struct Frozen r = {x, {}, -921}; return r.suffix; }\n";
+  const std::string initial = "struct Frozen { int prefix; unsigned char bytes[3]; int suffix; };\n";
+  const std::string wide = "struct Frozen { int prefix; unsigned char bytes[9]; int suffix; };\n";
+  const std::string unstable = "struct Frozen { int prefix; volatile unsigned char bytes[9]; int suffix; };\n";
+  const auto inspect = [](pl::Session& s, unsigned bound) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || !tree.is<ast::LocalVar>(slots[1].decl)) return false;
+      const auto init = tree.get<ast::LocalVar>(slots[1].decl).init;
+      if (!tree.is<ast::InitList>(init.id)) return false;
+      const auto fields = tree.children(tree.get<ast::InitList>(init.id).elems);
+      if (fields.size() != 3 || !tree.is<ast::ValueInit>(fields[1].id) ||
+          (i ? fields[1].at != 3 || fields[2].at != 6 : !tree.is<ast::ValueInit>(fields[2].id))) return false;
+      const auto type = tree.get<ast::ValueInit>(fields[1].id).info.type;
+      if (!in.types.is<ast::TArray>(type)) return false;
+      const auto array = in.types.get<ast::TArray>(type);
+      if (array.bound == ast::ConstId::none || ast::int_bits(in, array.bound) != ast::Bits128{bound, 0}) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      unsigned prefixes = 0;
+      bool zeroed = false;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(n).op == ir::Op::alloc) {
+          const auto args = graph.imms_of(n);
+          if (args.size() >= 3 && args[0] == std::to_underlying(slots[1].type))
+            zeroed = (args[2] & 0xffu) == std::to_underlying(ir::Init::zero);
+        }
+        if (graph.node(n).op != ir::Op::store) continue;
+        const auto args = graph.operands_of(n);
+        const auto address = graph.value(args[1]);
+        if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::ptr_member) continue;
+        const auto path = graph.imms_of(ir::NodeId(address.def));
+        if (path.size() != 3 || path[2] != ir::encode({ir::Step::field, 0})) continue;
+        const auto value = graph.value(args.back());
+        if (value.type != ir::Ty::of(integer) || (!value.param && graph.node(ir::NodeId(value.def)).op != ir::Op::load))
+          return false;
+        ++prefixes;
+      }
+      if (!zeroed || prefixes != 1) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&initial, &wide, &unstable, &wide, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &unstable)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find('}'), "volatile omitted member at the closing brace");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout == &wide ? 9 : 3),
+                  "one parameter store initializes the prefix while the array receives zero");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "parameter initialization matches cold compilation through layout changes and repair");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/prefix/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), wide);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts both parameter initializer lists");
+    }
+  }
+  pl::Session s;
+  const auto qualified = initial + "int f(volatile int x) { struct Frozen r = {x}; return 0; }";
+  source(s, file, qualified);
+  const auto& rejected = s.get<pl::TuFront>(tu);
+  check(rejected.has_errors() && !s.get<pl::Tu>({tu}).object && !rejected.messages.empty() &&
+        rejected.messages.front().offset == qualified.find("volatile"), qualified);
+  const auto effect = initial + "int f(int x) { struct Frozen r = {x++}; return 0; }";
+  source(s, file, effect);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset >= effect.find("x++") && front.messages.front().offset < effect.find("}; return"),
+        effect);
 }
 
 // #4598. N3096 §§6.2.6.1, 6.7.6.2 and 6.7.10. Empty, omitted
@@ -4024,6 +4153,98 @@ void record_copy_initializers() {
   reject(initial + "int f(struct Row *p) { struct Row a = p[0]; { struct Row a = a; } return 0; }", "a;");
 }
 
+// #4670. N3096 §§6.3.2.1, 6.5.16 and 6.5.16.1. Initializing a
+// const array is permitted, but copying over it must identify the field.
+void named_record_assignments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/named-copy/use.c";
+  constexpr auto header = "/named-copy/layout.h";
+  const std::string root = "#include \"layout.h\"\n"
+      "int f(void) { struct F r = {}; struct F s = {17}; r = s; s.key = 42; return r.key; }\n";
+  const std::string initial = "struct F { int key; int values[3]; };\n";
+  const std::string wide = "struct F { int key; int values[9]; };\n";
+  const std::string locked = "struct F { int key; const int values[9]; };\n";
+  const auto inspect = [](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    const auto locals = s.interners().seqs.elements(fn.body.locals);
+    if (locals.size() != 2 || locals[0].type != locals[1].type) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    std::vector<ir::ValueId> slots;
+    unsigned copies = 0;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(n).op == ir::Op::alloc) {
+        const auto args = graph.imms_of(n);
+        if (!args.empty() && args.front() == std::to_underlying(locals[0].type))
+          slots.push_back(graph.results_of(n).back());
+      }
+      if (graph.node(n).op != ir::Op::copy) continue;
+      const auto args = graph.operands_of(n);
+      if (slots.size() != 2 || slots[0] == slots[1] || args.size() < 3 || args[1] != slots[0] || args[2] != slots[1])
+        return false;
+      ++copies;
+    }
+    return copies == 1;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&initial, &wide, &locked, &wide, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &locked) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("= s;") &&
+                  front.messages.front().text == "C structure assignment requires a modifiable destination" &&
+                  front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+                  front.messages.front().notes.front().source->file == header &&
+                  front.messages.front().notes.front().source->first.line == 1 &&
+                  front.messages.front().notes.front().source->first.column == locked.find("values") + 1,
+                  "named assignment identifies the equals sign and the const array declaration");
+          } else {
+            check(!front.has_errors() && native.object && inspect(*s),
+                  "the whole-object copy writes the first allocation from the second");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "named copies agree with cold compilation after resizing, qualification and repair");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/named-copy/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), wide);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp), "C++ copies the same two named objects");
+    }
+  }
+  pl::Session s;
+  source(s, file, initial + "int f(void) { struct F r = {17}; r = r; return r.key; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "an exact alias is a valid source for a named assignment");
+  for (const auto& [body, site, diagnostic] : std::array{
+           std::tuple{"struct G { int key; int values[3]; }; int f(void) { struct F r = {}; struct G g = {}; r = g; return 0; }",
+                      "g;", "C structure assignment requires compatible structure types"},
+           std::tuple{"int f(volatile struct F *p) { struct F r = {}; r = p[0]; return 0; }",
+                      "p[", "volatile C structure assignment is not supported"}}) {
+    const auto text = initial + body;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(site) && front.messages.front().text == diagnostic, text);
+  }
+}
+
 // #4607. N3096 §§6.2.4, 6.5.2.2–3, 6.7.6.3 and 6.9.1. Both
 // spellings receive a distinct parameter object, separate from the caller.
 void integer_record_parameters() {
@@ -4115,8 +4336,12 @@ void integer_record_parameters() {
           const auto& native = s->get<pl::Tu>({tu});
           if (layout == &five || layout == &forward) {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
-                  front.messages.front().offset == root.find("Event e") && front.messages.front().notes.size() == 1 &&
+                  front.messages.front().offset == root.find("Event e") &&
+                  (front.messages.front().text == "incomplete by-value record parameter in C function definition") ==
+                      (layout == &forward) &&
+                  front.messages.front().notes.size() == 1 &&
                   front.messages.front().notes.front().source && front.messages.front().notes.front().source->file == header &&
+                  front.messages.front().notes.front().source->first.line == 1 &&
                   front.messages.front().notes.front().source->first.column == forward.find("Event;") + 1,
                   "definition requires validated parameter layout and points back to the visible tag");
           } else {
@@ -6617,6 +6842,80 @@ void pointer_member_arguments() {
   }
 }
 
+// #4663. N3096 §§6.5.2.2, 6.5.16.1 and 6.8.6.4.
+// Change the callback width and the ABI of the record independently.
+void wide_record_callbacks() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/score/use.c";
+  constexpr auto header = "/score/types.h";
+  const std::string root = "#include \"types.h\"\n"
+      "Score apply(struct Block b, int i, Score seed, Visitor cb) { return cb(b, i++, seed); }\n";
+  const auto types = [](const char* score, unsigned lanes, const char* tail) {
+    return std::format("typedef {} Score; struct Block {{ int lane[{}]; }};\n"
+                       "typedef Score (*Visitor)(struct Block, int, {});\n", score, lanes, tail);
+  };
+  const auto initial = types("int", 2, "Score");
+  const auto wide = types("long long", 2, "Score");
+  const auto large = types("long long", 6, "Score");
+  const auto missing = types("long long", 6, "Score, int");
+  const auto inspect = [](pl::Session& s, bool widened) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto& nodes = graph.nodes;
+    const auto count = [&](ir::Op op) { return std::ranges::count(nodes, op, &ir::Node::op); };
+    if (graph.byval_params != 1 || count(ir::Op::call_ind) != 1 || count(ir::Op::add) != 1 ||
+        count(ir::Op::copy) != 1) return false;
+    const auto copy = std::ranges::find(nodes, ir::Op::copy, &ir::Node::op);
+    const auto call = std::ranges::find(nodes, ir::Op::call_ind, &ir::Node::op);
+    if (copy >= call) return false;
+    const auto id = ir::NodeId(call - nodes.begin());
+    const auto operands = graph.operands_of(ir::NodeId(copy - nodes.begin()));
+    const auto inputs = graph.operands_of(id);
+    const auto results = graph.results_of(id);
+    const auto index = ir::Ty::of(ast::builtin(s.interners(), ast::Builtin::int_));
+    const auto score = widened ? ir::Ty::of(ast::builtin(s.interners(), ast::Builtin::long_long)) : index;
+    return inputs.size() == 5 && results.size() == 2 && operands.size() >= 3 &&
+           operands[1] != operands[2] && inputs[2] == operands[1] && graph.value(inputs[3]).type == index &&
+           graph.value(inputs[4]).type == score && graph.value(results[1]).type == score;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&initial, &wide, &large, &missing, &large, &wide, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &missing)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.rfind(");"), "an added formal identifies the closing parenthesis");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout != &initial),
+                  "one copy and index update feed the indirect call with matching score argument and result");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "score edits, record layout changes and signature repair match a cold compile");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/score/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), large);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, true), "C++ passes the same record copy and wide score");
+    }
+  }
+}
+
 // #4585. N3096 §§6.2.1, 6.3.2.1, 6.5.2.2 and 6.9.1.
 // The local callback must hide the incompatible file-scope function.
 void callback_parameter_calls() {
@@ -7276,8 +7575,8 @@ void callback_member_calls() {
       auto changed = grouped;
       changed.insert(changed.find("int middle"), "unsigned ");
       install_layout(warm, changed);
-      rejects(original, "selected", "C callback call currently requires an int result and fixed int, "
-                                    "void pointer, record pointer or supported integer structure parameters",
+      rejects(original, "selected", "C callback call currently requires an int or long long result and fixed int, "
+                                    "long long, void pointer, record pointer or supported integer structure parameters",
               "selected)", changed);
       install_layout(warm, grouped);
       check(first && object(warm) == first && inspect(warm, *target, grouped, 1),
@@ -7287,8 +7586,8 @@ void callback_member_calls() {
         auto wrong = layout;
         wrong.replace(wrong.find("Evaluate const selected"), std::string_view("Evaluate").size(), replacement);
         install_layout(warm, wrong);
-        rejects(original, "selected", "C callback call currently requires an int result and fixed int, "
-                                    "void pointer, record pointer or supported integer structure parameters",
+        rejects(original, "selected", "C callback call currently requires an int or long long result and fixed int, "
+                                    "long long, void pointer, record pointer or supported integer structure parameters",
                 "selected;", wrong);
       }
 
@@ -9525,6 +9824,69 @@ void pointer_return_abi() {
   }
 }
 
+// #4662. N3096 §§6.7.6.3 and 6.9.1. Only the definition needs a layout.
+void resident_incomplete_record_results() {
+  namespace ast = ycxx::ast;
+  constexpr auto file = "/summary/use.c";
+  constexpr auto header = "/summary/layout.h";
+  const std::string declarations =
+      "struct Block;\n"
+      "struct Block summary(struct Block block, int delta);\n"
+      "struct Block *first(void), second(void);\n";
+  const auto root = declarations + "#include \"layout.h\"\n"
+      "struct Block summary(struct Block block, int delta) { return block; }\n";
+  const std::string small = "struct Block { int code; };\n";
+  const std::string wide = "struct Block { int values[6]; };\n";
+  const std::string absent = "\n";
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, declarations, "use.o", {}, config);
+      const auto& empty = warm.get<pl::Tu>({tu}).object;
+      check(empty && empty->symbols.empty() && warm.get<pl::TuUnit>(tu).functions.empty(),
+            "incomplete result prototypes produce no functions or symbols");
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&small, &wide, &absent, &wide, &small}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &absent) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.rfind("Block block") &&
+                  front.messages.front().text == "incomplete by-value record parameter in C function definition" &&
+                  front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+                  front.messages.front().notes.front().source->file == file &&
+                  front.messages.front().notes.front().source->first.line == 1 &&
+                  front.messages.front().notes.front().source->first.column == root.find("Block;") + 1,
+                  "the incomplete definition points back to the forward tag, not the prototype");
+          } else {
+            const auto& unit = s->get<pl::TuUnit>(tu);
+            check(!front.has_errors() && native.object && unit.functions.size() == 1 &&
+                  std::ranges::none_of(native.object->symbols, [](const auto& symbol) {
+                    const auto name = symbol.name_view();
+                    return name == "first" || name == "_first" || name == "second" || name == "_second";
+                  }), "only the completed definition contributes a function");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "changing, removing and restoring the result layout matches a cold compile");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/summary/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), small);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ permits a prototype before completion");
+    }
+  }
+}
+
 void resident_pointer_results() {
   namespace ast = ycxx::ast;
   constexpr auto file = "/c23-address/label.c";
@@ -9677,6 +10039,7 @@ int main(int argc, char** argv) {
     automatic_record_stores();
     automatic_record_initializers();
     nested_record_initializers();
+    parameter_member_initializers();
     empty_array_members();
     automatic_record_arrays();
     positional_record_arrays();
@@ -9704,6 +10067,7 @@ int main(int argc, char** argv) {
     int_array_member_stores();
     integer_array_member_reads();
     record_copy_initializers();
+    named_record_assignments();
     integer_record_parameters();
     integer_record_arguments();
     indexed_record_stores();
@@ -9721,6 +10085,7 @@ int main(int argc, char** argv) {
     integer_member_store_sequences();
     guarded_member_stores();
     callback_member_stores();
+    wide_record_callbacks();
     callback_parameter_calls();
     callback_element_addresses();
     automatic_callback_dispatch();
@@ -9753,6 +10118,7 @@ int main(int argc, char** argv) {
     pointer_order();
     pointer_short_circuit();
     pointer_return_abi();
+    resident_incomplete_record_results();
     resident_pointer_results();
     resident_asm_labels();
   }

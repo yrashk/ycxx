@@ -198,6 +198,8 @@ struct StructureCopyLimits {
   std::optional<ast::u32> volatile_member;
   bool integer_parameter_shape = false;
 };
+// Supported scalar widths for typed structure calls and callbacks.
+bool admitted_callback_integer(const ast::Interners& in, ast::QualType type);
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
                                const StructureCopyLimits* record);
 struct LookupStructMember {
