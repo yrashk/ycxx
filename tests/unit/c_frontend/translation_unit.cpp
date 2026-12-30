@@ -3537,8 +3537,15 @@ void record_typedef_value_parameters(const ast::Target& target) {
             result.error().previous.has_value() == prior.has_value() &&
             (!prior || input.region.site(result.error().previous->offset).offset == text.find(*prior)), text);
     };
+    // #4662. N3096 §6.7.6.3. The definition requires completion even
+    // when the same parameter was valid in a previous declaration.
     reject("struct Known; int f(struct Known value) { return 0; }",
-           unsupported_record_value_parameter_definition, "Known", "Known");
+           incomplete_record_value_parameter_definition, "Known", "Known");
+    reject("typedef struct Known Alias; int f(Alias); int f(Alias value) { return 0; }",
+           incomplete_record_value_parameter_definition, "Alias value", "Alias");
+    reject("struct Block; struct Block summary(struct Block, int); "
+           "struct Block summary(struct Block block, int delta) { return block; }",
+           incomplete_record_value_parameter_definition, "Block block", "Block;");
     // #4607. N3096 §§6.7.6.3 and 6.9.1. Eligibility is checked at
     // the definition, including earlier tag visibility and ABI limits.
     reject("struct Known; struct Known { int x; }; int f(volatile struct Known value) { return 0; }",
@@ -3580,7 +3587,7 @@ void record_typedef_value_parameters(const ast::Target& target) {
     reject("struct H { int x[2]; }; int f(struct H value, ...) { return 0; }",
            unsupported_record_value_parameter_definition, "H", "H");
     reject("struct H; int f(struct H value) { return 0; } struct H { int x[2]; };",
-           unsupported_record_value_parameter_definition, "H value", "H");
+           incomplete_record_value_parameter_definition, "H value", "H");
     reject("typedef struct H { int x; } Alias; int f(int (*callback)(Alias));",
            unsupported_callback_signature, "Alias", std::nullopt);
 
@@ -3707,6 +3714,56 @@ void record_typedef_value_parameters(const ast::Target& target) {
     for (auto layout : {"", "struct Block { const int lane[2]; }; ", "struct Block { int lane[9]; }; "})
       reject_call(visit + layout + "struct Table { Visit visit; }; "
                   "int f(struct Table *t) { return t->visit(0, 0, 3); }", "visit(");
+
+    // #4663. N3096 §§6.3.1.3, 6.5.2.2 and 6.8.6.4. Only the index stays int.
+    const std::string wide_visit =
+        "typedef long long Score; struct Block { int lane[6]; }; "
+        "typedef Score (*Visitor)(struct Block, int, Score); ";
+    for (const auto operand : {"4294967299LL", "-4294967299LL", "seed"}) {
+      const auto text = wide_visit + "Score apply(Visitor cb, struct Block b, int i, int seed) { return cb(b, i++, " +
+                        operand + "); }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto wide = analyze(words.region);
+      const auto typed_call = [&] {
+        if (!words.diags.empty() || !wide || wide->functions.size() != 1 || !wide->functions.front().definition ||
+            wide->records.empty()) return false;
+        const auto id = returned_expression(in, *wide->functions.front().definition);
+        if (!in.ast.is<ast::UnsequencedCall>(id)) return false;
+        const auto call = in.ast.get<ast::UnsequencedCall>(id);
+        const auto args = in.ast.children(call.args);
+        const auto score = ast::builtin(in, ast::Builtin::long_long);
+        if (in.canonical(call.info.type) != score || args.size() != 3 || !in.ast.is<ast::Materialize>(args[0].id) ||
+            in.canonical(in.ast.get<ast::Materialize>(args[0].id).info.type) != wide->records.front().type ||
+            !in.ast.is<ast::Unary>(args[1].id)) return false;
+        const auto index = in.ast.get<ast::Unary>(args[1].id);
+        if (index.op != ast::UnaryOp::post_inc || index.info.type != ast::builtin(in, ast::Builtin::int_)) return false;
+        auto value = args[2].id;
+        if (std::string_view(operand) == "seed") {
+          if (!in.ast.is<ast::ImplicitConversion>(value)) return false;
+          const auto extend = in.ast.get<ast::ImplicitConversion>(value);
+          return extend.conversion == ast::ConversionKind::integral && in.canonical(extend.info.type) == score;
+        }
+        auto expected = operand[0] == '-' ? -4294967299LL : 4294967299LL;
+        if (in.ast.is<ast::Unary>(value)) {
+          const auto sign = in.ast.get<ast::Unary>(value);
+          if (sign.op != ast::UnaryOp::minus || sign.info.type != score) return false;
+          value = sign.operand.id;
+          expected = -expected;
+        }
+        return in.ast.is<ast::Literal>(value) && in.ast.get<ast::Literal>(value).value ==
+               ast::int_value(in, target, ast::Builtin::long_long, expected);
+      };
+      check(typed_call(), text);
+    }
+    for (auto other : {"int (*Other)(struct Block, int, Score)", "Score (*Other)(struct Block, int, int)"}) {
+      const auto text = wide_visit + "typedef " + other + "; int bind(Visitor); int bind(Other);";
+      const auto words = pp::preprocess(session, text, path);
+      const auto result = analyze(words.region);
+      const auto* problem = result ? nullptr : std::get_if<c23::FunctionDeclarationError>(&result.error().failure);
+      check(words.diags.empty() && problem && problem->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+            result.error().previous && words.region.site(result.error().at.offset).offset == text.rfind("bind") &&
+            words.region.site(result.error().previous->offset).offset == text.find("bind"), text);
+    }
 
     constexpr std::string_view conflict =
         "typedef struct A { int n; } First; typedef struct B { int n; } Second; "
@@ -4892,6 +4949,120 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
             input.region.site(second.return_record_typedef->declaration_token).offset == source.find("Completed"),
             "retain macro spelling and invocation and the declaration site of each result alias");
     }
+
+    // #4662. N3096 §§6.7.6.3 and 6.9.1. The pointer belongs to first alone.
+    constexpr std::string_view opaque =
+        "struct A; struct A lookup(void); struct A *first(void), second(void);";
+    const auto declarations = pp::preprocess(session, opaque, file);
+    const auto pending = analyze(declarations.region);
+    const auto opaque_results = [&] {
+      if (!declarations.diags.empty() || !pending || pending->functions.size() != 3) return false;
+      const auto& functions = pending->functions;
+      const auto type = functions.front().declaration.type;
+      if (!in.types.is<ast::TFunction>(type) || functions.back().declaration.type != type) return false;
+      const auto record = in.types.get<ast::TFunction>(type).ret;
+      if (!in.types.is<ast::TClass>(record) || !in.types.is<ast::TFunction>(functions[1].declaration.type) ||
+          in.types.get<ast::TFunction>(functions[1].declaration.type).ret != ast::pointer_to(in, record)) return false;
+      for (const auto& fn : functions) {
+        if (fn.definition || !fn.return_struct_tag ||
+            declarations.region.site(fn.return_struct_tag->declaration_token).offset != opaque.find("A")) return false;
+      }
+      return declarations.region.site(functions.back().return_struct_tag->use_token).offset == opaque.rfind("A");
+    };
+    check(opaque_results(), "an incomplete tag supports both value and pointer results in one declaration");
+
+    constexpr std::string_view completed =
+        "struct Block; struct Block summary(struct Block block, int delta); "
+        "typedef struct Block Packet; Packet summary(Packet, int); "
+        "struct Block { int code; }; struct Block summary(struct Block block, int delta) { return block; }";
+    const auto sequence = pp::preprocess(session, completed, file);
+    const auto resolved = analyze(sequence.region);
+    const auto same_group = [&] {
+      if (!sequence.diags.empty() || !resolved || resolved->functions.size() != 3) return false;
+      const auto& functions = resolved->functions;
+      const auto record = std::ranges::find_if(resolved->records, [](const auto& r) { return !r.members.empty(); });
+      if (record == resolved->records.end() || functions.front().definition || functions[1].definition ||
+          !functions.back().definition || !functions.front().return_struct_tag || !functions[1].return_record_typedef)
+        return false;
+      const auto signature = ast::function_type(in, record->type,
+          std::array{record->type, ast::builtin(in, ast::Builtin::int_)}, {.linkage = ast::LangLinkage::c});
+      return std::ranges::all_of(functions, [&](const auto& fn) {
+        return fn.declaration.type == signature && fn.group.identity == functions.front().group.identity &&
+               fn.declaration.entity == functions.front().declaration.entity;
+      });
+    };
+    check(same_group(), "the raw prototype, opaque alias and completed definition share the same C signature");
+
+    // #4643. N3096 §§6.2.7, 6.3.2.1, 6.7.6.3, 6.8.6.4 and 6.9.1.
+    // A parameter keeps its written const until the return reads its value.
+    for (auto field : {"int code", "int lane[2]", "int lane[5]", "int lane[6]", "int lane[8]"}) {
+      const auto text = std::format("struct Block {{ {}; }}; typedef struct Block Packet; "
+                                    "struct Block summary(struct Block, int); "
+                                    "struct Block summary(const Packet block, int delta) {{ return block; }}", field);
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      const auto returns_copy = [&] {
+        if (!words.diags.empty() || !unit || unit->functions.size() != 2 || unit->records.empty()) return false;
+        const auto& prototype = unit->functions.front();
+        const auto& fn = unit->functions.back();
+        const auto record = unit->records.front().type;
+        const auto integer = ast::builtin(in, ast::Builtin::int_);
+        const auto signature = ast::function_type(in, record, std::array{record, integer}, {.linkage = ast::LangLinkage::c});
+        if (prototype.definition || !fn.definition || prototype.group.identity != fn.group.identity ||
+            prototype.declaration.type != signature || fn.declaration.type != signature ||
+            !prototype.return_struct_tag || !fn.return_struct_tag ||
+            words.region.site(fn.return_struct_tag->use_token).offset != text.rfind("Block summary") ||
+            words.region.site(fn.return_struct_tag->declaration_token).offset != text.find("Block")) return false;
+        const auto slots = in.seqs.elements(fn.definition->body.locals);
+        const auto object = ast::with_cv(record, ast::Cv::const_);
+        const auto result = returned_expression(in, *fn.definition);
+        if (slots.size() != 2 || in.canonical(slots[0].type) != object || slots[1].type != integer ||
+            !in.ast.is<ast::ImplicitConversion>(result)) return false;
+        const auto read = in.ast.get<ast::ImplicitConversion>(result);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.category != ast::ValueCategory::prvalue ||
+            in.canonical(read.info.type) != record || !in.ast.is<ast::LocalRef>(read.operand.id)) return false;
+        const auto ref = in.ast.get<ast::LocalRef>(read.operand.id);
+        return ref.local == 0 && ref.info.category == ast::ValueCategory::lvalue && in.canonical(ref.info.type) == object;
+      };
+      check(returns_copy(), text);
+    }
+
+    const std::string block = "struct Block { int code; }; ";
+    const auto edited = block + "struct Block update(int n, struct Block b) { b.code = n; return b; }";
+    const auto edit_input = pp::preprocess(session, edited, file);
+    const auto edit = analyze(edit_input.region);
+    check(edit_input.diags.empty() && edit && edit->functions.size() == 1 && edit->functions.front().definition,
+          "return a writable second parameter after assigning its field");
+
+    const auto reject_result = [&](const std::string& text, std::string_view site) {
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.rfind(site), text);
+    };
+    // The hidden result occupies one of the 32 IR argument slots, even
+    // when the target ultimately returns this small record in a register.
+    for (auto last : {"int tail", "struct Block tail"}) {
+      const auto definition = [&](unsigned count) {
+        auto text = block + "struct Block pass(struct Block first, ";
+        for (unsigned i = 1; i < count - 1; ++i) text += std::format("int x{}, ", i);
+        return text + last + ") { return first; }";
+      };
+      const auto limit = definition(31);
+      const auto words = pp::preprocess(session, limit, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && unit && unit->functions.size() == 1 && unit->functions.front().definition &&
+            unit->functions.front().written_parameters.size() == 31, limit);
+      reject_result(definition(32), "Block first");
+    }
+
+    reject_result("struct Block; struct Block make(void); struct Block make(void) { return 0; }", "make");
+    reject_result("struct Block; struct Block make(void); int f(void) { return make(); }", "make");
+    reject_result(block + "struct Other { int code; }; struct Block f(struct Other b) { return b; }", "b;");
+    reject_result(block + "struct Block f(struct Block b) { return 17; }", "17");
+    reject_result(block + "struct Block f(volatile struct Block b) { return b; }", "Block b");
+    reject_result(block + "struct Block make(void); int f(void) { return make(); }", "make");
+    for (auto field : {"unsigned int code", "volatile int lane[2]", "int lane[9]"})
+      reject_result(std::format("struct Block {{ {}; }}; struct Block make(void) {{ return 0; }}", field), "make");
 
     constexpr std::string_view value =
         "typedef struct { int quot; int rem; } Pair; extern Pair make(int, int); Pair (make)(int, int);";
@@ -15563,7 +15734,7 @@ int main() {
       "typedef struct Tag T; T *give(void) { return nullptr; }", "give", {}, [](auto error) {
         return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
       });
-  // #3818 admits declarations only. Keep aggregate calls and bodies gated.
+  // #3818 permits opaque typedef results in declarations. Calls and incomplete definitions remain unsupported.
   reject.operator()<c23::FunctionDeclarationError, true>(
       "typedef struct Tag T; T give(void) { return 0; }", "give", {}, [](auto error) {
         return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
@@ -15605,14 +15776,6 @@ int main() {
         return problem == c23::TranslationUnitProblem::unknown_return_struct_tag;
       }, 5);
   reject.operator()<c23::TranslationUnitProblem, true>(
-      "struct A; struct A lookup(void);", "lookup", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_record_return_type;
-      });
-  reject.operator()<c23::TranslationUnitProblem, true>(
-      "struct A; struct A *first(void), second(void);", "second", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_record_return_type;
-      });
-  reject.operator()<c23::TranslationUnitProblem, true>(
       "struct A; struct A **lookup(void);", "*", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_declarator;
       }, 6);
@@ -15629,6 +15792,9 @@ int main() {
         return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
       });
   for (const std::string_view text : {
+           "struct A; struct B; struct A lookup(void); struct B lookup(void);",
+           "struct A; typedef struct B T; struct A lookup(void); T lookup(void);",
+           "struct A; struct A lookup(void); struct A *lookup(void);",
            "struct A; struct B; struct A *lookup(void); struct B *lookup(void);",
            "struct A; struct A const *lookup(void); struct A *lookup(void);",
            "typedef struct A *Result; Result lookup(void); volatile struct A *lookup(void);"}) {
@@ -15664,6 +15830,43 @@ int main() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) &&
           result.error().at.item == item && input.region.site(result.error().at.offset).offset == text.rfind(site), text);
   };
+  // #4669. N3096 §§6.2.1, 6.3.2.1, 6.5.16.1 and 6.7.10.
+  // Only the inner list sees the shadowing declaration. The parameter's
+  // const survives on the local reference but not on the resulting value.
+  {
+    const std::string types = "struct Frozen { int prefix; int lane[3]; int suffix; }; ";
+    const auto text = types + "int f(const int x) { struct Frozen a = {x}; "
+        "{ int x = 17; struct Frozen b = {x, {}, -921}; } struct Frozen c = {x}; return c.prefix; }";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/parameter-init.c");
+    const auto functions = analyze(input.region, owner);
+    const auto reads = [&] {
+      if (!input.diags.empty() || !functions || functions->size() != 1 || !functions->front().definition) return false;
+      const auto slots = in.seqs.elements(functions->front().definition->body.locals);
+      const auto& tree = in.ast;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      if (slots.size() != 5 || slots[0].type != ast::with_cv(integer, ast::Cv::const_) || slots[2].type != integer)
+        return false;
+      for (auto index : {1u, 3u, 4u}) {
+        if (!tree.is<ast::LocalVar>(slots[index].decl)) return false;
+        const auto init = tree.get<ast::LocalVar>(slots[index].decl).init;
+        if (!tree.is<ast::InitList>(init.id)) return false;
+        const auto fields = tree.children(tree.get<ast::InitList>(init.id).elems);
+        if (fields.size() != 3 || fields[0].at != 1 || !tree.is<ast::ImplicitConversion>(fields[0].id) ||
+            !tree.is<ast::ValueInit>(fields[1].id) || (index != 3 && !tree.is<ast::ValueInit>(fields[2].id))) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(fields[0].id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+            read.info.category != ast::ValueCategory::prvalue || !tree.is<ast::LocalRef>(read.operand.id)) return false;
+        const auto ref = tree.get<ast::LocalRef>(read.operand.id);
+        const auto expected = index == 3 ? 2u : 0u;
+        if (ref.local != expected || ref.info.type != slots[expected].type ||
+            ref.info.category != ast::ValueCategory::lvalue) return false;
+      }
+      return true;
+    };
+    check(reads(), text);
+    reject_forward(types + "int f(int x) { { struct Frozen x = {x}; } return 0; }",
+                   "x}", c23::IntReturnBodyProblem::self_initializer);
+  }
   // #4462. N3096 §§6.5.2.3 and 6.5.16.1. A link may point at
   // an incomplete type, but a further selection needs its definition.
   reject_forward("struct Other; struct Link { struct Link *next; }; "
