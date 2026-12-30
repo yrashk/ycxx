@@ -9794,6 +9794,148 @@ void opaque_record_call_arguments() {
   }
 }
 
+// #4700. N3096 §§6.3.1.1, 6.3.2.3, 6.5.2.3, 6.5.4, 6.5.9 and 6.8.4.1.
+void opaque_enum_conditions() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/opaque-condition/use.c";
+  constexpr auto header = "/opaque-condition/types.h";
+  const std::string initial =
+      "enum Status { Failed = -1, Done = 7 }; struct Hidden;\n"
+      "typedef struct State { enum Status status; int pad; } State;\n"
+      "struct User { struct Hidden *ptr; int id; };\n";
+  const auto edit = [](std::string text, std::string_view from, std::string_view to) {
+    return text.replace(text.find(from), from.size(), to);
+  };
+  const auto moved = edit(edit(initial, "enum Status status; int pad;", "int pad; enum Status status;"),
+                          "struct Hidden *ptr; int id;", "int id; struct Hidden *ptr;");
+  const auto changed = edit(moved, "Done = 7", "Done = 23");
+  const std::string root =
+      "#include \"types.h\"\nint check(const struct User *p) { "
+      "if (((State *)p->ptr)->status == Done) return 1; return 0; }";
+  const auto reversed = edit(root, "((State *)p->ptr)->status == Done", "Done != ((State *)p->ptr)->status");
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& records,
+                           const std::string& text) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::If>(stmts[0].id)) return false;
+    const auto cond = tree.get<ast::If>(stmts[0].id).condition;
+    if (!tree.is<ast::ImplicitConversion>(cond.id)) return false;
+    const auto truth = tree.get<ast::ImplicitConversion>(cond.id);
+    if (truth.conversion != ast::ConversionKind::boolean || !tree.is<ast::ImplicitConversion>(truth.operand.id))
+      return false;
+    const auto result = tree.get<ast::ImplicitConversion>(truth.operand.id);
+    if (result.info.type != integer || !tree.is<ast::Binary>(result.operand.id)) return false;
+    const auto cmp = tree.get<ast::Binary>(result.operand.id);
+    const bool reverse = text == reversed;
+    const auto value = reverse ? cmp.lhs : cmp.rhs;
+    const auto field = reverse ? cmp.rhs : cmp.lhs;
+    if (cmp.op != (reverse ? ast::BinaryOp::ne : ast::BinaryOp::eq) || !tree.is<ast::Literal>(value.id) ||
+        !tree.is<ast::ImplicitConversion>(field.id)) return false;
+    const auto literal = tree.get<ast::Literal>(value.id);
+    const auto base = fn.body_offset + stmts[0].at + cond.at + truth.operand.at + result.operand.at;
+    if (literal.info.type != integer ||
+        literal.value != ast::int_value(in, target, integer, records == changed ? 23 : 7) ||
+        s.byte_offset(tu, {fn.item, base + value.at}) != text.find("Done")) return false;
+    const auto promoted = tree.get<ast::ImplicitConversion>(field.id);
+    if (promoted.conversion != ast::ConversionKind::integral || promoted.info.type != integer ||
+        !tree.is<ast::ImplicitConversion>(promoted.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(promoted.operand.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !in.types.is<ast::TEnum>(in.canonical(read.info.type)) ||
+        !tree.is<ast::Member>(read.operand.id)) return false;
+    const auto status = tree.get<ast::Member>(read.operand.id);
+    const auto ordinal = records == initial ? 0u : 1u;
+    if (!status.arrow || status.field != ordinal || status.info.category != ast::ValueCategory::lvalue ||
+        !tree.is<ast::Paren>(status.object.id)) return false;
+    const auto group = tree.get<ast::Paren>(status.object.id);
+    if (!tree.is<ast::ImplicitConversion>(group.operand.id)) return false;
+    const auto cast = tree.get<ast::ImplicitConversion>(group.operand.id);
+    const auto pointer = in.canonical(cast.info.type);
+    if (cast.conversion != ast::ConversionKind::reinterpret || !ast::is_pointer(in, pointer) ||
+        !in.types.is<ast::TClass>(ast::pointee_of(in, pointer)) || !tree.is<ast::ImplicitConversion>(cast.operand.id))
+      return false;
+    const auto opaque = tree.get<ast::ImplicitConversion>(cast.operand.id);
+    if (opaque.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(opaque.info.type) == pointer ||
+        !tree.is<ast::Member>(opaque.operand.id)) return false;
+    const auto ptr = tree.get<ast::Member>(opaque.operand.id);
+    if (!ptr.arrow || ptr.field != ordinal || ast::cv_of(ptr.info.type) != ast::Cv::const_) return false;
+    for (auto name : {"ptr", "status"}) {
+      const auto offset = static_cast<ast::u32>(text.find(name));
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), offset});
+      if (!site || site->path != header || site->offset != records.find(name)) return false;
+    }
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::load) != 3 || count(ir::Op::ptr_member) != 2 || count(ir::Op::ptr_reinterpret) != 1 ||
+        !count(ir::Op::icmp) || count(ir::Op::copy)) return false;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op == ir::Op::ptr_member) {
+        const auto path = graph.imms_of(node);
+        if (path.size() != 3 || path[2] != ir::encode({ir::Step::field, ordinal})) return false;
+      }
+      if (graph.node(node).op == ir::Op::ptr_reinterpret &&
+          graph.value(graph.results_of(node).front()).type != ir::Ty::of(pointer)) return false;
+    }
+    return true;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = profile;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      const auto verify = [&](const std::string& records, const std::string& text, std::string_view error = {}) {
+        pl::Session fresh;
+        for (auto* s : {&warm, &fresh}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), records);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (!error.empty())
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.rfind(error), text);
+          else
+            check(object(*s) && inspect(*s, *target, records, text), text);
+        }
+        check(object(warm) == object(fresh), "enum conditions agree cold and resident");
+      };
+      verify(initial, root);
+      const auto before = object(warm);
+      verify(moved, root);
+      const auto relocated = object(warm);
+      verify(changed, root);
+      check(before && relocated && before != relocated && relocated != object(warm),
+            "editing the two field locations and then only Done changes the comparison");
+      verify(changed, reversed);
+      verify(edit(initial, "status;", "other;"), root, "status");
+      verify(edit(initial, "*ptr;", "*other;"), root, "ptr");
+      verify(edit(initial, "enum Status status", "volatile enum Status status"), root, "status");
+      verify(edit(initial, "*ptr;", "*volatile ptr;"), root, "ptr");
+      verify(initial, edit(root, "*p)", "*p, int State)"), ")p->ptr");
+      warm.db().set<pp::FileContent>(pp::path_id(header), edit(initial, "struct Hidden *ptr", "const struct Hidden *ptr"));
+      warm.set_source(tu, file, edit(root, "(State *)", "(const State *)"), "use.o", {}, config);
+      check(object(warm).has_value(), "the grouped cast can retain the const pointee");
+      verify(initial, root);
+      check(before && before == object(warm), "repair restores the enum comparison and both member paths");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), initial);
+      cpp.set_source(tu, "/opaque-condition/use.cpp", edit(root, "(State *)p->ptr", "reinterpret_cast<State *>(p->ptr)"),
+                     "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ reads the enum through an explicit pointer reinterpretation");
+    }
+  }
+}
+
 // #4054. N3096 §§6.3.1.3, 6.3.2.1 and 6.5.2.2. Adapt 09ca07e3e
 // to the common argument conversions and the prototype diagnostic.
 void direct_call_local_reads() {
@@ -14102,6 +14244,7 @@ int main(int argc, char** argv) {
     record_pointer_slot_guards();
     opaque_record_member_stores();
     opaque_record_call_arguments();
+    opaque_enum_conditions();
     direct_call_local_reads();
     resident_null();
     grouped_null_call_arguments();

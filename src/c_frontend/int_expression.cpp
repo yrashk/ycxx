@@ -294,6 +294,7 @@ public:
     // N3096 §§6.8.4.1, 6.8.5. An entire controlling expression can
     // be a pointer. A subexpression still needs its own operator.
     if (use == ExpressionUse::scalar_condition) {
+      condition_projection_ = calls_ != nullptr;
       if (calls_ && calls_->enum_call) enum_guard_start_ = pos_;
       if (const auto name = direct_name(NameUse::truth); name && name->after == end_)
         comparison_site_ = record_operand_site_ = name->token;
@@ -929,6 +930,7 @@ private:
           if (next == Tk::comma || next == Tk::r_paren) slot_address = SlotAddress::local;
           if (next == Tk::period || next == Tk::arrow) slot_address = SlotAddress::field;
         }
+        const auto outer_condition = std::exchange(condition_projection_, false);
         const auto outer_enumerator = std::exchange(allow_enumerator_, param == int_type);
         // N3096 §§6.3.2.1/4, 6.5.2.2/2. A bare function argument
         // undergoes the same decay and type check as a callback store.
@@ -940,6 +942,7 @@ private:
                        : slot_address != SlotAddress::none ? unary(arg_depth, slot_address)
                        : !indirect && kind() == Tk::l_paren && (fn.ret == int_type || enum_call)
                            ? record_cast_argument(arg_depth) : assignment(arg_depth);
+        condition_projection_ = outer_condition;
         allow_enumerator_ = outer_enumerator;
         record_operand_site_ = outer_argument;
         assigned_argument_ = outer_assigned;
@@ -2138,6 +2141,12 @@ private:
       if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
       if (kind() == Tk::kw_sizeof) return sizeof_type(depth, size_specs);
       if (addressing) return postfix(depth, PostfixUse::address);
+      // N3096 §§6.5.2.3, 6.5.9, 6.8.4.1. A grouped cast
+      // can supply either scalar operand of the comparison.
+      if (condition_projection_ && kind() == Tk::l_paren && end_ - pos_ > 1 &&
+          region_.tokens[pos_ + 1].kind == Tk::l_paren) {
+        if (auto field = record_cast_operand(depth, true)) return *field;
+      }
       return postfix(depth, at != begin && step(region_.tokens[at - 1].kind)
                                 ? PostfixUse::prefix_update : PostfixUse::ordinary);
     };
@@ -2418,15 +2427,24 @@ private:
   // from a parameter field. A cast supplies neither storage nor a
   // guarantee that the referenced object can be accessed as that type.
   Expression record_cast_argument(u32& depth) {
+    const bool project = end_ - pos_ > 1 && region_.tokens[pos_ + 1].kind == Tk::l_paren;
+    auto result = record_cast_operand(depth, project);
+    if (!result) return assignment(depth);
+    if (*result && kind() != Tk::comma && kind() != Tk::r_paren)
+      return failure(IntExpressionProblem::unsupported_identifier_operand);
+    return *result;
+  }
+
+  // A failed type probe leaves ordinary grouped expressions untouched.
+  std::optional<Expression> record_cast_operand(u32& depth, bool project) {
     using enum IntExpressionProblem;
     const auto start = pos_;
-    const bool project = end_ - start > 1 && region_.tokens[start + 1].kind == Tk::l_paren;
     const auto cast_at = start + project;
     auto operand = cast_at;
     const auto cast = record_cast_type(operand);
     if (!cast || end_ - operand < 3 || region_.tokens[operand].kind != Tk::identifier ||
         region_.tokens[operand + 1].kind != Tk::arrow)
-      return assignment(depth);
+      return std::nullopt;
     if (!calls_->find_slot) return failure_at(operand, unsupported_link_value_base);
     const auto name = in_.names.intern(region_.name(region_.tokens[operand]));
     const auto slot = (*calls_->find_slot)(name);
@@ -2455,7 +2473,6 @@ private:
       if (!admitted_integer_value(in_, field->type)) return failure_at(pos_ - 1, unsupported_scalar_member_type);
       result = *field;
     }
-    if (kind() != Tk::comma && kind() != Tk::r_paren) return failure(unsupported_identifier_operand);
     return result;
   }
 
@@ -2976,6 +2993,7 @@ private:
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
+  bool condition_projection_ = false;
   bool allow_enumerator_ = calls_ && !calls_->enumerator_arguments_only;
   bool has_constant_comma_ = false;
   bool constant_ = false;
