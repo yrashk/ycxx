@@ -70,6 +70,7 @@ enum class IntExpressionProblem {
   unsupported_volatile_structure_copy,
   unsupported_scalar_member_base,
   unsupported_scalar_member_type,
+  unsupported_indirect_store_member,
   unsupported_context_member_type,
   context_discards_qualifiers,
   unsupported_link_value_base,

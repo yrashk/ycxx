@@ -3170,6 +3170,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_scalar_member_base: return "C scalar member read requires a visible complete struct";
       case unsupported_context_member_type: return "C context argument requires a nonvolatile void pointer field";
       case context_discards_qualifiers: return "C context argument discards pointed-to qualifiers";
+      case unsupported_indirect_store_member:
+        return "C indirect member store supports only simple assignment through a nonvolatile pointer "
+               "to a nonvolatile integer";
       case unsupported_scalar_member_type:
         return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short "
                "or complete nonfixed enum field without a bit width";

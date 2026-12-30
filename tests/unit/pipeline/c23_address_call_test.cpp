@@ -4511,6 +4511,157 @@ void indexed_record_link_equality() {
   }
 }
 
+// #4692. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3, 6.5.3.2 and 6.5.16.1.
+// A const table or pointer still permits a store through the loaded int *.
+void indexed_pointer_field_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/ports/use.c";
+  constexpr auto header = "/ports/table.h";
+  const std::string root = "#include \"table.h\"\nint write_port(void) { *table.ports[0].target = 19; return 0; }\n";
+  const auto layout = [](std::string_view field, bool moved = false, bool frozen = false) {
+    return std::format("struct Port {{ {}{}; }};\nstruct Table {{ {}struct Port ports[2]; }};\n"
+                       "extern {}struct Table table;\n",
+                       moved ? "int pad; " : "", field, moved ? "int count; " : "", frozen ? "const " : "");
+  };
+  const auto first = layout("int *target");
+  const auto moved = layout("int *target", true);
+  const auto inspect = [&](pl::Session& s, const std::string& records, unsigned ordinal, ast::Cv cv) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto table = std::ranges::find(unit.entities, std::string_view("table"), &pl::Entity::name);
+    if (unit.front_failed || table == unit.entities.end() || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, integer);
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (store.op != ast::AssignOp::assign || store.info.type != integer || !tree.is<ast::Unary>(store.lhs.id) ||
+        !tree.is<ast::Literal>(store.rhs.id) ||
+        ast::int_bits(in, tree.get<ast::Literal>(store.rhs.id).value) != ast::Bits128{19, 0})
+      return false;
+    const auto lhs = tree.get<ast::Unary>(store.lhs.id);
+    if (lhs.op != ast::UnaryOp::deref || lhs.info.type != integer || lhs.info.category != ast::ValueCategory::lvalue ||
+        !tree.is<ast::ImplicitConversion>(lhs.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(lhs.operand.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != pointer ||
+        !tree.is<ast::Member>(read.operand.id)) return false;
+    const auto target = tree.get<ast::Member>(read.operand.id);
+    if (target.arrow || target.field != ordinal || target.member == ast::EntityId::none ||
+        target.info.category != ast::ValueCategory::lvalue || target.info.type != ast::with_cv(pointer, cv) ||
+        !tree.is<ast::Unary>(target.object.id)) return false;
+    const auto port = tree.get<ast::Unary>(target.object.id);
+    if (port.op != ast::UnaryOp::deref || !tree.is<ast::Binary>(port.operand.id)) return false;
+    const auto add = tree.get<ast::Binary>(port.operand.id);
+    if (add.op != ast::BinaryOp::add || !tree.is<ast::ImplicitConversion>(add.lhs.id)) return false;
+    const auto decay = tree.get<ast::ImplicitConversion>(add.lhs.id);
+    if (decay.conversion != ast::ConversionKind::array_to_pointer || !tree.is<ast::Member>(decay.operand.id))
+      return false;
+    const auto ports = tree.get<ast::Member>(decay.operand.id);
+    if (ports.arrow || ports.field != ordinal || !tree.is<ast::DeclRef>(ports.object.id) ||
+        tree.get<ast::DeclRef>(ports.object.id).entity != table->id) return false;
+    const auto base = fn.body_offset + stmts.front().at + expr.at + discard.operand.at;
+    const auto at = [&](ast::u32 offset) { return s.byte_offset(tu, {fn.item, base + offset}); };
+    if (at(store.lhs.at) != root.find('*') || at(store.lhs.at + lhs.operand.at) != root.find("table.") ||
+        at(store.rhs.at) != root.find("19")) return false;
+    for (auto name : {"ports", "target"}) {
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find(name))});
+      if (!site || site->path != header || site->offset != records.find(name)) return false;
+    }
+
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::load) != 1 || count(ir::Op::store) != 1 || count(ir::Op::ptr_add) != 1 ||
+        count(ir::Op::copy)) return false;
+    const auto write = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::store, &ir::Node::op) - graph.nodes.begin());
+    const auto args = graph.operands_of(write);
+    if (args.size() != 3 || graph.value(args[1]).type != ir::Ty::of(pointer) ||
+        graph.value(args[2]).type != ir::Ty::of(integer)) return false;
+    const auto load = ir::NodeId(graph.value(args[1]).def);
+    if (graph.node(load).op != ir::Op::load || graph.operands_of(load).size() != 2 ||
+        ((graph.node(load).flags | graph.node(write).flags) & ir::bit(ir::Flag::volatile_))) return false;
+    auto address = graph.operands_of(load)[1];
+    const auto project = [&](auto expected) {
+      const auto node = ir::NodeId(graph.value(address).def);
+      const auto path = graph.imms_of(node);
+      if (graph.node(node).op != ir::Op::ptr_member || path.size() != 3 || path[2] != expected) return false;
+      address = graph.operands_of(node).front();
+      return true;
+    };
+    if (!project(ir::encode({ir::Step::field, ordinal}))) return false;
+    const auto index = ir::NodeId(graph.value(address).def);
+    if (graph.node(index).op != ir::Op::ptr_add) return false;
+    address = graph.operands_of(index).front();
+    if (!project(ir::encode({ir::Step::elem, 0})) || !project(ir::encode({ir::Step::field, ordinal}))) return false;
+    const auto global = ir::NodeId(graph.value(address).def);
+    return graph.node(global).op == ir::Op::global && graph.imms_of(global).size() == 1 &&
+           graph.imms_of(global).front() == std::to_underlying(table->id);
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "ports.o", {}, config);
+      const auto verify = [&](const std::string& records, unsigned ordinal, ast::Cv cv, std::string_view error = {}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "ports.o", {}, config);
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), records);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (error.empty())
+            check(!front.has_errors() && native.object && inspect(*s, records, ordinal, cv), records);
+          else
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find(error), records);
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "the indirect store agrees cold and resident after header edits");
+      };
+      verify(first, 0, ast::Cv::none);
+      const auto before = warm.get<pl::Tu>({tu}).object;
+      verify(moved, 1, ast::Cv::none);
+      check(before && warm.get<pl::Tu>({tu}).object != before, "moving both fields changes the target address");
+      verify(layout("int *const target"), 0, ast::Cv::const_);
+      verify(layout("int *target", false, true), 0, ast::Cv::const_);
+      verify(layout("const int *target"), 0, ast::Cv::none, "=");
+      for (auto field : {"int *volatile target", "volatile int *target", "int target", "int *other"})
+        verify(layout(field), 0, ast::Cv::none, "target");
+      verify(first, 0, ast::Cv::none);
+      check(before && warm.get<pl::Tu>({tu}).object == before, "repair restores the original indirect store");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/ports/use.cpp", root, "ports.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), layout("int *target", true, true));
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ also permits storing through a const table");
+    }
+  }
+  pl::Session s;
+  source(s, file, "struct Port { int *target; }; struct Table { struct Port ports[2]; }; "
+                  "static int gate; static struct Table table = { .ports[0].target = &gate }; "
+                  "int main(void) { *table.ports[0].target = 19; return gate != 19; }");
+  check(image(s).has_value(), "link the static initializer relocation, indirect store and read of its destination");
+  const auto hidden = first + "int f(int table) { *table.ports[0].target = 19; return 0; }";
+  source(s, file, hidden);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == hidden.rfind("table."), "a parameter hides the file-scope table");
+}
+
 // #4683. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.3.2.
 // &a[i] computes a pointer even when i is the one-past index.
 void indexed_member_addresses() {
@@ -13082,6 +13233,7 @@ int main(int argc, char** argv) {
     integer_array_member_stores();
     indexed_record_member_reads();
     indexed_record_link_equality();
+    indexed_pointer_field_stores();
     indexed_member_addresses();
     integer_array_member_reads();
     record_copy_initializers();
