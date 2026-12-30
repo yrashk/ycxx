@@ -981,6 +981,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // other automatic arrays. Only an initializer can infer the bound.
     if (kind(pos) == semi || kind(pos) == comma) {
       if (!count) return failure(missing_local_initializer, pos);
+      if (sema::Types::is_const(element)) return failure(unsupported_local_declarator, name_token);
       return Initializer{local.type};
     }
     if (kind(pos) != equal) return failure(unsupported_local_declarator, bound_at - 1);
@@ -1016,7 +1017,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto omitted = count - rows.size();
       if (record.members.size() > remaining_elements / omitted) return failure(unsupported_local_initializer, pos);
       remaining_elements -= u32(omitted * record.members.size());
-      const auto zero = builder.add(ast::ValueInit{{element, ast::ValueCategory::prvalue, 0}}, 1);
+      const auto zero = builder.add(ast::ValueInit{{ast::without_cv(element), ast::ValueCategory::prvalue, 0}}, 1);
       rows.resize(count, ast::Child{zero, pos - init});
     }
     ++pos;
@@ -1096,9 +1097,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool record_copy = record_init && kind(pos + 2) == identifier;
       const bool record_list = record_init && kind(pos + 2) == l_brace;
       if (tagged && type == base) {
-        if (returns_void && !record_copy && !record_array) return failure(unsupported_local_declarator, first);
-        if (scope.nested && !record_copy && !record_list && !record_array) return failure(unsupported_local_declarator, pos);
-        if ((alias && !record_array) || returns_record_pointer || ast::cv_of(base) != ast::Cv::none)
+        const bool initialized = record_copy || record_list || record_array;
+        if ((returns_void || scope.nested) && !initialized)
+          return failure(unsupported_local_declarator, returns_void ? first : pos);
+        if ((alias && !record_array) || returns_record_pointer ||
+            (ast::cv_of(base) != ast::Cv::none && !(initialized && ast::cv_of(base) == ast::Cv::const_)))
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
         if (!record_array && !charge_records(*tagged, 1))
@@ -1261,7 +1264,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
       auto& local = locals[index];
-      local.type = init->type;
+      // N3096 §§6.3.2.1, 6.7.3, 6.7.10. The initializer supplies
+      // an unqualified structure value. Keep the declared qualification
+      // on the object for later member access, address and assignment.
+      if (!record_list) local.type = init->type;
       if (is_static) {
         // N3096 §6.2.4/3. Initialization precedes program startup. There
         // is no initializer expression or guard to run at block entry.
