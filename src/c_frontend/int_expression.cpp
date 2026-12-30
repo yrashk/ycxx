@@ -1523,7 +1523,8 @@ private:
     const bool integer_store = member->enum_integer || builtin == ast::Builtin::int_ ||
                          builtin == ast::Builtin::unsigned_int || builtin == ast::Builtin::unsigned_long ||
                          builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
-    const bool integer = member->enum_integer || admitted_integer_object(in_, type);
+    // Classify the field before diagnosing volatile access in the scalar path.
+    const bool integer = member->enum_integer || admitted_integer_value(in_, ast::without_cv(type));
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
     // designator without loading its value or choosing a union arm.
     const bool payload = kind() == Tk::period && in_.types.is<ast::TClass>(type) &&
