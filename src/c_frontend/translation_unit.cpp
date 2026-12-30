@@ -3247,7 +3247,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::record_store_type)
       return "C record pointer assignment cast requires the same pointer type as the local";
     if (*problem == IntExpressionProblem::record_store_value)
-      return "C record pointer first assignment requires a void pointer call";
+      return "C record pointer first assignment requires a compatible pointer call";
     if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
       return "C pointer assignment requires a compatible pointer or null pointer constant";
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
