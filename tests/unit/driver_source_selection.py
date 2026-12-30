@@ -191,7 +191,11 @@ def main():
                   'int adjust(int);\nint adjust(int input) { return (input + 2) * 3; }\n')
         for name in ('native.c', 'native.C'):
             (root / name).write_text(native, encoding='utf-8')
-        (root / 'native-bad.c').write_text('int jump(void) {\n  goto done;\ndone:\n  return 4;\n}\n', encoding='utf-8')
+        (root / 'native-jump.c').write_text('int jump(void) {\n  goto done;\ndone:\n  return 4;\n}\n', encoding='utf-8')
+
+        # A direct goto is supported. Jumping into a nested block
+        # without any locals remains outside the C subset (#4680).
+        (root / 'native-bad.c').write_text('int jump(void) {\n  goto done;\n  { done: return 4; }\n}\n', encoding='utf-8')
 
         for profile in ('spec', 'gcc', 'clang'):
             expect(run('lower.c', profile=profile), 1, ('lower.c:', CXX_REQUIRED))
@@ -211,7 +215,9 @@ def main():
             (root / 'native.o').unlink()
             expect(run('-xc', 'native.C', profile=profile), 0)
             expect(run('native.C', profile=profile), 1, ('native.C:', 'expected_c23'))
-            expect(run('native-bad.c', profile=profile), 1, ('native-bad.c:2:3:', 'unsupported C statement'))
+            expect(run('native-jump.c', profile=profile), 0)
+            expect(run('-xc++', 'native-jump.c', profile=profile), 0)
+            expect(run('native-bad.c', profile=profile), 1, ('native-bad.c:2:8:', 'C goto into another block'))
             expect(run('-xc++', 'native-bad.c', profile=profile), 0)
 
         expect(run('upper.C', '-std=c23'), 1, ("'-std=c23' matches no c source in this request",))
