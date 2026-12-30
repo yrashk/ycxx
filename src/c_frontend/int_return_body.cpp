@@ -1322,7 +1322,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!tag) return std::nullopt;
     return tag->type;
   };
-  const auto operation_operand = [&](u32 at, u32 rhs_end, bool first, bool statement) -> ParsedNode {
+  const auto operation_operand = [&](u32 at, u32 rhs_end, bool first, bool standalone) -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
     const bool prefix = step_token(kind(at));
     const u32 target_at = at + prefix;
@@ -1332,7 +1332,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (prefix && !grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
       return failure(expected_for_step_target, target_at);
     auto calls = call_context();
-    if (int_body && first && statement)
+    if (int_body && first && standalone)
       calls.record_store.emplace(&written_record_pointers, lookup_tag);
     const auto operand = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
                                                ResolveIntLocal{resolve}, calls, ExpressionUse::discarded_operation);
@@ -1390,8 +1390,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §6.5.17, N3220 §6.5.18. Each comma sequences two discarded
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
-  const auto operation = [&](u32 at, u32 end_at, bool statement = false) -> ParsedNode {
-    auto parsed = operation_operand(at, end_at, true, statement);
+  const auto operation = [&](u32 at, u32 end_at, bool standalone = false) -> ParsedNode {
+    auto parsed = operation_operand(at, end_at, true, standalone);
     if (!parsed) return parsed;
     const ast::ExprInfo info{ast::builtin(in, ast::Builtin::void_), ast::ValueCategory::prvalue, 0};
     for (u32 count = 1; parsed->second < end_at; ++count) {
@@ -1408,8 +1408,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return parsed;
   };
-  const auto operation_statement = [&](u32 at, u32 semicolon, bool statement = false) -> ParsedNode {
-    auto value = operation(at, semicolon, statement);
+  const auto operation_statement = [&](u32 at, u32 semicolon, bool standalone = false) -> ParsedNode {
+    auto value = operation(at, semicolon, standalone);
     if (!value) return value;
     const auto statement = builder.add(ast::ExprStmt{{value->first, 0}}, semicolon + 1 - at);
     return success(std::pair{statement, semicolon + 1});

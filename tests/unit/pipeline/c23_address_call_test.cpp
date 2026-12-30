@@ -6904,13 +6904,10 @@ void first_record_pointer_call_stores() {
         std::ranges::count(body.nodes, sample.named ? ir::Op::call_ind : ir::Op::call, &ir::Node::op) != 0)
       return false;
     const auto call_position = std::ranges::find(body.nodes, op, &ir::Node::op);
-    const auto before = [&](ir::Op marker) {
-      return std::ranges::find_last(body.nodes.begin(), call_position, marker, &ir::Node::op).begin();
-    };
-    const auto begin = before(ir::Op::useq__begin);
-    const auto next = before(ir::Op::useq__next);
-    const auto end = std::ranges::find(call_position, body.nodes.end(), ir::Op::useq__end, &ir::Node::op);
-    if (!(begin < next && next < call_position && end != body.nodes.end())) return false;
+    // The C ScalarAssign keeps the operands unsequenced. Taking the local's
+    // address is inert, so only the RHS accesses memory before the store.
+    for (auto marker : {ir::Op::useq__begin, ir::Op::useq__next, ir::Op::useq__end})
+      if (std::ranges::contains(body.nodes, marker, &ir::Node::op)) return false;
     const auto call_node = ir::NodeId(static_cast<ast::u32>(call_position - body.nodes.begin()));
     const auto call_values = body.results_of(call_node);
     if (call_values.size() != 2 || body.value(call_values.back()).type != ir::Ty::of(void_pointer)) return false;
@@ -6936,7 +6933,7 @@ void first_record_pointer_call_stores() {
         case ir::Op::dealloc:
           break;
         case ir::Op::store: {
-          if (operands.size() != 3 || body.nodes.begin() + i <= end || operands[1] != *slot ||
+          if (operands.size() != 3 || body.nodes.begin() + i <= call_position || operands[1] != *slot ||
               body.value(operands[2]).type != ir::Ty::of(pointer)) return false;
           const auto cast = ir::NodeId(body.value(operands[2]).def);
           const auto input = body.operands_of(cast);
