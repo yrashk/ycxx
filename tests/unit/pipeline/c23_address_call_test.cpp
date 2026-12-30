@@ -13462,6 +13462,11 @@ void enumerator_subscripts() {
   const auto root = start + ") { " + store + " }";
   const auto shadow = start + ", int Width) { " + store + " }";
   const auto increment = start + ") { p[i++ & (Width - 1)] = (short)n; }";
+  const auto nested = start + ") { { int Width = 4; " + store + " } " + store + " }";
+  const auto conditional = start + ") { p[i ? Width : 2] = (short)n; }";
+  const auto unselected = start + ") { p[0 ? Missing : Width] = (short)n; }";
+  const auto later = root + "\nenum { Width = 8 };";
+  const auto control = start + ") { p[i & (Width - 1)] = static_cast<short>(n); }";
   const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
   const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& layout,
                            const std::string& text) {
@@ -13562,18 +13567,17 @@ void enumerator_subscripts() {
       verify(increment, edited);
       verify(shadow, edited);
       verify(shadow, missing);
-      const auto nested = start + ") { { int Width = 4; " + store + " } " + store + " }";
       verify(nested, initial);
-      verify(start + ") { p[i ? Width : 2] = (short)n; }", initial);
-      verify(start + ") { p[0 ? Missing : Width] = (short)n; }", initial, "Missing");
+      verify(conditional, initial);
+      verify(unselected, initial, "Missing");
       verify(root, missing, "Width");
-      verify(root + "\nenum { Width = 8 };", missing, "Width");
+      verify(later, missing, "Width");
       verify(root, initial);
       check(before && object(warm) == before, "repair restores the original short store and mask");
       config.standard = ycxx::lex::SourceStandard::cxx26;
       pl::Session cpp;
       cpp.db().set<pp::FileContent>(pp::path_id(header), initial);
-      cpp.set_source(tu, "/subscript/use.cpp", start + ") { p[i & (Width - 1)] = static_cast<short>(n); }",
+      cpp.set_source(tu, "/subscript/use.cpp", control,
                      "use.o", {}, config);
       check(object(cpp).has_value(), "C++ masks a short subscript with the same visible enumerator");
     }
