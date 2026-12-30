@@ -191,7 +191,7 @@ int compute(int value) {
   return (value + 3) * 2;
 }
 '''
-    unsupported = helper.replace('  return', '  goto done;\ndone:\n  return')
+    jump = helper.replace('  return', '  goto done;\ndone:\n  return')
     write(scope, definition, {
         'main.cpp': '#if __cplusplus != 202400L\n#error expected the GCC C++ profile\n#endif\n'
                     'extern "C" int compute(int);\nint main() { return compute(7); }\n',
@@ -210,12 +210,15 @@ int compute(int value) {
     original = check_program(env)
     daemon = daemon_identity(ycxx, scope, env)
     assert daemon is not None
-    write(scope, definition, {'helper.cpp': unsupported})
+    write(scope, definition, {'helper.cpp': jump})
+    jumping = check_program(env)
+    assert daemon_identity(ycxx, scope, env) == daemon
+    write(scope, definition, {'helper.cpp': jump.replace('done:', 'other:')})
     p = build(ycxx, scope, env)
     errors = [line for line in p.stderr.splitlines() if ': error:' in line]
     assert p.returncode == 1 and len(errors) == 1, p.stderr
-    assert 'helper.cpp:6:3: error: unsupported C statement' in errors[0], p.stderr
-    assert executable.read_bytes() == original
+    assert 'helper.cpp:6:8: error: C goto target is not defined in this function' in errors[0], p.stderr
+    assert executable.read_bytes() == jumping
     write(scope, definition, {'helper.cpp': helper})
     assert check_program(env) == original and daemon_identity(ycxx, scope, env) == daemon
 
