@@ -2886,8 +2886,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
-        return "C callback call currently requires an int or long long result and fixed int, "
-               "long long, void pointer, record pointer or supported integer structure parameters";
+        return "C callback call currently requires an int, long long or void pointer result and fixed int, "
+               "long long, unsigned long, void pointer, record pointer or supported integer structure parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
@@ -3069,6 +3069,18 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "unsupported C cast from a nonzero integer to a pointer";
     if (*problem == IntExpressionProblem::nonzero_pointer_assignment)
       return "nonzero C integer literal does not convert implicitly to a pointer";
+    if (*problem == IntExpressionProblem::record_store_qualifiers)
+      return "C record pointer first assignment requires a nonvolatile modifiable pointer to a struct";
+    if (*problem == IntExpressionProblem::record_store_target)
+      return "C record pointer first assignment requires an uninitialized automatic local";
+    if (*problem == IntExpressionProblem::record_store_operator)
+      return "C record pointer first assignment requires '='";
+    if (*problem == IntExpressionProblem::record_store_cast)
+      return "C record pointer assignment cast requires a visible struct pointer type";
+    if (*problem == IntExpressionProblem::record_store_type)
+      return "C record pointer assignment cast requires the same pointer type as the local";
+    if (*problem == IntExpressionProblem::record_store_value)
+      return "C record pointer first assignment requires a void pointer call";
     if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
       return "C pointer assignment requires a compatible pointer or null pointer constant";
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";

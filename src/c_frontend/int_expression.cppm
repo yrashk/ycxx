@@ -116,6 +116,12 @@ enum class IntExpressionProblem {
   nonzero_null_pointer_cast,
   nonzero_pointer_assignment,
   unsupported_pointer_assignment,
+  record_store_qualifiers,
+  record_store_target,
+  record_store_operator,
+  record_store_cast,
+  record_store_type,
+  record_store_value,
 };
 
 enum class DirectIntCallProblem {
@@ -214,6 +220,13 @@ struct LookupStructMember {
 using LookupIntEnumerator = std::function_ref<std::expected<ast::ConstId, IntExpressionProblem>(
     ast::NameId, ast::u32)>;
 
+// The statement parser owns the per-slot history. A written store is
+// not proof that the initialization dominates a subsequent read.
+struct RecordStoreContext {
+  std::vector<bool>* written;
+  std::function_ref<std::optional<ast::QualType>(ast::u32)> lookup_tag;
+};
+
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.
   std::optional<LookupReturnFunction> lookup = std::nullopt;
@@ -232,6 +245,7 @@ struct IntCallContext {
   bool enumerator_arguments_only = false;
   std::optional<ast::QualType> va_list_parameter = std::nullopt;
   std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt;
+  std::optional<RecordStoreContext> record_store = std::nullopt;
 };
 
 // A direct pointer to a nominal record may be passed without access to

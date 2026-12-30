@@ -2076,7 +2076,7 @@ void sizeof_typedef_names() {
   }
 
   using enum c23::IntExpressionProblem;
-  const auto reject = [&](std::string_view source, std::string_view token, c23::IntExpressionProblem expected,
+  const auto reject = [&](std::string_view source, std::string_view token, auto expected,
                           std::string_view anchor = "sizeof") {
     const auto invalid = pp::preprocess(session, source, file);
     const auto rejected = analyze(invalid.region);
@@ -2103,6 +2103,53 @@ void sizeof_typedef_names() {
   // visible at the operand, even if the tag is defined later in this file.
   reject("typedef struct Pending Alias; int probe(void) { return sizeof(Alias); } struct Pending { int n; };",
          "Alias", incomplete_sizeof_type);
+  // #4044. The indirect designator is unsequenced with the argument
+  // even when the call has no other arguments (N3096 §6.5.2.2).
+  const std::string dispatch = "typedef int (*Visit)(unsigned long); struct Dispatch { Visit visit; }; ";
+  const auto words = pp::preprocess(session, dispatch +
+      "int f(struct Dispatch *p, unsigned long i) { return p->visit(i++); }", file);
+  const auto callback = analyze(words.region);
+  const auto unsequenced = [&] {
+    if (!words.diags.empty() || !callback || callback->size() != 1 || !callback->front().definition) return false;
+    const auto id = returned_expression(in, *callback->front().definition);
+    if (!in.ast.is<ast::UnsequencedCall>(id)) return false;
+    const auto args = in.ast.children(in.ast.get<ast::UnsequencedCall>(id).args);
+    if (args.size() != 1 || !in.ast.is<ast::Unary>(args.front().id)) return false;
+    const auto update = in.ast.get<ast::Unary>(args.front().id);
+    return update.op == ast::UnaryOp::post_inc && update.info.type == ast::builtin(in, ast::Builtin::unsigned_long) &&
+           in.ast.is<ast::LocalRef>(update.operand.id) && in.ast.get<ast::LocalRef>(update.operand.id).local == 1;
+  };
+  check(unsequenced(), "retain the callback designator and its sole postfix argument as unsequenced");
+  const auto call_declarations = dispatch + "int send(unsigned long); ";
+  for (auto call : {"send", "p->visit"}) {
+    const auto body = std::string("int f(struct Dispatch *p, int count) { return ") + call;
+    reject(call_declarations + "typedef struct Item Sample; " + body + "(sizeof(Sample)); }",
+           "Sample", incomplete_sizeof_type);
+    const auto complete = call_declarations + "typedef struct Item { int code; } Sample; " + body;
+    const auto fixed = complete + "(sizeof(Sample[3])); }";
+    const auto tokens = pp::preprocess(session, fixed, file);
+    const auto functions = analyze(tokens.region);
+    const auto sized_argument = [&] {
+      if (!tokens.diags.empty() || !functions || functions->size() != 2 || !functions->back().definition) return false;
+      const auto id = returned_expression(in, *functions->back().definition);
+      if (!in.ast.is<ast::Call>(id)) return false;
+      const auto invoke = in.ast.get<ast::Call>(id);
+      if (std::string_view(call) == "send") {
+        if (invoke.function != functions->front().declaration.entity) return false;
+      } else if (invoke.function != ast::EntityId::none || !in.ast.is<ast::ImplicitConversion>(invoke.callee.id))
+        return false;
+      const auto args = in.ast.children(invoke.args);
+      if (args.size() != 1 || !in.ast.is<ast::Literal>(args.front().id)) return false;
+      const auto size = in.ast.get<ast::Literal>(args.front().id);
+      const auto type = ast::builtin(in, target.size_type);
+      return in.ast.width(args.front().id) == 7 && size.info.type == type &&
+             size.value == ast::int_value(in, target, type, 12);
+    };
+    check(sized_argument(), fixed);
+    reject(complete + "(sizeof(Sample[count])); }", "count", c23::DirectIntCallProblem::unsupported_argument);
+    reject(complete + "(sizeof(Sample[count++])); }", "count", c23::DirectIntCallProblem::unsupported_argument);
+    reject(complete + "(sizeof(Sample[0])); }", "0", unsupported_sizeof_operand);
+  }
   const auto record = pp::preprocess(session,
       "typedef struct { int n; } Record; int probe(void) { return sizeof(Record); }", file);
   const auto record_result = analyze(record.region);

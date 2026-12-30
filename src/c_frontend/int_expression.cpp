@@ -128,6 +128,15 @@ bool record_double_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && record_pointer(in, ast::pointee_of(in, type));
 }
 
+// N3096 §§6.3.2.3, 6.5.2.2. An allocator returns an ordinary
+// void pointer. Keep pointee qualification distinct from pointer cv.
+static bool plain_void_pointer(const ast::Interners& in, ast::QualType type) {
+  type = in.canonical(type);
+  if (!ast::is_pointer(in, type) || ast::cv_of(type) != ast::Cv::none) return false;
+  const auto pointee = in.canonical(ast::pointee_of(in, type));
+  return ast::is_void(in, pointee) && ast::cv_of(pointee) == ast::Cv::none;
+}
+
 // N3096 §§6.5.2.2, 6.8.6.4. The call and return conversions use the
 // declared type. Forwarding an opaque pointer needs no pointee layout.
 bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
@@ -135,6 +144,7 @@ bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
   const auto builtin = ast::builtin_of(in, result);
   return ast::cv_of(result) == ast::Cv::none &&
          (ast::is_void(in, result) || builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long ||
+          plain_void_pointer(in, result) ||
           (ast::is_pointer(in, result) && admitted_integer_object(in, ast::pointee_of(in, result))));
 }
 
@@ -662,8 +672,8 @@ private:
   }
 
   // N3096 §6.5.2.2/8, N3220 §6.5.3.3/8. The function designator
-  // and arguments need not be evaluated in source order. An evaluated
-  // update remains unsequenced with the indirect designator.
+  // and arguments need not be evaluated in source order. Call effect
+  // tracking is shared by direct and indirect calls.
   bool context_pointer(ast::QualType type) const {
     return ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type)) &&
            admitted_call_pointer(in_, type);
@@ -784,15 +794,18 @@ private:
     const bool returns_void = ast::is_void(in_, fn.ret);
     const bool discarded_void = returns_void && accepts_void(begin);
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
+    const auto ulong_type = ast::builtin(in_, ast::Builtin::unsigned_long);
+    const bool callback_result = admitted_callback_integer(in_, fn.ret) || plain_void_pointer(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
              admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
     };
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
-        (indirect && (!admitted_callback_integer(in_, fn.ret) || !std::ranges::all_of(params, [&](auto p) {
+        (indirect && (!callback_result || !std::ranges::all_of(params, [&](auto p) {
           const auto parameter = in_.canonical(p);
-          return admitted_callback_integer(in_, p) || context_pointer(p) || record_pointer(in_, p) ||
+          return admitted_callback_integer(in_, p) || p == ulong_type || context_pointer(p) ||
+                 record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
@@ -816,13 +829,20 @@ private:
         const auto at = pos_;
         // N3096 §§6.3.2.1, 6.5.2.2–3. Keep a whole field argument
         // as a designator until the ordinary parameter conversion below.
-        const bool context = fn.ret == int_type && context_pointer(param) && whole_field_argument(false);
+        // A direct call can return a pointer to const void. Check the
+        // context parameter independently so the destination conversion
+        // diagnoses any loss of qualification on the call result.
+        const bool context = (callback_result || (!indirect && context_pointer(fn.ret))) &&
+                             context_pointer(param) && whole_field_argument(false);
         const bool link = !indirect && record_pointer(in_, param) && admits_record_forwarding(in_, fn.ret) &&
                           whole_field_argument(true);
         const auto parameter_type = in_.canonical(param);
         const bool record = in_.types.is<ast::TClass>(parameter_type);
         // structure_value checks the designator for a by-value structure.
-        if (indirect && !context && !record) {
+        // N3096 §§6.5.2.2, 6.5.3.4. A size or product is a full
+        // assignment-expression. Use the direct call parser and its
+        // argument boundaries, effect tracking and parameter conversion.
+        if (indirect && !context && !record && param != ulong_type) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
@@ -889,6 +909,8 @@ private:
             case E::unsupported_link_value_type:
             case E::unsupported_context_member_type:
             case E::context_discards_qualifiers:
+            case E::incomplete_sizeof_type:
+            case E::unsupported_sizeof_operand:
             case E::incomplete_subscript_element:
             case E::unsupported_scalar_member_base:
             case E::unsupported_scalar_member_type:
@@ -982,7 +1004,8 @@ private:
     const auto callee = indirect ? pointer_value(*indirect).node : decay_function(name, *decl, begin, designator.token);
     const auto entity = indirect ? ast::EntityId::none : decl->entity;
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
-    // A nested call, update or assignment can change a value read by another
+    // A nested call, update or assignment can change a value read by
+    // the indirect designator (even with one argument) or another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
     const bool interleaved = (indirect || args.size() > 1) && effects_ != prior_effects;
     if (!unevaluated_) ++effects_;
@@ -1163,6 +1186,26 @@ private:
               // A simple reassignment may advance an initialized local.
               const bool target = !(local.flags & sema::local_flag::parameter) && discarded_root_ == pos_ &&
                                   pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
+              // N3096 §6.3.2.1/2. A simple store designates the slot without
+              // reading its indeterminate value. Do not admit it on the RHS.
+              if (calls_->record_store && discarded_root_ == pos_ && pos_ + 1 < end_ &&
+                  sema::assignment_operator(region_.tokens[pos_ + 1].kind) &&
+                  (local.flags & ast::local_flag::indeterminate)) {
+                if (!target) return failure_at(pos_ + 1, record_store_operator);
+                const auto& written = *calls_->record_store->written;
+                if (local.decl == ast::NodeId::none || ast::kind_of(local.decl) != ast::Nodes::index_of<ast::LocalVar>() ||
+                    (local.flags & ast::local_flag::bypass_indeterminate) || (*slot < written.size() && written[*slot]))
+                  return failure(record_store_target);
+                if (ast::cv_of(type) != ast::Cv::none ||
+                    !sema::Sema::cv_within(ast::cv_of(in_.canonical(ast::pointee_of(in_, type))), ast::Cv::const_))
+                  return failure(record_store_qualifiers);
+                if (end_ - pos_ > 2 && region_.tokens[pos_ + 2].kind == Tk::identifier &&
+                    !named_call_start(pos_ + 2))
+                  return failure(record_store_value);
+                first_store_slot_ = *slot;
+                ++pos_;
+                return int_local_designator(builder_, type, *slot);
+              }
               const bool indexed = pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_square;
               if (!designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
                                       !readable_record_pointer(local)))
@@ -1613,7 +1656,7 @@ private:
       if (kind() == Tk::identifier && (next == Tk::arrow || next == Tk::period)) {
         // N3096 §§6.5.2.2–3. The call is a postfix expression. Read
         // the selected pointer once, including on each loop iteration.
-        if (tokens.size() >= 4 && tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::l_paren) {
+        if (named_call_start(begin)) {
           const auto field = field_path(depth, FieldUse::callback);
           if (!field) return field;
           return call(depth, {pos_ - 1, pos_}, &*field);
@@ -1736,7 +1779,7 @@ private:
     // used for member lookup, without evaluating a record operand.
     const auto element = types.innermost_array_element(type);
     std::optional<ast::Placed> layout;
-    if (types.is_class(element) && calls_ && calls_->lookup_member && bounds.empty() &&
+    if (types.is_class(element) && calls_ && calls_->lookup_member &&
         !grouped_pointer && ast::cv_of(element) == ast::Cv::none) {
       const auto record = calls_->lookup_member->placement(element);
       if (!record) return failure_at(operand_at, record.error());
@@ -2193,6 +2236,57 @@ private:
     return IntExpression{builder_.add(copy, pos_ - begin), type};
   }
 
+  // Distinguish an ordinary pointer link from a call before choosing
+  // the first-store path. The normal postfix parser checks the callee.
+  bool named_call_start(u32 at) const {
+    const auto& tokens = region_.tokens;
+    if (at >= end_ || tokens[at].kind != Tk::identifier || end_ - at < 2) return false;
+    if (tokens[at + 1].kind == Tk::l_paren) return true;
+    return end_ - at >= 4 && (tokens[at + 1].kind == Tk::arrow || tokens[at + 1].kind == Tk::period) &&
+           tokens[at + 2].kind == Tk::identifier && tokens[at + 3].kind == Tk::l_paren;
+  }
+
+  // N3096 §§6.3.2.3, 6.5.4, 6.5.16.1. Both spellings use the shared
+  // pointer conversion. An explicit cast also contributes its token span.
+  Expression record_call_value(ast::QualType destination, u32& depth) {
+    using enum IntExpressionProblem;
+    const auto start = pos_;
+    if (kind() == Tk::l_paren) {
+      const auto type_at = ++pos_;
+      BuiltinSpecifiers specs;
+      type_specifiers(specs, pos_);
+      const auto type = specs.resolve(in_);
+      if (!type) return failure_at(type_at, record_store_cast);
+      auto base = *type;
+      if (!base && kind() == Tk::kw_struct) {
+        ++pos_;
+        if (kind() != Tk::identifier) return failure_at(type_at, record_store_cast);
+        const auto tag = calls_->record_store->lookup_tag(pos_++);
+        if (!tag) return failure_at(type_at, record_store_cast);
+        while (kind() == Tk::kw_const || kind() == Tk::kw_volatile) {
+          specs.add(kind(), pos_);
+          ++pos_;
+        }
+        base = in_.qualified(*tag, specs.qualifiers());
+      }
+      if (!base) return failure_at(type_at, record_store_cast);
+      auto cast = in_.canonical(*base);
+      if (!pointer_declarator(in_, cast, std::span(region_.tokens).first(end_), pos_) ||
+          kind() != Tk::r_paren || !record_pointer(in_, cast))
+        return failure_at(type_at, record_store_cast);
+      if (in_.canonical(cast) != in_.canonical(destination)) return failure_at(type_at, record_store_type);
+      ++pos_;
+    }
+    const auto operand = pos_;
+    if (kind() != Tk::identifier) return failure(record_store_value);
+    const auto before = effects_;
+    auto value = postfix(depth);
+    if (!value) return value;
+    if (!value->direct_call() || !plain_void_pointer(in_, value->type) || effects_ != before + 1 || pos_ != end_)
+      return failure_at(start, record_store_value);
+    return IntExpression{convert_pointer(*value, destination, operand - start), destination};
+  }
+
   // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
   // iteratively. Each store consumes the converted result of the inner
   // assignment, including when the outermost result is discarded.
@@ -2248,6 +2342,17 @@ private:
         depth = 1;
         break;
       }
+      if (link_store && first_store_slot_ && discarded_root_ == stores.back().start) {
+        depth = 0;
+        value = record_call_value(type, depth);
+        if (!value) return value;
+        auto& written = *calls_->record_store->written;
+        written.resize(calls_->locals.size());
+        written[*first_store_slot_] = true;
+        break;
+      }
+      if (link_store && local && named_call_start(pos_))
+        return failure_at(stores.back().start, record_store_target);
       if (link_store && link_start()) {
         depth = 0;
         value = link_value(depth, FieldUse::link);
@@ -2307,7 +2412,7 @@ private:
       auto computation = type;
       ast::NodeId converted;
       if (pointer && target.op == A::assign) {
-        if (!callback_pointer(type)) {
+        if (!callback_pointer(type) && !(first_store_slot_ && discarded_root_ == target.start)) {
           const bool member = ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::Member>();
           value = pointer_store_value(*value, type, rhs, member);
           if (!value) return value;
@@ -2647,6 +2752,7 @@ private:
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
   std::optional<u32> discarded_root_;
+  std::optional<u32> first_store_slot_;
   std::optional<VoidContext> void_context_;
 };
 

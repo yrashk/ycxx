@@ -1375,7 +1375,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            token == string_lit || token == kw_true || token == kw_false || token == kw_nullptr ||
            sema::arithmetic_prefix_operator(token);
   };
-  const auto operation_operand = [&](u32 at, u32 rhs_end, bool first) -> ParsedNode {
+  std::vector<bool> written_record_pointers;
+  const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto tag = lookup_struct ? lookup_struct->named(token, std::nullopt) : std::nullopt;
+    if (!tag) return std::nullopt;
+    return tag->type;
+  };
+  const auto operation_operand = [&](u32 at, u32 rhs_end, bool first, bool standalone) -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
     const bool prefix = step_token(kind(at));
     const u32 target_at = at + prefix;
@@ -1384,7 +1390,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const bool grouped = kind(target_at) == l_paren || kind(target_at) == star || kind(target_at) == kw__Generic;
     if (prefix && !grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
       return failure(expected_for_step_target, target_at);
-    const auto calls = call_context();
+    auto calls = call_context();
+    if (int_body && first && standalone)
+      calls.record_store.emplace(&written_record_pointers, lookup_tag);
     const auto operand = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
                                                ResolveIntLocal{resolve}, calls, ExpressionUse::discarded_operation);
     if (operand) {
@@ -1441,8 +1449,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §6.5.17, N3220 §6.5.18. Each comma sequences two discarded
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
-  const auto operation = [&](u32 at, u32 end_at) -> ParsedNode {
-    auto parsed = operation_operand(at, end_at, true);
+  const auto operation = [&](u32 at, u32 end_at, bool standalone = false) -> ParsedNode {
+    auto parsed = operation_operand(at, end_at, true, standalone);
     if (!parsed) return parsed;
     const ast::ExprInfo info{ast::builtin(in, ast::Builtin::void_), ast::ValueCategory::prvalue, 0};
     for (u32 count = 1; parsed->second < end_at; ++count) {
@@ -1450,7 +1458,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (count == 128) return failure(too_many_comma_operands, parsed->second);
       const auto right = parsed->second + 1;
       if (right == end_at || kind(right) == comma) return failure(missing_comma_operand, right);
-      auto next = operation_operand(right, end_at, false);
+      auto next = operation_operand(right, end_at, false, false);
       if (!next) return next;
       const auto chain = builder.add(ast::OrderedBinary{info, ast::OrderedOp::comma,
                                                        {parsed->first, 0}, {next->first, right - at}},
@@ -1459,8 +1467,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return parsed;
   };
-  const auto operation_statement = [&](u32 at, u32 semicolon) -> ParsedNode {
-    auto value = operation(at, semicolon);
+  const auto operation_statement = [&](u32 at, u32 semicolon, bool standalone = false) -> ParsedNode {
+    auto value = operation(at, semicolon, standalone);
     if (!value) return value;
     const auto statement = builder.add(ast::ExprStmt{{value->first, 0}}, semicolon + 1 - at);
     return success(std::pair{statement, semicolon + 1});
@@ -1541,7 +1549,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!label && expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
       if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);
-      return operation_statement(at, semicolon);
+      return operation_statement(at, semicolon, true);
     }
     if (token == kw_return) {
       const auto semicolon = return_end(at);
