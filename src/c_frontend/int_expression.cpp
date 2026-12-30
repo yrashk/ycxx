@@ -1820,7 +1820,11 @@ private:
       if (kind() == Tk::r_square) return failure(IntExpressionProblem::expected_expression);
       const auto right_at = pos_;
       u32 right_depth = 0;
+      // N3096 §§6.5.2.1, 6.7.2.2. The index has its own integer
+      // operands even when the enclosing store restricts bare names.
+      const auto outer_enumerator = std::exchange(allow_enumerator_, true);
       const auto right = comma_expression(right_depth);
+      allow_enumerator_ = outer_enumerator;
       if (!right) return right;
       if (kind() != Tk::r_square) return invalid_continuation();
       ++pos_;

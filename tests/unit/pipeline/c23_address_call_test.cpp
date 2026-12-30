@@ -13109,6 +13109,138 @@ void enumerator_assignment_operands() {
         front.messages.front().offset == late.find("Later"), "assignment lookup cannot see a later enumerator");
 }
 
+// #4701. N3096 §§6.2.1, 6.3.1.1, 6.5.2.1, 6.5.10, 6.5.16.1 and 6.7.2.2.
+void enumerator_subscripts() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/subscript/width.h";
+  constexpr auto file = "/subscript/use.c";
+  const std::string initial = "enum Bounds { Width = 8 };\n";
+  const std::string edited = "\nenum Bounds { Other = 2, Width = 32 };\n";
+  const std::string missing = "enum Bounds { Other = 2 };\n";
+  const std::string start = "#include \"width.h\"\nvoid write_slot(short *p, int i, int n";
+  const std::string store = "p[i & (Width - 1)] = (short)n;";
+  const auto root = start + ") { " + store + " }";
+  const auto shadow = start + ", int Width) { " + store + " }";
+  const auto increment = start + ") { p[i++ & (Width - 1)] = (short)n; }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& layout,
+                           const std::string& text) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto narrow = ast::builtin(in, ast::Builtin::short_);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::ExprStmt>(stmts[0].id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts[0].id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto assignment = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (assignment.info.type != narrow || !tree.is<ast::Unary>(assignment.lhs.id)) return false;
+    const auto slot = tree.get<ast::Unary>(assignment.lhs.id);
+    if (slot.op != ast::UnaryOp::deref || slot.info.type != narrow || !tree.is<ast::Binary>(slot.operand.id))
+      return false;
+    const auto add = tree.get<ast::Binary>(slot.operand.id);
+    if (add.op != ast::BinaryOp::add || !tree.is<ast::Binary>(add.rhs.id)) return false;
+    const auto mask = tree.get<ast::Binary>(add.rhs.id);
+    if (mask.op != ast::BinaryOp::bit_and || mask.info.type != integer || !tree.is<ast::Paren>(mask.rhs.id))
+      return false;
+    if (text == increment && (!tree.is<ast::Unary>(mask.lhs.id) ||
+                              tree.get<ast::Unary>(mask.lhs.id).op != ast::UnaryOp::post_inc)) return false;
+    const auto group = tree.get<ast::Paren>(mask.rhs.id);
+    if (!tree.is<ast::Binary>(group.operand.id)) return false;
+    const auto diff = tree.get<ast::Binary>(group.operand.id);
+    if (diff.op != ast::BinaryOp::sub || diff.info.type != integer) return false;
+    const auto at = fn.body_offset + stmts[0].at + expr.at + discard.operand.at + assignment.lhs.at +
+        slot.operand.at + add.rhs.at + mask.rhs.at + group.operand.at + diff.lhs.at;
+    const auto use = static_cast<ast::u32>(text.rfind("Width"));
+    if (s.byte_offset(tu, {fn.item, at}) != use) return false;
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), use});
+    if (text == shadow) {
+      if ((site && site->path == header) || !tree.is<ast::ImplicitConversion>(diff.lhs.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(diff.lhs.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+          tree.get<ast::LocalRef>(read.operand.id).local != 3) return false;
+    } else {
+      if (!site || site->path != header || site->offset != layout.find("Width") ||
+          !tree.is<ast::Literal>(diff.lhs.id)) return false;
+      const auto width = tree.get<ast::Literal>(diff.lhs.id);
+      if (width.info.type != integer || width.value != ast::int_value(in, target, integer, layout == initial ? 8 : 32))
+        return false;
+    }
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::ptr_add) != 1 || count(ir::Op::add) != (text == increment ? 1 : 0)) return false;
+    const auto groups = count(ir::Op::useq__begin);
+    if ((groups != 0) != (text == increment) || count(ir::Op::useq__next) != groups ||
+        count(ir::Op::useq__end) != groups) return false;
+    unsigned writes = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op != ir::Op::store) continue;
+      const auto inputs = graph.operands_of(node);
+      const auto address = graph.value(inputs[1]);
+      if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::ptr_add) continue;
+      if (graph.value(inputs.back()).type != ir::Ty::of(narrow)) return false;
+      ++writes;
+    }
+    return writes == 1;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, std::string_view error = {}) {
+        pl::Session fresh;
+        for (auto* s : {&warm, &fresh}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (!error.empty())
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.find(error), text);
+          else if (text == root || text == shadow || text == increment)
+            check(object(*s) && inspect(*s, *target, layout, text), text);
+          else
+            check(object(*s).has_value(), text);
+        }
+        check(object(warm) == object(fresh), "subscript lookup agrees in fresh and resident sessions");
+      };
+      verify(root, initial);
+      const auto before = object(warm);
+      verify(root, edited);
+      check(before && object(warm) != before, "rebinding Width changes the mask");
+      verify(increment, edited);
+      verify(shadow, edited);
+      verify(shadow, missing);
+      const auto nested = start + ") { { int Width = 4; " + store + " } " + store + " }";
+      verify(nested, initial);
+      verify(start + ") { p[i ? Width : 2] = (short)n; }", initial);
+      verify(start + ") { p[0 ? Missing : Width] = (short)n; }", initial, "Missing");
+      verify(root, missing, "Width");
+      verify(root + "\nenum { Width = 8 };", missing, "Width");
+      verify(root, initial);
+      check(before && object(warm) == before, "repair restores the original short store and mask");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), initial);
+      cpp.set_source(tu, "/subscript/use.cpp", start + ") { p[i & (Width - 1)] = static_cast<short>(n); }",
+                     "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ masks a short subscript with the same visible enumerator");
+    }
+  }
+}
+
 // #4016. N3096 §§6.5, 6.5.2.2, 6.5.12 and 6.7.10. Adapt the
 // independent 12d4b7242 typed call and repair checks to current C support.
 void unsigned_int_initializer_calls() {
@@ -14266,6 +14398,7 @@ int main(int argc, char** argv) {
     enumerator_array_bounds();
     enumerator_conditions();
     enumerator_assignment_operands();
+    enumerator_subscripts();
     unsigned_int_initializer_calls();
     unsigned_int_declarations_in_int_bodies();
     narrow_locals();
