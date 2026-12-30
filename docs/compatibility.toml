@@ -585,8 +585,8 @@ gcc = "Diagnose incompatible active definitions when the macro is replaced or re
 clang = "Warn on expansion and use the last introduced active imported definition. A local redefinition warns and becomes the preferred definition."
 gcc_observed = "GCC 16.2 rejects a use with conflicting active definitions. It accepts the import sequence when no replacement or redefinition follows."
 clang_observed = "Clang 23.1.6 warns on ambiguous direct expansion. Swapping the two -fmodule-file arguments changes the value of the expansion even when the written imports are unchanged."
-limits = "The native preprocessor uses introduction order and has no Clang PCM registration order. Loading header-unit declarations and compiling them across invocations remain in #320."
-evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/2877"]
+limits = "The native preprocessor uses introduction order and has no Clang PCM registration order. In the pinned cpp.import-1 example, native Clang mode warns and expands Z to c. Clang 23.1.6 expands Z to a silently with the selected A and D PCMs. Loading header-unit declarations and compiling them across invocations remain in #320."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/2877", "tests/draft/cpp/cpp.import-1.pp.cpp", "https://github.com/yrashk/ycxx/issues/2882#issuecomment-7653221830"]
 
 [[divergence]]
 id = "global-module-fragment-header-import"
@@ -4519,6 +4519,25 @@ limits = "This rule covers call selection. Calling a numeric literal operator te
 evidence = ["tests/own/cooked-literals/numeric-overloads.reject.cpp", "tests/own/cooked-literals/numeric.run.cpp"]
 
 [[divergence]]
+id = "nondecimal-size-literal-signed-type"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[lex.icon] Table 8 (#3940)"
+prior = "ycxx gave z/Z literals only the signed size candidate (hardcoded as long), rejecting nondecimal literals above the signed limit in every mode."
+probe = "Compile nondecimal z/Z literals at the signed limit (0x7fffffffffffffffz), the first unsigned-only value (0x8000000000000000z), and the size_t maximum (0xffffffffffffffffZ), plus the decimal overflow control (9223372036854775808z) and the 32-bit wasm32 counterparts."
+spec = "Try the signed integer type corresponding to std::size_t first and std::size_t second for nondecimal z/Z literals; keep the signed type alone for decimal z/Z literals."
+gcc = "Accept nondecimal z/Z literals above the signed limit up to the std::size_t maximum as the signed counterpart of std::size_t, wrapping two's-complement (yielding signed minimum and -1 at the bounds). Reject decimal z/Z literals above the signed limit."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux accepts 0x8000000000000000z and 0xffffffffffffffffZ as long with values LONG_MIN and -1, and rejects 9223372036854775808z."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 on x86-64 Linux and wasm32-unknown-unknown selects std::size_t for nondecimal z/Z literals above the signed limit and rejects out-of-range decimal z/Z literals and values above the std::size_t maximum."
+example = """
+static_assert(__is_same(decltype(0x7fffffffffffffffz), long));
+static_assert(__is_same(decltype(0x8000000000000000z), decltype(sizeof(0))));
+static_assert(__is_same(decltype(0xffffffffffffffffZ), decltype(sizeof(0))));
+"""
+evidence = ["tests/own/size-literals/nondecimal-z.accept.cpp", "tests/own/size-literals/nondecimal-z-gcc.accept.cpp", "tests/own/size-literals/nondecimal-z-wasm32.accept.cpp", "tests/own/size-literals/decimal-z-overflow.reject.cpp", "tests/own/size-literals/wasm32-z-overflow.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "float16-type-name"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -5627,3 +5646,18 @@ spec = "Accept the common prototype form and preserve the chosen native symbol. 
 gcc = "The common form is supported. GCC 16.2 warns and keeps the first differing label and permits a first label after use. These extensions are pending."
 clang = "The common form is supported. Clang 23.1 rejects differing labels and first labels after use, and accepts a label after a trailing attribute. The latter placement is pending."
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c23_address_call_test.cpp", "tests/own/c23/declarations/gnu-asm-label"]
+
+[[divergence]]
+id = "c23-darwin-packed-record-arguments"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "unverified", clang = "unverified" }
+reference = "Apple arm64 calling convention, stack arguments, AAPCS64 §6.8 stages B and C, N3096 §6.5.2.2 (#4628, #4656)"
+probe = "After nine int arguments, pass a structure containing int[1], an int, a structure containing int[3] and a final int. Check every field in a separately compiled function."
+prior = "The C frontend did not accept these by-value structure parameters."
+spec = "Use shared target lowering. On Apple arm64 the ninth int starts at SP and the structures occupy one and two eight-byte pieces at SP+8 and SP+24."
+gcc = "Use the same lowering. Interoperation with the Darwin GCC stack convention is unverified."
+clang = "Use the same lowering. Verify the packed positions in both directions against Clang."
+gcc_observed = "On Apple arm64, Homebrew GCC 16.2.0 linked with Clang 23.1.5 failed all four mixed C and C++ probes in hosted oracle job 162875937457. Exit 7 identifies a mismatch in the first structure or the following integer. Both directions passed on Linux x86-64."
+clang_observed = "The corresponding Clang 23.1.5 caller and callee passed on Apple arm64. Clang 23.1.6 targeting Apple arm64 used offsets 8, 16, 24 and 40 after the ninth int in the independent layout probe."
+limits = "The mixed result alone does not establish which offset GCC uses. Track independent measurements and any required ABI selection under #4656. Only the four GCC and Clang mixed stack cases have an expected failure on Darwin arm64."
+evidence = ["tests/own/c23/declarations/array-record-parameters/packed-caller.run.c", "tests/own/c23/declarations/array-record-parameters/packed-check.run.c", "tests/own/c23/declarations/array-record-parameters/packed-caller-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-check-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-local.run.c", "tests/own/c23/declarations/array-record-parameters/packed-local-control.run.cpp"]

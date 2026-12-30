@@ -1076,11 +1076,12 @@ class Lowering {
         if (plan_->object[raw(n)] < 0) return std::nullopt;
         const auto base = frame();
         if (!base) return std::unexpected(base.error());
-        const TypeLayout l = layout(QualType(std::uint32_t(imms[0])));
+        const QualType access{std::uint32_t(imms[0])};
+        const TypeLayout l = layout(access);
         if (l.unusable_class_alignment) return fail(alignment_error);
         const ValueId p = add_offset(*base, std::uint64_t(plan_->object[raw(n)]));
         ValueId s = in(n, 0);
-        if (Init(imms[2]) != Init::indeterminate) s = zero(s, p, l, imms[0]);
+        if (Init(imms[2]) != Init::indeterminate) s = zero(s, p, l, l2::typed_alias(access));
         out(n, 0, s);
         out(n, 1, p);
         return done;
@@ -1198,6 +1199,10 @@ class Lowering {
     auto l1ops = f_.operands_of(n);
     if (ind) ops.push_back(in(n, 1));
     Amd64ArgumentOrder amd64_args;
+    // The L1 by-value mask counts source arguments. AAPCS64 §6.8
+    // can expand each into several positions in the L2 sign mask.
+    // Keep the existing SysV scalar path and its separate register limit.
+    const auto sign_slots = config_.sysv_amd64 ? 32u : 64u;
     std::uint64_t sext = 0;
     std::uint64_t byval = imms[ind ? 1 : 2], result_arg = imms[ind ? 2 : 3];
     bool place_amd64 = config_.sysv_amd64 && byval;
@@ -1347,7 +1352,7 @@ class Lowering {
         auto location = amd64_args.add(std::uint32_t(ops.size()), b_.peek().type(v));
         if (location.kind == Amd64ArgumentKind::integer && signed_arg)
           sext |= std::uint64_t{1} << location.index;
-      } else if (at < (config_.wasm_abi ? 64u : 32u) && signed_arg) {
+      } else if (at < sign_slots && signed_arg) {
         sext |= std::uint64_t{1} << at;
       }
       ops.push_back(v);
@@ -1363,8 +1368,8 @@ class Lowering {
       for (std::uint32_t i : std::move(amd64_args).order())
         ordered.push_back(i == none ? constant(T::i64, 0) : ops[i]);
       ops = std::move(ordered);
-    } else if (!config_.wasm_abi && ops.size() - (ind ? 2 : 1) > 32) {
-      return fail("more than 32 argument registers are not in the α subset");
+    } else if (!config_.wasm_abi && ops.size() - (ind ? 2 : 1) > sign_slots) {
+      return fail(std::format("more than {} argument registers are not in the α subset", sign_slots));
     }
     std::vector<T> res{T::state};
     for (std::uint32_t w = 0; w < result_pieces.words; ++w) {
@@ -1865,7 +1870,8 @@ class Lowering {
         auto storage = Storage(imms[1]);
         if (storage != Storage::automatic && storage != Storage::temporary)
           return fail(std::format("{} storage is not in the α subset", ir::name_of(storage)));
-        TypeLayout l = layout(QualType(std::uint32_t(imms[0])));
+        const QualType access{std::uint32_t(imms[0])};
+        TypeLayout l = layout(access);
         if (l.unusable_class_alignment) return fail(alignment_error);
         const Init init_kind = Init(imms[2] & 0xffu);
         const std::uint64_t align_enc = (imms[2] >> 8) & 0x3fu;
@@ -1877,7 +1883,7 @@ class Lowering {
         if (init_kind != Init::indeterminate) {
           TypeLayout init_layout = l;
           init_layout.align = std::uint32_t(std::max<std::uint64_t>(l.align, std::min<std::uint64_t>(eff_align, 8)));
-          s = zero(s, p, init_layout, imms[0]);
+          s = zero(s, p, init_layout, l2::typed_alias(access));
         }
         out(n, 0, s);
         out(n, 1, p);
@@ -1888,7 +1894,7 @@ class Lowering {
         if constexpr (requires { layout_.peer_root_allocation(type); }) {
           if (const auto storage = layout_.peer_root_allocation(type)) {
             const ValueId p = emit1(Op2::alloca, T::ptr, {}, {storage->size, storage->align, raw(n)});
-            const ValueId state = zero(in(n, 0), p, *storage, imms[0]);
+            const ValueId state = zero(in(n, 0), p, *storage, l2::typed_alias(type));
             // Itanium ABI §2.5.2: offset-to-top and RTTI precede the root's address point.
             const ValueId table = emit1(Op2::symbol, T::ptr, {}, {imms[1]});
             const ValueId address_point = add_offset(table, std::uint64_t(2) * config_.pointer_bytes);
@@ -1915,10 +1921,11 @@ class Lowering {
       case Op::copy: {
         // A trivial copy ([class.copy.ctor], [basic.types.general]): the object's bytes, in the
         // widest chunks its alignment allows.
-        TypeLayout l = layout(QualType(std::uint32_t(imms[0])));
+        const QualType access{std::uint32_t(imms[0])};
+        TypeLayout l = layout(access);
         if (l.unusable_class_alignment) return fail(alignment_error);
         if (l.kind == TypeKind::record) l.size = l.data;
-        out(n, 0, copy_bytes(in(n, 0), in(n, 1), in(n, 2), l, imms[0]));
+        out(n, 0, copy_bytes(in(n, 0), in(n, 1), in(n, 2), l, l2::typed_alias(access)));
         return {};
       }
       case Op::nullptr_value:
@@ -1931,7 +1938,7 @@ class Lowering {
         QualType base = layout(cxx(f_.operands_of(n)[1])).pointee;
         if (layout(base).unusable_class_alignment) return fail(alignment_error);
         ValueId p = add_offset(in(n, 1), offset(base, path_at(imms, 1)));
-        ValueId v = emit1(Op2::load, memory_type(*vt), {in(n, 0), p}, {imms[0]}, nd.flags & bit(Flag::volatile_));
+        ValueId v = emit1(Op2::load, memory_type(*vt), {in(n, 0), p}, {l2::typed_alias(t)}, nd.flags & bit(Flag::volatile_));
         if (*vt == T::i1) v = emit1(Op2::trunc, T::i1, {v});
         out(n, 0, v);
         return {};
@@ -1948,7 +1955,7 @@ class Lowering {
         auto o = origin();
         T st[] = {T::state};
         ValueId ops[] = {in(n, 0), p, v};
-        std::uint64_t im[] = {imms[0]};
+        std::uint64_t im[] = {l2::typed_alias(t)};
         out(n, 0, b_.peek().result(b_.emit(Op2::store, st, ops, im, nd.flags & bit(Flag::volatile_), {}, o)));
         return {};
       }
@@ -2391,10 +2398,10 @@ class Lowering {
           state = b_.peek().result(allocation);
           if (scalar) {
             const ValueId store_args[] = {state, payload, operand};
-            const std::uint64_t alias[] = {imms[0]};
+            const std::uint64_t alias[] = {l2::typed_alias(type)};
             state = b_.peek().result(b_.emit(Op2::store, state_result, store_args, alias, 0, {}, o));
           } else {
-            state = copy_bytes(state, payload, operand, record, imms[0]);
+            state = copy_bytes(state, payload, operand, record, l2::typed_alias(type));
           }
         }
         const ValueId type_info = emit1(Op2::symbol, T::ptr, {}, {raw(info->second)});
@@ -2637,11 +2644,13 @@ class Lowering {
     std::uint32_t align = exact ? l.align : std::max<std::uint32_t>(l.align, 8);
     return emit1(Op2::alloca, T::ptr, {}, {size, align, 0x80000000u + frame_objects_++});
   }
-  // Pack a possibly partial AMD64 eightbyte, keeping every access within the object.
+  // AAPCS64 §6.8 and AMD64 psABI §3.2.3 allocate whole integer words,
+  // but a caller's materialized object may end partway through the last
+  // word. Pack only the bytes present in the object on both targets.
   ValueId load_class_piece(ValueId s, ValueId obj, const ClassPieces& pieces, std::uint32_t i) {
     const auto offset = pieces.offset(i);
     const T type = pieces.type_at(i);
-    if (!config_.sysv_amd64 || pieces.width(i) == 8 || l2::is_float(type))
+    if (config_.wasm_abi || type != T::i64 || pieces.width(i) == 8)
       return emit1(Op2::load, type, {s, add_offset(obj, offset)}, {0});
     ValueId word{};
     const auto size = pieces.width(i);

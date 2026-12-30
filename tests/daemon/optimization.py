@@ -89,10 +89,10 @@ Word split_pair(Word x, Word d) {
     tuning = f'-fycxx-tuning={path.name}'
     heuristic = '-fycxx-optimize=heuristic'
 
-    def compile(env, *args, target=LINUX, link=False):
+    def compile(env, *args, target=LINUX, link=False, unit=source):
         output = 'tuning-program' if link else 'tuning.o'
         action = '-nostdlib' if link else '-c'
-        status, _, trace = world.cxx([target, action, *args, '--trace-engine=json', source.name, '-o', output],
+        status, _, trace = world.cxx([target, action, *args, '--trace-engine=json', unit.name, '-o', output],
                                      scope, env, timeout=30)
         assert status == 0, trace.decode(errors='replace')
         return (scope / output).read_bytes(), [json.loads(line) for line in trace.splitlines()]
@@ -121,6 +121,45 @@ Word split_pair(Word x, Word d) {
     branch = fields(event(rows, 'Codegen', 'branch_pair'))
     combined = fields(event(rows, 'Codegen', 'combined_pair'))
     assert any(block['terminator']['successors'] for block in json.loads(branch['tuning_graph'])['blocks'])
+
+    # #4654, optimization §9.4. AAPCS64 passes this record in one word.
+    # Its physical spill and reload surround a typed copy. Keep the function
+    # free of symbol operands so Codegen captures an exact tuning graph.
+    alias_source = scope / 'alias.cpp'
+    alias_source.write_text('''\
+extern "C" {
+struct Event;
+typedef struct Event Item;
+struct Event { int lane[2]; };
+Item bounce(Item arg) { Item copy = arg; return copy; }
+}
+''')
+
+    def alias_capture(env):
+        obj, events = compile(env, '-O0', '-ffreestanding', target='--target=arm64-apple-darwin',
+                              unit=alias_source)
+        captured = fields(event(events, 'Codegen', 'bounce'))
+        graph = json.loads(captured['tuning_graph'])
+        accesses = [node for block in graph['blocks'] for node in block['nodes']
+                    if node['op'] in ('load', 'store')]
+        tags = [node['attrs']['immediates'][0] for node in accesses]
+        assert accesses[0]['op'] == 'store' and accesses[-1]['op'] == 'load', accesses
+        assert tags[0] == tags[-1] == '0' * 32, tags
+        assert {node['op'] for node in accesses[1:-1]} == {'load', 'store'}, accesses
+        assert all(len(tag) == 32 and int(tag, 16) != 0 for tag in tags[1:-1]), tags
+        lower = event(events, 'Lower', 'bounce')
+        assert lower.count('[byte]') == 2, lower
+        return obj, graph, lower
+
+    # Prime the same target with unrelated types. The unit fingerprint
+    # is session-local, but exact graph matching uses stable type identities.
+    prime = scope / 'prime.cpp'
+    prime.write_text('struct Prior { int n; }; int read_prior(Prior p) { return p.n; }')
+    compile(world.daemon, '-O0', '-ffreestanding', target='--target=arm64-apple-darwin', unit=prime)
+    cold = alias_capture(world.cold)
+    resident = alias_capture(world.daemon)
+    assert '[T0]' in cold[2] and '[T0]' not in resident[2], (cold[2], resident[2])
+    assert cold[:2] == resident[:2], (cold[1:], resident[1:])
 
     def rule(build, codegen=selected, id='fuse-wide-pair'):
         return {
