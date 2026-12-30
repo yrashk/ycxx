@@ -834,9 +834,30 @@ void nested_record_initializers() {
   const auto& front = s.get<pl::TuFront>(tu);
   check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
         front.messages.front().offset == excess.find("99"), "no positional clause for a second union arm");
-  // Valid C forms beyond the explicit, effect-free subset. A parameter hides the enumerator.
-  for (auto body : {"int f(int literal) { struct Expr x = {literal, {5}}; return 0; }",
-                    "int f(void) { struct Expr x = {literal, 5}; return 0; }",
+  // #4669. The parameter hides the enumerator before conversion to enum Op.
+  source(s, file, first + "int f(int literal) { struct Expr x = {literal, {5}}; return 0; }");
+  const auto reads_parameter = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 2 || !tree.is<ast::LocalVar>(slots[1].decl)) return false;
+    const auto list = tree.get<ast::LocalVar>(slots[1].decl).init;
+    if (!tree.is<ast::InitList>(list.id)) return false;
+    const auto fields = tree.children(tree.get<ast::InitList>(list.id).elems);
+    if (fields.size() != 3 || !tree.is<ast::ImplicitConversion>(fields[0].id)) return false;
+    const auto tag = tree.get<ast::ImplicitConversion>(fields[0].id);
+    if (tag.conversion != ast::ConversionKind::integral || !in.types.is<ast::TEnum>(tag.info.type) ||
+        !tree.is<ast::ImplicitConversion>(tag.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(tag.operand.id);
+    return read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+           read.info.type == ast::builtin(in, ast::Builtin::int_) && tree.is<ast::LocalRef>(read.operand.id) &&
+           tree.get<ast::LocalRef>(read.operand.id).local == 0;
+  };
+  check(s.get<pl::Tu>({tu}).object && reads_parameter(), "convert the hiding int parameter to the enum field type");
+  // Valid C forms beyond the explicit, effect-free subset.
+  for (auto body : {"int f(void) { struct Expr x = {literal, 5}; return 0; }",
                     "int f(void) { struct Expr x = {literal, {.other = 5}}; return 0; }",
                     "int get(void); int f(void) { struct Expr x = {literal, {get()}}; return 0; }"}) {
     source(s, file, first + body);
@@ -934,15 +955,17 @@ void parameter_member_initializers() {
     }
   }
   pl::Session s;
-  for (auto body : {"int f(volatile int x) { struct Frozen r = {x}; return 0; }",
-                    "int f(int x) { struct Frozen r = {x++}; return 0; }"}) {
-    const auto text = initial + body;
-    source(s, file, text);
-    const auto& front = s.get<pl::TuFront>(tu);
-    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
-          front.messages.front().offset >= text.find("{x") + 1 &&
-          front.messages.front().offset < text.find('}', text.find("{x")), text);
-  }
+  const auto qualified = initial + "int f(volatile int x) { struct Frozen r = {x}; return 0; }";
+  source(s, file, qualified);
+  const auto& rejected = s.get<pl::TuFront>(tu);
+  check(rejected.has_errors() && !s.get<pl::Tu>({tu}).object && !rejected.messages.empty() &&
+        rejected.messages.front().offset == qualified.find("volatile"), qualified);
+  const auto effect = initial + "int f(int x) { struct Frozen r = {x++}; return 0; }";
+  source(s, file, effect);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset >= effect.find("x++") && front.messages.front().offset < effect.find("}; return"),
+        effect);
 }
 
 // #4598. N3096 §§6.2.6.1, 6.7.6.2 and 6.7.10. Empty, omitted
