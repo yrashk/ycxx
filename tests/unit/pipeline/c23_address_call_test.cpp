@@ -10712,6 +10712,164 @@ void resident_null_header() {
         "restoring the header recovers the initial and cold executable without editing the source");
 }
 
+// #4053. N3096 §§6.3.2.2, 6.5.2.2, 6.8.4.1 and 6.8.6.4.
+// Adapt 35598bb39 and 3587eff3a to the shared compound statement reader.
+void calls_in_returning_guards() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-guard-call-return/guard.c";
+  const auto object = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+  const auto program = [](std::string_view result, std::string_view predicate, std::string_view statements) {
+    return std::format("{} observe(int *, int);\nint run(int take, int code) {{\n"
+                       "  int storage = 7;\n  if ({}) {{\n{}  }}\n  return 89;\n}}\n",
+                       result, predicate, statements);
+  };
+  constexpr std::string_view guard = "    observe(&storage, code);\n    return storage;\n";
+  const auto original = program("int", "take != 0", guard);
+  const auto edited = program("void", "take == 0", guard);
+
+  const auto inspect = [&](pl::Session& session, std::string_view text, bool returns_void) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entity = std::ranges::find(unit.entities, std::string_view("run"), &pl::Entity::name);
+    const auto observer = std::ranges::find(unit.entities, std::string_view("observe"), &pl::Entity::name);
+    if (entity == unit.entities.end() || observer == unit.entities.end()) return false;
+    const auto def = std::ranges::find(unit.functions, entity->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (def == unit.functions.end() || !tree.is<ast::Compound>(def->body.tree)) return false;
+    const auto statements = tree.children(tree.get<ast::Compound>(def->body.tree).stmts);
+    if (statements.size() != 3 || !tree.is<ast::If>(statements[1].id) ||
+        !tree.is<ast::Return>(statements[2].id)) return false;
+    const auto branch = tree.get<ast::If>(statements[1].id);
+    if (branch.else_.id != ast::NodeId::none || !tree.is<ast::Compound>(branch.then_.id)) return false;
+    const auto block = tree.children(tree.get<ast::Compound>(branch.then_.id).stmts);
+    if (block.size() != 2 || !tree.is<ast::ExprStmt>(block[0].id) || !tree.is<ast::Return>(block[1].id))
+      return false;
+    const auto expression = tree.get<ast::ExprStmt>(block[0].id).expr;
+    if (!tree.is<ast::Call>(expression.id)) return false;
+    const auto call = tree.get<ast::Call>(expression.id);
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    const auto result = returns_void ? ast::builtin(in, ast::Builtin::void_) : int_type;
+    if (call.function != observer->id || in.canonical(call.info.type) != result ||
+        call.info.category != ast::ValueCategory::prvalue) return false;
+    const auto args = tree.children(call.args);
+    if (args.size() != 2 || !tree.is<ast::Unary>(args[0].id)) return false;
+    const auto address = tree.get<ast::Unary>(args[0].id);
+    if (address.op != ast::UnaryOp::address_of || address.info.type != ast::pointer_to(in, int_type) ||
+        !tree.is<ast::LocalRef>(address.operand.id) || tree.get<ast::LocalRef>(address.operand.id).local != 2)
+      return false;
+
+    const auto at = [&](ast::u32 offset) { return session.byte_offset(tu, {def->item, def->body_offset + offset}); };
+    const auto compound_at = statements[1].at + branch.then_.at;
+    const auto statement_at = compound_at + block[0].at;
+    const auto call_at = statement_at + expression.at;
+    const auto written_call = text.find("observe(&storage");
+    const auto written_return = text.find("return storage");
+    if (at(compound_at) != text.find('{', text.find("if (")) ||
+        at(compound_at + tree.width(branch.then_.id) - 1) != text.find('}', written_return) ||
+        at(call_at) != written_call ||
+        at(call_at + tree.width(expression.id) - 1) != text.find(')', written_call) ||
+        at(call_at + args[0].at) != text.find("&storage") ||
+        at(call_at + args[1].at) != text.find("code);", written_call) ||
+        at(statement_at + tree.width(block[0].id) - 1) != text.find(';', written_call) ||
+        at(compound_at + block[1].at) != written_return) return false;
+    const auto destination = session.get<pl::DefinitionAt>(
+        {tu, pp::path_id(file), static_cast<ast::u32>(written_call)});
+    if (!destination || destination->path != file || destination->offset != text.find("observe(")) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, entity->id});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    const auto entry = body.terminator(ir::BlockId{0});
+    const auto edges = body.succs_of(entry);
+    if (body.node(entry).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target ||
+        std::ranges::count(body.nodes, ir::Op::call, &ir::Node::op) != 1 ||
+        std::ranges::count(body.nodes, ir::Op::call_ind, &ir::Node::op) != 0) return false;
+    const auto active = edges[0].target;
+    const auto nodes = body.nodes_of(active);
+    const auto invocation = std::ranges::find_if(nodes, [&](auto node) { return body.node(node).op == ir::Op::call; });
+    if (invocation == nodes.end()) return false;
+    const auto inputs = body.operands_of(*invocation);
+    const auto results = body.results_of(*invocation);
+    const auto imms = body.imms_of(*invocation);
+    if (imms.empty() || imms.front() != std::to_underlying(observer->id) ||
+        inputs.size() != 3 || results.size() != (returns_void ? 1u : 2u) ||
+        body.value(results.front()).type != ir::Ty::state() ||
+        (!returns_void && body.value(results.back()).type != ir::Ty::of(int_type))) return false;
+
+    const auto taken = body.terminator(active);
+    if (body.node(taken).op != ir::Op::ret || body.node(body.terminator(edges[1].target)).op != ir::Op::ret)
+      return false;
+    const auto returned = body.operands_of(taken);
+    if (returned.size() != 2 || body.value(returned.back()).type != ir::Ty::of(int_type)) return false;
+    const auto load = ir::NodeId(body.value(returned.back()).def);
+    const auto read = body.operands_of(load);
+    return body.node(load).op == ir::Op::load && read.size() == 2 &&
+        read.front() == results.front() && read.back() == inputs[1];
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.compatibility = profile;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "guard-call.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, original);
+      const auto before = object(warm);
+      check(before && inspect(warm, original, false),
+            "a discarded int call runs only in the taken guard and sequences its mutation before the return read");
+      install(warm, edited);
+      pl::Session cold;
+      install(cold, edited);
+      const auto changed = object(warm);
+      check(before && changed && changed != before && changed == object(cold) &&
+            inspect(warm, edited, true) && inspect(cold, edited, true),
+            "a resident edit changes the branch and preserves the void call ABI and source spans");
+
+      // The compound statement is ordinary C. A guarded call need not
+      // be the sole effect, nor must the controlled statement return.
+      for (const auto& text : {
+               program("int", "take", "observe(&storage, code);"),
+               program("void", "take", "observe(&storage, code); observe(&storage, code); return storage;"),
+               program("void", "take", "observe(&storage, code); return storage; observe(&storage, code);"),
+               program("int", "take", "observe(&storage, ++code); return storage;"),
+               program("int", "take", "observe(&storage, code) + 1; return storage;"),
+               program("int", "take", "storage = code; return storage;"),
+               std::string("void observe(int *, int); int run(int take, int code) { int storage = 7; "
+                           "if (take) observe(&storage, code); return storage; }")}) {
+        install(warm, text);
+        check(object(warm).has_value(), text);
+      }
+      const auto rejects = [&](const std::string& text, std::string_view token, std::string_view message = {}) {
+        const auto fails = [&](pl::Session& session) {
+          install(session, text);
+          const auto& errors = session.get<pl::TuFront>(tu);
+          return errors.has_errors() && errors.messages.size() == 1 && !object(session) &&
+                 errors.messages.front().offset == text.rfind(token) &&
+                 (message.empty() || errors.messages.front().text == message);
+        };
+        pl::Session fresh;
+        check(fails(warm) && fails(fresh), text);
+      };
+      rejects(program("int", "take", "observe(&storage); return storage;"),
+              "); return", "incorrect number of C function arguments");
+      rejects(program("void", "take", "observe(storage, code); return storage;"), "storage, code");
+      rejects(program("void", "take", "observe(&storage, code) + 1; return storage;"), "+");
+      rejects(program("int", "take", "missing(&storage, code); return storage;"),
+              "missing(", "call to an undeclared C function");
+      rejects(program("void", "take", "observe(&(int){7}, code); return storage;"), "(int){7}");
+
+      install(warm, original);
+      check(before && object(warm) == before && inspect(warm, original, false),
+            "repair restores the original guarded call sites, ABI result and target object");
+    }
+  }
+}
+
 void discarded_call_results() {
   namespace ast = ycxx::ast;
   namespace ir = ycxx::ir;
@@ -12960,6 +13118,7 @@ int main(int argc, char** argv) {
     resident_address();
     resident_indirect_store();
     discarded_call_results();
+    calls_in_returning_guards();
     assignment_arguments();
     value_updates();
     record_link_edits();

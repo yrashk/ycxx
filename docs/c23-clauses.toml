@@ -1594,6 +1594,7 @@ tests = [
   "expressions/discard-parameter/discard.run.c",
   "expressions/discard-parameter/return.reject.c",
   "expressions/discard-parameter/update.run.c",
+  "expressions/guard-call-return/returning-calls.run.c",
   "group-void/argument.run.c",
   "group-void/arithmetic.reject.c",
   "group-void/assignment.reject.c",
@@ -2280,6 +2281,7 @@ tests = [
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
   "expressions/generic/generic-call-effects.run.c",
   "expressions/grouped-null-call/grouped-null.run.c",
+  "expressions/guard-call-return/returning-calls.run.c",
   "expressions/indexed-field-address/discard.reject.c",
   "expressions/link-address-arguments/calls.run.c",
   "expressions/link-address-arguments/depth.reject.c",
@@ -7007,6 +7009,7 @@ owner = 3419
 tests = [
   "block-typedefs/object.run.c",
   "block-typedefs/restore.run.c",
+  "expressions/guard-call-return/returning-calls.run.c",
   "expressions/nested-structure-links/shadow.run.c",
   "local-record-groups/between.run.c",
   "local-record-groups/identity.run.c",
@@ -7030,6 +7033,7 @@ tests = [
   "discard-scalar/sequence.run.c",
   "expressions/discard-parameter/calls.run.c",
   "expressions/discard-parameter/discard.run.c",
+  "expressions/guard-call-return/returning-calls.run.c",
   "group-void/statements.run.c",
   "grouped-calls/void.run.c",
   "live-end/boolean.run.c",
@@ -7060,6 +7064,7 @@ scope = "leaf"
 owner = 3419
 tests = [
   "expressions/condition-enumerators/conditions.run.c",
+  "expressions/guard-call-return/returning-calls.run.c",
   "expressions/pointer-return-guards/pointer-guards.run.c",
   "expressions/pointer-return-guards/select.run.c",
   "expressions/record-local-guard/guard.run.c",
@@ -7307,6 +7312,7 @@ tests = [
   "expressions/callback-pointer-return/callback-result.run.c",
   "expressions/discard-parameter/return.reject.c",
   "expressions/discard-parameter/update.run.c",
+  "expressions/guard-call-return/returning-calls.run.c",
   "expressions/record-result-locals/discard.reject.c",
   "expressions/record-result-locals/distinct.reject.c",
   "expressions/record-result-locals/early.run.c",

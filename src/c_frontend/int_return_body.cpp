@@ -1508,6 +1508,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (token == r_paren) --depth;
     }
   };
+  // N3096 §§6.8.2–4. A guard may run a cleanup call before returning.
+  // Use this lookahead only for the first-store proof. The ordinary
+  // statement parser validates and builds the call on the taken edge.
+  const auto starts_returning_arm = [&](u32 at) {
+    if (kind(at) != l_brace) return kind(at) == kw_return;
+    if (kind(++at) == kw_return) return true;
+    if (kind(at) != identifier || kind(at + 1) != l_paren) return false;
+    const auto close = clause_end(at + 2);
+    return kind(close) == r_paren && kind(close + 1) == semi && kind(close + 2) == kw_return;
+  };
   const auto condition = [&](u32 condition_at, u32 close_paren, bool returning_guard = false)
       -> std::expected<ast::NodeId, IntReturnBodyError> {
     // N3096 §§6.8.4.1, 6.8.5. Scalar conditions use ordinary names
@@ -1758,8 +1768,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return std::unexpected(IntReturnBodyError{begin + close, IntExpressionProblem::unsupported_token});
     if (kind(close) != r_paren) return failure(looping ? expected_while_close_paren : expected_if_close_paren, close);
     // A jump into a loop below a nested guard can reach it on a back edge.
-    const bool returning_guard = nesting == 1 && token == kw_if &&
-        (kind(close + 1) == kw_return || (kind(close + 1) == l_brace && kind(close + 2) == kw_return));
+    const bool returning_guard = nesting == 1 && token == kw_if && starts_returning_arm(close + 1);
     const auto test = condition(control + 2, close, returning_guard);
     if (!test) return std::unexpected(test.error());
     const ast::Child truth{*test, control + 2 - at};
