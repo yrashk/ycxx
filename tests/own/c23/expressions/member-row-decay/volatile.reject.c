@@ -5,6 +5,6 @@ int bad(struct Page *page) {
     p = page->cells[page->active];
     return 0;
 }
-//! error[ycxx]@5:9
+//! error[ycxx]@5:15
 //! error[gcc]@5:7
 //! error[clang]@5:7

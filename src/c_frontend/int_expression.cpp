@@ -1017,7 +1017,13 @@ private:
           // that is neither a function designator nor a null constant
           // fails at the argument, including an ordinary void pointer.
           if (!indirect && callback_pointer(param)) return fail(at, incompatible_address_argument);
-          if (null_only && !forwarding && slot_address == SlotAddress::none) return fail(designator.token, unsupported_prototype);
+          // N3096 §§6.2.1, 6.5.2.2. A scalar hiding a record array
+          // fails at the operand. The adjusted pointer formal is valid.
+          if (null_only && !forwarding && slot_address == SlotAddress::none) {
+            if (!indirect && forwards_records && record_pointer(in_, param) && !ast::is_pointer(in_, argument.type))
+              return fail(at, pointer_argument_requires_address);
+            return fail(designator.token, unsupported_prototype);
+          }
           if (!ast::is_pointer(in_, argument.type)) return fail(at, pointer_argument_requires_address);
           const auto from = ast::pointee_of(in_, argument.type);
           const auto to = ast::pointee_of(in_, param);
