@@ -1836,8 +1836,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             return failure(sema.error().token, conflicting_tag_kind, prior);
         }
         auto previous = sema.error().prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
-        if (!previous && sema.error().callee) {
-          if (const auto prior = functions.lookup(*sema.error().callee)) previous = prior->first.at;
+        if (!previous && sema.error().callee_token) {
+          if (const auto prior = functions.lookup(name_at(*sema.error().callee_token))) previous = prior->first.at;
         }
         return failure(sema.error().token, sema.error(), previous);
       }
@@ -3091,7 +3091,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case array_designator_out_of_bounds: return "C array designator index exceeds the last array index";
       case excess_record_initializer: return "excess initializer for C structure";
       case unsupported_local_initializer: return "unsupported C local initializer";
-      case unsupported_statement: return "unsupported C statement";
+      case unsupported_statement: return body.detail.empty() ? "unsupported C statement" : body.detail;
       case expected_goto_label: return "expected a label name after C goto";
       case duplicate_label: return "duplicate C label in this function";
       case goto_into_vm_scope: return "C goto enters the scope of a variably modified identifier";

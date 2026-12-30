@@ -168,7 +168,7 @@ struct IntExpressionError {
   // entire statement designator.
   std::optional<ast::u32> update_begin = std::nullopt;
   std::optional<ast::u32> prior_token = std::nullopt;
-  std::optional<ast::NameId> callee = std::nullopt;
+  std::optional<ast::u32> callee_token = std::nullopt;
 };
 
 struct IntExpression {
