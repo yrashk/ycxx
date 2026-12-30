@@ -137,6 +137,185 @@ void automatic_record_storage() {
   }
 }
 
+// #4710. N3096 §§6.2.1, 6.2.4, 6.5.2.3, 6.7.8 and 6.7.10.
+void automatic_record_aliases() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/record-alias/use.c";
+  constexpr auto header = "/record-alias/node.h";
+  const std::string include = "#include \"node.h\"\n";
+  const auto root = include +
+      "int alias(int i) { Cell tmp; tmp.n = i; return tmp.n; }\n"
+      "int tagged(int i) { struct Node tmp; tmp.n = i; return tmp.n; }\n"
+      "void nested(int i) { { Cell tmp; tmp.n = i; } }\n";
+  const std::string small = "struct Node { int n; int pad; }; typedef struct Node Cell;\n";
+  const std::string wide = "\nstruct Node { long pad; int n; }; typedef struct Node Cell;\n";
+  const auto scoped = include + "int scoped(int i) { Cell tmp; tmp.n = i; "
+      "for (Cell tmp; i > 0; --i) { tmp.n = i; } return tmp.n; }";
+  const auto hidden = include + "int hidden(int Cell) { Cell tmp; return 0; }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto ordinal = layout == small ? 0u : 1u;
+    const auto first = in.seqs.elements(unit.functions.front().body.locals);
+    if (first.size() != 2) return false;
+    const auto type = in.canonical(first[1].type);
+    if (!in.types.is<ast::TClass>(type)) return false;
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || in.canonical(slots[1].type) != type || !tree.is<ast::LocalVar>(slots[1].decl) ||
+          !(slots[1].flags & ast::local_flag::indeterminate)) return false;
+      const auto decl = tree.get<ast::LocalVar>(slots[1].decl);
+      if (decl.local != 1 || decl.init.id != ast::NodeId::none) return false;
+      const auto use = i == 0 ? root.find("Cell") : i == 1 ? root.find("Node") : root.rfind("Cell");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+      if (!site || site->path != header || site->offset != layout.find(i == 1 ? "Node {" : "Cell;")) return false;
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (i == 2) {
+        if (stmts.size() != 1 || !tree.is<ast::Compound>(stmts.front().id)) return false;
+        stmts = tree.children(tree.get<ast::Compound>(stmts.front().id).stmts);
+      }
+      if (stmts.size() != (i == 2 ? 2u : 3u) || !tree.is<ast::ExprStmt>(stmts[1].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(stmts[1].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      const auto field = [&](ast::NodeId id) {
+        if (!tree.is<ast::Member>(id)) return false;
+        const auto member = tree.get<ast::Member>(id);
+        return !member.arrow && member.field == ordinal && member.info.type == integer &&
+            tree.is<ast::LocalRef>(member.object.id) && tree.get<ast::LocalRef>(member.object.id).local == 1;
+      };
+      if (store.op != ast::AssignOp::assign || !field(store.lhs.id)) return false;
+      if (i != 2) {
+        if (!tree.is<ast::Return>(stmts.back().id)) return false;
+        const auto result = tree.get<ast::Return>(stmts.back().id).value;
+        if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(result.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !field(read.operand.id)) return false;
+      }
+
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      std::optional<ir::ValueId> record, address;
+      std::vector<ir::Op> events;
+      for (auto node : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(node).op;
+        const auto args = graph.operands_of(node);
+        const auto imms = graph.imms_of(node);
+        if (op == ir::Op::alloc && !imms.empty() && imms.front() == std::to_underlying(type)) {
+          if (record || imms.size() < 3 || imms[1] != std::to_underlying(ir::Storage::automatic) ||
+              (imms[2] & 0xffu) != std::to_underlying(ir::Init::indeterminate)) return false;
+          record = graph.results_of(node).back();
+        }
+        if (record && std::ranges::contains(args, *record)) {
+          if (op == ir::Op::ptr_member) {
+            if (imms.size() != 3 || imms.back() != ir::encode({ir::Step::field, ordinal})) return false;
+            address = graph.results_of(node).front();
+          } else events.push_back(op);
+        }
+        if (address && (op == ir::Op::load || op == ir::Op::store) && args[1] == *address) events.push_back(op);
+      }
+      std::vector expected{ir::Op::obj__begin, ir::Op::store};
+      if (i != 2) expected.push_back(ir::Op::load);
+      expected.insert(expected.end(), {ir::Op::obj__end, ir::Op::dealloc});
+      if (events != expected) return false;
+      const auto& lowered = s.get<pl::Lower>(key);
+      if (!lowered.body) return false;
+      const auto& native = lowered.body->f;
+      unsigned records = 0;
+      for (ast::u32 j = 0; j < native.nodes.size(); ++j) {
+        if (native.nodes[j].op != l2::Op::alloca) continue;
+        const auto imms = native.imms_of(ir::NodeId(j));
+        if (imms.size() < 2 || imms[0] == 4) continue;  // int parameter
+        if (imms[0] != (layout == small ? 8u : 16u) || imms[1] != (layout == small ? 4u : 8u)) return false;
+        ++records;
+      }
+      if (records != 1) return false;
+    }
+    return true;
+  };
+  const auto restored_scope = [](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 3 || in.canonical(slots[1].type) != in.canonical(slots[2].type) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 4 || !tree.is<ast::For>(stmts[2].id) || !tree.is<ast::Return>(stmts[3].id)) return false;
+    const auto loop = tree.get<ast::For>(stmts[2].id);
+    if (!tree.is<ast::DeclStmt>(loop.init.id) || !tree.is<ast::Compound>(loop.body.id)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(loop.body.id).stmts);
+    if (body.size() != 1 || !tree.is<ast::ExprStmt>(body.front().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(body.front().id).expr;
+    const auto result = tree.get<ast::Return>(stmts[3].id).value;
+    if (!tree.is<ast::ImplicitConversion>(expr.id) || !tree.is<ast::ImplicitConversion>(result.id)) return false;
+    const auto store = tree.get<ast::ImplicitConversion>(expr.id).operand;
+    if (!tree.is<ast::ScalarAssign>(store.id)) return false;
+    const auto references = [&](ast::NodeId id, unsigned slot) {
+      if (!tree.is<ast::Member>(id)) return false;
+      const auto base = tree.get<ast::Member>(id).object;
+      return tree.is<ast::LocalRef>(base.id) && tree.get<ast::LocalRef>(base.id).local == slot;
+    };
+    return references(tree.get<ast::ScalarAssign>(store.id).lhs.id, 2) &&
+        references(tree.get<ast::ImplicitConversion>(result.id).operand.id, 1);
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, std::string_view error = {}) {
+        pl::Session fresh;
+        for (auto* s : {&warm, &fresh}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (!error.empty())
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.find(error), text);
+          else if (text == root)
+            check(object(*s) && inspect(*s, layout), layout);
+          else
+            check(object(*s) && restored_scope(*s), text);
+        }
+        check(object(warm) == object(fresh), "record layout and scope edits agree cold and resident");
+      };
+      verify(root, small);
+      const auto before = object(warm);
+      verify(root, wide);
+      check(before && before != object(warm), "both spellings follow the new alignment and field offset");
+      verify(root, "struct Node { int other; }; typedef struct Node Cell;\n", "n =");
+      verify(root, "typedef struct Node Cell;\n", "tmp;");
+      verify(hidden, small, "Cell tmp");
+      verify(scoped, small);
+      verify(root, small);
+      check(before && before == object(warm), "repair restores the original nominal record and layout");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), wide);
+      cpp.set_source(tu, "/record-alias/use.cpp", root, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ accepts tag and typedef spellings in ordinary and nested blocks");
+    }
+  }
+}
+
 // #4480. N3096 §§6.2.4, 6.3.2.1, 6.5.2.2 and 6.5.3.2.
 // Addressing an indeterminate local must not read any part of it.
 void automatic_record_addresses() {
@@ -1375,6 +1554,10 @@ void automatic_record_limits() {
   for (auto first : {"Block", "Pad"})
     reject(types + std::format("int f(void) {{ struct {} a; struct Block b; struct Byte extra; return 0; }}", first),
            "extra");
+  const auto aliases = types + "typedef struct Block Half; ";
+  source(session, file, aliases + "int f(void) { Half a; { Half b; } return 0; }");
+  check(!session.get<pl::TuFront>(tu).has_errors(), "nested typedef objects fit the same aligned budget");
+  reject(aliases + "int f(void) { Half a; { Half b; struct Byte extra; } return 0; }", "extra");
   // #4491. 524287 bytes, one padding byte, then two quarter-MiB records.
   const auto grouped = types + "struct Quarter { long words[32768]; }; ";
   source(session, file, grouped + "int f(void) { struct Pad p; struct Quarter a, b; return 0; }");
@@ -1739,7 +1922,9 @@ void record_pointer_locals() {
   reject_alias("int inspect(void) { Payload *cursor[2]; return 1; }", "[");
   reject_alias("int inspect(int Payload) { Payload *cursor; return 1; }", "Payload *cursor");
   reject_alias("int inspect(void) { Payload *Payload; Payload *other; return 1; }", "Payload *other");
-  reject_alias("int inspect(void) { Payload value; return 1; }", "Payload value");
+  const auto unused = record_alias + "int consume(Payload *);\nint inspect(void) { Payload value; return 1; }";
+  source(resident, file, unused);
+  check(object_bytes(resident).has_value(), "an anonymous structure typedef supplies an unused automatic object");
   // As for a raw tag, check unsupported reads without evaluating them.
   reject_alias("int inspect(void) { Payload *cursor; if (0) return consume(cursor); return 1; }", "cursor)");
   reject_alias("int inspect(void) { Payload *cursor; if (0) return cursor == 0; return 1; }", "cursor == 0");
@@ -2195,9 +2380,11 @@ void record_link_initializers() {
   // Guard against uninitialized reads in this subset. Do not execute them.
   reject("struct Node *self = self;", "self", "unsupported C local initializer");
   reject("struct Node *raw; struct Node *p = raw;", "raw", "unsupported C local initializer");
-  // #4537 and #4594 still keep uninitialized nested records and
-  // switch entries that can bypass an initializer outside this subset.
-  reject("{ struct Node local; }", "local");
+  const auto unused = initial + "struct Peer { int value; }; int f(const struct Node *input) { "
+                                "{ struct Node local; } return 0; }";
+  source(session, "invalid.c", unused);
+  check(session.get<pl::Tu>({tu}).object.has_value(), "a nested block can own an unused automatic structure");
+  // Switch entries that can bypass an initializer remain outside this subset.
   const auto nested = initial + "int f(int n) { switch (n) { case 1: struct Node *p = nullptr; "
                                 "case 2: return p == 0; } return 0; }";
   source(session, "nested.c", nested);
@@ -14957,6 +15144,7 @@ int main(int argc, char** argv) {
     function_scope_labels();
     jumps_across_array_typedefs();
     automatic_record_storage();
+    automatic_record_aliases();
     automatic_record_addresses();
     record_link_arguments();
     record_link_value_arguments();
