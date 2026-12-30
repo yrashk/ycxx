@@ -10614,6 +10614,161 @@ void resident_asm_labels() {
   }
 }
 
+// #4680. N3096 §§6.2.1, 6.2.3, 6.2.4, 6.8.1 and 6.8.6.1.
+// The second function reuses a label and has a parameter of the same name.
+void function_scope_labels() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/jumps/walk.c";
+  const auto program = [](std::string_view use, std::string_view label, unsigned limit) {
+    return std::format(
+        "int walk(int n) {{\n"
+        "  if (n < {}) goto {};\n"
+        "again: n = n - 1;\n"
+        "  if (n) goto again;\n"
+        "{}: return n;\n"
+        "}}\n", limit, use, label) +
+        "int escape(int finish) {\n"
+        "  if (finish) { int saved = finish; finish = saved + 1; goto finish; }\n"
+        "  return 0;\n"
+        "finish: return finish;\n"
+        "}\n";
+  };
+  const auto initial = program("finish", "finish", 1);
+  const auto edited = program("leave", "leave", 2);
+  const auto missing = program("finish", "leave", 2);
+  const auto duplicate = program("leave", "leave: n = 0;\nleave", 2);
+  const auto inspect = [](pl::Session& s, const std::string& text, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!cpp) {
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != (i ? 3u : 4u) || !tree.is<ast::If>(stmts.front().id) ||
+            !tree.is<ast::Label>(stmts.back().id)) return false;
+        const auto exit = tree.get<ast::Label>(stmts.back().id);
+        const auto then_branch = tree.get<ast::If>(stmts.front().id).then_;
+        if (!tree.is<ast::Return>(exit.stmt.id)) return false;
+        const auto at = [&](ast::u32 offset) { return s.byte_offset(tu, {fn.item, fn.body_offset + offset}); };
+        if (!i) {
+          if (!tree.is<ast::Goto>(then_branch.id) || !tree.is<ast::Label>(stmts[1].id) ||
+              !tree.is<ast::If>(stmts[2].id)) return false;
+          const auto again = tree.get<ast::Label>(stmts[1].id);
+          const auto back = tree.get<ast::If>(stmts[2].id).then_;
+          if (!tree.is<ast::ExprStmt>(again.stmt.id) || !tree.is<ast::Goto>(back.id) ||
+              in.names.spelling(again.name) != "again" || again.name == exit.name ||
+              tree.get<ast::Goto>(then_branch.id).label != exit.name || tree.get<ast::Goto>(back.id).label != again.name ||
+              at(stmts[0].at + then_branch.at) != text.find("goto ") ||
+              at(stmts[1].at) != text.find("again:") || at(stmts[2].at + back.at) != text.find("goto again") ||
+              at(stmts.back().at) != text.find(in.names.spelling(exit.name), text.find("goto again")) ||
+              at(stmts.back().at + exit.stmt.at) != text.find("return n;")) return false;
+        } else {
+          const auto locals = in.seqs.elements(fn.body.locals);
+          if (locals.size() != 2 || locals[0].name != exit.name || !tree.is<ast::Compound>(then_branch.id)) return false;
+          const auto nested = tree.children(tree.get<ast::Compound>(then_branch.id).stmts);
+          if (nested.size() != 3 || !tree.is<ast::Goto>(nested.back().id) ||
+              tree.get<ast::Goto>(nested.back().id).label != exit.name) return false;
+          const auto result = tree.get<ast::Return>(exit.stmt.id).value;
+          if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+          const auto read = tree.get<ast::ImplicitConversion>(result.id);
+          if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+              tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+        }
+      }
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body) || !s.get<pl::Lower>(key).body) return false;
+      const auto& graph = *generated.body;
+      unsigned exits = 0, repeats = 0;
+      for (const auto& node : graph.nodes) {
+        if (node.op != ir::Op::br || !(node.flags & ir::bit(ir::Flag::not_constexpr))) continue;
+        const auto block = ir::BlockId(node.block);
+        const auto edges = graph.succs_of(graph.terminator(block));
+        if (edges.size() != 1) return false;
+        const auto target = edges.front().target;
+        const auto tail = graph.terminator(target);
+        if (graph.node(tail).op == ir::Op::cond_br) {
+          const auto body = graph.nodes_of(target);
+          if (i || std::ranges::count(body, ir::Op::sub, [&](auto n) { return graph.node(n).op; }) != 1)
+            return false;
+          ++repeats;
+          continue;
+        }
+        // A forward jump may need an intermediate block before the label.
+        // Only the outward transfer leaves the scope of saved.
+        if (graph.node(tail).op == ir::Op::br) {
+          const auto continuation = graph.succs_of(tail);
+          if (graph.node(tail).flags || continuation.size() != 1 ||
+              graph.node(graph.terminator(continuation.front().target)).op != ir::Op::ret) return false;
+          const auto nodes = graph.nodes_of(target);
+          if (i) {
+            if (nodes.size() != 3 || graph.node(nodes[0]).op != ir::Op::obj__end ||
+                graph.node(nodes[1]).op != ir::Op::dealloc) return false;
+            const auto slot = graph.operands_of(nodes[0])[1];
+            const auto storage = graph.value(slot);
+            if (graph.operands_of(nodes[1])[1] != slot || storage.param ||
+                graph.node(ir::NodeId(storage.def)).op != ir::Op::alloc ||
+                graph.node(ir::NodeId(storage.def)).block != node.block) return false;
+          } else if (nodes.size() != 1) return false;
+        } else if (i || graph.node(tail).op != ir::Op::ret) return false;
+        ++exits;
+      }
+      if (exits != 1 || repeats != (i ? 0u : 1u)) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      for (auto text : {&initial, &edited, &missing, &duplicate, &edited, &initial}) {
+        pl::Session cold;
+        for (auto s : {&warm, &cold}) {
+          s->set_source(tu, file, *text, "walk.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &missing || text == &duplicate) {
+            const auto site = text == &missing ? text->find("finish;") : text->find("leave: return");
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == site, "undefined and duplicate labels identify the offending name");
+            if (text == &duplicate && !front.messages.empty()) {
+              const auto& notes = front.messages.front().notes;
+              check(notes.size() == 1 && notes.front().source && notes.front().source->file == file &&
+                    notes.front().source->first.line == 5 && notes.front().source->first.column == 1,
+                    "the first definition is the prior label");
+            }
+          } else {
+            check(!front.has_errors() && native.object && inspect(*s, *text, false),
+                  "forward, backward and outward jumps retain their targets and scope cleanup");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "label edits, failures and repair agree with cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "walk.cpp", initial, "walk.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, initial, true), "C++ shares native goto and scope cleanup");
+    }
+  }
+  // Both are valid C with a non-VLA object, outside this first subset.
+  pl::Session s;
+  for (const std::string_view text : {"int f(void) { goto end; int x = 1; end: return 0; }",
+                                      "int f(int n) { top: n = n - 1; int x = n; if (x) goto top; return 0; }"}) {
+    source(s, file, std::string(text));
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find("goto ") + 5, text);
+  }
+}
+
 void write_fixture_object(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -10634,6 +10789,7 @@ int main(int argc, char** argv) {
   if (argc == 3) write_fixture_object(argv[1], argv[2]);
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+    function_scope_labels();
     automatic_record_storage();
     automatic_record_addresses();
     record_link_arguments();

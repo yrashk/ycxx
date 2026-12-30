@@ -636,7 +636,9 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     const auto* declaration = std::get_if<c23::FunctionDeclarationError>(&problem.failure);
     const auto* body = std::get_if<c23::IntReturnBodyError>(&problem.failure);
     const auto* reason = body ? std::get_if<c23::IntReturnBodyProblem>(&body->problem) : nullptr;
-    if (reason && *reason == c23::IntReturnBodyProblem::duplicate_case)
+    if (reason && *reason == c23::IntReturnBodyProblem::duplicate_label)
+      error(problem.at.offset, c23::describe(problem.failure), problem.previous, "previous label is here");
+    else if (reason && *reason == c23::IntReturnBodyProblem::duplicate_case)
       error(problem.at.offset, c23::describe(problem.failure), problem.previous, "previous case label is here");
     else if (declaration && declaration->problem == c23::FunctionDeclarationProblem::conflicting_gnu_purity)
       error(problem.at.offset, c23::describe(problem.failure), problem.previous, "earlier GNU function attribute is here");
