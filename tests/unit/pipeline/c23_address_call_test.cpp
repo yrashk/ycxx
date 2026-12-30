@@ -10261,6 +10261,214 @@ void resident_null() {
   check(first && restored == first && image(cold) == first, "repair restores the same native image as a cold build");
 }
 
+// #4051. N3096 §§6.3.2.3, 6.5.2.2 and 6.5.16.1. Adapt b607c7d15
+// to the shared null pointer and integer constant expression readers.
+void grouped_null_call_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-grouped-null/call.c";
+  constexpr auto header = "/c23-grouped-null/nullable.h";
+  const std::string layout =
+      "#define CALL_NULL ((void *)0x0UL)\n"
+      "typedef int (*Action)(int);\n"
+      "struct Marker { int code; };\n"
+      "int inspect_nulls(Action, const struct Marker *, volatile unsigned char *, const void *, int);\n";
+  auto changed = layout;
+  changed.replace(changed.find("((void *)0x0UL)"), std::string_view("((void *)0x0UL)").size(), "(nullptr)");
+  const auto program = [](std::string_view arguments, std::string_view parameters = "int label") {
+    return std::format("#include \"nullable.h\"\nint subject({}) {{ return inspect_nulls({}); }}\n",
+                       parameters, arguments);
+  };
+  const auto original = program("CALL_NULL, CALL_NULL, ((0b0'0UL)), (nullptr), label");
+  const auto object = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+  const auto put_header = [&](pl::Session& session, const std::string& records) {
+    session.db().set<pp::FileContent>(pp::path_id(header), records);
+  };
+  const auto inspect = [&](pl::Session& session, const ast::Target& target, bool macro_cast) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entry = std::ranges::find(unit.entities, std::string_view("subject"), &pl::Entity::name);
+    const auto callee = std::ranges::find(unit.entities, std::string_view("inspect_nulls"), &pl::Entity::name);
+    if (entry == unit.entities.end() || callee == unit.entities.end()) return false;
+    const auto fn = std::ranges::find(unit.functions, entry->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto type = in.canonical(callee->type);
+    if (fn == unit.functions.end() || !tree.is<ast::Compound>(fn->body.tree) ||
+        !in.types.is<ast::TFunction>(type)) return false;
+    const auto formals = in.seqs.elements(in.types.get<ast::TFunction>(type).params);
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn->body.tree).stmts);
+    if (formals.size() != 5 || stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+    const auto returned = tree.get<ast::Return>(stmts.front().id).value;
+    if (!tree.is<ast::Call>(returned.id)) return false;
+    const auto call = tree.get<ast::Call>(returned.id);
+    const auto args = tree.children(call.args);
+    if (call.function != callee->id || args.size() != 5 ||
+        !ast::is_pointer(in, formals[0]) || !ast::is_pointer(in, formals[1])) return false;
+    const auto fn_type = in.canonical(ast::pointee_of(in, formals[0]));
+    const auto record = in.canonical(ast::pointee_of(in, formals[1]));
+    const auto byte = ast::builtin(in, ast::Builtin::unsigned_char, ast::Cv::volatile_);
+    if (!in.types.is<ast::TFunction>(fn_type) || !in.types.is<ast::TClass>(record) ||
+        ast::cv_of(record) != ast::Cv::const_ ||
+        in.canonical(formals[2]) != ast::pointer_to(in, byte) ||
+        in.canonical(formals[3]) != ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, ast::Cv::const_)))
+      return false;
+    const auto at = [&](ast::u32 offset) {
+      return session.byte_offset(tu, {fn->item, fn->body_offset + stmts.front().at + returned.at + offset});
+    };
+    const auto void_pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto ulong = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto first = original.find("CALL_NULL");
+    const auto second = original.rfind("CALL_NULL");
+    const std::array written{first, second, original.find("((0b"), original.find("(nullptr)")};
+    for (std::size_t i = 0; i < written.size(); ++i) {
+      if (!tree.is<ast::ImplicitConversion>(args[i].id) || at(args[i].at) != written[i]) return false;
+      const auto outer = tree.get<ast::ImplicitConversion>(args[i].id);
+      const auto width = i < 2 ? (macro_cast ? 7u : 3u) : i == 2 ? 5u : 3u;
+      if (outer.conversion != ast::ConversionKind::null_pointer ||
+          in.canonical(outer.info.type) != in.canonical(formals[i]) || outer.operand.at != 0 ||
+          tree.width(args[i].id) != width || !tree.is<ast::Paren>(outer.operand.id)) return false;
+      auto value = tree.get<ast::Paren>(outer.operand.id).operand;
+      if (i == 2 && tree.is<ast::Paren>(value.id)) {
+        const auto inner = tree.get<ast::Paren>(value.id).operand;
+        if (value.at != 1 || inner.at != 1) return false;
+        value = {inner.id, value.at + inner.at};
+      }
+      if (value.at != (i == 2 ? 2u : 1u)) return false;
+      if (i < 2 && macro_cast) {
+        if (!tree.is<ast::ImplicitConversion>(value.id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(value.id);
+        if (cast.conversion != ast::ConversionKind::null_pointer || cast.info.type != void_pointer ||
+            cast.operand.at != 4) return false;
+        value = cast.operand;
+      } else if (i == 2) {
+        if (at(args[i].at + value.at) != original.find("0b0'0UL") ||
+            at(args[i].at + 4) != original.find(")), (nullptr)") + 1) return false;
+      }
+      if (!tree.is<ast::Literal>(value.id)) return false;
+      const auto literal = tree.get<ast::Literal>(value.id);
+      if (i == 2 || (i < 2 && macro_cast)) {
+        if (literal.info.type != ulong || literal.value != ast::int_value(in, target, ulong, 0)) return false;
+      } else if (literal.info.type != ast::builtin(in, ast::Builtin::nullptr_t) ||
+                 !in.values.is<ast::VNullptr>(literal.value)) return false;
+    }
+
+    if (macro_cast) {
+      const auto& region = session.get<pp::Pp>(pp::FileId{tu.n});
+      bool from_first = false;
+      bool from_second = false;
+      for (std::size_t i = 0; i < region.tokens.size(); ++i) {
+        const auto spell = region.locs[i];
+        if (spell.expansion == 0 || region.files[spell.file] != header || spell.offset != layout.find("0x0UL"))
+          continue;
+        const auto expansion = region.site(i);
+        if (region.files[expansion.file] != file) continue;
+        from_first |= expansion.offset == first;
+        from_second |= expansion.offset == second;
+      }
+      if (!from_first || !from_second) return false;
+    }
+
+    const auto& generated = session.get<pl::FunctionIr>({tu, entry->id});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    if (std::ranges::count(body.nodes, ir::Op::call, &ir::Node::op) != 1) return false;
+    const auto position = std::ranges::find(body.nodes, ir::Op::call, &ir::Node::op);
+    const auto invocation = ir::NodeId(static_cast<ast::u32>(position - body.nodes.begin()));
+    const auto operands = body.operands_of(invocation);
+    if (operands.size() != 6 || body.imms_of(invocation).empty() ||
+        body.imms_of(invocation).front() != std::to_underlying(callee->id)) return false;
+    for (std::size_t i = 0; i < written.size(); ++i) {
+      const auto operand = operands[i + 1];
+      const auto source = ir::NodeId(body.value(operand).def);
+      const auto imms = body.imms_of(source);
+      if (body.value(operand).type != ir::Ty::of(in.canonical(formals[i])) || body.node(source).op != ir::Op::const_ ||
+          imms.size() != 1 || !in.values.is<ast::VNullptr>(static_cast<ast::ConstId>(imms.front()))) return false;
+    }
+    return body.value(operands.back()).type == ir::Ty::of(ast::builtin(in, ast::Builtin::int_));
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.compatibility = profile;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "null-arguments.o", {}, config);
+      };
+      pl::Session warm;
+      put_header(warm, layout);
+      install(warm, original);
+      const auto initial = object(warm);
+      check(initial && inspect(warm, *target, true),
+            "macro void casts, grouped integer zero and grouped nullptr retain written ranges and exact formal types");
+
+      put_header(warm, changed);
+      pl::Session cold;
+      put_header(cold, changed);
+      install(cold, original);
+      const auto edited = object(warm);
+      check(edited && edited == object(cold) && inspect(warm, *target, false) && inspect(cold, *target, false),
+            "editing a header to grouped nullptr changes the written operand shape identically cold and resident");
+
+      put_header(warm, layout);
+      for (auto zero : {"0", "nullptr", "((1-1))", "(1)-1", "false"}) {
+        const auto text = program(std::format("{}, (nullptr), (0), nullptr, label", zero));
+        install(warm, text);
+        check(object(warm).has_value(), text);
+      }
+
+      const auto rejects = [&](const std::string& text, std::string_view marker, bool nonzero = false) {
+        install(warm, text);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        if (!front.has_errors() || front.messages.size() != 1 || object(warm)) {
+          check(false, text);
+          return;
+        }
+        const auto& error = front.messages.front();
+        check(error.offset == text.find(marker, text.find("inspect_nulls(")) &&
+              (!nonzero || error.text == "nonzero C integer literal does not convert implicitly to a pointer") &&
+              error.notes.size() == 1 && error.notes.front().source && error.notes.front().source->file == header &&
+              error.notes.front().source->first.line == 4 && error.notes.front().source->first.column == 5, text);
+      };
+      auto bad_definition = layout;
+      bad_definition.replace(bad_definition.find("0x0UL"), 5, "0x1UL");
+      put_header(warm, bad_definition);
+      rejects(original, "CALL_NULL", true);
+      put_header(warm, layout);
+      const auto bad = [&](std::string_view first, std::string_view marker, bool nonzero = false) {
+        rejects(program(std::format("{}, (nullptr), (0), nullptr, label", first)), marker, nonzero);
+      };
+      bad("((7UL))", "7UL", true);
+      bad("((0))+1", "((0))");
+      bad("(0", "(0,");
+      bad("((const void *)0)", "((const");
+      bad("label", "label");
+      bad("((void *)label)", "label");
+      const auto void_argument = program("table->opaque, nullptr, 0, nullptr, label",
+                                         "const struct Provider *table, int label");
+      put_header(warm, layout + "struct Provider { void *opaque; };\n");
+      rejects(void_argument, "table->opaque");
+      put_header(warm, layout);
+      rejects(program("value, nullptr, 0, nullptr, label", "void *value, int label"), "value");
+
+      install(warm, original);
+      check(initial && object(warm) == initial && inspect(warm, *target, true),
+            "repair restores the original macro origins, typed null arguments and target object");
+
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      put_header(cpp, changed);
+      cpp.set_source(tu, "/c23-grouped-null/call.cpp", program("CALL_NULL, nullptr, nullptr, nullptr, label"),
+                     "null-arguments.o", {}, config);
+      check(object(cpp).has_value(), "C++ accepts a grouped nullptr for the same function pointer formal");
+      put_header(cpp, layout);
+      check(cpp.get<pl::TuFront>(tu).has_errors() && !object(cpp),
+            "C++ cannot convert a void pointer null value to a function pointer");
+    }
+  }
+}
+
 std::string single_l1(pl::Session& session) {
   const auto& unit = session.get<pl::TuUnit>(tu);
   if (unit.functions.size() != 1) return std::string{};
@@ -12613,6 +12821,7 @@ int main(int argc, char** argv) {
     opaque_record_member_stores();
     direct_call_local_reads();
     resident_null();
+    grouped_null_call_arguments();
     resident_null_header();
     address_cancellation();
     grouped_call_edits();
