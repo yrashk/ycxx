@@ -1520,9 +1520,10 @@ private:
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
     // for both reads and stores. The consuming operation promotes a
     // read, and simple assignment converts to the destination type.
-    const bool integer = member->enum_integer || builtin == ast::Builtin::int_ ||
+    const bool integer_store = member->enum_integer || builtin == ast::Builtin::int_ ||
                          builtin == ast::Builtin::unsigned_int || builtin == ast::Builtin::unsigned_long ||
                          builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
+    const bool integer = member->enum_integer || admitted_integer_object(in_, type);
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
     // designator without loading its value or choosing a union arm.
     const bool payload = kind() == Tk::period && in_.types.is<ast::TClass>(type) &&
@@ -1581,7 +1582,7 @@ private:
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
           !sema::Types::is_volatile(ast::pointee_of(in_, type));
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer && !character_pointer &&
+          (!integer_store && !character_pointer &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
