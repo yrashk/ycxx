@@ -1937,14 +1937,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
       values.push_back(static_scalar_zero(in, target, field));
     }
-    const auto scalar = [&](ast::QualType field) -> std::expected<ast::ConstId, TranslationUnitError> {
+    const auto leaf_value = [&](ast::QualType field, ast::ConstId array_zero)
+        -> std::expected<ast::ConstId, TranslationUnitError> {
       const auto range = scalar_initializer_range(tokens, next);
       if (!range) return failure(range.error(), unsupported_object_initializer);
       if (range->next == next) return failure(next, unsupported_object_initializer);
       // The existing scalar array member subset accepts only {}.
       if (types.is_array(field) && !range->empty_braces()) return failure(next, unsupported_object_initializer);
       next = range->next;
-      if (types.is_array(field)) return ast::ConstId::none;
+      if (types.is_array(field)) return array_zero;
       return file_scalar(field, *range, false);
     };
 
@@ -2026,7 +2027,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             cursor.level = Level::field;
             if (cursor.field >= width) return failure(next, excess_record_initializer_elements);
             const auto& leaf = result.records[rows->record->index].members[cursor.field];
-            const auto value = scalar(in.canonical(leaf.type));
+            const auto value = leaf_value(in.canonical(leaf.type), rows->zero[cursor.field]);
             if (!value) return std::unexpected(value.error());
             rows->writes[first + cursor.field] = *value;
             if (++cursor.field == width && start.level != Level::field) {
@@ -2038,9 +2039,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (cursor.element == rows->count && start.level == Level::member)
             cursor = {Level::member, cursor.member + 1};
         } else {
-          const auto value = scalar(field);
+          const auto value = leaf_value(field, values[cursor.member]);
           if (!value) return std::unexpected(value.error());
-          if (!types.is_array(field)) values[cursor.member] = *value;
+          values[cursor.member] = *value;
           ++cursor.member;
         }
         if (kind(next) == r_brace) break;
