@@ -3413,11 +3413,12 @@ void short_member_reads() {
     }
   }
   pl::Session s;
-  for (auto stmt : {"p->key++;", "p->key -= 1;"}) {
-    const auto text = high + "int f(struct Row *p) { " + stmt + " return 0; }";
-    source(s, file, text);
-    check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, text);
-  }
+  source(s, file, high + "int f(struct Row *p) { p->key++; return 0; }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "postfix update accepts an unsigned short field through its typedef");
+  source(s, file, high + "int f(struct Row *p) { p->key -= 1; return 0; }");
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
+        "narrow compound subtraction remains outside the supported field updates");
 }
 
 // #4583. N3096 §§6.3.1.3, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
