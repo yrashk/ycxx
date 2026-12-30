@@ -1232,11 +1232,13 @@ private:
                                                             : ast::builtin(in_, ast::Builtin::int_);
         const auto local = int_local_designator(builder_, type, *index);
         if (!in_.types.is<ast::TEnum>(type)) return local;
-        // N3096 §§6.3.1.1, 6.3.2.1. Like an enum field, read the
-        // nominal object before converting to its compatible integer.
+        // N3096 §§6.3.1.1, 6.3.2.1/2. A direct assignment designates
+        // the enum object. Only a read converts to its compatible integer.
         if (calls_->lookup_enum_integer)
-          if (const auto integer = (*calls_->lookup_enum_integer)(ast::without_cv(type)))
+          if (const auto integer = (*calls_->lookup_enum_integer)(ast::without_cv(type))) {
+            if (discarded_root_ == pos_ - 1 && kind() == Tk::equal) return local;
             return integer_object_value(local, integer);
+          }
         return failure_at(pos_ - 1, unsupported_identifier_operand);
       }
       case Tk::int_lit: {
@@ -2203,13 +2205,13 @@ private:
       const bool simple = discarded_root_ == start && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool field_store = member && (simple || chained_fields != 0);
-      // field_member has already checked the compatible integer type.
-      // Preserve the nominal enum on the lvalue and assignment result.
-      const bool enum_store = field_store && in_.types.is<ast::TEnum>(type);
+      // Both lookups checked the compatible integer type. Keep the
+      // nominal enum on the lvalue and the result (N3096 §6.5.16).
+      const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
+      const bool enum_store = simple && (member || local) && in_.types.is<ast::TEnum>(type);
       const bool callback_store = field_store && callback_pointer(type);
       const bool link_store = simple && record_pointer(in_, type) &&
-                              (member || ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>() ||
-                               record_slot(*value));
+                              (member || local || record_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
       // Its usual arithmetic conversions and store also apply to members.
       const bool field_compound = op != A::assign &&

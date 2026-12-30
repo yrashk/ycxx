@@ -3074,6 +3074,134 @@ void automatic_enum_objects() {
   }
 }
 
+// #4678. N3096 §§6.3.1.3, 6.5.15, 6.5.16.1 and 6.7.2.2.
+// Select an int first, convert once to Result and then read the same local.
+void automatic_enum_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/enum-assign/use.c";
+  constexpr auto header = "/enum-assign/result.h";
+  const std::string root = "#include \"result.h\"\n"
+      "int below(int flags, int limit) { Result state = OK; state = (flags & 1) ? MORE : BAD; return state < limit; }\n"
+      "Result shadow(int MORE) { Result state = OK; state = MORE; return state; }\n";
+  const std::string negative = "typedef enum { OK, MORE = 2, BAD = -3 } Result;\n";
+  const std::string positive = "\ntypedef enum { OK, MORE = 2, BAD = 7 } Result;\n";
+  const std::string missing = "\ntypedef enum { OK, WAIT = 2, BAD = 7 } Result;\n";
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto common = layout == negative ? integer : ast::builtin(in, ast::Builtin::unsigned_int);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 3 - i || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto type = in.canonical(slots.back().type);
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (!in.types.is<ast::TEnum>(type) || stmts.size() != 3 || !tree.is<ast::ExprStmt>(stmts[1].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(stmts[1].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (store.op != ast::AssignOp::assign || store.info.category != ast::ValueCategory::prvalue ||
+          in.canonical(store.info.type) != type || in.canonical(store.computation) != type ||
+          !tree.is<ast::LocalRef>(store.lhs.id) || !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+      const auto lhs = tree.get<ast::LocalRef>(store.lhs.id);
+      const auto cast = tree.get<ast::ImplicitConversion>(store.rhs.id);
+      const auto at = fn.body_offset + stmts[1].at + expr.at + discard.operand.at;
+      if (lhs.local != 2 - i || lhs.info.category != ast::ValueCategory::lvalue || in.canonical(lhs.info.type) != type ||
+          cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != type ||
+          s.byte_offset(tu, {fn.item, at + store.lhs.at}) != root.find(i ? "state = MORE" : "state = (")) return false;
+      if (!i) {
+        if (!tree.is<ast::Conditional>(cast.operand.id)) return false;
+        const auto choice = tree.get<ast::Conditional>(cast.operand.id);
+        if (choice.info.type != integer || !tree.is<ast::Literal>(choice.then_.id) ||
+            !tree.is<ast::Literal>(choice.else_.id) ||
+            tree.get<ast::Literal>(choice.then_.id).value != ast::int_value(in, target, integer, 2) ||
+            tree.get<ast::Literal>(choice.else_.id).value != ast::int_value(in, target, integer, layout == negative ? -3 : 7))
+          return false;
+        for (auto name : {"MORE", "BAD"}) {
+          const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(root.find(name))});
+          if (!site || site->path != header || site->offset != layout.find(name)) return false;
+        }
+      } else {
+        if (!tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+            !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      std::vector<ir::ValueId> writes;
+      bool compared = false;
+      for (ast::u32 n = 0; n < graph.nodes.size(); ++n) {
+        const auto id = ir::NodeId(n);
+        const auto args = graph.operands_of(id);
+        if (graph.node(id).op == ir::Op::store && graph.value(args.back()).type == ir::Ty::of(type))
+          writes.push_back(args[1]);
+        if (graph.node(id).op != ir::Op::icmp || args.size() != 2) continue;
+        const auto pred = graph.imms_of(id);
+        if (pred.size() == 1 && pred.front() == std::to_underlying(layout == negative ? ir::Pred::slt : ir::Pred::ult))
+          compared = graph.value(args[0]).type == ir::Ty::of(common) && graph.value(args[1]).type == ir::Ty::of(common);
+      }
+      if (writes.size() != 2 || writes[0] != writes[1] || (!i && !compared)) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&negative, &positive, &missing, &positive, &negative}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &missing)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("MORE"), "removed enumerator in the conditional arm");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, *target, *layout),
+                  "conditional and shadowing parameter write the nominal local with its current promotion");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "enum store edits and repair agree with cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      const std::string prefix = "enum Result { OK, MORE = 2, BAD = -3 }; int f(int n) { Result state = OK; ";
+      cpp.set_source(tu, "store.cpp", prefix + "state = n ? MORE : BAD; return state; }", "store.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts a conditional of the same enum type");
+      cpp.set_source(tu, "store.cpp", prefix + "state = n; return state; }", "store.o", {}, config);
+      check(cpp.get<pl::TuFront>(tu).has_errors() && !cpp.get<pl::Tu>({tu}).object,
+            "C++ rejects implicit assignment of an int to the enum");
+    }
+  }
+  pl::Session s;
+  for (const auto& [body, site] : std::array{
+           std::pair{"int f(void) { const Result state = OK; state = MORE; return 0; }", "state = MORE"},
+           std::pair{"int f(void) { volatile Result state = OK; state = MORE; return 0; }", "volatile"},
+           std::pair{"int f(void) { Result state = OK; state += 1; return 0; }", "state +="},
+           std::pair{"int f(int *p) { Result state = OK; state = p; return 0; }", "p;"}}) {
+    const auto text = negative + body;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(site), text);
+  }
+}
+
 // #4555. N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.3, 6.7.2.2 and 6.8.4.2.
 void enum_field_promotions() {
   namespace ast = ycxx::ast;
@@ -10387,6 +10515,7 @@ int main(int argc, char** argv) {
     nested_payload_stores();
     nested_link_arguments();
     automatic_enum_objects();
+    automatic_enum_stores();
     enum_field_promotions();
     short_member_reads();
     short_member_stores();
