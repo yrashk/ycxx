@@ -2930,6 +2930,11 @@ std::string describe(const TranslationUnitFailure& failure) {
       case excess_record_initializer: return "excess initializer for C structure";
       case unsupported_local_initializer: return "unsupported C local initializer";
       case unsupported_statement: return "unsupported C statement";
+      case expected_goto_label: return "expected a label name after C goto";
+      case duplicate_label: return "duplicate C label in this function";
+      case undefined_label: return "C goto target is not defined in this function";
+      case unsupported_label_transfer: return "C goto into another block or across automatic declarations is not supported";
+      case label_budget_exceeded: return "C label and jump analysis exceeds the supported limit";
       case body_too_large: return "C function body exceeds the syntax tree size limit";
       case unsupported_pointer_parameter: return "unsupported C pointer parameter in this function body";
       case missing_indirection_operand: return "expected an operand after C indirection operator";

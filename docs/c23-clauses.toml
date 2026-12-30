@@ -462,6 +462,9 @@ tests = [
   "sizeof-arrays/aliases.run.c",
   "sizeof-arrays/escape.reject.c",
   "sizeof-arrays/local.run.c",
+  "statements/function-labels/duplicate.reject.c",
+  "statements/function-labels/missing.reject.c",
+  "statements/function-labels/names.run.c",
   "static-block-arrays/shadow.run.c",
   "static-decay/later.reject.c",
   "static-designators/shadow.run.c",
@@ -711,6 +714,8 @@ tests = [
   "record-typedef/member.reject.c",
   "record-typedef/object.reject.c",
   "record-typedef/spaces.accept.c",
+  "statements/function-labels/missing.reject.c",
+  "statements/function-labels/names.run.c",
   "tag-parameters/ordinary.reject.c",
   "tag-parameters/spaces.accept.c",
   "tag-pointers/spaces.accept.c",
@@ -783,6 +788,7 @@ tests = [
   "row-overlay/persistent.run.c",
   "scalar-braces/persistent.run.c",
   "slot-typedef/local.run.c",
+  "statements/function-labels/jumps.run.c",
   "static-alias/distinct.run.c",
   "static-alias/string.run.c",
   "static-alias/zero.run.c",
@@ -6806,6 +6812,9 @@ title = "Labeled statements"
 scope = "leaf"
 owner = 3419
 tests = [
+  "statements/function-labels/duplicate.reject.c",
+  "statements/function-labels/jumps.run.c",
+  "statements/function-labels/names.run.c",
   "switch-entry/array.run.c",
   "switch-entry/default.run.c",
   "switch-entry/duplicate.reject.c",
@@ -7058,6 +7067,9 @@ scope = "leaf"
 owner = 3419
 related = [3422]
 tests = [
+  "statements/function-labels/jumps.run.c",
+  "statements/function-labels/missing.reject.c",
+  "statements/function-labels/names.run.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
   "variably-modified/goto-into-vm-typedef.reject.c",
 ]
