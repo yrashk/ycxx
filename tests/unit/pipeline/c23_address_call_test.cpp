@@ -9458,7 +9458,7 @@ void opaque_record_call_arguments() {
       reject(replace(layout, "struct Hidden *data", "int data"), root, "data");
       reject(layout, replace(root, "u->data", "u->absent"), "absent");
       reject(layout, replace(root, "->flags", "->missing"), "missing");
-      reject(layout, replace(root, "send(const struct User *u)", "send(const struct User *u, int State)"), "State *");
+      reject(layout, replace(root, "send(const struct User *u)", "send(const struct User *u, int State)"), ")u->data");
 
       const auto readonly = replace(replace(layout, "struct Hidden *data", "const struct Hidden *data"),
                                     "publish(State *)", "publish(const State *)");

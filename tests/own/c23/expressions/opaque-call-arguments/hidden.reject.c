@@ -4,6 +4,6 @@ int bad(struct Request *request, int Snapshot)
 {
     return identify((Snapshot *)request->payload);
 }
-//! error[ycxx]@5:22
+//! error[ycxx]@5:32
 //! error[gcc]@5:32
 //! error[clang]@5:32
