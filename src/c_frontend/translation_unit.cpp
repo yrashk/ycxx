@@ -1888,6 +1888,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     values.reserve(fields.size());
     for (const auto& field : fields) {
       const auto leaf = in.canonical(field.type);
+      // N3096 §6.7.10. A fixed scalar array in each row also
+      // receives an empty initializer. Charge every visited element
+      // before sharing a single typed zero across the outer rows.
+      if (!field.bit_width && types.is_array(leaf) && admitted_scalar_object(in, in.canonical(types.rec(leaf).inner))) {
+        if (!charge_static_array(in, target, remaining_table_bytes, leaf, 0, array.bound))
+          return failure(at, static_record_budget_exceeded);
+        std::vector<ast::ConstId> empty;
+        values.push_back(complete_static_array(in, target, leaf, empty));
+        continue;
+      }
       if (field.bit_width || (!admitted_scalar_object(in, leaf) &&
           !(record_pointer(in, leaf) && !sema::Types::is_volatile(leaf))))
         return failure(at, unsupported_object_initializer, ast::Loc{source_item, field.name_token});
