@@ -240,6 +240,7 @@ struct RecordStore {
 struct RecordStoreContext {
   std::vector<RecordStore>* written;
   ast::u32 unconditional_at;
+  ast::u32 first_local;
   std::optional<std::function_ref<bool(ast::u32)>> assigned = std::nullopt;
 };
 

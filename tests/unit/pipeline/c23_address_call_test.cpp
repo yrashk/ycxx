@@ -9130,6 +9130,32 @@ void assigned_record_void_calls() {
       for (auto control : {"if (take)", "while (take)"})
         reject(declared + control + " { " + assign + "take = 0; } " + use, original);
       reject(declared + "if (take) goto skip; " + assign + "skip: take = 0; " + use, original);
+      const std::string branch = "if (take < 0) { take = 0; } else { ";
+      const auto local = start + branch + "struct Cell *q; ";
+      const std::string loop = "while (take < 3) { take = take + 1; } ";
+      const auto verify_branch = [&](const std::string& body) {
+        pl::Session fresh;
+        for (auto* s : {&warm, &fresh}) {
+          install(*s, body, original);
+          const auto& unit = s->get<pl::TuUnit>(tu);
+          check(object(*s) && unit.functions.size() == 1, body);
+          if (unit.functions.size() != 1) continue;
+          const auto& lowered = s->get<pl::FunctionIr>({tu, unit.functions.front().entity});
+          check(lowered.body && ir::verify(*lowered.body) &&
+                std::ranges::count(lowered.body->nodes, ir::Op::call, &ir::Node::op) == 2,
+                "the else arm selects and forwards a pointer exactly once outside its loop");
+        }
+        check(object(warm) == object(fresh), "the repaired else arm agrees with a fresh build");
+      };
+      verify_branch(local + loop + assign + use + " }");
+      const auto after_loop = local + assign + loop + use + " }";
+      verify_branch(after_loop);
+      const auto branch_object = object(warm);
+      reject(declared + branch + assign + "} " + use, original);
+      reject(local + "if (take) { " + assign + "} " + use + " }", original);
+      reject(local + "if (take) goto skip; " + assign + "skip: take = 0; " + use + " }", original);
+      verify_branch(after_loop);
+      check(branch_object && object(warm) == branch_object, "restoring the dominating store repairs the else arm");
       install(warm, text, types + select + observe);
       check(object(warm).has_value(), "a void call can add pointee qualification");
       reject(text, types + select + "void change(struct Other *, int);");

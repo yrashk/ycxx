@@ -2576,7 +2576,8 @@ private:
         if (!member_cast) {
           auto& written = *calls_->record_store->written;
           written.resize(calls_->locals.size());
-          written[*first_store_slot_] = {true, calls_->record_store->unconditional_at};
+          const auto& store = *calls_->record_store;
+          written[*first_store_slot_] = {true, *first_store_slot_ >= store.first_local ? store.unconditional_at : 0u};
         }
         break;
       }

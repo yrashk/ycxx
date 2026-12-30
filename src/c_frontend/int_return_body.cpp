@@ -355,6 +355,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::vector<std::pair<ast::NameId, std::optional<Binding>>> previous;
     bool switch_entry;
     u32 automatic_elements = 0;
+    u32 first_local = 0;
   };
   // A block token identifies its scope even among siblings. Its last
   // automatic slot uniquely identifies the prefix of declarations in it.
@@ -1601,7 +1602,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!semicolon) return std::unexpected(semicolon.error());
       std::optional<RecordStoreContext> store;
       if (int_body || returns_void) {
-        store.emplace(&written_record_pointers, straight ? at : 0u);
+        // N3096 §§6.2.1, 6.2.4, 6.8.2. A conditional compound
+        // dominates reads of its own locals after a direct store. Those
+        // slots cannot escape the block. Never export a conditional
+        // write to an outer binding. A bare branch has no block here.
+        const bool local_path = !enclosing && block && !straight;
+        store.emplace(&written_record_pointers, straight || local_path ? at : 0u,
+                      local_path ? block->first_local : 0u);
         // Exclude loop back edges and switch dispatch from the straight-line proof.
         if (!enclosing) store->assigned.emplace(assigned_slot);
       }
@@ -1676,6 +1683,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool outer = nesting == 0;
       path.push_back({at});
       Scope scope{outer ? 0u : at, !outer, {}, enclosing && enclosing->selection};
+      scope.first_local = u32(locals.size());
       std::vector<ast::Child> children;
       u32 next = at + 1;
       while (kind(next) != r_brace) {
