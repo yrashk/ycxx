@@ -4,6 +4,7 @@ export module ycxx.c23.int_expression;
 import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
+import ycxx.c23.function_declarations;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
@@ -229,6 +230,7 @@ struct IntCallContext {
   std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt;
   bool enumerator_arguments_only = false;
   std::optional<ast::QualType> va_list_parameter = std::nullopt;
+  std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt;
 };
 
 // A direct pointer to a nominal record may be passed without access to

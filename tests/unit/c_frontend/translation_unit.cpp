@@ -11377,13 +11377,153 @@ void file_scope_enum_typedefs(const ast::Target& target) {
           rejected.error().previous &&
           frozen.region.site(rejected.error().previous->offset).offset == qualified.find("Frozen"),
           "reject a hidden result qualifier at its written use before normalizing return types");
-    // Valid C outside the declaration-only subset. A compatible integer
-    // declaration on either side cannot silently enable the deferred ABI.
+    // #4543. N3096 §§6.2.7, 6.3.1.3, 6.7.2.2, 6.8.6.4 and 6.9.1.
+    // Changing the range changes the compatible integer, never the type
+    // of the return conversion or the identity shared by the declarations.
+    for (int low : {-3, 0}) {
+      const auto text = std::format("typedef enum {{ Low = {}, High = 42 }} State; ", low) +
+          "typedef State Alias; struct Input { int flag; }; "
+          "State choose(const struct Input *); "
+          "Alias choose(const struct Input *p) { return Low; } "
+          "State choose(const struct Input *); "
+          "State convert(int n) { return n; }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto provider = analyze(words.region);
+      const auto nominal_returns = [&] {
+        if (!words.diags.empty() || !provider || provider->functions.size() != 4 || provider->enums.size() != 1 ||
+            provider->standalone_aliases.size() != 2 || provider->records.empty()) return false;
+        const auto& enumeration = provider->enums.front();
+        const auto state = enumeration.type;
+        const auto integer = ast::builtin(in, ast::Builtin::int_);
+        const auto compatible = low < 0 ? integer : ast::builtin(in, ast::Builtin::unsigned_int);
+        if (!in.types.is<ast::TEnum>(state) || enumeration.record.underlying != compatible) return false;
+        const auto pointer = ast::pointer_to(in, ast::with_cv(provider->records.front().type, ast::Cv::const_));
+        const auto choose = ast::function_type(in, state, std::array{pointer}, {.linkage = ast::LangLinkage::c});
+        const auto& functions = provider->functions;
+        for (unsigned i = 0; i < 3; ++i) {
+          const auto& fn = functions[i];
+          const auto& alias = provider->standalone_aliases[i == 1 ? 1 : 0];
+          if (bool(fn.definition) != (i == 1) || fn.group.identity != functions.front().group.identity ||
+              fn.declaration.entity != functions.front().declaration.entity || fn.declaration.type != choose ||
+              fn.group.visible.type != choose || !fn.group.first_enum_component ||
+              fn.group.first_enum_component->at != functions.front().group.first.at ||
+              fn.written_return_type != alias.type || !fn.return_enum_typedef ||
+              fn.return_enum_typedef->declaration_token != alias.first_token) return false;
+        }
+        if (!functions.back().definition ||
+            functions.back().declaration.type != ast::function_type(in, state, std::array{integer},
+                                                                    {.linkage = ast::LangLinkage::c})) return false;
+        for (unsigned i : {1u, 3u}) {
+          const auto id = returned_expression(in, *functions[i].definition);
+          if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+          const auto value = in.ast.get<ast::ImplicitConversion>(id);
+          if (value.conversion != ast::ConversionKind::integral || in.canonical(value.info.type) != state ||
+              value.info.category != ast::ValueCategory::prvalue) return false;
+          if (i == 1) {
+            if (!in.ast.is<ast::Literal>(value.operand.id)) return false;
+            const auto literal = in.ast.get<ast::Literal>(value.operand.id);
+            if (literal.info.type != integer || literal.value != ast::int_value(in, target, integer, low)) return false;
+          } else {
+            if (!in.ast.is<ast::ImplicitConversion>(value.operand.id)) return false;
+            const auto read = in.ast.get<ast::ImplicitConversion>(value.operand.id);
+            if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+                !in.ast.is<ast::LocalRef>(read.operand.id) || in.ast.get<ast::LocalRef>(read.operand.id).local != 0)
+              return false;
+          }
+        }
+        return true;
+      };
+      check(nominal_returns(), text);
+    }
+    // #4675. N3096 §§6.2.1, 6.3.1.1, 6.3.1.3 and 6.7.10. The second
+    // Low denotes a parameter, even though both initializers look alike.
+    for (int low : {-3, 0}) {
+      const auto text = std::format("typedef enum {{ Low = {}, High = 42 }} State; ", low) +
+          "typedef State Alias; State choose(void) { State value = Low; return value; } "
+          "int convert(int Low) { Alias value = Low; return value; }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto objects = analyze(words.region);
+      const auto inspect_locals = [&] {
+        if (!words.diags.empty() || !objects || objects->enums.size() != 1 || objects->functions.size() != 2)
+          return false;
+        const auto state = objects->enums.front().type;
+        const auto integer = ast::builtin(in, ast::Builtin::int_);
+        const auto compatible = low < 0 ? integer : ast::builtin(in, ast::Builtin::unsigned_int);
+        const auto& tree = in.ast;
+        if (!in.types.is<ast::TEnum>(state) || objects->enums.front().record.underlying != compatible) return false;
+        for (unsigned i = 0; i < 2; ++i) {
+          const auto& fn = objects->functions[i];
+          if (!fn.definition) return false;
+          const auto slots = in.seqs.elements(fn.definition->body.locals);
+          if (slots.size() != i + 1 || in.canonical(slots[i].type) != state ||
+              !tree.is<ast::LocalVar>(slots[i].decl)) return false;
+          const auto init = tree.get<ast::LocalVar>(slots[i].decl).init;
+          if (!tree.is<ast::ImplicitConversion>(init.id)) return false;
+          const auto cast = tree.get<ast::ImplicitConversion>(init.id);
+          if (cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != state) return false;
+          if (!i) {
+            if (!tree.is<ast::Literal>(cast.operand.id) ||
+                tree.get<ast::Literal>(cast.operand.id).value != ast::int_value(in, target, integer, low)) return false;
+          } else {
+            if (!tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+            const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+            if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+                !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0)
+              return false;
+          }
+          auto id = returned_expression(in, *fn.definition);
+          const auto destination = i ? integer : state;
+          if (destination != compatible) {
+            if (!tree.is<ast::ImplicitConversion>(id)) return false;
+            const auto result = tree.get<ast::ImplicitConversion>(id);
+            if (result.conversion != ast::ConversionKind::integral || in.canonical(result.info.type) != destination)
+              return false;
+            id = result.operand.id;
+          }
+          if (!tree.is<ast::ImplicitConversion>(id)) return false;
+          const auto promotion = tree.get<ast::ImplicitConversion>(id);
+          if (promotion.conversion != ast::ConversionKind::integral || promotion.info.type != compatible ||
+              !tree.is<ast::ImplicitConversion>(promotion.operand.id)) return false;
+          const auto read = tree.get<ast::ImplicitConversion>(promotion.operand.id);
+          if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != state ||
+              !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != i)
+            return false;
+        }
+        return true;
+      };
+      check(inspect_locals(), text);
+    }
+    for (const auto code : {"int f(int Status) { Status value = ready; return value; }",
+                            "int f(void) { Status ready = ready; return ready; }",
+                            "int f(void) { static Status value = ready; return value; }",
+                            "int f(void) { volatile Status value = ready; return value; }",
+                            "int f(void) { Status *value = nullptr; return 0; }",
+                            "typedef enum : int { A, B } Fixed; int f(void) { Fixed value = A; return value; }"}) {
+      const auto words = pp::preprocess(session, aliases + code, path);
+      check(words.diags.empty() && !analyze(words.region), code);
+    }
+    const auto zero = pp::preprocess(session, aliases + "Status read(void) { return 0; }", path);
+    check(zero.diags.empty() && analyze(zero.region).has_value(), "convert an integer literal to a signed enum result");
+    const auto reject_provider = [&](const std::string& text, std::string_view site) {
+      const auto words = pp::preprocess(session, text, path);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.rfind(site) &&
+            unit.error().previous && words.region.site(unit.error().previous->offset).offset == text.find(site), text);
+    };
+    reject_provider(aliases + "typedef enum { fail = -2, ok = 1 } Other; "
+                    "Status read(void); Other read(void) { return fail; }", "read(");
+    reject_provider(aliases + "struct Input; Status read(const struct Input *); "
+                    "View read(struct Input *p) { return ready; }", "read(");
+    reject_provider(aliases + "typedef volatile View Locked; Locked read(void) { return ready; }", "Locked");
+    // Keep the mixed enum/integer guard, including refinements after use.
     for (const auto code : {"Status read(void); int read(void); int caller(void) { return read(); }",
                             "int read(void); int caller(void) { return read(); } Status read(void);",
                             "Status read(void); int read(void) { return 0; }",
+                            "Status read(void); int read(void); Status read(void) { return ready; }",
+                            "Status read(void) { return ready; } int read(void);",
                             "int read(void) { return 0; } View read(void);",
-                            "Status read(void) { return 0; }",
+                            "typedef enum : int { Off, On } Fixed; Fixed read(void) { return On; }",
+                            "Status read(Mode mode) { return 0; }",
                             "typedef View (*Callback)(void);"}) {
       const auto tokens = pp::preprocess(session, aliases + code, path);
       check(tokens.diags.empty() && !analyze(tokens.region), code);
